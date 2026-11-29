@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { open, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -5,6 +6,7 @@ import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
 import type { MainAgentThinkingLevel } from '../model-routing';
+import { waitForNative } from '../native-provider/shared';
 import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provider/tools';
 import { NativeProviderTurnFailure } from '../native-provider/types';
 import type { ProjectContext } from '../schemas';
@@ -14,7 +16,7 @@ import type { AcpReadTextFile } from './acp';
 import { recordAntigravityUsage, withAntigravitySession } from './provider';
 import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace } from './profiles';
 import { modelThinking, selectSessionModel, setSessionMode, thinkingOption } from './session-config';
-import { readAntigravityTurnError, readAntigravityTurnUsage } from './usage';
+import { antigravityStepIndex, readAntigravityTurnError, readAntigravityTurnUsage } from './usage';
 
 type Attachment = { name?: string; path?: string; mimeType: string; data?: string; inlineData?: { data?: string } | string };
 type History = { role: string; text: string };
@@ -34,11 +36,17 @@ type Turn = {
   onThought?: (text: string) => void;
   onContextUsage?: Trace;
   auxiliary?: boolean;
-  agent?: { context: ProjectContext; trace?: Trace; tools?: (signal: AbortSignal) => NativeMcpTool[] };
+  agent?: {
+    context: ProjectContext;
+    trace?: Trace;
+    tools?: (signal: AbortSignal) => NativeMcpTool[];
+    hasPendingInput?: () => boolean;
+  };
 };
 
 type Content = Record<string, unknown>;
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
+const CONTINUE = 'Continue the current request using the conversation and any EterX tool results already available. Finish any remaining work and continue any interrupted answer from where it stopped. Avoid repeating completed actions.';
 const IMAGE_MIME = /^image\/(?:png|jpeg|webp|bmp)$/;
 const AUDIO_MIME = /^audio\/(?:aac|flac|mp3|mpeg|mp4|m4a|x-m4a|ogg|wav|x-wav|webm)$/;
 const TEXT_MIME = /^(?:text\/|application\/(?:json|ld\+json|javascript|typescript|xml|yaml|x-yaml|x-sh)$)/;
@@ -153,15 +161,18 @@ function measuredUsage(response: any) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
-function permission(params: any, tools: ReadonlyMap<string, NativeMcpTool>, signal: AbortSignal) {
+function permission(params: any, schemaDirectory: string, tools: ReadonlyMap<string, NativeMcpTool>, signal: AbortSignal) {
   if (signal.aborted) return CANCELLED;
   const call = params?.toolCall;
   const raw = call?.rawInput;
+  const title = typeof call?.title === 'string' ? call.title : '';
   const name = raw?.ServerName === ANTIGRAVITY_AGENT ? raw.ToolName
     : raw?.server === ANTIGRAVITY_AGENT && call?._meta?.is_mcp_tool_call === true ? raw.tool
-      : /^Run(?:ning)? mcp_eterx_([a-zA-Z0-9_.-]+)\??$/.exec(String(call?.title ?? ''))?.[1];
+      : /^Run(?:ning)? mcp_eterx_([a-zA-Z0-9_.-]+)\??$/.exec(title)?.[1];
+  const schemaRead = /^Run(?:ning)? client_view_file\??$/.test(title) &&
+    readToolSchema(schemaDirectory, { path: call.locations?.[0]?.path ?? raw?.absolute_path }, tools);
   // The MCP server checks the live EterX controls for every invocation.
-  const kind = typeof name === 'string' && tools.has(name) ? 'allow_once' : 'reject_once';
+  const kind = schemaRead || (typeof name === 'string' && tools.has(name)) ? 'allow_once' : 'reject_once';
   const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string');
   return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
 }
@@ -194,38 +205,70 @@ export async function runAntigravityTurn(turn: Turn) {
         if (!(await stat(workspace).catch(() => null))?.isDirectory()) throw new Error(`The selected EterX workspace is unavailable: ${workspace}`);
       } else await mkdir(workspace, { recursive: true, mode: 0o700 });
     }
-    const definitions = (turn.agent?.tools?.(signal) ?? []).map(tool => ({
-      ...tool,
-      inputSchema: antigravityInputSchema(tool.inputSchema) as NativeMcpTool['inputSchema'],
-    }));
-    const tools = new Map(definitions.map(tool => [tool.name, tool]));
-    const instruction = [turn.instruction, tools.size
-      ? 'Use the eterx MCP server for tool calls. Treat the provider working directory as runtime storage. EterX tools already know the selected workspace.'
-      : 'Answer from the conversation and supplied attachments. This request has no EterX tools.'].join('\n\n');
-    runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction);
-    const bridge = await openNativeMcp(definitions, signal);
     let text = '';
     let promptStarted = false;
     let promptAccepted = false;
+    let toolActivity = 0;
+    let toolActivityAtLastText = 0;
+    const completedTools = new Set<string>();
+    const pendingTools = new Set<ReturnType<NativeMcpTool['execute']>>();
     const acceptPrompt = () => {
       if (!promptStarted || promptAccepted || signal.aborted) return;
       promptAccepted = true;
       turn.onPromptAccepted?.();
     };
+    const hasPendingInput = () => Boolean(context?.askUserInbox?.hasWork || turn.agent?.hasPendingInput?.());
+    const definitions = (turn.agent?.tools?.(signal) ?? []).map(tool => ({
+      ...tool,
+      inputSchema: antigravityInputSchema(tool.inputSchema) as NativeMcpTool['inputSchema'],
+      async execute(args: unknown) {
+        acceptPrompt();
+        const pending = tool.execute(args);
+        pendingTools.add(pending);
+        try {
+          const result = await pending;
+          if (typeof result === 'string' || !result.isError) {
+            const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(args) ?? '').digest('hex');
+            completedTools.add(key);
+          }
+          return result;
+        } finally {
+          toolActivity++;
+          pendingTools.delete(pending);
+        }
+      },
+    }));
+    const tools = new Map(definitions.map(tool => [tool.name, tool]));
+    const instruction = [turn.instruction, tools.size
+      ? 'Use the eterx MCP server for tool calls. Treat the provider working directory as runtime storage. EterX tools already know the selected workspace.'
+      : 'Answer from the conversation and supplied attachments. This request has no EterX tools.'].join('\n\n');
+    runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction, tools.size > 0);
+    const bridge = await openNativeMcp(definitions, signal);
     return await withAntigravitySession({
       cwd: runtimeWorkspace.cwd, signal,
       turn: {
         systemPromptAppend: bridge ? 'Call the exposed EterX tools directly, or use call_mcp_tool with ServerName="eterx", ToolName and Arguments.' : undefined,
         mcpServers: bridge ? [acpNativeMcp(bridge)] : [],
         readToolSchema: (directory, request) => readToolSchema(directory, request, tools),
+        onPermission: (params, directory) => permission(params, directory, tools, signal),
       },
-      onPermission: async params => permission(params, tools, signal),
       onUpdate(update) {
+        if (!promptStarted || signal.aborted) return;
         const delta = update?.content?.type === 'text' ? String(update.content.text || '') : '';
         switch (update.sessionUpdate) {
-          case 'agent_message_chunk': acceptPrompt(); text += delta; turn.onText?.(delta); break;
+          case 'agent_message_chunk':
+            acceptPrompt();
+            if (delta.trim()) toolActivityAtLastText = toolActivity;
+            if (delta) {
+              text += delta;
+              turn.onText?.(delta);
+            }
+            break;
           case 'agent_thought_chunk': acceptPrompt(); if (delta) turn.onThought?.(delta); break;
-          case 'tool_call': acceptPrompt(); break;
+          case 'tool_call':
+            acceptPrompt();
+            toolActivity++;
+            break;
           case 'usage_update': {
             const { used, size } = update;
             if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size > 0) {
@@ -249,23 +292,64 @@ export async function runAntigravityTurn(turn: Turn) {
       const prompt: Content[] = [{ type: 'text', text: `${history}${runtime}Current request\n${turn.prompt}` }];
       prompt.push(...await attachmentBlocks(turn.attachments || [], info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
       const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {
-        promptStarted = true;
-        const result = await client.request('session/prompt', { sessionId: client.sessionId, prompt }, 15 * 60_000);
-        if (result?.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
-        acceptPrompt();
         const file = antigravityUsageFile(accountId, client.sessionId);
-        const usage = measuredUsage(result);
-        if (!usage && file && info.agentCapabilities?.sessionCapabilities?.close != null) {
+        let nextPrompt = prompt;
+        let usage: ReturnType<typeof measuredUsage>;
+        let previousStep = -1;
+        let continued = false;
+        let continuedWithoutProgress = false;
+        promptStarted = true;
+
+        for (;;) {
+          signal.throwIfAborted();
+          previousStep = file ? antigravityStepIndex(file) : -1;
+          const workBeforePrompt = completedTools.size;
+          const textBeforePrompt = text.length;
+          const result = await client.prompt(nextPrompt, 15 * 60_000, acceptPrompt);
+          if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
+          signal.throwIfAborted();
+          if (pendingTools.size) await waitForNative(Promise.allSettled(pendingTools), signal);
+
+          const wireMessage = result.error && typeof result.error === 'object' && 'message' in result.error
+            ? result.error.message : result.error;
+          const diagnostic = typeof wireMessage === 'string' ? wireMessage : undefined;
+          const failure = turnFailure(result.stopReason,
+            (file ? readAntigravityTurnError(file, previousStep) : undefined) ?? diagnostic);
+          if (failure || result.error != null) {
+            throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.');
+          }
+          usage = measuredUsage(result) ?? usage;
+
+          const reachedLimit = result.stopReason === 'max_turn_requests' || result.stopReason === 'max_tokens';
+          if (!reachedLimit && result.stopReason !== 'end_turn') {
+            throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
+          }
+          if (hasPendingInput()) break;
+          if (!reachedLimit && toolActivity === toolActivityAtLastText && text.slice(textBeforePrompt).trim()) break;
+
+          // The live session already contains completed tool results. Only send
+          // another prompt while work advances or once to recover an idle turn.
+          const progressed = completedTools.size > workBeforePrompt;
+          if (!progressed && continuedWithoutProgress) {
+            throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
+          }
+          continuedWithoutProgress = !progressed;
+          continued = true;
+          nextPrompt = [{ type: 'text', text: CONTINUE }];
+        }
+
+        promptStarted = false;
+        const usageFile = !usage || continued ? file : undefined;
+        if (usageFile && info.agentCapabilities?.sessionCapabilities?.close != null) {
           await client.request('session/close', { sessionId: client.sessionId }, 2_000).catch(() => undefined);
         }
         signal.throwIfAborted();
-        const failure = turnFailure(result?.stopReason, file ? readAntigravityTurnError(file) : undefined);
+        const failure = turnFailure(undefined, file ? readAntigravityTurnError(file, previousStep) : undefined);
         if (failure) throw new AntigravityTurnFailure(failure);
-        return usage ?? (file ? readAntigravityTurnUsage(file) : undefined);
+        return (usageFile ? readAntigravityTurnUsage(usageFile) : undefined) ?? usage;
       }, usage => ({ usage }), signal);
       observeSubscriptionAccountUse('antigravity', accountId);
       recordAntigravityUsage(accountId, turn.model, usage, !turn.auxiliary);
-      if (!text.trim() && !context?.askUserInbox?.hasWork) throw new Error('Antigravity ended the turn without a text response.');
       return { text: text.trim(), usage: usage ? { ...usage, eterxUsageId: usageId } : undefined };
     });
   } finally {

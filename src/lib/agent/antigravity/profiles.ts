@@ -111,7 +111,7 @@ export async function prepareAntigravityProfile(id: string) {
   if (contents !== previous) await replaceFile(filename, contents);
 }
 
-export async function prepareAntigravityTurnWorkspace(instruction: string) {
+export async function prepareAntigravityTurnWorkspace(instruction: string, hasTools: boolean) {
   // Workspace tools get their real working directory from EterX. Keeping ACP
   // here also prevents it from discovering a project's hooks and MCP servers.
   const sessions = path.join(root(), 'sessions');
@@ -126,8 +126,8 @@ export async function prepareAntigravityTurnWorkspace(instruction: string) {
     'mainAgent: true',
     'subagent: false',
     'commandExecutionPolicy: off',
-    // Antigravity registers session MCP tools after resolving this native list.
-    'tools: [view_file]',
+    // Keep the dispatcher available when the native context cannot fit every tool schema.
+    hasTools ? 'tools: [view_file, call_mcp_tool]' : 'tools: [view_file]',
     '---',
     instruction,
     '',

@@ -23,6 +23,7 @@ type AgentContinuation = {
   onAccepted?: () => void;
 };
 type NativeAgentHooks = {
+  hasPendingInput?: (context: ProjectContext) => boolean;
   prepareTurn: (context: ProjectContext, trace: Trace) => {
     instruction: string;
     runtimeContext: string;
@@ -163,7 +164,11 @@ export async function runNativeProviderAgent(
         chatId: context.ownerChatId || context.projectId, model, prompt: request.prompt, instruction: prepared.instruction,
         runtimeContext: prepared.runtimeContext, onPromptAccepted: request.onAccepted,
         history: messages, attachments: request.attachments, thinking: context.selectedThinkingLevel, signal: context.abortSignal,
-        agent: { context: agentContext, trace: agentTrace, tools: prepared.tools }, onContextUsage: emit,
+        agent: {
+          context: agentContext, trace: agentTrace, tools: prepared.tools,
+          hasPendingInput: () => hooks.hasPendingInput?.(agentContext) ?? false,
+        },
+        onContextUsage: emit,
         onText(delta) {
           thoughtEvent(true);
           if (!answerStart) answerStart = Date.now();

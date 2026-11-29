@@ -57,13 +57,19 @@ function readSessionLog<T>(file: string, read: (db: ReturnType<typeof openReadon
   finally { try { db?.close(); } catch { /* The native log is advisory. */ } }
 }
 
-// The ACP runtime can stream a service diagnostic as text and return end_turn.
-// Each EterX request opens a fresh session, so its last step is turn-local.
-export function readAntigravityTurnError(file: string): string | undefined {
+export function antigravityStepIndex(file: string): number {
+  return readSessionLog(file, db => {
+    const index = db.prepare('SELECT MAX(idx) AS idx FROM steps').get()?.idx;
+    return typeof index === 'number' ? index : -1;
+  }) ?? -1;
+}
+
+// The runtime can stream a service diagnostic as text and still return end_turn.
+export function readAntigravityTurnError(file: string, after: number): string | undefined {
   return readSessionLog(file, db => {
     const row = db.prepare(`SELECT step_type AS type,
       CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
-      FROM steps ORDER BY idx DESC LIMIT 1`).get();
+      FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`).get(after);
     if (row?.type !== 17) return undefined;
     return row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
   });

@@ -8,6 +8,18 @@ export class AntigravityRpcError extends Error {
 }
 
 type Pending = { resolve: (result: any) => void; reject: (error: Error) => void };
+type AcpPromptResult = {
+  stopReason?: string | null;
+  stop_reason?: string | null;
+  usage?: unknown;
+  error?: unknown;
+  _meta?: Record<string, unknown>;
+};
+type ActivePrompt = {
+  started: boolean;
+  terminal?: AcpPromptResult;
+  finish(result: AcpPromptResult | Error): void;
+};
 export type AcpReadTextFile = { path: string; line?: number; limit?: number };
 export type AcpHttpMcpServer = { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> };
 type ClientOptions = {
@@ -32,6 +44,7 @@ export class AntigravityAcpClient {
   private readonly pending = new Map<number, Pending>();
   private nextId = 1;
   private closed: Error | null = null;
+  private activePrompt?: ActivePrompt;
   sessionId = '';
   private get name() { return this.options.name || 'Antigravity'; }
 
@@ -73,7 +86,10 @@ export class AntigravityAcpClient {
       const params = message.params;
       const forSession = this.sessionId && params?.sessionId === this.sessionId;
       if (message.method === 'session/update') {
-        if (forSession && params.update) this.options.onUpdate?.(params.update, params._meta);
+        if (forSession && params.update) {
+          this.options.onUpdate?.(params.update, params._meta);
+          this.updatePrompt(params.update);
+        }
       } else if (message.id != null) {
         const id = message.id;
         if (message.method === 'session/request_permission') {
@@ -101,6 +117,66 @@ export class AntigravityAcpClient {
     }
   }
 
+  private updatePrompt(update: any) {
+    const prompt = this.activePrompt;
+    if (!prompt || prompt.terminal) return;
+    if (update.sessionUpdate === 'state_update' && update.state === 'idle') {
+      // A just-opened session can announce idle before any work has started.
+      if (!prompt.started && !update.stopReason && !update.stop_reason && !update.error) return;
+      const result: AcpPromptResult = {
+        stopReason: update.stopReason ?? update.stop_reason ?? 'end_turn',
+        usage: update.usage,
+        error: update.error,
+        _meta: update._meta,
+      };
+      prompt.terminal = result;
+      prompt.finish(result);
+    } else if ((update.sessionUpdate === 'state_update' && (update.state === 'running' || update.state === 'requires_action')) ||
+      ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(update.sessionUpdate)) {
+      prompt.started = true;
+    }
+  }
+
+  async prompt(prompt: Record<string, unknown>[], timeout: number, onAccepted?: () => void): Promise<AcpPromptResult> {
+    if (this.activePrompt) throw new Error(this.name + ' is already processing a prompt.');
+    let finish!: ActivePrompt['finish'];
+    const completion = new Promise<AcpPromptResult | Error>(resolve => { finish = resolve; });
+    const active: ActivePrompt = { started: false, finish };
+    this.activePrompt = active;
+    const start = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reply = await this.request<AcpPromptResult>('session/prompt', {
+        sessionId: this.sessionId, prompt,
+      }, timeout);
+      const stopReason = reply?.stopReason ?? reply?.stop_reason;
+      if (stopReason !== 'cancelled' && reply?.error == null) onAccepted?.();
+      // Legacy ACP replies at end of turn. An acceptance-only reply leaves
+      // the tool server and the process alive until the foreground work is idle.
+      if (stopReason || reply?.error != null) {
+        return {
+          ...active.terminal, ...reply, stopReason,
+          usage: reply?.usage ?? active.terminal?.usage,
+          error: reply?.error ?? active.terminal?.error,
+          _meta: { ...active.terminal?._meta, ...reply?._meta },
+        };
+      }
+      if (!active.terminal) {
+        timer = setTimeout(() => {
+          this.cancelPrompt();
+          this.close(new Error(this.name + ' did not finish the prompt in time.'));
+        }, Math.max(0, timeout - (Date.now() - start)));
+        timer.unref();
+      }
+      const result = await completion;
+      if (result instanceof Error) throw result;
+      return { ...reply, ...result, usage: result.usage ?? reply?.usage, _meta: { ...reply?._meta, ...result._meta } };
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.activePrompt = undefined;
+    }
+  }
+
   request<T = any>(method: string, params: Record<string, unknown>, timeout = 90_000): Promise<T> {
     if (this.closed) return Promise.reject(this.closed);
     const id = this.nextId++;
@@ -117,7 +193,12 @@ export class AntigravityAcpClient {
       }, timeout);
       timer.unref();
       this.pending.set(id, {
-        resolve: result => { settle(); resolve(result); },
+        resolve: result => {
+          settle();
+          // The acceptance and idle messages can arrive in the same read.
+          if (method === 'session/prompt' && this.activePrompt) this.activePrompt.started = true;
+          resolve(result);
+        },
         reject: error => { settle(); reject(error); },
       });
       this.write({ id, method, params });
@@ -131,7 +212,11 @@ export class AntigravityAcpClient {
       clientCapabilities: { fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false }, terminal: false },
       _meta: this.options.initializeMeta,
     });
-    if (result?.protocolVersion !== 1) throw new Error(this.name + ' does not support ACP version 1.');
+    // Some Antigravity releases report version 2 but use the version 1 wire shape.
+    if (result?.protocolVersion !== 1 &&
+      !(result?.protocolVersion === 2 && (result.agentInfo || result.agentCapabilities))) {
+      throw new Error(this.name + ' did not negotiate a compatible ACP protocol.');
+    }
     return result;
   }
 
@@ -152,6 +237,7 @@ export class AntigravityAcpClient {
     if (this.closed) return;
     this.closed = error;
     this.options.signal.removeEventListener('abort', this.abort);
+    this.activePrompt?.finish(error);
     for (const call of this.pending.values()) call.reject(error);
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.stdin.end();

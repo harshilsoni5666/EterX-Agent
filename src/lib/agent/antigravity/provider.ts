@@ -158,8 +158,9 @@ type TurnSetup = {
   systemPromptAppend?: string;
   mcpServers: AcpHttpMcpServer[];
   readToolSchema: (directory: string, request: AcpReadTextFile) => { content: string } | undefined;
+  onPermission: (params: any, schemaDirectory: string) => unknown;
 };
-type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate' | 'onPermission'>;
+type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate'>;
 
 function createClient(id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
   return new AntigravityAcpClient({ ...options, command: binary(),
@@ -167,6 +168,7 @@ function createClient(id: string, { turn, ...options }: SessionOptions & { turn?
       ...(turn?.mcpServers.length ? ['--process-per-session'] : [])],
     env: env(id),
     onReadTextFile: turn && ((request: AcpReadTextFile) => turn.readToolSchema(antigravityMcpSchemas(id), request)),
+    onPermission: turn && (async params => turn.onPermission(params, antigravityMcpSchemas(id))),
   });
 }
 

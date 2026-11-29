@@ -2707,6 +2707,7 @@ ${ message.text }
     const loadedSkills = new Set<string>();
     let currentRequest = infra.userVisibleMessage;
     return runNativeProviderAgent(provider, context, model, message, history, mediaFiles, onTrace, {
+      hasPendingInput: agentContext => Boolean(this.deferToolForPendingHumanSteering(agentContext)),
       prepareTurn: (agentContext, emit) => {
         this.refreshWorkingModes(agentContext);
         const declarations = this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(agentContext), agentContext);
