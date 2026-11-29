@@ -15,6 +15,7 @@ import { PASTED_TEXT_MIME, shouldAttachPaste } from '../../lib/pasted-text';
 import { AttachmentTextPreviewHost } from '../chat/attachment-text-preview';
 import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/queued-message-attachments';
 import type { ChatMediaItem } from '../chat/chat-media';
+import { dispatchChatPreview, subscribeChatPreview } from '../chat/chat-preview';
 import { requestJson } from '../../lib/request-json';
 import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
@@ -1243,10 +1244,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, []);
 
   useEffect(() => {
-    const handlePreviewDoc = async (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail || !detail.filePath) return;
+    const composer = composerDockRef.current;
+    if (!composer) return;
 
+    const stopDocumentPreview = subscribeChatPreview(composer, 'eterx-preview-document', async detail => {
+      if (!detail?.filePath) return;
       const filePath = detail.filePath;
       setPreviewDocPath(filePath);
       setConvertedPdfPath(null);
@@ -1269,31 +1271,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           setIsConvertingDoc(false);
         }
       }
-    };
+    });
 
-    const handlePreviewImage = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail || !detail.previewUrl) return;
-      setPreviewImages(Array.from(new Set<string>([...(Array.isArray(detail.images) ? detail.images.filter((url: unknown): url is string => typeof url === 'string' && Boolean(url)) : []), detail.previewUrl])));
+    const stopImagePreview = subscribeChatPreview(composer, 'eterx-preview-image', detail => {
+      if (!detail?.previewUrl) return;
+      setPreviewImages(detail.images);
       setFailedPreviewImage(null);
       setZoomScale(1);
       setPanPos({ x: 0, y: 0 });
       setPreviewImage(detail.previewUrl);
-    };
+    });
 
-    const handlePreviewMedia = (e: Event) => {
-      const detail = (e as CustomEvent).detail;
+    const stopMediaPreview = subscribeChatPreview(composer, 'eterx-preview-media', detail => {
       if (!detail?.previewUrl || detail.kind !== 'video') return;
       setPreviewVideo({ url: detail.previewUrl, name: detail.fileName });
-    };
+    });
 
-    window.addEventListener('eterx-preview-document', handlePreviewDoc);
-    window.addEventListener('eterx-preview-image', handlePreviewImage);
-    window.addEventListener('eterx-preview-media', handlePreviewMedia);
     return () => {
-      window.removeEventListener('eterx-preview-document', handlePreviewDoc);
-      window.removeEventListener('eterx-preview-image', handlePreviewImage);
-      window.removeEventListener('eterx-preview-media', handlePreviewMedia);
+      stopDocumentPreview();
+      stopImagePreview();
+      stopMediaPreview();
     };
   }, []);
 
@@ -3654,9 +3651,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         return (
                           <div
                             key={item.id}
-                            onClick={() => {
+                            onClick={event => {
                               if (isPreviewable) {
-                                window.dispatchEvent(new CustomEvent('eterx-preview-document', { detail: { filePath: item.path } }));
+                                dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                               }
                             }}
                             className={`relative flex items-center bg-[#1E1E1E]/92 border border-white/[0.08] rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[200px] shadow-none select-none h-[42px] shrink-0 ${ isPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
@@ -3762,10 +3759,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         return (
                           <div
                             key={att.id || i}
-                            onClick={() => {
+                            onClick={event => {
                               if (isDocPreviewable) {
                                 const targetPath = att.localPath || att.name;
-                                window.dispatchEvent(new CustomEvent(isTextPreviewable ? 'eterx-preview-text' : 'eterx-preview-document', { detail: { filePath: targetPath, file: att.file, name: displayName } }));
+                                if (isTextPreviewable) dispatchChatPreview(event.currentTarget, 'eterx-preview-text', { filePath: targetPath, file: att.file, name: displayName });
+                                else dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: targetPath });
                               }
                             }}
                             role="button"
@@ -4454,7 +4452,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         )}
       </div>
 
-      {workspaceVisible && <AttachmentTextPreviewHost />}
+      {workspaceVisible && <AttachmentTextPreviewHost composerRef={composerDockRef} />}
       {workspaceVisible && <ConnectorsModal
         open={connectors.open}
         onClose={() => connectors.setOpen(false)}

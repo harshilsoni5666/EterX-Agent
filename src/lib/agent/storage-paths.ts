@@ -1,5 +1,6 @@
 import path from 'path';
 const storageLayout = require('../../../electron/storage-layout') as {
+  installedProfileRoot: () => string;
   dataRoot: () => string;
   workspaceRoot: () => string;
 };
@@ -16,6 +17,10 @@ const { chatWorkspacePaths } = require('../../../electron/workspace-layout') as 
  */
 export function getEterxDataDir(): string {
   return storageLayout.dataRoot();
+}
+
+export function getInstalledEterxDataDir(): string {
+  return path.join(storageLayout.installedProfileRoot(), 'data');
 }
 
 export function getEterxWorkspaceDir(...segments: string[]): string {

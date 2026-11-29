@@ -6,6 +6,7 @@ import { InlineRunNotice } from './inline-run-notice';
 import { UserMessageText } from './user-message-text';
 import { openChatImage } from './image-gallery';
 import { ChatMediaContext, ChatMediaOwnerContext, ChatMediaItem, findChatMedia } from './chat-media';
+import { dispatchChatPreview } from './chat-preview';
 import { PASTED_TEXT_MIME } from '../../lib/pasted-text';
 import { openLocalFilePath } from './local-file-link';
 import { ThinkingProcess, ProfessionalThought, ShowThinkingInContainerContext } from '../chat/thought-sequence';
@@ -2170,7 +2171,7 @@ const ChatFeedMessageGroup = React.memo(({
                           e.preventDefault();
                           e.stopPropagation();
                           if (previewUrl) {
-                            if (isVideo) window.dispatchEvent(new CustomEvent('eterx-preview-media', { detail: { previewUrl, kind: 'video', fileName } }));
+                            if (isVideo) dispatchChatPreview(e.currentTarget, 'eterx-preview-media', { previewUrl, kind: 'video', fileName });
                             else openChatImage(e.currentTarget, previewUrl, chatMedia.filter(item => item.mimeType.startsWith('image/')).map(item => item.previewUrl));
                           }
                         }}
@@ -2193,10 +2194,11 @@ const ChatFeedMessageGroup = React.memo(({
                       key={att.id || i}
                       disabled={unavailable || (!attachmentPath && !att.preview)}
                       title={unavailable ? 'Original file unavailable. Reattach it to restore access.' : fileName}
-                      onClick={() => {
+                      onClick={event => {
                         if (isDocPreviewable) {
                           const targetPath = attachmentPath || att.name;
-                          window.dispatchEvent(new CustomEvent(isTextPreviewable ? 'eterx-preview-text' : 'eterx-preview-document', { detail: { filePath: targetPath, name: fileName } }));
+                          if (isTextPreviewable) dispatchChatPreview(event.currentTarget, 'eterx-preview-text', { filePath: targetPath, name: fileName });
+                          else dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: targetPath });
                         } else { void openLocalFilePath(attachmentPath); }
                       }}
                       className="inline-flex h-10 min-w-0 max-w-full items-center justify-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--muted)] px-3 text-[var(--foreground)] shadow-none transition-colors hover:opacity-85 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current disabled:opacity-50"
