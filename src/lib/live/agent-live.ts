@@ -169,6 +169,7 @@ export interface LiveSessionOptions {
     chatHistory?: Array<{ role: string; text: string }>;
     workspacePath?: string;
     systemNotes?: string;
+    chatInstructionPrompt?: string;
   };
 }
 
@@ -2792,6 +2793,8 @@ Bootstrap contains ${bootstrapHistory.length} of ${chatHistory.length} turns. Th
     const systemNotesBlock = systemNotes
       ? `\n\nUSER-CONFIGURED LIVE POLICY AND MODEL ROUTING:\n${systemNotes.slice(0, 12000)}`
       : '';
+    const chatInstructions = this.options?.initialContext?.chatInstructionPrompt;
+    const chatInstructionBlock = chatInstructions ? `\n\n${chatInstructions}` : '';
     const interactionPolicyBlock = `\nCurrent durable Live interaction policy:
 - notification level: ${this.interactionPolicy.notificationLevel}
 - response detail: ${this.interactionPolicy.responseDetail}
@@ -2909,7 +2912,7 @@ BROWSER & COMPUTER CONTROL:
 CURRENT SYSTEM & SESSION CONTEXT:
 Current Date: ${new Date().toLocaleDateString()}
 Current Time: ${new Date().toLocaleTimeString()}
-Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${workspaceBlock}${interactionPolicyBlock}${systemNotesBlock}${memoryBlock}${historyBlock}`;
+Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${workspaceBlock}${interactionPolicyBlock}${systemNotesBlock}${memoryBlock}${historyBlock}${chatInstructionBlock}`;
   }
 
   /**

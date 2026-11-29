@@ -179,10 +179,11 @@ const dispatchStorageUpdate = (key: string, removed = false) => {
   });
 };
 
-export function subscribeAppStorageKeys(keys: readonly string[], onChange: () => void) {
+export function subscribeAppStorageKeys(keys: readonly string[] | ((key: string) => boolean), onChange: () => void) {
+  const matches = typeof keys === 'function' ? keys : (key: string) => keys.includes(key);
   const onUpdate = (event: Event) => {
     const key = (event as CustomEvent<{ key: string }>).detail?.key;
-    if (key && keys.includes(key)) onChange();
+    if (key && matches(key)) onChange();
   };
   window.addEventListener(FOLDER_STORAGE_UPDATED_EVENT, onUpdate);
   window.addEventListener(FOLDER_STORAGE_READY_EVENT, onChange);
@@ -252,6 +253,9 @@ export const appStorage = {
   },
   getItem(key: string) {
     return memory.get(String(key)) ?? null;
+  },
+  entries(prefix: string) {
+    return [...memory].filter(([key]) => key.startsWith(prefix));
   },
   key(index: number) {
     return Array.from(memory.keys())[index] ?? null;

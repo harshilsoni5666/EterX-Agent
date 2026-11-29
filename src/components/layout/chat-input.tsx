@@ -69,6 +69,8 @@ import { useManagedWorkspace } from '../../lib/use-managed-workspace';
 import { WorkspaceLocationMenu } from './workspace-location-menu';
 import { ProjectFolderPicker, projectFolderName, useProjectFolderBrowse } from './project-folder-picker';
 import { GitBranchControl } from './git-branch-control';
+import { CancelChatInstructionsMenu, ChatInstructionPicker } from './chat-instructions';
+import type { ChatInstruction } from '../../lib/chat-instructions';
 import type { RunLocation } from '../../lib/managed-workspaces';
 import { formatExactContextTokens } from '../../lib/context-window-policy';
 import { buildFilePreviewUrl, getNativeFilePath } from '../../lib/path-utils';
@@ -336,6 +338,9 @@ export interface ChatInputProps {
   onOpenPet?: () => void;
   buildingAgentId?: string | null;
   activeChatId?: string | null;
+  chatInstructions?: readonly ChatInstruction[];
+  onSelectDraftInstruction?: (instruction: ChatInstruction, enabled: boolean) => void;
+  onCancelChatInstruction?: (id?: string) => void;
   selectedAgent?: string | null;
   selectedAgentName?: string;
   chatMode?: boolean;
@@ -617,17 +622,18 @@ type SlashTrigger = {
   query: string;
 };
 
+type SlashPanel = 'agents' | 'goal' | 'usage' | 'workspace' | 'cancel-instruction' | null;
+
 type SlashCommand = {
   id: string;
   label: string;
   description: string;
   prompt: string;
   iconSrc: string;
-  action?: 'agents' | 'goal' | 'plan' | 'auto' | 'swarm' | 'pet' | 'compact' | 'usage' | 'workspace';
+  action?: Exclude<SlashPanel, null> | 'plan' | 'auto' | 'swarm' | 'pet' | 'compact';
 };
 
-type SlashPanel = 'agents' | 'goal' | 'usage' | 'workspace' | null;
-type StatusRailMenu = 'project' | 'run' | 'branch' | null;
+type StatusRailMenu = 'project' | 'run' | 'branch' | 'instructions' | null;
 
 type SavedAgentSummary = {
   id: string;
@@ -715,6 +721,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { id: 'swarm-mode', label: 'Swarm Mode', description: 'Coordinate a team around the work', prompt: '', iconSrc: '', action: 'swarm' },
   { id: 'chat-usage', label: 'Chat usage', description: 'View tokens, cache hits, and current context', prompt: '', iconSrc: '', action: 'usage' },
   { id: 'workspace', label: 'Workspace', description: 'View or change this chat’s workspace', prompt: '', iconSrc: '', action: 'workspace' },
+  { id: 'cancel-instruction', label: 'Cancel your instruction', description: 'Turn off instructions for this chat', prompt: '', iconSrc: '', action: 'cancel-instruction' },
 ];
 
 const PinFolderIcon = React.memo(({ className = "" }: { className?: string }) => (
@@ -1027,6 +1034,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onOpenPet = () => { },
   buildingAgentId = null,
   activeChatId = null,
+  chatInstructions = [],
+  onSelectDraftInstruction,
+  onCancelChatInstruction,
   selectedAgent = null,
   selectedAgentName = 'General',
   chatMode = false,
@@ -1360,6 +1370,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
     window.addEventListener(CHAT_PLAN_MODE_CHANGED, syncPlan);
     window.addEventListener(FOLDER_STORAGE_READY_EVENT, restoreModes);
+    setOpenStatusMenu(null);
     setSlashPanel(null);
     setSlashTrigger(null);
     return () => {
@@ -1723,11 +1734,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (slashTrigger) setSlashActiveIndex(0);
   }, [slashTrigger]);
 
+  const hasCancellableInstructions = Boolean(activeChatId && onCancelChatInstruction && chatInstructions.length);
   const filteredSlashCommands = useMemo(() => {
     if (!slashTrigger) return [];
-    const availableCommands = chatMode
-      ? SLASH_COMMANDS.filter(command => !['auto', 'plan', 'swarm'].includes(command.action || ''))
-      : SLASH_COMMANDS;
+    const availableCommands = SLASH_COMMANDS.filter(command => {
+      if (command.action === 'cancel-instruction') return hasCancellableInstructions;
+      return !chatMode || !['auto', 'plan', 'swarm'].includes(command.action || '');
+    });
     const query = slashTrigger.query.trim();
     if (!query) return availableCommands;
 
@@ -1735,9 +1748,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       const target = `${ command.label } ${ command.description } ${ command.id }`.toLowerCase();
       return target.includes(query);
     });
-  }, [chatMode, slashTrigger]);
+  }, [chatMode, hasCancellableInstructions, slashTrigger]);
 
   const closeSlashPanel = useCallback(() => setSlashPanel(null), []);
+  const closeInstructionMenu = useCallback((restoreFocus = false) => {
+    closeSlashPanel();
+    if (restoreFocus) requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+  }, [closeSlashPanel]);
+  const cancelChatInstruction = useCallback((id?: string) => {
+    onCancelChatInstruction?.(id);
+    closeInstructionMenu(true);
+  }, [closeInstructionMenu, onCancelChatInstruction]);
 
   const openSlashPanel = useCallback((panel: SlashPanel) => {
     if (panel === 'agents') {
@@ -1826,6 +1847,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         });
         return;
       }
+      if (command.action === 'cancel-instruction' && chatInstructions.length === 1) {
+        cancelChatInstruction(chatInstructions[0].id);
+        return;
+      }
       openSlashPanel(command.action);
       return;
     }
@@ -1845,7 +1870,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       textarea.focus({ preventScroll: true });
       textarea.setSelectionRange(nextCaret, nextCaret);
     });
-  }, [onOpenPet, openSlashPanel, setInputValue, slashTrigger, onCompact, compacting, planModeActive, setPlanModeActive, swarmModeActive, setSwarmModeActive, showComposerNotice]);
+  }, [cancelChatInstruction, chatInstructions, onOpenPet, openSlashPanel, setInputValue, slashTrigger, onCompact, compacting, planModeActive, setPlanModeActive, swarmModeActive, setSwarmModeActive, showComposerNotice]);
 
   const openAgentRoomFromPanel = useCallback(() => {
     closeSlashPanel();
@@ -3287,7 +3312,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           : command.action === 'plan' ? <Lightbulb className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                           : command.action === 'swarm' ? <Network className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
                           : command.action === 'usage' ? <BarChart3 className="h-4 w-4" />
-                          : command.action === 'workspace' ? <FolderCog className="h-4 w-4" /> : <Route className="h-4 w-4" />}
+                          : command.action === 'workspace' ? <FolderCog className="h-4 w-4" />
+                          : command.action === 'cancel-instruction' ? <CircleSlash className="h-4 w-4" aria-hidden="true" /> : <Route className="h-4 w-4" />}
                       </span>
                       <span className="flex min-w-0 flex-1 items-baseline gap-2">
                         <span className="shrink-0 text-[12px] font-medium tracking-normal">
@@ -3310,6 +3336,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               )}
             </div>
           </div>
+        )}
+
+        {slashPanel === 'cancel-instruction' && hasCancellableInstructions && (
+          <CancelChatInstructionsMenu anchor={composerShellRef} instructions={chatInstructions} onCancel={cancelChatInstruction} onClose={closeInstructionMenu} />
         )}
 
         <motion.div
@@ -4399,6 +4429,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 onToggle={event => toggleStatusMenu(event, 'branch')}
                 onClose={() => setOpenStatusMenu(null)}
               />
+              {isNewChatHome && onSelectDraftInstruction && (
+                <ChatInstructionPicker
+                  key={workspaceOwnerId}
+                  open={openStatusMenu === 'instructions'}
+                  selection={chatInstructions}
+                  onToggle={event => toggleStatusMenu(event, 'instructions')}
+                  onSelect={onSelectDraftInstruction}
+                />
+              )}
             </div>
           </div>
         )}

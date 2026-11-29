@@ -31,6 +31,7 @@ export type SideChatSession = { id: string; title: string; traceLogs: any[]; wor
 export type SideChatSettings = { modelSelection: string; selectedAgent: { agentId: string | null; agentName: string; chatMode?: boolean }; thinkingLevel: MainAgentThinkingLevel; agentMode: MainAgentMode; workspacePath: string | null; runLocation: 'local' | 'sandbox' | 'worktree' };
 export type SideChatDraft = { text: string; attachments: any[]; pinnedItems: any[]; settings: SideChatSettings };
 type SideChatControls = Pick<ChatInputProps,
+  'chatInstructions' | 'onCancelChatInstruction' |
   'queuedFollowUps' | 'onSendQueuedFollowUp' | 'onRemoveQueuedFollowUp' |
   'onOpenAgents' | 'onOpenProjects' | 'onOpenAgentBuilder' | 'onOpenPet' | 'onOpenSettingsTab' |
   'onPlanModeChange' | 'onSwarmModeChange' | 'onCompact' | 'compacting' |

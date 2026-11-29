@@ -11,6 +11,7 @@ import { isRequestTimeout, isRequestUnavailable, requestJson } from '../lib/requ
 import { useImportSync, IMPORT_UPDATED_EVENT } from '../lib/imports/client';
 import type { ImportOrigin } from '../lib/imports/types';
 import { mergeChatWorkspaceSelection } from '../lib/imports/workspace';
+import { buildChatInstructionPrompt, mergeChatInstructions, normalizeChatInstructions, type ChatInstruction, type ChatInstructionMetadata } from '../lib/chat-instructions';
 import { createDictationCapture, DICTATION_FINISH_TIMEOUT_MS, type DictationPhase } from '../lib/microphone';
 import { useDesktopUpdates } from '../lib/desktop-updates';
 import { SubscriptionLimitAlert } from '../components/layout/subscription-limit-alerts';
@@ -629,7 +630,7 @@ const buildAgentHistory = (logs: any[]) => {
   return newestFirst.reverse();
 };
 
-interface ChatSession extends ChatTitleMetadata, ChatFocusDisposition {
+interface ChatSession extends ChatTitleMetadata, ChatFocusDisposition, ChatInstructionMetadata {
   id: string;
   title: string;
   updatedAt: number;
@@ -1298,6 +1299,7 @@ const mergeCachedChatIntoDurable = (durable: ChatSession, cached: ChatSession): 
     ...cached,
     ...mergeChatWorkspaceSelection(durable, cached),
     ...mergeChatFocusDisposition(durable, cached),
+    ...mergeChatInstructions(durable, cached),
     traceLogs: mergeFeedTraceHistories(
       durable.traceLogs || [],
       cached.traceLogs || [],
@@ -1318,6 +1320,7 @@ const mergeConcurrentChatRevisions = (durable: ChatSession, current: ChatSession
     ...mergeChatWorkspaceSelection(durable, current),
     ...mergeChatTitleMetadata(durable, current),
     ...mergeChatFocusDisposition(durable, current),
+    ...mergeChatInstructions(durable, current),
     workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, current.workspaceCommits),
     // Metadata follows the newest revision; admitted feed events are a
     // monotonic union and can never be erased by a delayed restore.
@@ -1426,6 +1429,7 @@ function DeepWorkUI() {
     attachments: ComposerAttachment[];
     pinnedItems: PinnedItem[];
     chatModelSelection: string;
+    draftInstructions?: ChatInstruction[];
   }
 
   // Keep the first render identical on the server and client. Browser-stored
@@ -2982,6 +2986,7 @@ function DeepWorkUI() {
   const storedChatIdsRef = useRef<Set<string>>(new Set());
   const hydratedChatIdsRef = useRef<Set<string>>(new Set());
   const chatDetailRequestsRef = useRef(new Map<string, { promise: Promise<void>; controller: AbortController }>());
+  const instructionWritesRef = useRef(new Map<string, Promise<boolean>>());
   const chatsRef = useRef<ChatSession[]>([]);
   const panelResizeCleanupRef = useRef<(() => void) | null>(null);
   // All chat mutations pass through this synchronous ledger. React may defer
@@ -4326,6 +4331,13 @@ function DeepWorkUI() {
       ? chatsRef.current.find(chat => chat.id === currentChatId)
       : null;
     const ownerComposer = composerStatesRef.current[currentChatId || 'new_chat'];
+    const draftInstructions = !requestedOwner ? ownerComposer?.draftInstructions : undefined;
+    const ownerInstructions = selectedChat?.chatInstructions ?? normalizeChatInstructions(draftInstructions);
+    const consumeDraftInstructions = () => {
+      if (draftInstructions?.length && composerStatesRef.current.new_chat?.draftInstructions === draftInstructions) {
+        updateComposerStateAtKey('new_chat', state => ({ ...state, draftInstructions: undefined }));
+      }
+    };
     const ownerWorkspacePath = currentChatId
       ? workspaceSelectionsRef.current.has(currentChatId)
         ? workspaceSelectionsRef.current.get(currentChatId)!
@@ -4708,6 +4720,7 @@ function DeepWorkUI() {
         };
 
         const liveTitle = (cleanUserText || cleanModelText || 'Live conversation').slice(0, 50);
+        if (liveEphemeralChatIdRef.current === currentChatId) consumeDraftInstructions();
         liveEphemeralChatIdRef.current = null;
         let committedLiveLogs: any[] | null = null;
         setChats(prevChats => {
@@ -4736,6 +4749,7 @@ function DeepWorkUI() {
                   title: liveTitle,
                   updatedAt: completedAt,
                   traceLogs: committedLiveLogs,
+                  chatInstructions: ownerInstructions,
                   workspacePath: ownerWorkspacePath,
                   importFolder: ownerImportFolder,
                   runLocation: ownerRunLocation,
@@ -5305,10 +5319,14 @@ function DeepWorkUI() {
                     runLocation: ownerRunLocation,
                   } : {}),
                   createNewChat: createNewChat || createLiveOwner,
+                  ...(createLiveOwner ? { chatInstructions: ownerInstructions } : {}),
                   backgroundChat: createNewChat || dispatchChatId !== activeChatIdRef.current,
                   initialTitle: String(args.chat_title || args.chatTitle || '').trim() || undefined,
                 });
-                if (dispatched && createLiveOwner) liveEphemeralChatIdRef.current = null;
+                if (dispatched && createLiveOwner) {
+                  consumeDraftInstructions();
+                  liveEphemeralChatIdRef.current = null;
+                }
                 if (!dispatched) {
                   if (isCurrentSession()) liveDelegatedTurnsRef.current.delete(originatingLiveTurnId);
                   // The inverse race is also possible: another run can become
@@ -5912,6 +5930,7 @@ function DeepWorkUI() {
           initialContext: {
             pastMemories,
             chatHistory,
+            chatInstructionPrompt: buildChatInstructionPrompt(ownerInstructions),
             workspacePath: ownerWorkspacePath || undefined,
             systemNotes: [
               liveRuntimePrompt,
@@ -5965,7 +5984,7 @@ function DeepWorkUI() {
         liveBootstrapAbortRef.current = null;
       }
     }
-  }, [activeChatId, discardEphemeralLiveRoom, readFreshWorkspacePath, revealNetworkBanner, stopSpeechDictation, syncLiveMissionTask, transferDraftWorkspace, updateLiveMission, upsertLiveMissionEntry]);
+  }, [activeChatId, discardEphemeralLiveRoom, readFreshWorkspacePath, revealNetworkBanner, stopSpeechDictation, syncLiveMissionTask, transferDraftWorkspace, updateComposerStateAtKey, updateLiveMission, upsertLiveMissionEntry]);
 
   const stopLiveSession = useCallback(() => {
     liveBootstrapAbortRef.current?.abort();
@@ -7879,6 +7898,28 @@ function DeepWorkUI() {
     updateComposerStateAtKey('new_chat', state => ({ ...state, runLocation }));
     syncProjectScope(path);
     return true;
+  });
+
+  const selectDraftInstruction = useEventCallback((owner: string, instruction: ChatInstruction, enabled: boolean) => {
+    if (activeChatIdRef.current || owner !== terminalDraftIdRef.current) return;
+    updateComposerStateAtKey('new_chat', state => {
+      const remaining = (normalizeChatInstructions(state.draftInstructions) ?? []).filter(item => item.id !== instruction.id);
+      return { ...state, draftInstructions: enabled ? [...remaining, instruction] : remaining };
+    });
+  });
+
+  const cancelChatInstruction = useEventCallback((chatId: string, id?: string) => {
+    const chat = chatsRef.current.find(item => item.id === chatId);
+    if (!chat?.chatInstructions?.length) return;
+    const remaining = id ? chat.chatInstructions.filter(item => item.id !== id) : [];
+    if (remaining.length === chat.chatInstructions.length) return;
+    const updated = chatsRef.current.map(item => item.id === chatId ? { ...item, chatInstructions: remaining } : item);
+    setChats(updated);
+    const saved = persistChats(updated).then(ok => ok || persistChats(chatsRef.current));
+    instructionWritesRef.current.set(chatId, saved);
+    void saved.then(() => {
+      if (instructionWritesRef.current.get(chatId) === saved) instructionWritesRef.current.delete(chatId);
+    });
   });
 
   const handleOpenAgentBuilder = useEventCallback((id: string = '', displayName?: string) => {
@@ -11504,6 +11545,10 @@ function DeepWorkUI() {
       inputValueRef.current.trim() === message.trim()) clearDraftComposerState(targetChatId);
 
     try {
+      // Steering uses the active server run. Give it the committed selection
+      // before it reads the chat again at the next model boundary.
+      const instructionWrite = instructionWritesRef.current.get(targetChatId);
+      if (instructionWrite) await instructionWrite;
       const res = await fetch('/api/agent/steer', {
         method: 'POST',
         signal: AbortSignal.timeout(15_000),
@@ -11678,6 +11723,8 @@ function DeepWorkUI() {
     let rejected = false;
 
     try {
+      const instructionWrite = instructionWritesRef.current.get(targetChatId);
+      if (instructionWrite) await instructionWrite;
       const pendingStop = stopRequestsRef.current.get(targetChatId);
       if (pendingStop) {
         // Serialize Stop -> Send at the admission boundary. Otherwise the queue
@@ -12399,6 +12446,7 @@ function DeepWorkUI() {
       importFolder?: string;
       runLocation?: 'local' | 'sandbox' | 'worktree';
       createNewChat?: boolean;
+      chatInstructions?: ChatInstruction[];
       backgroundChat?: boolean;
       followUpBehavior?: 'queue' | 'steer';
       clearComposer?: boolean;
@@ -12458,6 +12506,9 @@ function DeepWorkUI() {
     const targetChat = targetChatIdAtSend
       ? chatsRef.current.find(chat => chat.id === targetChatIdAtSend)
       : undefined;
+    const chatInstructions = sendTarget.fromFreshComposer
+      ? normalizeChatInstructions(composerStatesRef.current.new_chat?.draftInstructions)
+      : targetChat ? targetChat.chatInstructions : runOptionsOverride?.chatInstructions;
     const targetComposerState = targetChatIdAtSend
       ? composerStatesRef.current[targetChatIdAtSend]
       : undefined;
@@ -12772,6 +12823,7 @@ function DeepWorkUI() {
               inputValue: '',
               attachments: [],
               pinnedItems: [],
+              draftInstructions: undefined,
               selectedAgent: { ...composerDefaultsRef.current.selectedAgent },
               runLocation: composerDefaultsRef.current.runLocation,
             },
@@ -12854,6 +12906,7 @@ function DeepWorkUI() {
         titleUpdatedAt: Date.now(),
         updatedAt: Date.now(),
         traceLogs: [userLog],
+        chatInstructions,
         modelSelection: requestedRunModelSelection,
         workspacePath: executionWorkspacePath,
         workspaceSelectionUpdatedAt: Date.now(),
@@ -12981,6 +13034,7 @@ function DeepWorkUI() {
           headers: { 'Content-Type': 'application/json', 'X-EterX-Workspace-View': sidebarFocusGroupRef.current === null ? 'standard' : 'focus' },
           body: JSON.stringify({
             prompt: promptText,
+            chatInstructions,
             history: chatHistory,
             mediaAttachments,
             projectId: chatIdToUse,
@@ -13355,6 +13409,7 @@ function DeepWorkUI() {
             runLocation: runLocationVal,
             permissionMode,
             pinnedContext: {
+              chatInstructions,
               planMode: readChatPlanMode(chatIdToUse),
               planImplementation: runOptionsOverride?.planImplementation,
               swarmMode: readChatSwarmMode(chatIdToUse),
@@ -13620,6 +13675,7 @@ function DeepWorkUI() {
 
     const scheduledDelegation = runOptionsOverride?.scheduledTaskMode === 'subagent' || runOptionsOverride?.scheduledTaskMode === 'swarm';
     const requestPinnedContext = {
+      chatInstructions,
       telemetryWorkspaceView: sidebarFocusGroupRef.current === null ? 'standard' : 'focus',
       planMode: scheduledDelegation ? false : readChatPlanMode(chatIdToUse),
       planImplementation: runOptionsOverride?.planImplementation,
@@ -14436,6 +14492,8 @@ function DeepWorkUI() {
       }
     },
     controls: (id, settings) => ({
+      chatInstructions: chatsRef.current.find(chat => chat.id === id)?.chatInstructions,
+      onCancelChatInstruction: instructionId => cancelChatInstruction(id, instructionId),
       queuedFollowUps: queuedFollowUps.filter(message => message.chatId === id),
       onSendQueuedFollowUp: requested => {
         const item = queuedFollowUpsRef.current.find(message => message.chatId === id && message.id === requested.id);
@@ -17957,6 +18015,9 @@ function DeepWorkUI() {
 
                     <ChatInput
                       inputValue={inputValue}
+                      chatInstructions={activeChatId ? activeWorkspaceChat?.chatInstructions : normalizeChatInstructions(composerStates.new_chat?.draftInstructions)}
+                      onSelectDraftInstruction={!activeChatId ? (instruction, enabled) => selectDraftInstruction(terminalDraftId, instruction, enabled) : undefined}
+                      onCancelChatInstruction={activeChatId && !activeSubAgentTab ? id => cancelChatInstruction(activeChatId, id) : undefined}
                       inputValueRevision={inputValueRevision}
                       setInputValue={updateInputValue}
                       onInputValueChange={updateInputValueDraft}
