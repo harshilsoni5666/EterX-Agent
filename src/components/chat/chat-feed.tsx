@@ -3007,6 +3007,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const userTurns = useMemo(() => {
     const ERROR_PATTERNS = ['agent stopped', 'execution failed', 'agent execution', '*agent', 'error:', 'failed:'];
     const isErrorText = (t: string) => ERROR_PATTERNS.some(p => t.toLowerCase().startsWith(p));
+    let turnNumber = 0;
     return groups.map((g, idx) => {
       if (
         (g[0]?.type === 'user_action' || g[0]?.type === 'steering_received') &&
@@ -3031,6 +3032,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         const attachmentName = firstAttachment?.name || firstAttachment?.file?.name || null;
         return {
           idx,
+          turnNumber: ++turnNumber,
           responseIdx: hasAssistantGroup ? idx + 1 : null,
           userText: getVisibleUserBoundaryText(g[0]),
           // Navigation previews are excerpts, not another rich message renderer.
@@ -3047,8 +3049,11 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         };
       }
       return null;
-    }).filter(Boolean).slice(-MAX_TURN_NAV_ITEMS) as Array<{ idx: number; responseIdx: number | null; userText: string; assistantText: string; attachmentName: string | null }>;
+    }).filter(turn => turn !== null);
   }, [groups, isSubAgentTab]);
+  const railTurns = userTurns.length > MAX_TURN_NAV_ITEMS
+    ? [userTurns[0], ...userTurns.slice(1 - MAX_TURN_NAV_ITEMS)]
+    : userTurns;
 
   const getTurnNavigationTarget = (container: HTMLElement, turn: { idx: number; responseIdx?: number | null }) => {
     const responseGroup = typeof turn.responseIdx === 'number'
@@ -3058,12 +3063,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       || responseGroup?.querySelector<HTMLElement>('[data-chat-turn-work-note-anchor]')
       || container.querySelector<HTMLElement>(`[data-chat-group-index="${ turn.idx }"]`);
   };
-
-  useEffect(() => {
-    if (userTurns.length > 0) {
-      setActiveTurnIdx(userTurns.length - 1);
-    }
-  }, [conversationIdentity, userTurns.length]);
 
   useEffect(() => {
     const navContainer = navContainerRef.current;
@@ -3124,6 +3123,11 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const isHydratingConversation = previousConversationIdentityRef.current !== conversationIdentity;
   const AUTO_FOLLOW_THRESHOLD = 24;
   const traceActivitySignature = useMemo(() => getTraceActivitySignature(traceLogs), [traceLogs]);
+
+  useEffect(() => {
+    const lastTurnIdx = Math.max(0, userTurns.length - 1);
+    setActiveTurnIdx(current => shouldAutoFollowRef.current ? lastTurnIdx : Math.min(current, lastTurnIdx));
+  }, [conversationIdentity, userTurns.length]);
 
   const pinLatestMessage = useCallback(() => {
     const container = scrollContainerRef.current;
@@ -3488,13 +3492,13 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                 data-overflow-bottom={navOverflow.bottom}
                 className="eterx-chat-turns-list flex max-h-[min(42vh,320px)] flex-col overflow-y-auto overscroll-contain"
               >
-                {userTurns.map((turn, k) => (
+                {railTurns.map(turn => (
                   <motion.button
                     type="button"
                     key={turn.idx}
-                    data-turn-index={k}
-                    aria-label={`Go to turn ${ k + 1 }: ${ turn.userText.slice(0, 80) }`}
-                    aria-current={activeTurnIdx === k ? 'step' : undefined}
+                    data-turn-index={turn.turnNumber - 1}
+                    aria-label={`Go to turn ${ turn.turnNumber }: ${ turn.userText.slice(0, 80) }`}
+                    aria-current={activeTurnIdx === turn.turnNumber - 1 ? 'step' : undefined}
                     className="eterx-chat-turn-marker group relative flex min-h-[18px] w-[34px] shrink-0 items-center justify-center rounded-lg py-1 text-left outline-hidden transition-colors duration-150 hover:bg-[var(--muted)] focus-visible:bg-[var(--muted)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30"
                     whileTap={{ scale: 0.94 }}
                     transition={{ type: 'spring', stiffness: 520, damping: 32 }}
@@ -3503,7 +3507,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                     onFocus={(event) => showHoveredTurn({ turn, rect: event.currentTarget.getBoundingClientRect() })}
                     onBlur={hideHoveredTurn}
                     onKeyDown={(event) => { if (event.key === 'Escape') setHoveredTurn(null); }}
-                    onClick={() => navigateToTurn(turn, k)}
+                    onClick={() => navigateToTurn(turn, turn.turnNumber - 1)}
                   >
                     <span className="eterx-chat-turns-dot" aria-hidden="true" />
                   </motion.button>
