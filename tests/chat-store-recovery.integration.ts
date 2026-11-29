@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
 import fs from 'fs-extra';
 
 async function main(): Promise<void> {
@@ -11,6 +12,20 @@ async function main(): Promise<void> {
   process.env.ETERX_WORKSPACE_ROOT = workspaceRoot;
 
   try {
+    const otherInstallation = path.join(root, 'other-installation');
+    const legacyChats = [{ id: 'local-legacy', title: 'Old conversation', messages: [] }];
+    await fs.outputJson(path.join(otherInstallation, 'data', 'chats', 'chats.json'), { savedAt: 1, chats: legacyChats });
+    const workingDirectory = process.cwd();
+    try {
+      process.chdir(otherInstallation);
+      const { loadChatSnapshot } = await import('../src/lib/chat-store');
+      assert.deepEqual((await loadChatSnapshot()).chats, [], 'an empty custom profile should ignore another installation');
+      await fs.outputJson(path.join(dataRoot, 'chats.json'), legacyChats);
+      assert.deepEqual((await loadChatSnapshot()).chats.map(chat => (chat as { id: string }).id), ['local-legacy']);
+    } finally {
+      process.chdir(workingDirectory);
+    }
+
     await fs.ensureDir(path.join(dataRoot, 'chats'));
   await fs.writeJson(path.join(dataRoot, 'chats', 'chats.json'), {
     version: 1,
@@ -20,7 +35,7 @@ async function main(): Promise<void> {
 
   // These modules resolve their durable roots at import time, after the test
   // has isolated them from the user's real application data.
-  const [{ ContextFabric }, { loadChatById, saveChatSnapshot }, { stableScopeSegment }] = await Promise.all([
+  const [{ ContextFabric }, { loadChatById, loadChatSnapshot, saveChatSnapshot }, { stableScopeSegment }] = await Promise.all([
     import('../src/lib/agent/context-fabric'),
     import('../src/lib/chat-store'),
     import('../src/lib/agent/context-scope'),
@@ -152,9 +167,42 @@ async function main(): Promise<void> {
     'a corrupt exact page must not fall back to its bounded preview',
   );
 
-    console.log('Chat store exact recovery integration checks passed.');
+    const chatDirectory = path.join(dataRoot, 'chats');
+    const primary = path.join(chatDirectory, 'chats.json');
+    const backup = path.join(chatDirectory, 'chats.backup.json');
+    const originalBackup = await fs.readFile(backup, 'utf8');
+    const failedCopy = mock.method(fs, 'copyFile', async (_source: string, target: string) => {
+      await fs.writeFile(target, 'Incomplete backup');
+      throw Object.assign(new Error('Simulated backup write failure'), { code: 'EIO' });
+    });
+    const backupWarning = mock.method(console, 'warn', () => {});
+    try {
+      const saved = await saveChatSnapshot(corruptStored.chats, 400);
+      assert.equal(saved.applied, true);
+      assert.equal(failedCopy.mock.callCount(), 1);
+      assert.equal(backupWarning.mock.callCount(), 1);
+      assert.equal(await fs.readFile(backup, 'utf8'), originalBackup);
+      assert.equal((await fs.readJson(primary)).savedAt, 400);
+      assert.equal((await fs.readdir(chatDirectory)).some(file => file.endsWith('.tmp')), false);
+    } finally {
+      failedCopy.mock.restore();
+      backupWarning.mock.restore();
+    }
+
+    await fs.writeJson(primary, { version: 1, savedAt: 0, chats: [] });
+    const recovered = await loadChatSnapshot();
+    assert.equal(recovered.savedAt, JSON.parse(originalBackup).savedAt);
+    assert.ok(await loadChatById(firstChatId), 'the existing backup outranks an unsaved empty marker');
+    await saveChatSnapshot(recovered.chats, 500);
+    assert.equal((await fs.readJson(primary)).savedAt, 500);
+    assert.equal(await fs.readFile(backup, 'utf8'), originalBackup);
+
+    console.log('Chat store checks passed: exact dialogue recovery and safe snapshot backup.');
   } finally {
-    await fs.remove(root);
+    assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('eterx-chat-recovery-'));
+    // A debounced context checkpoint can finish during Windows cleanup.
+    await fs.rm(root, { recursive: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

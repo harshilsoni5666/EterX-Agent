@@ -2339,9 +2339,6 @@ class AgentRegistry {
     successorRunId?: string;
     successorStartedAt?: number;
     terminalTurnId?: string;
-    pendingProxyTaskCount: number;
-    pendingFollowUpCount: number;
-    queuedFollowUps: QueuedUserFollowUpSummary[];
   } {
     const currentExecution = this.executions.get(chatId);
     const requestedOwner = String(requestedRunId || '').trim();
@@ -2373,9 +2370,6 @@ class AgentRegistry {
         ...(requestedOwner && currentExecution && currentExecution.runId !== requestedOwner
           ? { successorRunId: currentExecution.runId, successorStartedAt: currentExecution.startedAt }
           : {}),
-        pendingProxyTaskCount: getPendingProxyTaskCount(chatId),
-        pendingFollowUpCount: this.getQueuedFollowUps(chatId).length,
-        queuedFollowUps: this.getQueuedFollowUps(chatId),
       };
     }
     this.compactExecutionForRetention(execution);
@@ -2395,33 +2389,28 @@ class AgentRegistry {
       }
       start = low;
     }
-    const bufferedTraces = filterLiveUserVisibleTraces(execution.traceBuffer.slice(start).map(trace => ({
+    const newTraces = filterLiveUserVisibleTraces(execution.traceBuffer.slice(start).map(trace => ({
       ...trace.data,
       timestamp: normalizeStreamTimestamp(trace.data?.timestamp, trace.timestamp),
       _traceIdx: trace.index,
     })));
-    const proxyRecovery = execution.launchSpec.pinnedContext?.autonomy?.origin === 'proxy_manager';
-    const recoveredPrompt = getVisibleRunPrompt(
-      proxyRecovery
-        ? String(execution.launchSpec.pinnedContext?.autonomy?.proxyTaskPrompt || execution.prompt)
-        : execution.prompt,
-    ).trim();
-    const queryWasCompacted = afterIndex < 0 &&
-      recoveredPrompt.length > 0 &&
-      !execution.traceBuffer.some(entry => entry?.data?.type === 'user_action');
-    // This reconstructs the opening request, not the newest visible phase.
-    // After compaction the first retained event may belong to steering; using
-    // that event's turn ID cloned the original prompt into every later phase.
-    const recoveredTurnId = String(
-      execution.runId ||
-      execution.traceBuffer.find(entry => String(entry?.data?.turnId || '').trim())?.data?.turnId ||
-      execution.activeTurnId,
-    ).trim();
-    const newTraces = queryWasCompacted
-      ? [
-        {
+    if (afterIndex < 0 && !execution.traceBuffer.some(entry => entry?.data?.type === 'user_action')) {
+      const pinned = execution.launchSpec.pinnedContext;
+      const proxyRecovery = pinned?.autonomy?.origin === 'proxy_manager';
+      const recoveredPrompt = getVisibleRunPrompt(
+        proxyRecovery ? String(pinned?.autonomy?.proxyTaskPrompt || execution.prompt) : execution.prompt,
+      ).trim();
+      if (recoveredPrompt) {
+        // After compaction the first retained event may belong to steering.
+        // Put the recovered request under its original opening turn.
+        const recoveredTurnId = String(
+          execution.runId ||
+          execution.traceBuffer.find(entry => String(entry?.data?.turnId || '').trim())?.data?.turnId ||
+          execution.activeTurnId,
+        ).trim();
+        newTraces.unshift({
           id: proxyRecovery
-            ? `proxy-task-${ execution.launchSpec.pinnedContext?.autonomy?.proxyTaskId || execution.runId }`
+            ? `proxy-task-${ pinned?.autonomy?.proxyTaskId || execution.runId }`
             : `user-turn-${ execution.runId }`,
           type: 'user_action',
           admissionId: execution.runId,
@@ -2435,18 +2424,17 @@ class AgentRegistry {
           timestamp: execution.startedAt,
           startTime: execution.startedAt,
           endTime: execution.startedAt,
-          modelSelection: execution.launchSpec.pinnedContext?.selectedModelProvider && execution.launchSpec.pinnedContext?.selectedModelName
-            ? `${ String(execution.launchSpec.pinnedContext.selectedModelProvider) }:${ String(execution.launchSpec.pinnedContext.selectedModelName) }`
+          modelSelection: pinned?.selectedModelProvider && pinned?.selectedModelName
+            ? `${ String(pinned.selectedModelProvider) }:${ String(pinned.selectedModelName) }`
             : undefined,
-          selectedModelProvider: execution.launchSpec.pinnedContext?.selectedModelProvider || undefined,
-          selectedModelName: execution.launchSpec.pinnedContext?.selectedModelName || undefined,
-          thinkingLevel: execution.launchSpec.pinnedContext?.thinkingLevel || undefined,
+          selectedModelProvider: pinned?.selectedModelProvider || undefined,
+          selectedModelName: pinned?.selectedModelName || undefined,
+          thinkingLevel: pinned?.thinkingLevel || undefined,
           _traceIdx: -1,
           _recoveredExactText: true,
-        },
-        ...bufferedTraces,
-      ]
-      : bufferedTraces;
+        });
+      }
+    }
 
     // maxIndex = the highest monotonic index we've ever issued for this chat
     const maxIndex = execution.traceBuffer.length > 0
@@ -2472,9 +2460,6 @@ class AgentRegistry {
           successorStartedAt: currentExecution.startedAt,
         }
         : {}),
-      pendingProxyTaskCount: getPendingProxyTaskCount(chatId),
-      pendingFollowUpCount: this.getQueuedFollowUps(chatId).length,
-      queuedFollowUps: this.getQueuedFollowUps(chatId),
     };
   }
 

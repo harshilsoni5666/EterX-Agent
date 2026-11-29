@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { mock } from 'node:test';
+import fs from 'fs-extra';
 import { NextRequest } from 'next/server';
 import { AgentOrchestrator } from '../src/lib/agent/orchestrator';
 import { agentRegistry } from '../src/lib/agent/agent-registry';
+import { enqueueProxyTask } from '../src/lib/agent/autonomy/proxy-control-plane';
+import { GET as getPoll, POST as postPoll } from '../src/app/api/agent/poll/route';
 import { POST as postSteer } from '../src/app/api/agent/steer/route';
 
 type ControlledRun = {
@@ -169,12 +176,90 @@ async function testStopDropsUndrainedGuidance(): Promise<void> {
   }
 }
 
+async function testSlowQueueReadDoesNotHoldOtherLiveChats(): Promise<void> {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'eterx-parallel-polls-'));
+  const previousWorkspace = process.env.ETERX_WORKSPACE_ROOT;
+  process.env.ETERX_WORKSPACE_ROOT = workspace;
+  const runs: ControlledRun[] = [];
+  const readJson = fs.readJson;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5_000);
+  const slowRead = Promise.withResolvers<void>();
+  let restoreRead: (() => void) | undefined;
+  try {
+    const suffix = Date.now();
+    for (let index = 0; index < 3; index++) {
+      runs.push(await startControlledRun(`parallel-poll-${index}-${suffix}`, `parallel-run-${index}-${suffix}`));
+    }
+    const [slow, second, third] = runs;
+    enqueueProxyTask(slow.chatId, 'First queued task');
+    enqueueProxyTask(slow.chatId, 'Second queued task');
+    await fs.writeFile(path.join(workspace, 'autonomy', 'proxy-control', `${slow.chatId}.json`), '{');
+    enqueueProxyTask(third.chatId, 'Third chat queued task');
+
+    const mockedRead = mock.method(fs, 'readJson', async (file: string, options?: Parameters<typeof fs.readJson>[1]) => {
+      if (path.basename(file) === `${slow.chatId}.json`) await slowRead.promise;
+      return readJson(file, options);
+    });
+    restoreRead = () => mockedRead.mock.restore();
+    const response = await postPoll(new NextRequest('http://localhost/api/agent/poll', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
+      body: JSON.stringify({ requests: runs.map(({ chatId, runId }) => ({ chatId, runId, after: -1 })) }),
+      signal: controller.signal,
+    }));
+    assert.equal(response.status, 200);
+    const decoder = new TextDecoder();
+    const reader = response.body!.getReader();
+    const readRecord = async () => {
+      const { value, done } = await reader.read();
+      assert.ok(!done && value, 'expected a live poll record before the deadline');
+      return JSON.parse(decoder.decode(value));
+    };
+    const fastRecords = [await readRecord(), await readRecord()].sort((a, b) => a.index - b.index);
+    assert.deepEqual(fastRecords.map(({ index, result }) => [index, result.runId, result.pendingProxyTaskCount]), [
+      [1, second.runId, 0],
+      [2, third.runId, 1],
+    ]);
+
+    slowRead.resolve();
+    const recovered = await readRecord();
+    assert.equal(recovered.index, 0);
+    assert.equal(recovered.result.runId, slow.runId);
+    assert.equal(recovered.result.pendingProxyTaskCount, 1, 'the live poll should recover the count from the backup');
+
+    const cookie = response.headers.get('set-cookie')?.split(';', 1)[0] || '';
+    await settle(third);
+    enqueueProxyTask(third.chatId, 'Pending after the stopped run');
+    const finalResponse = await getPoll(new NextRequest(
+      `http://localhost/api/agent/poll?chatId=${third.chatId}&runId=${third.runId}`,
+      { headers: { cookie } },
+    ));
+    assert.equal(finalResponse.status, 200);
+    const final = await finalResponse.json();
+    assert.equal(final.status, 'stopped');
+    assert.equal(final.pendingProxyTaskCount, 1);
+    assert.equal(final.pendingFollowUpCount, 0);
+    assert.ok(Number.isFinite(final.queueRevision));
+  } finally {
+    slowRead.resolve();
+    controller.abort();
+    clearTimeout(timeout);
+    restoreRead?.();
+    await Promise.all(runs.filter(run => gates.has(run.chatId)).map(settle));
+    if (previousWorkspace === undefined) delete process.env.ETERX_WORKSPACE_ROOT;
+    else process.env.ETERX_WORKSPACE_ROOT = previousWorkspace;
+    await rm(workspace, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   try {
     await testRunOwnershipAndRuntimeAliasIsolation();
     await testRouteBindsLegacyAdmissionToCurrentRun();
     await testDuplicateSteeringIdsAreIdempotent();
     await testStopDropsUndrainedGuidance();
+    await testSlowQueueReadDoesNotHoldOtherLiveChats();
     console.log('Agent steering integration checks passed.');
   } finally {
     (AgentOrchestrator.prototype as any).executePipeline = originalExecutePipeline;

@@ -78,13 +78,20 @@ const controlPath = (chatId: string): string => {
   return getEterxWorkspaceDir('autonomy', 'proxy-control', `${safe}.json`);
 };
 
+const isSavedProxyControl = (saved: any, chatId: string): boolean =>
+  saved?.version === 1 && saved?.chatId === chatId;
+
+const readSavedTaskQueue = (saved: any): ProxyQueuedTask[] => Array.isArray(saved.taskQueue)
+  ? saved.taskQueue.filter((task: any) => task && typeof task.id === 'string' && typeof task.prompt === 'string')
+  : [];
+
 export function readProxyControl(chatId: string): ProxyControlState {
   const target = controlPath(chatId);
   for (const source of [target, `${target}.backup`]) {
     try {
       if (!fs.existsSync(source)) continue;
       const saved = fs.readJsonSync(source);
-      if (saved?.version === 1 && saved?.chatId === chatId) {
+      if (isSavedProxyControl(saved, chatId)) {
         return {
         version: 1,
         chatId,
@@ -96,7 +103,7 @@ export function readProxyControl(chatId: string): ProxyControlState {
         modelSelection: compact(saved.modelSelection, 320) || 'auto',
         followChatModel: saved.followChatModel !== false,
         dormantDirectives: Array.isArray(saved.dormantDirectives) ? saved.dormantDirectives.filter((item: any) => item && typeof item.message === 'string' && (!item.expiresAt || item.expiresAt > Date.now())) : [],
-        taskQueue: Array.isArray(saved.taskQueue) ? retainTaskQueue(saved.taskQueue.filter((task: any) => task && typeof task.id === 'string' && typeof task.prompt === 'string')) : [],
+        taskQueue: retainTaskQueue(readSavedTaskQueue(saved)),
         stopGeneration: Number(saved.stopGeneration || 0),
         revision: typeof saved.revision === 'number' && Number.isFinite(saved.revision) ? Math.max(0, saved.revision) : 1,
         updatedAt: Number(saved.updatedAt || Date.now()),
@@ -301,8 +308,24 @@ export function settleProxyTask(
   writeProxyControl(state);
 }
 
+const countPendingProxyTasks = (queue: ProxyQueuedTask[]): number =>
+  queue.filter(item => item.status === 'pending' || item.status === 'starting').length;
+
 export function getPendingProxyTaskCount(chatId: string): number {
-  return readProxyControl(chatId).taskQueue.filter(item => item.status === 'pending' || item.status === 'starting').length;
+  return countPendingProxyTasks(readProxyControl(chatId).taskQueue);
+}
+
+export async function readPendingProxyTaskCount(chatId: string, signal: AbortSignal): Promise<number> {
+  const target = controlPath(chatId);
+  const options = { encoding: 'utf8', signal };
+  for (const source of [target, `${target}.backup`]) {
+    if (signal.aborted) break;
+    // The live poll only needs a count. Leave file repair to the control
+    // reader because a concurrent write may replace a bad file during this read.
+    const saved = await fs.readJson(source, options).catch(() => null);
+    if (isSavedProxyControl(saved, chatId)) return countPendingProxyTasks(readSavedTaskQueue(saved));
+  }
+  return 0;
 }
 
 export function completeProxyTask(chatId: string, taskId: string, runId: string, status: 'completed' | 'failed' | 'stopped', result: string): void {
