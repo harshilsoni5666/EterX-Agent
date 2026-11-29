@@ -305,7 +305,7 @@ export async function runAntigravityTurn(turn: Turn) {
           previousStep = file ? antigravityStepIndex(file) : -1;
           const workBeforePrompt = completedTools.size;
           const textBeforePrompt = text.length;
-          const result = await client.prompt(nextPrompt, 15 * 60_000, acceptPrompt);
+          const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
           if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
           signal.throwIfAborted();
           if (pendingTools.size) await waitForNative(Promise.allSettled(pendingTools), signal);

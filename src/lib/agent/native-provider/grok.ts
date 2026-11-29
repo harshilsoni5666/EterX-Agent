@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import { AntigravityAcpClient, AntigravityRpcError } from '../antigravity/acp';
+import { AntigravityAcpClient, AntigravityRpcError, type AcpPromptResult } from '../antigravity/acp';
 import { configOptions, sessionModels } from '../antigravity/session-config';
 import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
 import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
@@ -10,6 +9,9 @@ import { acpNativeMcp } from './tools';
 const isAuthError = (error: unknown) => error instanceof AntigravityRpcError &&
   (error.code === -32000 || /not authenticated|auth.*requir|sign in|log in/i.test(error.message));
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
+const SESSION_UPDATES = new Set(['session/update', 'x.ai/session_notification', '_x.ai/session_notification', '_x.ai/session/update']);
+const PROMPT_COMPLETIONS = new Set(['x.ai/session/prompt_complete', '_x.ai/session/prompt_complete']);
+const STOP_REASONS = new Set(['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal', 'rate_limit', 'usage_limit', 'error']);
 const ETERX_PROFILE = {
   name: 'eterx',
   description: 'EterX conversation runtime',
@@ -21,8 +23,9 @@ const ETERX_PROFILE = {
   inheritSkills: false,
 };
 
-async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: NativeTurn,
-  onUpdate?: (update: any, meta: any) => void) {
+type GrokHandlers = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'onUpdate' | 'onPromptComplete'>;
+
+async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: NativeTurn, handlers?: GrokHandlers) {
   const command = requireProviderCli('grok', profile.binaryPath);
   const mcp = turn?.mcp;
   const allowedTools = new Set(mcp?.toolNames.map(name => 'eterx__' + name));
@@ -46,7 +49,7 @@ async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: Nati
       GROK_CURSOR_SKILLS_ENABLED: 'false',
     },
     signal, name: 'Grok Build', initializeMeta: { clientType: 'extension' },
-    cancelMeta: { cancelTrigger: 'ctrl_c' }, onUpdate,
+    cancelMeta: { cancelTrigger: 'ctrl_c' }, ...handlers,
     async onPermission(params) {
       const call = params?.toolCall;
       const input = call?.rawInput;
@@ -109,6 +112,18 @@ function grokUsage(raw: any) {
   });
 }
 
+function grokPromptCompletion(method: string, params: any, promptId: string): AcpPromptResult | undefined {
+  const update = SESSION_UPDATES.has(method) ? params?.update : undefined;
+  const notice = PROMPT_COMPLETIONS.has(method) ? params : update?.sessionUpdate === 'turn_completed' ? update : undefined;
+  if (!notice || (notice.prompt_id ?? notice.promptId) !== promptId) return;
+  const stopReason = notice.stop_reason ?? notice.stopReason ?? 'end_turn';
+  if (!STOP_REASONS.has(stopReason)) return;
+  return {
+    stopReason, usage: notice.usage, error: notice.error,
+    _meta: { agentResult: notice.agent_result ?? notice.agentResult },
+  };
+}
+
 async function inspect(profile: NativeProfile, signal: AbortSignal) {
   const { client, info, session } = await openGrok(profile, signal);
   try { return { models: grokModels(info, session) }; }
@@ -144,26 +159,22 @@ export const grokBuildAdapter: NativeAdapter = {
   async run(profile, turn) {
     const promptId = randomUUID();
     let answer = '';
-    let usage: ReturnType<typeof grokUsage>;
     let contextSize = 0;
-    let settle!: (update: any) => void;
-    const complete = new Promise<any>(resolve => { settle = resolve; });
-    const { client, info, session } = await openGrok(profile, turn.signal, turn, (update, meta) => {
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
-        answer += update.content.text;
-        turn.onText(update.content.text);
-      } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text') {
-        turn.onThought?.(update.content.text);
-      } else if (update.sessionUpdate === 'usage_update') {
-        turn.onContext?.(update.used, update.size);
-      } else if (update.sessionUpdate === 'turn_completed') {
-        const id = update.prompt_id ?? update.promptId;
-        if (id === promptId || id == null) {
-          usage = grokUsage(update.usage) ?? usage;
-          settle(update);
+    let prompting = false;
+    const { client, info, session } = await openGrok(profile, turn.signal, turn, {
+      onUpdate(update, meta) {
+        if (!prompting || turn.signal.aborted || (typeof meta?.promptId === 'string' && meta.promptId !== promptId)) return;
+        if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
+          answer += update.content.text;
+          turn.onText(update.content.text);
+        } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
+          turn.onThought?.(update.content.text);
+        } else if (update.sessionUpdate === 'usage_update') {
+          turn.onContext?.(update.used, update.size);
         }
-      }
-      if (contextSize && Number.isSafeInteger(meta?.totalTokens)) turn.onContext?.(meta.totalTokens, contextSize);
+        if (contextSize && Number.isSafeInteger(meta?.totalTokens)) turn.onContext?.(meta.totalTokens, contextSize);
+      },
+      onPromptComplete: (method, params) => grokPromptCompletion(method, params, promptId),
     });
     try {
       const modelState = session.models ?? info._meta?.modelState;
@@ -197,27 +208,29 @@ export const grokBuildAdapter: NativeAdapter = {
           prompt.push({ type: 'text', text: 'Attached file: ' + JSON.stringify(file.path) });
         } else throw new Error('Grok Build cannot open ' + name + ' in this chat.');
       }
-      const rpc = client.request('session/prompt', { sessionId: client.sessionId, prompt, _meta: { promptId, requestId: promptId } }, 15 * 60_000);
-      let result;
+      prompting = true;
+      let result: AcpPromptResult;
       try {
-        result = await Promise.race([rpc, complete]);
+        result = await client.prompt(prompt, 15 * 60_000, {
+          meta: { promptId, requestId: promptId }, onAccepted: turn.onPromptAccepted,
+        });
       } catch (error) {
-        const update = await Promise.race([complete, delay(350, undefined, { signal: turn.signal })]);
-        if (!['rate_limit', 'usage_limit'].includes(update?.stopReason ?? update?.stop_reason)) throw error;
-        result = update;
+        if (!(error instanceof AntigravityRpcError) || error.code !== -32003) throw error;
+        result = { stopReason: 'rate_limit' };
       }
-      // Older clients can send the reply just before their final update.
-      if (!usage) await Promise.race([complete, delay(350, undefined, { signal: turn.signal })]);
-      const reason = result?.stopReason ?? result?.stop_reason;
+      prompting = false;
+      turn.signal.throwIfAborted();
+      const reason = result.stopReason;
       if (reason === 'cancelled') throw new Error('CANCELLED_BY_USER');
       if (reason === 'rate_limit' || reason === 'usage_limit') {
         turn.onLimit?.({ kind: reason === 'usage_limit' ? 'plan' : 'request' });
         throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.');
       }
-      if (reason === 'error') {
+      if (result.error != null || reason !== 'end_turn') {
         throw new NativeProviderTurnFailure('Grok Build could not complete the turn. Check your Grok usage and try again.');
       }
-      return { text: answer, usage: usage ?? grokUsage(result?.usage ?? result?._meta?.usage) };
+      const fallback = typeof result._meta?.agentResult === 'string' ? result._meta.agentResult : '';
+      return { text: answer || fallback, usage: grokUsage(result.usage ?? result._meta?.usage) };
     } finally {
       await client.dispose();
     }

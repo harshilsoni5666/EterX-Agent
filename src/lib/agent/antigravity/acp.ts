@@ -8,7 +8,7 @@ export class AntigravityRpcError extends Error {
 }
 
 type Pending = { resolve: (result: any) => void; reject: (error: Error) => void };
-type AcpPromptResult = {
+export type AcpPromptResult = {
   stopReason?: string | null;
   stop_reason?: string | null;
   usage?: unknown;
@@ -17,9 +17,11 @@ type AcpPromptResult = {
 };
 type ActivePrompt = {
   started: boolean;
+  requestId?: number;
   terminal?: AcpPromptResult;
   finish(result: AcpPromptResult | Error): void;
 };
+type PromptOptions = { onAccepted?: () => void; meta?: Record<string, unknown> };
 export type AcpReadTextFile = { path: string; line?: number; limit?: number };
 export type AcpHttpMcpServer = { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> };
 type ClientOptions = {
@@ -32,6 +34,7 @@ type ClientOptions = {
   initializeMeta?: Record<string, unknown>;
   cancelMeta?: Record<string, unknown>;
   onUpdate?: (update: any, meta?: any) => void;
+  onPromptComplete?: (method: string, params: any) => AcpPromptResult | undefined;
   onPermission?: (params: any) => Promise<unknown>;
   onReadTextFile?: (params: AcpReadTextFile) => { content: string } | undefined;
 };
@@ -106,6 +109,10 @@ export class AntigravityAcpClient {
           this.write({ id, error: { code: -32601, message: 'This ACP client does not provide that capability.' } });
         }
       }
+      if (forSession && message.id == null && this.activePrompt) {
+        const result = this.options.onPromptComplete?.(message.method, params);
+        if (result) this.completePrompt(result);
+      }
       return;
     }
     const call = this.pending.get(message.id);
@@ -115,6 +122,16 @@ export class AntigravityAcpClient {
     } else {
       call.resolve(message.result);
     }
+  }
+
+  private completePrompt(result: AcpPromptResult) {
+    const prompt = this.activePrompt;
+    if (!prompt) return;
+    prompt.terminal = result;
+    prompt.finish(result);
+    // A provider-specific completion can be authoritative even when its RPC
+    // reply is delayed or missing. Release that request's timeout as well.
+    if (prompt.requestId !== undefined) this.pending.get(prompt.requestId)?.resolve(result);
   }
 
   private updatePrompt(update: any) {
@@ -137,7 +154,7 @@ export class AntigravityAcpClient {
     }
   }
 
-  async prompt(prompt: Record<string, unknown>[], timeout: number, onAccepted?: () => void): Promise<AcpPromptResult> {
+  async prompt(prompt: Record<string, unknown>[], timeout: number, { onAccepted, meta }: PromptOptions = {}): Promise<AcpPromptResult> {
     if (this.activePrompt) throw new Error(this.name + ' is already processing a prompt.');
     let finish!: ActivePrompt['finish'];
     const completion = new Promise<AcpPromptResult | Error>(resolve => { finish = resolve; });
@@ -147,7 +164,7 @@ export class AntigravityAcpClient {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const reply = await this.request<AcpPromptResult>('session/prompt', {
-        sessionId: this.sessionId, prompt,
+        sessionId: this.sessionId, prompt, ...(meta && { _meta: meta }),
       }, timeout);
       const stopReason = reply?.stopReason ?? reply?.stop_reason;
       if (stopReason !== 'cancelled' && reply?.error == null) onAccepted?.();
@@ -168,8 +185,9 @@ export class AntigravityAcpClient {
         }, Math.max(0, timeout - (Date.now() - start)));
         timer.unref();
       }
-      const result = await completion;
-      if (result instanceof Error) throw result;
+      const finished = await completion;
+      if (finished instanceof Error) throw finished;
+      const result = active.terminal ?? finished;
       return { ...reply, ...result, usage: result.usage ?? reply?.usage, _meta: { ...reply?._meta, ...result._meta } };
     } finally {
       if (timer) clearTimeout(timer);
@@ -180,6 +198,7 @@ export class AntigravityAcpClient {
   request<T = any>(method: string, params: Record<string, unknown>, timeout = 90_000): Promise<T> {
     if (this.closed) return Promise.reject(this.closed);
     const id = this.nextId++;
+    if (method === 'session/prompt' && this.activePrompt) this.activePrompt.requestId = id;
     return new Promise<T>((resolve, reject) => {
       const settle = () => {
         clearTimeout(timer);
