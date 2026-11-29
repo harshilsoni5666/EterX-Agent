@@ -4,7 +4,7 @@ import path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { buildChatCopy, nextChatCopyTitle } from './chat-copy';
 import { copyChatMedia, removeChatMedia } from './chat-media-store';
-import { getEterxDataDir } from './agent/storage-paths';
+import { getEterxDataDir, getInstalledEterxDataDir } from './agent/storage-paths';
 import { filterUserVisibleTraces } from './agent/trace-visibility';
 import { buildTemporaryTitle, mergeChatTitleMetadata } from './chat/title-generation';
 import { visibleUserRequest } from './chat-user-payload';
@@ -13,6 +13,7 @@ import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
 import { mergeChatInstructions, normalizeChatInstructions, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
 import { mergeChatCommitReceipts } from './git/chat-commits';
+import { normalizePathForComparison } from './path-utils';
 import { recordTelemetry } from './telemetry/runtime';
 import {
   mergeFeedTraceHistories,
@@ -22,10 +23,13 @@ import {
   type RecoveredUserRequest,
 } from './chat-feed-lifecycle';
 
-const CHAT_STORE_DIR = path.join(getEterxDataDir(), 'chats');
+const CHAT_DATA_DIR = getEterxDataDir();
+const CHAT_STORE_DIR = path.join(CHAT_DATA_DIR, 'chats');
 const CHAT_STORE_PATH = path.join(CHAT_STORE_DIR, 'chats.json');
 const CHAT_STORE_BACKUP_PATH = path.join(CHAT_STORE_DIR, 'chats.backup.json');
 const CHAT_STORE_VERSION = 1;
+const RETRYABLE_FILE_ERRORS = ['EPERM', 'EACCES', 'EBUSY', 'EAGAIN'];
+const CHAT_DELTA_REVISION_LIMIT = 128;
 
 export interface PersistedChatSnapshot {
   version: number;
@@ -38,35 +42,56 @@ export interface ChatSnapshotWriteResult extends PersistedChatSnapshot {
   applied: boolean;
 }
 
-let cachedSnapshot: PersistedChatSnapshot | null = null;
-let cachedSnapshotFileSignature: string | null = null;
-let pendingSnapshotRead: Promise<PersistedChatSnapshot> | null = null;
-// Next can bundle the import and chat routes separately. Their writes must
-// still serialize against the same durable transcript in this process.
-type CommittedInstructionSelections = {
-  savedAt: number;
-  byChatId: Map<string, NonNullable<ChatInstructionMetadata['chatInstructions']>>;
+type InstructionSelections = Map<string, NonNullable<ChatInstructionMetadata['chatInstructions']>>;
+type IndexedChat = { chat: { id: string } & ChatInstructionMetadata; changedAt: number };
+
+type ChatStoreState = {
+  queue: Promise<unknown>;
+  snapshot: PersistedChatSnapshot | null;
+  primarySignature: string | null;
+  pendingRead: Promise<PersistedChatSnapshot> | null;
+  instructionSelections: InstructionSelections;
+  chatsById: Map<string, IndexedChat>;
+  deltaRevisions: Set<number>;
 };
-const chatStoreGlobal = globalThis as typeof globalThis & {
-  __eterxChatWrites?: { queue: Promise<unknown>; instructionSelections?: CommittedInstructionSelections };
+
+// Next can bundle the import and chat routes separately. Share the same file
+// cache, recovery read, and write queue across those routes in this process.
+const chatStoreGlobal = globalThis as typeof globalThis & { __eterxChatStore?: ChatStoreState };
+const chatStore = chatStoreGlobal.__eterxChatStore ||= {
+  queue: Promise.resolve(), snapshot: null, primarySignature: null, pendingRead: null,
+  instructionSelections: new Map(), chatsById: new Map(), deltaRevisions: new Set(),
 };
-const chatWrites = chatStoreGlobal.__eterxChatWrites ||= { queue: Promise.resolve() };
 const auditedDialogueChats = new WeakMap<object, any>();
 
-function publishChatInstructionSelections(snapshot: PersistedChatSnapshot) {
-  const previous = chatWrites.instructionSelections;
-  if (previous && previous.savedAt >= snapshot.savedAt) return;
-  const byChatId: CommittedInstructionSelections['byChatId'] = new Map();
+function cacheChatSnapshot(snapshot: PersistedChatSnapshot, primarySignature: string | null, committed = false) {
+  const previous = chatStore.instructionSelections;
+  const instructions: InstructionSelections = new Map();
+  const chatsById = new Map<string, IndexedChat>();
   for (const chat of snapshot.chats as Array<{ id: string } & ChatInstructionMetadata>) {
+    const indexed = chatStore.chatsById.get(chat.id);
+    chatsById.set(chat.id, committed && indexed?.chat === chat ? indexed : { chat, changedAt: snapshot.savedAt });
     if (!chat.chatInstructions) continue;
-    const prior = previous?.byChatId.get(chat.id);
-    byChatId.set(chat.id, prior && sameChatInstructions(prior, chat.chatInstructions) ? prior : chat.chatInstructions);
+    const prior = previous.get(chat.id);
+    instructions.set(chat.id, prior && sameChatInstructions(prior, chat.chatInstructions) ? prior : chat.chatInstructions);
   }
-  chatWrites.instructionSelections = { savedAt: snapshot.savedAt, byChatId };
+  // Only revisions observed in this process can use a partial refresh. A
+  // restart, outside replacement, or backup recovery requires a full read.
+  if (!committed) chatStore.deltaRevisions.clear();
+  chatStore.deltaRevisions.add(snapshot.savedAt);
+  if (chatStore.deltaRevisions.size > CHAT_DELTA_REVISION_LIMIT) {
+    const oldest = chatStore.deltaRevisions.values().next().value;
+    if (oldest !== undefined) chatStore.deltaRevisions.delete(oldest);
+  }
+  chatStore.chatsById = chatsById;
+  chatStore.instructionSelections = instructions;
+  chatStore.snapshot = snapshot;
+  chatStore.primarySignature = primarySignature;
+  return snapshot;
 }
 
 export const readCommittedChatInstructions = (chatId: string) =>
-  chatWrites.instructionSelections?.byChatId.get(chatId);
+  chatStore.instructionSelections.get(chatId);
 
 const emptySnapshot = (): PersistedChatSnapshot => ({
   version: CHAT_STORE_VERSION,
@@ -543,6 +568,12 @@ function normalizeSnapshot(value: any): PersistedChatSnapshot {
 }
 
 function legacyChatStorePaths(): string[] {
+  const inProfile = path.join(CHAT_DATA_DIR, 'chats.json');
+  if (normalizePathForComparison(CHAT_DATA_DIR) !== normalizePathForComparison(getInstalledEterxDataDir())) {
+    // Development and explicitly configured profiles own their history.
+    // Only the installed profile can import from older installations.
+    return [inProfile];
+  }
   const home = os.homedir();
   const roots = [
     process.env.APPDATA,
@@ -552,6 +583,7 @@ function legacyChatStorePaths(): string[] {
     path.join(home, '.local', 'share'),
   ].filter(Boolean) as string[];
   const candidates = [
+    inProfile,
     path.join(process.cwd(), 'data', 'chats', 'chats.json'),
     path.join(process.cwd(), 'data', 'chats.json'),
     path.join(process.cwd(), 'chats', 'chats.json'),
@@ -565,13 +597,10 @@ function legacyChatStorePaths(): string[] {
     }
   }
 
-  const canonicalPath = path.resolve(CHAT_STORE_PATH);
-  const canonicalKey = process.platform === 'win32' ? canonicalPath.toLowerCase() : canonicalPath;
-  return Array.from(new Set(candidates.map(candidate => path.resolve(candidate))))
-    .filter(candidate => {
-      const key = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
-      return key !== canonicalKey;
-    });
+  const canonicalKey = normalizePathForComparison(CHAT_STORE_PATH);
+  const unique = new Map(candidates.map(candidate => [normalizePathForComparison(path.resolve(candidate)), candidate]));
+  unique.delete(canonicalKey);
+  return [...unique.values()];
 }
 
 async function readLegacySnapshot(): Promise<PersistedChatSnapshot | null> {
@@ -590,12 +619,12 @@ async function readLegacySnapshot(): Promise<PersistedChatSnapshot | null> {
 }
 
 function readFromDisk(): Promise<PersistedChatSnapshot> {
-  if (!pendingSnapshotRead) {
-    pendingSnapshotRead = readSnapshotWithRetry().finally(() => {
-      pendingSnapshotRead = null;
+  if (!chatStore.pendingRead) {
+    chatStore.pendingRead = readSnapshotWithRetry().finally(() => {
+      chatStore.pendingRead = null;
     });
   }
-  return pendingSnapshotRead;
+  return chatStore.pendingRead;
 }
 
 async function readSnapshotWithRetry(): Promise<PersistedChatSnapshot> {
@@ -603,10 +632,14 @@ async function readSnapshotWithRetry(): Promise<PersistedChatSnapshot> {
     try {
       return await readSnapshotFromDisk();
     } catch (error: any) {
-      if (attempt >= 2 || !['EPERM', 'EACCES', 'EBUSY', 'EAGAIN'].includes(error?.code)) throw error;
+      if (attempt >= 2 || !RETRYABLE_FILE_ERRORS.includes(error?.code)) throw error;
       await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
     }
   }
+}
+
+function snapshotFileSignature(stat: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
 async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
@@ -621,30 +654,22 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
     return normalizeSnapshot(raw);
   };
   let primaryError: any;
+  let emptyMarker: PersistedChatSnapshot | null = null;
   try {
     const stat = await fs.stat(CHAT_STORE_PATH);
-    const fileSignature = `${ stat.mtimeMs }:${ stat.size }`;
-    if (cachedSnapshot && cachedSnapshotFileSignature === fileSignature) {
-      return cachedSnapshot;
+    const fileSignature = snapshotFileSignature(stat);
+    if (chatStore.snapshot && chatStore.primarySignature === fileSignature) {
+      return chatStore.snapshot;
     }
 
     const normalized = await readSnapshotFile(CHAT_STORE_PATH);
     // A first launch may have created an empty marker before the legacy
-    // location was discovered. An unsaved empty marker is not authoritative;
-    // import real legacy chats when they still exist.
+    // location was discovered. Check recovery sources before using it.
     if (normalized.chats.length === 0 && normalized.savedAt === 0) {
-      const legacySnapshot = await readLegacySnapshot();
-      if (legacySnapshot) {
-        cachedSnapshot = legacySnapshot;
-        cachedSnapshotFileSignature = null;
-        publishChatInstructionSelections(legacySnapshot);
-        return cachedSnapshot;
-      }
+      emptyMarker = normalized;
+    } else {
+      return cacheChatSnapshot(normalized, fileSignature);
     }
-    cachedSnapshot = normalized;
-    cachedSnapshotFileSignature = fileSignature;
-    publishChatInstructionSelections(normalized);
-    return cachedSnapshot;
   } catch (error: any) {
     // A Windows lock, permission failure, or I/O error does not mean the
     // transcript is corrupt. Keep it in place and let the caller retry.
@@ -666,63 +691,85 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
   if (!recovered) {
     // Only a genuinely new store may start empty. Returning an empty success
     // after a damaged read would allow the next save to erase real history.
-    if (primaryError?.code !== 'ENOENT') throw primaryError;
+    if (primaryError && primaryError.code !== 'ENOENT') throw primaryError;
     if (backupError?.code !== 'ENOENT') throw backupError;
-    recovered = emptySnapshot();
+    recovered = emptyMarker || emptySnapshot();
   }
   if (primaryError instanceof SyntaxError) {
     const corruptPath = path.join(CHAT_STORE_DIR, `chats.corrupt-${Date.now()}-${randomUUID()}.json`);
-    await fs.rename(CHAT_STORE_PATH, corruptPath);
+    await replaceSnapshotFile(CHAT_STORE_PATH, corruptPath);
     console.warn(`[ChatStore] Preserved malformed chat data at ${corruptPath}`);
   }
-  cachedSnapshot = recovered;
-  cachedSnapshotFileSignature = null;
-  publishChatInstructionSelections(recovered);
-  return cachedSnapshot;
+  return cacheChatSnapshot(recovered, null);
 }
 
-async function writeAtomic(snapshot: PersistedChatSnapshot): Promise<string | null> {
-  await fs.ensureDir(CHAT_STORE_DIR);
-  const temporaryPath = path.join(CHAT_STORE_DIR, `.chats.${process.pid}.${Date.now()}.tmp`);
-  await fs.writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, { encoding: 'utf8', mode: 0o600 });
-  // Keep a same-directory recovery copy before replacing the authoritative
-  // file. Both files remain inside the per-user AppData chat store.
-  if (cachedSnapshotFileSignature !== null) {
-    await fs.copyFile(CHAT_STORE_PATH, CHAT_STORE_BACKUP_PATH).catch(() => {});
+async function replaceSnapshotFile(source: string, target: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      // Rename leaves the destination intact if it is temporarily locked.
+      await fs.rename(source, target);
+      return;
+    } catch (error: any) {
+      if (attempt >= 5 || !RETRYABLE_FILE_ERRORS.includes(error?.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
+    }
   }
+}
+
+async function writeSnapshot(snapshot: PersistedChatSnapshot): Promise<void> {
+  await fs.ensureDir(CHAT_STORE_DIR);
+  const id = randomUUID();
+  const temporaryPath = path.join(CHAT_STORE_DIR, `.chats.${id}.tmp`);
+  const temporaryBackup = path.join(CHAT_STORE_DIR, `.chats-backup.${id}.tmp`);
   try {
-    for (let attempt = 0; ; attempt += 1) {
+    await fs.writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, { encoding: 'utf8', mode: 0o600, flush: true });
+    if (chatStore.primarySignature !== null) {
+      // A failed copy must leave the last good backup available for recovery.
       try {
-        // fs-extra.move(overwrite) unlinks the destination before renaming.
-        // Keep the current transcript intact while retrying Windows locks.
-        await fs.rename(temporaryPath, CHAT_STORE_PATH);
-        break;
-      } catch (error: any) {
-        if (attempt >= 5 || !['EPERM', 'EACCES', 'EBUSY'].includes(error?.code)) throw error;
-        await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
+        await fs.copyFile(CHAT_STORE_PATH, temporaryBackup);
+        await replaceSnapshotFile(temporaryBackup, CHAT_STORE_BACKUP_PATH);
+      } catch (error) {
+        console.warn('[ChatStore] Could not update the conversation backup.', error);
       }
     }
-    publishChatInstructionSelections(snapshot);
+    await replaceSnapshotFile(temporaryPath, CHAT_STORE_PATH);
   } finally {
-    await fs.remove(temporaryPath).catch(() => {});
+    await Promise.all([temporaryPath, temporaryBackup].map(file => fs.unlink(file).catch(() => {})));
   }
   // Retain the normalized snapshot after a save instead of reading and
   // rebuilding every conversation again on the very next request.
-  return fs.stat(CHAT_STORE_PATH)
-    .then(stat => `${stat.mtimeMs}:${stat.size}`)
+  const signature = await fs.stat(CHAT_STORE_PATH)
+    .then(snapshotFileSignature)
     .catch(() => null);
+  cacheChatSnapshot(snapshot, signature, true);
 }
 
 export async function loadChatSnapshot(): Promise<PersistedChatSnapshot> {
-  await chatWrites.queue.catch(() => {});
+  await chatStore.queue.catch(() => {});
   const snapshot = await readFromDisk();
   return { ...snapshot, chats: [...snapshot.chats] };
 }
 
-export async function loadChatById(chatId: string, recoverDialogue = false): Promise<unknown | null> {
-  await chatWrites.queue.catch(() => {});
+export async function loadChatHistory(knownRevision?: number) {
+  await chatStore.queue.catch(() => {});
   const snapshot = await readFromDisk();
-  const chat = (snapshot.chats as any[]).find(chat => chat?.id === chatId);
+  if (knownRevision === undefined || !chatStore.deltaRevisions.has(knownRevision) ||
+      knownRevision >= snapshot.savedAt || snapshot !== chatStore.snapshot) {
+    return { snapshot, update: snapshot };
+  }
+  const chats = [];
+  for (const { chat, changedAt } of chatStore.chatsById.values()) {
+    if (changedAt > knownRevision) chats.push(chat);
+  }
+  return { snapshot, update: { ...snapshot, chats, chatIds: [...chatStore.chatsById.keys()] } };
+}
+
+export async function loadChatById(chatId: string, recoverDialogue = false): Promise<unknown | null> {
+  await chatStore.queue.catch(() => {});
+  const snapshot = await readFromDisk();
+  const chat = snapshot === chatStore.snapshot
+    ? chatStore.chatsById.get(chatId)?.chat
+    : (snapshot.chats as any[]).find(chat => chat?.id === chatId);
   if (!chat) return null;
   if (!recoverDialogue) return chat;
   const recovered = await hydrateRecoveredDialogue({ ...snapshot, chats: [chat] });
@@ -752,6 +799,21 @@ function mergeChatForAction(durable: any, incoming: unknown) {
   };
 }
 
+function mergeChatForSnapshot(durable: any, chat: any) {
+  if (!durable) return chat;
+  return normalizePersistedChat({
+    ...durable,
+    ...chat,
+    ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
+    ...mergeChatWorkspaceSelection(durable, chat),
+    ...mergeChatTitleMetadata(durable, chat),
+    ...mergeChatFocusDisposition(durable, chat),
+    ...mergeChatInstructions(durable, chat),
+    workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
+    traceLogs: mergeFeedTraceHistories(durable.traceLogs || [], chat.traceLogs || []),
+  });
+}
+
 function recordNewThread(chat: { id: string; workspacePath?: unknown }, source: 'chat_store' | 'copy') {
   recordTelemetry('client.thread.started', {
     createdBy: 'user', creationSource: source, workspace: chat.workspacePath ? 'folder' : undefined,
@@ -761,7 +823,7 @@ function recordNewThread(chat: { id: string; workspacePath?: unknown }, source: 
 /** Commit just the selected chat under the store lock. Other chats/imports
  * cannot reject this action by advancing the whole-history timestamp. */
 export async function prepareStoredChat(sourceId: string, incoming?: unknown) {
-  const operation = chatWrites.queue.catch(() => {}).then(async () => {
+  const operation = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     const durable = (current.chats as any[]).find(chat => chat.id === sourceId);
     if (!durable) throw new Error('Chat no longer exists. Refresh your chat list and try again.');
@@ -771,16 +833,15 @@ export async function prepareStoredChat(sourceId: string, incoming?: unknown) {
       chats: (current.chats as any[]).map(item => item.id === sourceId ? chat : item),
       savedAt: Math.max(Date.now(), current.savedAt + 1), lastMutationId: '',
     };
-    cachedSnapshotFileSignature = await writeAtomic(next);
-    cachedSnapshot = next;
+    await writeSnapshot(next);
     return { chat, savedAt: next.savedAt };
   });
-  chatWrites.queue = operation;
+  chatStore.queue = operation;
   return operation;
 }
 
 export async function copyStoredChat(sourceId: string, incoming?: unknown, requestId?: string) {
-  const operation = chatWrites.queue.catch(() => {}).then(async () => {
+  const operation = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     const id = requestId || randomUUID();
     const priorCopy = (current.chats as any[]).find(chat => chat.id === id);
@@ -802,8 +863,7 @@ export async function copyStoredChat(sourceId: string, incoming?: unknown, reque
         chats: [chat, ...(current.chats as any[]).map(item => item.id === sourceId ? source : item)],
         savedAt: Math.max(Date.now(), current.savedAt + 1), lastMutationId: '',
       };
-      cachedSnapshotFileSignature = await writeAtomic(next);
-      cachedSnapshot = next;
+      await writeSnapshot(next);
       recordNewThread(chat, 'copy');
       return { chat, source, savedAt: next.savedAt };
     } catch (error) {
@@ -811,37 +871,20 @@ export async function copyStoredChat(sourceId: string, incoming?: unknown, reque
       throw error;
     }
   });
-  chatWrites.queue = operation;
+  chatStore.queue = operation;
   return operation;
 }
 
 export async function saveChatSnapshot(chats: unknown[], savedAt: number, mutationId = ''): Promise<ChatSnapshotWriteResult> {
   const requested = normalizeSnapshot({ chats, savedAt, lastMutationId: mutationId });
-  chatWrites.queue = chatWrites.queue.catch(() => {}).then(async () => {
+  chatStore.queue = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     if (mutationId && current.lastMutationId === mutationId) return { ...current, applied: true };
     if (requested.savedAt < current.savedAt) return { ...current, applied: false };
     const currentById = new Map((current.chats as any[]).map(chat => [chat.id, chat]));
     const requestedIds = new Set((requested.chats as any[]).map(chat => chat.id));
-    const mergedChats = (requested.chats as any[]).map(chat => {
-      const durable = currentById.get(chat.id);
-      if (!durable) return chat;
-      return {
-        ...durable,
-        ...chat,
-        ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
-        ...mergeChatWorkspaceSelection(durable, chat),
-        ...mergeChatTitleMetadata(durable, chat),
-        ...mergeChatFocusDisposition(durable, chat),
-        ...mergeChatInstructions(durable, chat),
-        workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
-        traceLogs: mergeFeedTraceHistories(
-          durable.traceLogs || [],
-          chat.traceLogs || [],
-        ),
-      };
-    });
-    const next = normalizeSnapshot({
+    const mergedChats = (requested.chats as any[]).map(chat => mergeChatForSnapshot(currentById.get(chat.id), chat));
+    const next = {
       ...requested,
       chats: [
         ...mergedChats,
@@ -850,17 +893,14 @@ export async function saveChatSnapshot(chats: unknown[], savedAt: number, mutati
         ...(current.chats as any[]).filter(chat => !requestedIds.has(chat.id)),
       ],
       savedAt: Math.max(requested.savedAt, current.savedAt + 1),
-      lastMutationId: mutationId,
-    });
-    const signature = await writeAtomic(next);
-    cachedSnapshot = next;
-    cachedSnapshotFileSignature = signature;
+    };
+    await writeSnapshot(next);
     for (const chat of next.chats as Array<{ id: string; workspacePath?: unknown }>) {
       if (!currentById.has(chat.id)) recordNewThread(chat, 'chat_store');
     }
     return { ...next, applied: true };
   });
-  const stored = await chatWrites.queue as ChatSnapshotWriteResult;
+  const stored = await chatStore.queue as ChatSnapshotWriteResult;
   return { ...stored, chats: [...stored.chats] };
 }
 
@@ -870,6 +910,7 @@ export async function patchChatSnapshot(
   savedAt: number,
   deletedChatIds: unknown[] = [],
   mutationId = '',
+  baseRevision?: number,
 ): Promise<ChatSnapshotWriteResult> {
   const safeIds = Array.from(new Set(chatIds.filter(id => typeof id === 'string' && id.length > 0)));
   const deletedIds = new Set(
@@ -878,34 +919,22 @@ export async function patchChatSnapshot(
       .map(id => String(id)),
   );
   const changed = normalizeSnapshot({ chats, savedAt }).chats as any[];
-  chatWrites.queue = chatWrites.queue.catch(() => {}).then(async () => {
+  chatStore.queue = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     if (mutationId && current.lastMutationId === mutationId) return { ...current, applied: true };
-    if (savedAt < current.savedAt) return { ...current, applied: false };
+    // A new wall-clock timestamp does not make a stale window's edits safe.
+    if (baseRevision === undefined ? savedAt < current.savedAt : baseRevision !== current.savedAt) {
+      return { ...current, applied: false };
+    }
     const byId = new Map((current.chats as any[]).map(chat => [chat.id, chat]));
     const created = changed.filter(chat => !byId.has(chat.id) && !deletedIds.has(chat.id));
-    for (const chat of changed) {
-      const durable = byId.get(chat.id);
-      byId.set(chat.id, durable ? {
-        ...durable,
-        ...chat,
-        ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
-        ...mergeChatWorkspaceSelection(durable, chat),
-        ...mergeChatTitleMetadata(durable, chat),
-        ...mergeChatFocusDisposition(durable, chat),
-        ...mergeChatInstructions(durable, chat),
-        workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
-        traceLogs: mergeFeedTraceHistories(
-          durable.traceLogs || [],
-          chat.traceLogs || [],
-        ),
-      } : chat);
-    }
+    for (const chat of changed) byId.set(chat.id, mergeChatForSnapshot(byId.get(chat.id), chat));
     deletedIds.forEach(id => byId.delete(id));
     const orderedIds = new Set(safeIds);
-    const next = normalizeSnapshot({
+    const next: PersistedChatSnapshot = {
+      version: CHAT_STORE_VERSION,
       savedAt: Math.max(savedAt, current.savedAt + 1),
-      lastMutationId: mutationId,
+      ...(mutationId ? { lastMutationId: mutationId.slice(0, 200) } : {}),
       // The client list can be stale while a restore or another tab is in
       // flight. Preserve durable chats omitted by that list; only explicit
       // deletion IDs are allowed to remove existing records.
@@ -913,14 +942,17 @@ export async function patchChatSnapshot(
         ...safeIds.map(id => byId.get(id)).filter(Boolean),
         ...Array.from(byId.values()).filter(chat => !orderedIds.has(chat.id)),
       ],
-    });
-    const signature = await writeAtomic(next);
-    cachedSnapshot = next;
-    cachedSnapshotFileSignature = signature;
+    };
+    await writeSnapshot(next);
+    // Cleanup belongs to the committed deletion. Keep it ordered with chat
+    // writes, and leave it out of mutation replays after a lost response.
+    if (deletedIds.size) {
+      await removeChatMedia([...deletedIds]).catch(error => console.warn('[ChatStore] Deleted chat media cleanup failed', error));
+    }
     for (const chat of created) recordNewThread(chat, 'chat_store');
     return { ...next, applied: true };
   });
-  const stored = await chatWrites.queue as ChatSnapshotWriteResult;
+  const stored = await chatStore.queue as ChatSnapshotWriteResult;
   return { ...stored, chats: [...stored.chats] };
 }
 
@@ -929,16 +961,20 @@ export async function patchChatSnapshot(
 export async function updateImportedChats(
   merge: (current: any[]) => any[],
 ): Promise<PersistedChatSnapshot> {
-  const operation = chatWrites.queue.catch(() => {}).then(async () => {
+  const operation = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     const chats = merge(current.chats as any[]);
     if (chats === current.chats) return current;
-    const next = normalizeSnapshot({ ...current, chats, savedAt: Math.max(Date.now(), current.savedAt + 1), lastMutationId: '' });
-    cachedSnapshotFileSignature = await writeAtomic(next);
-    cachedSnapshot = next;
+    const unchanged = new Set(current.chats);
+    const next = {
+      version: CHAT_STORE_VERSION,
+      savedAt: Math.max(Date.now(), current.savedAt + 1),
+      chats: chats.map(chat => unchanged.has(chat) ? chat : normalizePersistedChat(chat)).filter(Boolean),
+    };
+    await writeSnapshot(next);
     return next;
   });
-  chatWrites.queue = operation;
+  chatStore.queue = operation;
   const snapshot = await operation;
   return { ...snapshot, chats: [...snapshot.chats] };
 }
