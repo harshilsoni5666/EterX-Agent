@@ -140,7 +140,7 @@ export const cursorAdapter: NativeAdapter = {
         turn.signal.throwIfAborted();
         let sawTextDelta = false;
         let sawThoughtDelta = false;
-        run = await waitForNative(agent.send(message, {
+        const startedRun = await waitForNative<Run>(agent.send(message, {
           onDelta({ update }) {
             if (turn.signal.aborted) return;
             if (update.type === 'text-delta' && update.text) {
@@ -167,7 +167,8 @@ export const cursorAdapter: NativeAdapter = {
           if (turn.signal.aborted) void started.cancel().catch(() => undefined);
           return started;
         }), turn.signal);
-        const result = await waitForNative(run.wait(), turn.signal);
+        run = startedRun;
+        const result = await waitForNative(startedRun.wait(), turn.signal);
         if (result.status !== 'finished') {
           const limit = cursorLimit(result.error);
           if (limit) {

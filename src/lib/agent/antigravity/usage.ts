@@ -69,7 +69,7 @@ export function readAntigravityTurnError(file: string, after: number): string | 
   return readSessionLog(file, db => {
     const row = db.prepare(`SELECT step_type AS type,
       CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
-      FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`).get(after);
+      FROM steps WHERE idx > CAST(? AS INTEGER) ORDER BY idx DESC LIMIT 1`).get(String(after));
     if (row?.type !== 17) return undefined;
     return row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
   });
