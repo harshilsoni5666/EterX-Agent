@@ -4,18 +4,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
+import { subscribeChatPreview, type ChatTextPreview } from './chat-preview';
 
-type Preview = { filePath?: string; file?: File; name?: string };
-export function AttachmentTextPreviewHost() {
-  const [request, setRequest] = useState<Preview | null>(null);
+export function AttachmentTextPreviewHost({ composerRef }: { composerRef: React.RefObject<HTMLDivElement | null> }) {
+  const [request, setRequest] = useState<ChatTextPreview | null>(null);
   const [text, setText] = useState('');
   const [status, setStatus] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const open = (event: Event) => setRequest((event as CustomEvent<Preview>).detail);
-    window.addEventListener('eterx-preview-text', open);
-    return () => window.removeEventListener('eterx-preview-text', open);
-  }, []);
+    const composer = composerRef.current;
+    if (!composer) return;
+    return subscribeChatPreview(composer, 'eterx-preview-text', setRequest);
+  }, [composerRef]);
   useEffect(() => {
     if (!request) return;
     const controller = new AbortController();

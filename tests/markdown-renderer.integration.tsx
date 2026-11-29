@@ -12,6 +12,8 @@ import {
   replyRemarkPlugins,
 } from '../src/components/chat/markdown-renderer';
 import { LocalFileLinkChip, encodeLocalFileHref } from '../src/components/chat/local-file-link';
+import { openChatImage } from '../src/components/chat/image-gallery';
+import { dispatchChatPreview, subscribeChatPreview } from '../src/components/chat/chat-preview';
 import { RICH_ANSWER_POLICY } from '../src/lib/agent/response-format';
 import { ANSWER_VISUAL_LANGUAGE, parseAnswerVisual } from '../src/lib/markdown/answer-visual';
 
@@ -84,6 +86,37 @@ assert.doesNotMatch(markup, /<p>\s*<figure/);
 assert.match(markup, /class="[^"]*eterx-answer-heading-1[^"]*"/);
 assert.match(markup, /id="a-stable-heading-\d+"/);
 assert.match(markup, /eterx-markdown-image-caption/);
+
+{
+  const mainLayout = new EventTarget();
+  const sideLayout = new EventTarget();
+  const ownerDocument = {
+    baseURI: 'http://localhost:3000/chat',
+    getElementById: (id: string) => id === 'chat-container' ? { closest: () => mainLayout } : null,
+  };
+  const sourceIn = (layout: EventTarget | null) => ({
+    closest: (selector: string) => selector === '.eterx-conversation-layout' ? layout : null,
+    ownerDocument,
+  }) as unknown as HTMLElement;
+  const mainComposer = sourceIn(mainLayout);
+  const sideComposer = sourceIn(sideLayout);
+  const opened: Array<[string, string | undefined]> = [];
+  const stopSidePreview = subscribeChatPreview(sideComposer, 'eterx-preview-image', detail => opened.push(['side', detail.previewUrl]));
+  subscribeChatPreview(mainComposer, 'eterx-preview-image', detail => opened.push(['main', detail.previewUrl]));
+  subscribeChatPreview(mainComposer, 'eterx-preview-document', detail => opened.push(['main document', detail.filePath]));
+  subscribeChatPreview(sideComposer, 'eterx-preview-document', detail => opened.push(['side document', detail.filePath]));
+
+  openChatImage(sourceIn(sideLayout), '/images/chart.png');
+  dispatchChatPreview(sourceIn(sideLayout), 'eterx-preview-document', { filePath: '/reports/chart.pdf' });
+  openChatImage(sourceIn(null), '/images/proxy.png');
+  stopSidePreview();
+  openChatImage(sourceIn(sideLayout), '/images/chart.png');
+  assert.deepEqual(opened, [
+    ['side', 'http://localhost:3000/images/chart.png'],
+    ['side document', '/reports/chart.pdf'],
+    ['main', 'http://localhost:3000/images/proxy.png'],
+  ], 'previews should reach their own composer, including images from the floating Proxy chat');
+}
 
 const decoratedHeadingMarkup = renderMarkdown('# 🔎 Data Cleaning Rules');
 assert.match(decoratedHeadingMarkup, />🔎 Data Cleaning Rules<\/h1>/);

@@ -4,6 +4,7 @@ import React, { useContext, useEffect, useState } from 'react';
 import { buildFilePreviewUrl, isAbsolutePathLike } from '../../lib/path-utils';
 import { decodeLocalFileHref, LocalFileWorkspaceContext } from './local-file-link';
 import { ChatMediaContext, ChatMediaOwnerContext, findChatMedia } from './chat-media';
+import { dispatchChatPreview } from './chat-preview';
 
 export function openChatImage(element: HTMLElement, previewUrl: string, savedImages: string[] = []) {
   const scope = element.closest('.eterx-chat-feed') || element.closest('.eterx-user-attachments') || element.parentElement;
@@ -13,7 +14,7 @@ export function openChatImage(element: HTMLElement, previewUrl: string, savedIma
     const source = String(value || '').trim();
     if (!source) return '';
     try {
-      return new URL(source, window.location.href).href;
+      return new URL(source, element.ownerDocument.baseURI).href;
     } catch {
       // A renderer can still expose a native path before it has resolved the
       // preview route. Convert it here so one click always reaches the viewer.
@@ -22,9 +23,7 @@ export function openChatImage(element: HTMLElement, previewUrl: string, savedIma
   };
   const url = resolveUrl(previewUrl);
   const gallery = Array.from(new Set([...savedImages, ...images, url].map(resolveUrl).filter(Boolean)));
-  window.dispatchEvent(new CustomEvent('eterx-preview-image', {
-    detail: { previewUrl: url, images: gallery },
-  }));
+  dispatchChatPreview(element, 'eterx-preview-image', { previewUrl: url, images: gallery });
 }
 
 export function ReplyImage({ src, alt }: { src?: string; alt?: string }) {

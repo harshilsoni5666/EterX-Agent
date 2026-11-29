@@ -5,6 +5,7 @@ import { FileText, Image as ImageIcon } from 'lucide-react';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
 import { PASTED_TEXT_MIME } from '../../lib/pasted-text';
 import { ChatMediaItem, findChatMedia } from './chat-media';
+import { dispatchChatPreview } from './chat-preview';
 import { openChatImage } from './image-gallery';
 import { openLocalFilePath } from './local-file-link';
 
@@ -42,10 +43,9 @@ function Attachment({ attachment, media }: { attachment: QueuedMessageAttachment
       onClick={event => {
         event.stopPropagation();
         if (isImage) openChatImage(event.currentTarget, preview);
-        else if (isVideo) window.dispatchEvent(new CustomEvent('eterx-preview-media', { detail: { previewUrl: preview, kind: 'video', fileName: name } }));
-        else if (document) window.dispatchEvent(new CustomEvent(text ? 'eterx-preview-text' : 'eterx-preview-document', {
-          detail: { filePath: path, file: attachment.file, name },
-        }));
+        else if (isVideo) dispatchChatPreview(event.currentTarget, 'eterx-preview-media', { previewUrl: preview, kind: 'video', fileName: name });
+        else if (text) dispatchChatPreview(event.currentTarget, 'eterx-preview-text', { filePath: path, file: attachment.file, name });
+        else if (document) dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: path });
         else if (path) void openLocalFilePath(path);
       }}
       className={hasThumbnail
