@@ -164,6 +164,8 @@ export function importedToolLabel(name: string, args: Record<string, any> = {}):
 }
 
 export function normalizeImportedTraces(logs: any[]): any[] {
+  if (!logs.some(log => log?.importedFrom)) return logs.slice();
+
   const result: any[] = [];
   // Repair older exports that wrote a call and its result as separate rows.
   const paired: any[] = [];

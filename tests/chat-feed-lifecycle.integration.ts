@@ -10,6 +10,7 @@ import {
   shouldRenderProgressTrace,
   shouldShowWorkflowSequence,
 } from '../src/lib/chat-feed-lifecycle';
+import { projectSteeringDelivery } from '../src/lib/steering-delivery';
 
 assert.equal(
   agentIdentitiesOverlap(
@@ -361,6 +362,29 @@ assert.equal(
   assert.equal(ordered[2]._feedBoundaryId, firstBoundaryId);
   assert.equal(ordered[4]._feedBoundaryId, secondBoundaryId);
   assert.equal(ordered[5]._feedBoundaryId, secondBoundaryId);
+}
+
+{
+  const ordered = orderFeedTimelineLogs([
+    { type: 'user_action', id: 'newer', text: 'Newer turn', timestamp: 3_000 },
+    { type: 'user_action', id: 'older', text: 'First turn', timestamp: 1_000 },
+    { type: 'user_action', id: 'same-time', text: 'Second turn', timestamp: 1_000 },
+    { type: 'command', id: 'legacy-event', timestamp: 1_500 },
+    { type: 'sub_agent_complete', id: 'legacy-worker', startTime: 500, endTime: 3_500 },
+  ]);
+  assert.deepEqual(ordered.map(log => log.id), ['older', 'same-time', 'legacy-event', 'newer', 'legacy-worker']);
+  assert.equal(ordered[2]._feedBoundaryId, ordered[1]._feedBoundaryId, 'equal timestamps keep the last matching boundary');
+  assert.equal(ordered[4]._feedBoundaryId, ordered[3]._feedBoundaryId, 'legacy worker completion is owned by its end time');
+}
+
+{
+  const queued = { type: 'user_action', turnId: 'queued', _queuedFollowUp: true };
+  const admitted = { type: 'user_action', turnId: 'admitted', _queuedFollowUp: true };
+  const answer = { type: 'answer', turnId: 'admitted' };
+  const cancelled = { type: 'steering_cancelled', steeringId: 'cancelled' };
+  const { timeline, pending } = projectSteeringDelivery([queued, admitted, answer, cancelled]);
+  assert.deepEqual(pending, []);
+  assert.deepEqual(timeline, [{ ...admitted, _queuedFollowUp: false, _hiddenRecoveredBoundary: undefined }, answer]);
 }
 
 console.log('Chat feed lifecycle integration checks passed.');

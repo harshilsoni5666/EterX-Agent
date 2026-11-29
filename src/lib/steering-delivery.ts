@@ -76,6 +76,13 @@ export function upsertQueuedSteering(logs: any[], incoming: any): void {
 /** Derive both surfaces from the saved ledger, including reconnect snapshots. */
 export function projectSteeringDelivery(logs: any[]): { timeline: any[]; pending: any[] } {
   logs = reconcileQueuedTurnDelivery(logs);
+  if (!logs.some(log => log?.type === 'steering_queued')) {
+    return {
+      timeline: logs.filter(log => log?.type !== 'steering_cancelled' &&
+        !(log?.type === 'user_action' && log._queuedFollowUp === true)),
+      pending: [],
+    };
+  }
   const delivered = new Map<string, any[]>();
   const matchesOwner = (left: any, right: any) => {
     const chat = (log: any) => String(log.ownerChatId || log.chatId || '');
@@ -123,6 +130,7 @@ export function projectSteeringDelivery(logs: any[]): { timeline: any[]; pending
 
 /** A saved queue flag cannot overrule work that already ran for that turn. */
 export function reconcileQueuedTurnDelivery(logs: any[]): any[] {
+  if (!logs.some(log => log?.type === 'user_action' && log._queuedFollowUp === true)) return logs;
   const activity = new Set<string>();
   const chatOwner = logs.find(log => log?.ownerChatId || log?.chatId);
   const defaultChat = String(chatOwner?.ownerChatId || chatOwner?.chatId || '');
