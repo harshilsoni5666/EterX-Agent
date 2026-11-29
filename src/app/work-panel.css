@@ -84,7 +84,7 @@
 .eterx-work-panel-sources-menu[data-adaptive-menu="true"] > .eterx-work-panel-body {
   flex-shrink: 1 !important;
 }
-.eterx-work-panel-sources-menu .eterx-work-panel-scroll:focus-visible {
+:is(.eterx-work-panel-sources-menu .eterx-work-panel-scroll, .eterx-work-panel-agent-scroll):focus-visible {
   outline: 1px solid var(--sidebar-focus-ring, currentColor);
   outline-offset: -1px;
 }
@@ -270,6 +270,13 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
 
 .eterx-work-panel-icon-button { display: grid; flex: 0 0 auto; place-items: center; inline-size: 30px; block-size: 30px; border-radius: 8px; color: var(--muted-foreground); }
 .eterx-work-panel-agent-menu { width: 198px; }
+.eterx-work-panel-agent-toolbar { display: flex; align-items: center; gap: 2px; }
+.eterx-work-panel-agent-toolbar > .eterx-work-panel-row { flex: 1 1 auto; }
+.eterx-work-panel-agent-scroll {
+  max-block-size: 288px;
+  overscroll-behavior-y: auto;
+  scroll-padding-block: 16px;
+}
 .eterx-work-panel-agent { gap: 8px; min-block-size: 36px; }
 .eterx-work-panel-agent-title {
   position: relative;

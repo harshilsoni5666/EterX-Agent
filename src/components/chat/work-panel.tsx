@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Bot, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Network, Pin, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Network, Pin, X } from 'lucide-react';
 import type { readChatContextUsage } from '../../lib/chat-context-usage';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
@@ -16,6 +16,7 @@ import { collectWorkspaceReviewFiles, isWorkspaceReviewTrace, readWorkspaceRepos
 import { ProjectFolderPicker, useProjectFolderBrowse } from '../layout/project-folder-picker';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { ActivityDisclosure } from './activity-disclosure';
+import { SubAgentIdentityIcon } from './agent-icons';
 import type { ChatMediaItem } from './chat-media';
 import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
@@ -245,8 +246,14 @@ function AgentTitle({ name }: { name: string }) {
   </span>;
 }
 
-function AgentRow({ agent, selected, onSelect }: { agent: WorkPanelAgent; selected: boolean; onSelect: (id: string) => void }) {
+function AgentRow({ agent, assetIndexes, selected, onSelect }: {
+  agent: WorkPanelAgent;
+  assetIndexes: Record<string, number>;
+  selected: boolean;
+  onSelect: (id: string) => void;
+}) {
   const id = agent.id || agent.subAgentChatId || agent.subAgentId || agent.name;
+  const assetIndex = assetIndexes[id.trim()] ?? assetIndexes[agent.name.trim()];
   const status = String(agent.status || '').toLowerCase();
   const live = runningStatuses.has(status) || status === 'waiting';
   const duration = useLifecycleElapsedMs({
@@ -259,7 +266,7 @@ function AgentRow({ agent, selected, onSelect }: { agent: WorkPanelAgent; select
   const label = statusLabels[status] || 'Ready';
   return <button type="button" className="eterx-work-panel-row eterx-work-panel-agent" aria-current={selected ? 'true' : undefined} title={agent.name}
     aria-label={[agent.name, label, elapsed, selected ? 'viewing' : '', agent.unreadCount ? agent.unreadCount + ' unread' : ''].filter(Boolean).join(', ')} onClick={() => onSelect(id)}>
-    <span className="eterx-work-panel-row-icon"><Bot size={15} strokeWidth={1.8} aria-hidden="true" /></span>
+    <SubAgentIdentityIcon name={agent.name} status={status} size={26} assetIndex={assetIndex} />
     <AgentTitle name={agent.name} />
     <span className="eterx-work-panel-agent-meta" data-status={status}>
       {agent.unreadCount ? <Circle size={6} fill="currentColor" className="eterx-work-panel-unread" aria-hidden="true" /> : null}
@@ -301,6 +308,7 @@ type WorkPanelProps = {
   plan?: WorkPanelPlan | null;
   planRunning: boolean;
   agents: WorkPanelAgent[];
+  assetIndexes: Record<string, number>;
   activeAgentId: string | null;
   revealAgents: boolean;
   context: ReturnType<typeof readChatContextUsage>;
@@ -312,7 +320,7 @@ type WorkPanelProps = {
 export function WorkPanel({
   cardRef, chatRef, triggerRef, widthPreference, attached, panelId, owner, chatId, workspacePath, workspaceName, workspaceLocked,
   traceLogs, media, mediaError, retryMedia, pins,
-  plan, planRunning, agents, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onClose,
+  plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onClose,
 }: WorkPanelProps) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
@@ -344,7 +352,9 @@ export function WorkPanel({
   const [projectError, setProjectError] = useState('');
   const [sourceError, setSourceError] = useState('');
   const [planOpen, setPlanOpen] = useState(true);
+  const [agentsOpen, setAgentsOpen] = useState(true);
   const [previousOpen, setPreviousOpen] = useState(false);
+  const hasAgents = agents.length > 0;
   const projectOpen = present && openMenu === 'project' && !workspaceLocked;
   const sourcesOpen = present && openMenu === 'sources';
   const agentMenuOpen = present && openMenu === 'agents';
@@ -356,10 +366,12 @@ export function WorkPanel({
   const agentMenu = useRef<HTMLDivElement>(null);
   const panelScroll = usePanelScrollEdges();
   const sourceScroll = usePanelScrollEdges(sourcesOpen);
+  const agentScroll = usePanelScrollEdges(hasAgents && agentsOpen);
   const agentSection = useRef<HTMLElement>(null);
   const revealedAgents = useRef(false);
   const sourcesId = useId();
   const plansId = useId();
+  const agentsId = useId();
   const previousId = useId();
   const browse = useProjectFolderBrowse(owner, workspacePath, workspaceLocked, onSelectWorkspace, () => setProjectError('Folder picker unavailable. Try again or paste a path.'));
 
@@ -376,7 +388,31 @@ export function WorkPanel({
     return () => document.removeEventListener('pointerdown', dismiss, true);
   }, [present, openMenu]);
 
-  const hasAgents = agents.length > 0;
+  useLayoutEffect(() => {
+    const panel = cardRef.current;
+    const layout = panel?.parentElement;
+    const panelViewport = panelScroll.scrollRef.current;
+    const content = panelScroll.contentRef.current;
+    const agentList = agentScroll.scrollRef.current;
+    if (!hasAgents || !agentsOpen || !panel || !layout || !panelViewport || !content || !agentList) return;
+
+    const measure = () => {
+      const scale = layout.getBoundingClientRect().height / layout.offsetHeight || 1;
+      const listOffset = (agentList.getBoundingClientRect().top - content.getBoundingClientRect().top) / scale;
+      const panelChrome = panel.offsetHeight - panelViewport.offsetHeight;
+      const available = layout.clientHeight - (attached ? bounds.top + 12 : 24) - panelChrome - listOffset;
+      // Keep three rows scrollable even when the surrounding sections already overflow.
+      const limit = `${Math.round(Math.max(108, Math.min(288, available * 0.8)))}px`;
+      if (agentList.style.maxBlockSize !== limit) agentList.style.maxBlockSize = limit;
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(layout);
+    observer.observe(panel);
+    observer.observe(content);
+    measure();
+    return () => observer.disconnect();
+  }, [agentScroll.scrollRef, agentsOpen, attached, bounds.top, cardRef, hasAgents, panelScroll.contentRef, panelScroll.scrollRef]);
+
   useLayoutEffect(() => {
     const list = panelScroll.scrollRef.current;
     const section = agentSection.current;
@@ -470,7 +506,7 @@ export function WorkPanel({
     onClose();
   };
   const agentRow = (agent: WorkPanelAgent) => (
-    <AgentRow key={agent.id || agent.subAgentChatId || agent.name} agent={agent}
+    <AgentRow key={agent.id || agent.subAgentChatId || agent.name} agent={agent} assetIndexes={assetIndexes}
       selected={Boolean(activeAgentId && agentIdentitiesOverlap(agent, activeAgentId))}
       onSelect={onSelectAgent} />
   );
@@ -635,9 +671,13 @@ export function WorkPanel({
           </section>}
 
           {hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
-            <div className="eterx-work-panel-heading">
-              <Network size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
-              {!showSwarm && <><span className="eterx-work-panel-status" data-ready={running > 0}>{running} running</span>
+            <div className="eterx-work-panel-agent-toolbar">
+              <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
+                <Network size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
+                {!showSwarm && <span className="eterx-work-panel-status" data-ready={running > 0}>{running} running</span>}
+                <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
+              </button>
+              {!showSwarm && (
                 <div ref={agentAnchor}>
                   <button type="button" className="eterx-work-panel-icon-button" aria-label="Sub-agent options" title="Sub-agent options" aria-haspopup="dialog" aria-expanded={agentMenuOpen}
                     onClick={() => setOpenMenu(agentMenuOpen ? null : 'agents')}><MoreHorizontal size={17} aria-hidden="true" /></button>
@@ -646,22 +686,31 @@ export function WorkPanel({
                     <button type="button" className="eterx-status-menu-item" onClick={openSideAgents}><Network className="eterx-status-menu-icon" aria-hidden="true" />Open Sub-Agents panel</button>
                   </AdaptiveMenu>}
                 </div>
-              </>}
+              )}
             </div>
-            {showSwarm ? <button type="button" className="eterx-work-panel-row" onClick={openSideAgents}>
-              <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Go to Swarm panel</span>
-            </button> : <>
-              {currentAgents.map(agentRow)}
-              {previousAgents.length > 0 && <>
-                <button type="button" className="eterx-work-panel-row" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
-                  <History size={16} aria-hidden="true" />
-                  <span className="eterx-work-panel-label">Previous agents</span>
-                  {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
-                  <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
-                </button>
-                <ActivityDisclosure id={previousId} open={previousOpen}>{previousOpen && previousAgents.map(agentRow)}</ActivityDisclosure>
-              </>}
-            </>}
+            <ActivityDisclosure id={agentsId} open={agentsOpen}>
+              <div className="eterx-work-panel-body" data-scroll-edges={agentScroll.edges}>
+                <div ref={agentScroll.scrollRef} className="eterx-work-panel-scroll eterx-work-panel-agent-scroll"
+                  role="region" aria-label="Sub-agent list" tabIndex={agentScroll.edges === 'none' ? undefined : 0} onScroll={agentScroll.sync}>
+                  <div ref={agentScroll.contentRef}>
+                    {showSwarm ? <button type="button" className="eterx-work-panel-row" onClick={openSideAgents}>
+                      <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Go to Swarm panel</span>
+                    </button> : <>
+                      {currentAgents.map(agentRow)}
+                      {previousAgents.length > 0 && <>
+                        <button type="button" className="eterx-work-panel-row" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
+                          <History size={16} aria-hidden="true" />
+                          <span className="eterx-work-panel-label">Previous agents</span>
+                          {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
+                          <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
+                        </button>
+                        <ActivityDisclosure id={previousId} open={previousOpen}>{previousOpen && previousAgents.map(agentRow)}</ActivityDisclosure>
+                      </>}
+                    </>}
+                  </div>
+                </div>
+              </div>
+            </ActivityDisclosure>
           </section>}
         </div>
       </div>

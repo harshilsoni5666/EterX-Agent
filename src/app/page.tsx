@@ -17872,6 +17872,7 @@ function DeepWorkUI() {
                         plan={workPanelPlan}
                         planRunning={workPanelPlanRunning}
                         agents={autonomousSelected ? [] : realSubAgents}
+                        assetIndexes={subAgentAssetIndexes}
                         activeAgentId={activeSubAgentTab}
                         revealAgents={Boolean(workPanel?.revealAgents)}
                         context={activeSubAgentTab ? activeSubAgentContextUsage : composerContextUsage}
