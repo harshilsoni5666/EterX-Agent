@@ -127,7 +127,7 @@ import {
   resolveProviderPromptCacheMode,
 } from './provider-prompt-cache';
 import { appendRuntimeContext, buildRuntimeContextSections, RUNTIME_CONTEXT_POLICY } from './runtime-prompt-context';
-import { resolveChatInstructionPrompt } from '../chat-instructions.server';
+import { openPinnedChatInstructions, pinnedInstructionUsage, withPinnedChatInstructions } from '../chat-instructions.server';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import * as pathLib from 'path';
 import { getEterxAssetPath } from './storage-paths';
@@ -2707,9 +2707,12 @@ ${ message.text }
     const conversationScopeId = this.getConversationScope(context);
     const loadedSkills = new Set<string>();
     let currentRequest = infra.userVisibleMessage;
+    const readInstructions = await openPinnedChatInstructions(
+      context.ownerChatId || context.projectId, context.chatInstructions, context.useChatInstructions,
+    );
     return runNativeProviderAgent(provider, context, model, message, history, mediaFiles, onTrace, {
       hasPendingInput: agentContext => Boolean(this.deferToolForPendingHumanSteering(agentContext)),
-      prepareTurn: async (agentContext, emit) => {
+      prepareTurn: (agentContext, emit) => {
         this.refreshWorkingModes(agentContext);
         const declarations = this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(agentContext), agentContext);
         const prompt = this.buildUniversalPromptParts(agentContext, infra.dynamicContextParts.join('\n\n'), infra.runtimeProfileContext);
@@ -2717,11 +2720,8 @@ ${ message.text }
           currentRequest, isCodingAgentProfile((agentContext as any).agentProfile) ? 12_000 : 4_000,
         );
         return {
-          instruction: [
-            prompt.fullPrompt,
-            agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION,
-            await resolveChatInstructionPrompt(agentContext.ownerChatId, agentContext.chatInstructions),
-          ].filter(Boolean).join('\n\n'),
+          instruction: [prompt.fullPrompt, agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION].join('\n\n'),
+          pinnedInstructions: readInstructions(),
           runtimeContext: [prompt.runtimeContext, this.buildTemporalContext(agentContext), workingSet,
             this.getActivePlanStateContext(conversationScopeId), infra.executionGovernor.buildGuidance()].filter(Boolean).join('\n\n'),
           tools: signal => {
@@ -2816,8 +2816,11 @@ ${ message.text }
       : [];
     assertProviderToolsSupported(this.activeProvider, this.mistralModelName, modelWireCapabilities);
     const contextCacheEnabled = process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1';
-    const baseDynamicSystemContent = `━━━ DYNAMIC SYSTEM CONTEXT ━━━\n${dynamicSystemSuffix}`;
-    let dynamicSystemContent = baseDynamicSystemContent;
+    const dynamicSystemContent = `━━━ DYNAMIC SYSTEM CONTEXT ━━━\n${dynamicSystemSuffix}`;
+    const readInstructions = await openPinnedChatInstructions(
+      context.ownerChatId || context.projectId, context.chatInstructions, context.useChatInstructions,
+    );
+    let pinnedInstructions = readInstructions();
     const systemContent = this.activeProvider === 'openai'
       ? buildOpenAISystemPromptContent(
           this.mistralModelName,
@@ -2906,22 +2909,7 @@ ${ message.text }
     let requestContextEstimatedTokens = 0;
     let activeContextRequestId = '';
     const compactCompatibleContext = async (forceCompaction = false): Promise<boolean> => {
-      if (context.chatInstructions?.length) {
-        const instructions = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
-        const next = [baseDynamicSystemContent, instructions].filter(Boolean).join('\n\n');
-        if (next !== dynamicSystemContent) {
-          for (const entry of messages) {
-            if (entry.role !== 'system') continue;
-            const update = (text: string) => text.replace(dynamicSystemContent, () => next);
-            if (typeof entry.content === 'string') entry.content = update(entry.content);
-            else if (Array.isArray(entry.content)) {
-              entry.content = entry.content.map((block: any) => typeof block.text === 'string'
-                ? { ...block, text: update(block.text) } : block);
-            }
-          }
-          dynamicSystemContent = next;
-        }
-      }
+      pinnedInstructions = readInstructions();
       const activeContextModelKey = `${this.activeProvider}:${this.mistralModelName}`;
       if (lastObservedCompatibleContextModelKey !== activeContextModelKey) {
         messages.splice(0, messages.length, ...rebaseWorkingTranscriptForModel(messages, 'compatible'));
@@ -2935,6 +2923,7 @@ ${ message.text }
         runId: (context as any).runId,
         kind: 'provider',
         contents: messages,
+        pinnedInstructions: pinnedInstructionUsage(pinnedInstructions),
         tools,
         activeModel: { provider: this.activeProvider, modelId: this.mistralModelName },
         rawSettings: (context as any).contextCompaction,
@@ -3082,10 +3071,15 @@ ${ message.text }
         (context as any).modelThinkingCapability,
       ).length > 0;
 
-      const params: any = {
-        model: this.mistralModelName,
-        messages,
+      const wireMessages = () => {
+        if (!pinnedInstructions.prompt) return messages;
+        const [prefix, ...conversation] = messages;
+        const content = typeof prefix.content === 'string'
+          ? withPinnedChatInstructions(prefix.content, pinnedInstructions)
+          : [...prefix.content, { type: 'text', text: pinnedInstructions.prompt }];
+        return [{ ...prefix, content }, ...conversation];
       };
+      const params: any = { model: this.mistralModelName };
       // Settings may change while a tool is running. Rebuild declarations and
       // generated guidance at each model boundary, preserving conversation state.
       const refreshedTools = this.buildMistralTools(isBuilder, context, message);
@@ -3104,9 +3098,9 @@ ${ message.text }
       }
       const requestTokenBudget = estimateRequestTokenBudget({
         staticPrompt: staticSystemPrompt,
-        dynamicPrompt: dynamicSystemContent,
+        dynamicPrompt: withPinnedChatInstructions(dynamicSystemContent, pinnedInstructions),
         tools,
-        messages,
+        messages: wireMessages(),
       });
       writeRuntimeTrace('request_token_budget', {
         provider: this.activeProvider,
@@ -3129,17 +3123,6 @@ ${ message.text }
       if (tools.length > 0) {
         params.tools = tools;
         params.tool_choice = 'auto';
-      }
-      if (
-        this.activeProvider === 'openai'
-        && contextCacheEnabled
-      ) {
-        applyOpenAIPromptCachePolicy(params, {
-          model: this.mistralModelName,
-          staticPrompt: staticSystemPrompt,
-          tools,
-          conversationScope: conversationScopeId,
-        });
       }
       if (tools.length > 0 && providerSupportsParallelToolCalls(this.activeProvider, this.mistralModelName)) {
         params.parallel_tool_calls = true;
@@ -3218,6 +3201,17 @@ ${ message.text }
           let mistralStructuredContent: any[] = [];
           let finishReason: unknown;
 
+          // Attach the fixed block only to the provider wire. The working
+          // transcript, its checkpoints, and compaction never see the text.
+          params.messages = wireMessages();
+          if (this.activeProvider === 'openai' && contextCacheEnabled) {
+            applyOpenAIPromptCachePolicy(params, {
+              model: this.mistralModelName,
+              staticPrompt: withPinnedChatInstructions(staticSystemPrompt, pinnedInstructions),
+              tools,
+              conversationScope: conversationScopeId,
+            });
+          }
           writeRuntimeTrace('model_request', {
             provider: this.activeProvider,
             model: this.mistralModelName,
@@ -3848,6 +3842,10 @@ ${ message.text }
         text: dynamicSystemSuffix,
       },
     ];
+    const readInstructions = await openPinnedChatInstructions(
+      context.ownerChatId || context.projectId, context.chatInstructions, context.useChatInstructions,
+    );
+    let pinnedInstructions = readInstructions();
     const isAnthropicCompactionCarrier = (message: any) =>
       message?.role === 'system'
       && typeof message?.content === 'string'
@@ -3879,10 +3877,7 @@ ${ message.text }
       inputTokens: lastObservedContextInputTokens, localTokens: lastObservedContextLocalTokens,
     });
     const compactAnthropicContext = async (forceCompaction = false): Promise<boolean> => {
-      if (context.chatInstructions?.length) {
-        const instructions = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
-        systemBlocks[1].text = [dynamicSystemSuffix, instructions].filter(Boolean).join('\n\n');
-      }
+      pinnedInstructions = readInstructions();
       if (lastObservedAnthropicContextModel !== this.mistralModelName) {
         messages.splice(0, messages.length, ...rebaseWorkingTranscriptForModel(messages, 'anthropic'));
         lastObservedContextInputTokens = 0;
@@ -3908,6 +3903,7 @@ ${ message.text }
         kind: 'provider',
         contents: compactionContents,
         systemInstruction: compactionSystemBlocks,
+        pinnedInstructions: pinnedInstructionUsage(pinnedInstructions),
         tools,
         activeModel: { provider: 'anthropic', modelId: this.mistralModelName },
         rawSettings: (context as any).contextCompaction,
@@ -4062,9 +4058,10 @@ ${ message.text }
       const params: any = {
         model: this.mistralModelName,
         max_tokens: maxTokens,
-        system: systemBlocks,
-        messages,
       };
+      const wireSystem = () => pinnedInstructions.prompt
+        ? [systemBlocks[0], { type: 'text', text: pinnedInstructions.prompt }, ...systemBlocks.slice(1)]
+        : systemBlocks;
       const refreshedTools = this.buildAnthropicTools(isBuilder, context, message);
       if (JSON.stringify(refreshedTools) !== JSON.stringify(tools)) {
         tools.splice(0, tools.length, ...refreshedTools);
@@ -4072,7 +4069,7 @@ ${ message.text }
         systemBlocks[0].text = staticSystemPrompt;
       }
       const requestTokenBudget = estimateRequestTokenBudget({
-        system: systemBlocks,
+        system: wireSystem(),
         staticPrompt: staticSystemPrompt,
         dynamicPrompt: dynamicSystemSuffix,
         tools,
@@ -4128,8 +4125,6 @@ ${ message.text }
       }
 
       applyAnthropicThinkingDisplay(params);
-      applyAnthropicPromptCachePolicy(params, cacheEnabled);
-
       let response: any;
       let apiAttempts = 0;
       let interruptedStreamRecoveries = 0;
@@ -4169,6 +4164,9 @@ ${ message.text }
           thoughtId = `thought_anthropic_${ interactions }_${ responseStartTime }_${ Math.random().toString(36).slice(2, 8) }`;
           let hasToolUseBlock = false;
 
+          params.system = wireSystem();
+          params.messages = messages;
+          applyAnthropicPromptCachePolicy(params, cacheEnabled);
           writeRuntimeTrace('model_request', {
             provider: 'anthropic',
             model: this.mistralModelName,
@@ -6717,12 +6715,16 @@ OUTPUT CONTRACT
     const _canUseContextCache =
       this.activeProvider === 'gemini' &&
       _runtimeToolNames === _cacheToolNames &&
-      !context.chatInstructions?.length &&
       isExplicitGeminiCacheEnabled();
+    const readInstructions = await openPinnedChatInstructions(
+      context.ownerChatId || context.projectId, context.chatInstructions, context.useChatInstructions,
+    );
+    let pinnedInstructions = readInstructions();
+    const currentGeminiSystemPrompt = () => withPinnedChatInstructions(universalPromptParts.fullPrompt, pinnedInstructions);
     const _promptCacheIdentity = buildPromptCacheIdentity({
       provider: 'gemini',
       model: this.modelName,
-      staticPrompt: universalPromptParts.staticPrompt,
+      staticPrompt: withPinnedChatInstructions(universalPromptParts.staticPrompt, pinnedInstructions),
       tools: _runtimeToolDecls,
     });
 
@@ -6735,7 +6737,7 @@ OUTPUT CONTRACT
         // Cache the complete system instructions, including session policy.
         // Live observations are appended to contents, never sent as a conflicting
         // systemInstruction override alongside cachedContent.
-        _cacheableStaticPrompt = universalPromptParts.fullPrompt;
+        _cacheableStaticPrompt = currentGeminiSystemPrompt();
         _cachedContentName = await getOrCreateAgentCache(
           this.ai,
           this.getCurrentApiKey(),
@@ -6767,11 +6769,8 @@ OUTPUT CONTRACT
         ? { cachedContent: _cachedContentName }   // tools already inside the cache
         : (_runtimeToolDecls.length ? { tools: [{ functionDeclarations: _runtimeToolDecls }] } : {})
       ),
-      ...(!_cachedContentName ? { systemInstruction: universalPromptParts.fullPrompt } : {}),
+      ...(!_cachedContentName ? { systemInstruction: currentGeminiSystemPrompt() } : {}),
     };
-    let chatInstructionPrompt = '';
-    const currentGeminiSystemPrompt = () =>
-      [universalPromptParts.fullPrompt, chatInstructionPrompt].filter(Boolean).join('\n\n');
     const fallBackToUncachedGeminiConfig = () => {
       delete (config as any).cachedContent;
       _cachedContentName = null;
@@ -6965,10 +6964,6 @@ OUTPUT CONTRACT
 
     let lastObservedGeminiContextModel = this.modelName;
     const compactGeminiContext = async () => {
-      if (context.chatInstructions?.length) {
-        chatInstructionPrompt = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
-        config.systemInstruction = currentGeminiSystemPrompt();
-      }
       if (lastObservedGeminiContextModel !== this.modelName) {
         contents = rebaseWorkingTranscriptForModel(contents, 'gemini');
         lastObservedContextInputTokens = 0;
@@ -6983,7 +6978,8 @@ OUTPUT CONTRACT
           kind: 'gemini',
           contents,
           // Cached static input and the live suffix both occupy context.
-          systemInstruction: currentGeminiSystemPrompt(),
+          systemInstruction: universalPromptParts.fullPrompt,
+          pinnedInstructions: pinnedInstructionUsage(pinnedInstructions),
           tools: _runtimeToolDecls,
           activeModel: { provider: 'gemini', modelId: this.modelName },
           rawSettings: (context as any).contextCompaction,
@@ -7045,7 +7041,7 @@ OUTPUT CONTRACT
         _runtimeToolDecls.splice(0, _runtimeToolDecls.length, ...updatedDeclarations);
         Object.assign(universalPromptParts, this.buildUniversalPromptParts(context, dynamicContext, runtimeProfileContext));
         // A cached tool bundle cannot be reused after access changes.
-        _cacheableStaticPrompt = universalPromptParts.fullPrompt;
+        _cacheableStaticPrompt = currentGeminiSystemPrompt();
         fallBackToUncachedGeminiConfig();
       }
 
@@ -7202,6 +7198,12 @@ OUTPUT CONTRACT
       // ZERO-LATENCY: Fire the API stream immediately â€” no pre-scan overhead
       // Keep the same thinking policy on follow-up tool turns.
       let currentModel = this.modelName;
+      const nextInstructions = readInstructions();
+      if (nextInstructions !== pinnedInstructions) {
+        pinnedInstructions = nextInstructions;
+        _cacheableStaticPrompt = currentGeminiSystemPrompt();
+        fallBackToUncachedGeminiConfig();
+      }
       // Explicit Gemini caches are model-bound. A live same-provider model
       // change must never send the new model a cache created for the old one.
       // Reuse, renew, or retry an eligible cache at every safe boundary. The
@@ -7365,7 +7367,7 @@ OUTPUT CONTRACT
           };
           const requestTokenBudget = estimateRequestTokenBudget({
             system: config.systemInstruction,
-            staticPrompt: universalPromptParts.fullPrompt,
+            staticPrompt: currentGeminiSystemPrompt(),
             includeStaticPromptInEstimate: Boolean(_cachedContentName),
             tools: _runtimeToolDecls,
             messages: contents,

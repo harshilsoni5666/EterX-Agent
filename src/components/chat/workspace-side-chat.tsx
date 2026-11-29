@@ -264,10 +264,11 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       history: contextHistory,
       chatId: id,
       draft: text,
+      chatInstructions: controls.chatInstructions,
       selectedModel: parseModelEntryKey(settings.modelSelection),
       running,
     });
-  }, [ownedLogs, contextLogs, contextHistory, id, running, settings.modelSelection, text, contextSettingsRevision]);
+  }, [ownedLogs, contextLogs, contextHistory, controls.chatInstructions, id, running, settings.modelSelection, text, contextSettingsRevision]);
   const scrollBottom = () => pane.current?.querySelector('.eterx-chat-feed-scroll')?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'smooth' });
   const selectWorkspace = (workspacePath: string | null, runLocation: SideChatSettings['runLocation']) => {
     actionsRef.current.workspace(id, workspacePath, runLocation);

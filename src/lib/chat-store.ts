@@ -11,7 +11,7 @@ import { visibleUserRequest } from './chat-user-payload';
 import { normalizeImportedTraces } from './imports/presentation';
 import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
-import { mergeChatInstructions, normalizeChatInstructions } from './chat-instructions';
+import { mergeChatInstructions, normalizeChatInstructions, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
 import { mergeChatCommitReceipts } from './git/chat-commits';
 import { recordTelemetry } from './telemetry/runtime';
 import {
@@ -43,9 +43,30 @@ let cachedSnapshotFileSignature: string | null = null;
 let pendingSnapshotRead: Promise<PersistedChatSnapshot> | null = null;
 // Next can bundle the import and chat routes separately. Their writes must
 // still serialize against the same durable transcript in this process.
-const chatStoreGlobal = globalThis as typeof globalThis & { __eterxChatWrites?: { queue: Promise<unknown> } };
+type CommittedInstructionSelections = {
+  savedAt: number;
+  byChatId: Map<string, NonNullable<ChatInstructionMetadata['chatInstructions']>>;
+};
+const chatStoreGlobal = globalThis as typeof globalThis & {
+  __eterxChatWrites?: { queue: Promise<unknown>; instructionSelections?: CommittedInstructionSelections };
+};
 const chatWrites = chatStoreGlobal.__eterxChatWrites ||= { queue: Promise.resolve() };
 const auditedDialogueChats = new WeakMap<object, any>();
+
+function publishChatInstructionSelections(snapshot: PersistedChatSnapshot) {
+  const previous = chatWrites.instructionSelections;
+  if (previous && previous.savedAt >= snapshot.savedAt) return;
+  const byChatId: CommittedInstructionSelections['byChatId'] = new Map();
+  for (const chat of snapshot.chats as Array<{ id: string } & ChatInstructionMetadata>) {
+    if (!chat.chatInstructions) continue;
+    const prior = previous?.byChatId.get(chat.id);
+    byChatId.set(chat.id, prior && sameChatInstructions(prior, chat.chatInstructions) ? prior : chat.chatInstructions);
+  }
+  chatWrites.instructionSelections = { savedAt: snapshot.savedAt, byChatId };
+}
+
+export const readCommittedChatInstructions = (chatId: string) =>
+  chatWrites.instructionSelections?.byChatId.get(chatId);
 
 const emptySnapshot = (): PersistedChatSnapshot => ({
   version: CHAT_STORE_VERSION,
@@ -616,11 +637,13 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
       if (legacySnapshot) {
         cachedSnapshot = legacySnapshot;
         cachedSnapshotFileSignature = null;
+        publishChatInstructionSelections(legacySnapshot);
         return cachedSnapshot;
       }
     }
     cachedSnapshot = normalized;
     cachedSnapshotFileSignature = fileSignature;
+    publishChatInstructionSelections(normalized);
     return cachedSnapshot;
   } catch (error: any) {
     // A Windows lock, permission failure, or I/O error does not mean the
@@ -654,6 +677,7 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
   }
   cachedSnapshot = recovered;
   cachedSnapshotFileSignature = null;
+  publishChatInstructionSelections(recovered);
   return cachedSnapshot;
 }
 
@@ -678,6 +702,7 @@ async function writeAtomic(snapshot: PersistedChatSnapshot): Promise<string | nu
         await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
       }
     }
+    publishChatInstructionSelections(snapshot);
   } finally {
     await fs.remove(temporaryPath).catch(() => {});
   }

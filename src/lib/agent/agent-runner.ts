@@ -89,7 +89,7 @@ import { hydratePersistedConversationContext } from './conversation-context';
 import { detectChatBoundaryFromHistory } from './chat-boundary';
 import { CONTEXT_CONTINUITY_OPERATING_POLICY } from './context-operating-policy';
 import { normalizeChatInstructions } from '../chat-instructions';
-import { resolveChatInstructionPrompt } from '../chat-instructions.server';
+import { openPinnedChatInstructions, pinnedInstructionUsage, withPinnedChatInstructions } from '../chat-instructions.server';
 
 // The standalone builder endpoint can import this runner without importing
 // AgentRegistry first, so ensure the complete builder tool surface is present.
@@ -542,6 +542,10 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       },
     };
     const modeScope = config.chatId || `custom-agent-${config.agentId}`;
+    const readInstructions = await openPinnedChatInstructions(
+      config.chatId, config.pinnedContext.chatInstructions,
+      config.pinnedContext.useChatInstructions === true || Boolean(config.pinnedContext.chatInstructions?.length),
+    );
     if (typeof config.pinnedContext.planMode === 'boolean') setRuntimePlanMode(modeScope, config.pinnedContext.planMode);
     if (typeof config.pinnedContext.swarmMode === 'boolean') setRuntimeSwarmMode(modeScope, config.pinnedContext.swarmMode);
     config.pinnedContext.visibleUserRequest ||= messages.filter(message => message.role === 'user').at(-1)?.content || '';
@@ -1068,10 +1072,11 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           }
           const workingSet = contextFabric.compileWorkingSet(currentRequest, 8_000);
           const planEngine = sessionPlanEngine(modeScope);
-          const iterationSystemInstruction = [systemInstruction, RUNTIME_CONTEXT_POLICY,
+          const pinnedInstructions = readInstructions();
+          const baseIterationPrompt = [systemInstruction, RUNTIME_CONTEXT_POLICY,
             planEnabled ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION, !planEnabled && swarmEnabled ? SWARM_MODE_INSTRUCTION : '',
-            await resolveChatInstructionPrompt(modeScope, config.pinnedContext.chatInstructions),
           ].filter(Boolean).join('\n');
+          const iterationSystemInstruction = withPinnedChatInstructions(baseIterationPrompt, pinnedInstructions);
           cachedSystemInstruction = iterationSystemInstruction;
           appendRuntimeContext(contents, 'gemini', buildRuntimeContextSections(
             [planEngine.hasOpenPlan() ? planEngine.buildModelContext() : '', workingSet].filter(Boolean), buildTelegramWorkNoteCue(config.pinnedContext, telegramBehaviorEvents),
@@ -1102,7 +1107,8 @@ Current date/time and per-run evidence are supplied with the latest request.`);
               runId: config.pinnedContext?.runId,
               kind: 'gemini',
               contents,
-              systemInstruction: iterationSystemInstruction,
+              systemInstruction: baseIterationPrompt,
+              pinnedInstructions: pinnedInstructionUsage(pinnedInstructions),
               tools: funcDecls,
               activeModel: { provider: 'gemini', modelId: resolvedModel },
               rawSettings: config.pinnedContext?.contextCompaction,

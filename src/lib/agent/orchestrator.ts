@@ -514,6 +514,7 @@ export class AgentOrchestrator {
     context.runtimeSettings = runtimeSettings || null;
     context.ownerChatId = String(pinnedContext?.ownerChatId || projectId);
     context.chatInstructions = normalizeChatInstructions(pinnedContext?.chatInstructions);
+    context.useChatInstructions = pinnedContext?.useChatInstructions === true || Boolean(context.chatInstructions?.length);
     // Runtime selection is per admission, never inherited from chat memory.
     context.agentProfile = pinnedContext?.agentProfile;
     context.runId = String(pinnedContext?.runId || '').trim() || undefined;

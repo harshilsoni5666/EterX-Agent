@@ -12509,6 +12509,12 @@ function DeepWorkUI() {
     const chatInstructions = sendTarget.fromFreshComposer
       ? normalizeChatInstructions(composerStatesRef.current.new_chat?.draftInstructions)
       : targetChat ? targetChat.chatInstructions : runOptionsOverride?.chatInstructions;
+    const instructionContext = chatInstructions?.length ? {
+      // The first send can outrun the chat save. Follow-ups need only the
+      // owning chat ID so the server can reuse its committed selection.
+      useChatInstructions: true,
+      ...(!targetChat ? { chatInstructions } : {}),
+    } : {};
     const targetComposerState = targetChatIdAtSend
       ? composerStatesRef.current[targetChatIdAtSend]
       : undefined;
@@ -13034,7 +13040,7 @@ function DeepWorkUI() {
           headers: { 'Content-Type': 'application/json', 'X-EterX-Workspace-View': sidebarFocusGroupRef.current === null ? 'standard' : 'focus' },
           body: JSON.stringify({
             prompt: promptText,
-            chatInstructions,
+            ...instructionContext,
             history: chatHistory,
             mediaAttachments,
             projectId: chatIdToUse,
@@ -13409,7 +13415,7 @@ function DeepWorkUI() {
             runLocation: runLocationVal,
             permissionMode,
             pinnedContext: {
-              chatInstructions,
+              ...instructionContext,
               planMode: readChatPlanMode(chatIdToUse),
               planImplementation: runOptionsOverride?.planImplementation,
               swarmMode: readChatSwarmMode(chatIdToUse),
@@ -13675,7 +13681,7 @@ function DeepWorkUI() {
 
     const scheduledDelegation = runOptionsOverride?.scheduledTaskMode === 'subagent' || runOptionsOverride?.scheduledTaskMode === 'swarm';
     const requestPinnedContext = {
-      chatInstructions,
+      ...instructionContext,
       telemetryWorkspaceView: sidebarFocusGroupRef.current === null ? 'standard' : 'focus',
       planMode: scheduledDelegation ? false : readChatPlanMode(chatIdToUse),
       planImplementation: runOptionsOverride?.planImplementation,
@@ -16108,12 +16114,13 @@ function DeepWorkUI() {
       history: mainContextHistory,
       chatId: activeChatId,
       draft: inputValue,
+      chatInstructions: activeWorkspaceChat?.chatInstructions,
       selectedModel: parseModelEntryKey(effectiveMainModelSelection),
       fallbackModel: isAgentBuilderComposer ? { provider: fallback.provider, modelId: fallback.modelName } : undefined,
       running: isThinking,
       activeRunId: activeChatId ? directChatRunsRef.current.get(activeChatId)?.id || pollRunIdRef.current.get(activeChatId) : undefined,
     });
-  }, [activeChatId, agentMode, buildingAgentId, contextSettingsRevision, effectiveMainModelSelection,
+  }, [activeChatId, activeWorkspaceChat?.chatInstructions, agentMode, buildingAgentId, contextSettingsRevision, effectiveMainModelSelection,
     inputValue, isThinking, mainContextLogs, mainContextHistory]);
   // Compute effective thinking state
   const mainAgentState = currentSubAgents.find(agent => agent.name === 'Main');
