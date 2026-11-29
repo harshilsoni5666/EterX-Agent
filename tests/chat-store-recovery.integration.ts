@@ -12,6 +12,20 @@ async function main(): Promise<void> {
   process.env.ETERX_WORKSPACE_ROOT = workspaceRoot;
 
   try {
+    const otherInstallation = path.join(root, 'other-installation');
+    const legacyChats = [{ id: 'local-legacy', title: 'Old conversation', messages: [] }];
+    await fs.outputJson(path.join(otherInstallation, 'data', 'chats', 'chats.json'), { savedAt: 1, chats: legacyChats });
+    const workingDirectory = process.cwd();
+    try {
+      process.chdir(otherInstallation);
+      const { loadChatSnapshot } = await import('../src/lib/chat-store');
+      assert.deepEqual((await loadChatSnapshot()).chats, [], 'an empty custom profile should ignore another installation');
+      await fs.outputJson(path.join(dataRoot, 'chats.json'), legacyChats);
+      assert.deepEqual((await loadChatSnapshot()).chats.map(chat => (chat as { id: string }).id), ['local-legacy']);
+    } finally {
+      process.chdir(workingDirectory);
+    }
+
     await fs.ensureDir(path.join(dataRoot, 'chats'));
   await fs.writeJson(path.join(dataRoot, 'chats', 'chats.json'), {
     version: 1,

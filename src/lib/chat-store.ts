@@ -4,7 +4,7 @@ import path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { buildChatCopy, nextChatCopyTitle } from './chat-copy';
 import { copyChatMedia, removeChatMedia } from './chat-media-store';
-import { getEterxDataDir } from './agent/storage-paths';
+import { getEterxDataDir, getInstalledEterxDataDir } from './agent/storage-paths';
 import { filterUserVisibleTraces } from './agent/trace-visibility';
 import { buildTemporaryTitle, mergeChatTitleMetadata } from './chat/title-generation';
 import { visibleUserRequest } from './chat-user-payload';
@@ -13,6 +13,7 @@ import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
 import { mergeChatInstructions, normalizeChatInstructions, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
 import { mergeChatCommitReceipts } from './git/chat-commits';
+import { normalizePathForComparison } from './path-utils';
 import { recordTelemetry } from './telemetry/runtime';
 import {
   mergeFeedTraceHistories,
@@ -22,7 +23,8 @@ import {
   type RecoveredUserRequest,
 } from './chat-feed-lifecycle';
 
-const CHAT_STORE_DIR = path.join(getEterxDataDir(), 'chats');
+const CHAT_DATA_DIR = getEterxDataDir();
+const CHAT_STORE_DIR = path.join(CHAT_DATA_DIR, 'chats');
 const CHAT_STORE_PATH = path.join(CHAT_STORE_DIR, 'chats.json');
 const CHAT_STORE_BACKUP_PATH = path.join(CHAT_STORE_DIR, 'chats.backup.json');
 const CHAT_STORE_VERSION = 1;
@@ -566,6 +568,12 @@ function normalizeSnapshot(value: any): PersistedChatSnapshot {
 }
 
 function legacyChatStorePaths(): string[] {
+  const inProfile = path.join(CHAT_DATA_DIR, 'chats.json');
+  if (normalizePathForComparison(CHAT_DATA_DIR) !== normalizePathForComparison(getInstalledEterxDataDir())) {
+    // Development and explicitly configured profiles own their history.
+    // Only the installed profile can import from older installations.
+    return [inProfile];
+  }
   const home = os.homedir();
   const roots = [
     process.env.APPDATA,
@@ -575,6 +583,7 @@ function legacyChatStorePaths(): string[] {
     path.join(home, '.local', 'share'),
   ].filter(Boolean) as string[];
   const candidates = [
+    inProfile,
     path.join(process.cwd(), 'data', 'chats', 'chats.json'),
     path.join(process.cwd(), 'data', 'chats.json'),
     path.join(process.cwd(), 'chats', 'chats.json'),
@@ -588,13 +597,10 @@ function legacyChatStorePaths(): string[] {
     }
   }
 
-  const canonicalPath = path.resolve(CHAT_STORE_PATH);
-  const canonicalKey = process.platform === 'win32' ? canonicalPath.toLowerCase() : canonicalPath;
-  return Array.from(new Set(candidates.map(candidate => path.resolve(candidate))))
-    .filter(candidate => {
-      const key = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
-      return key !== canonicalKey;
-    });
+  const canonicalKey = normalizePathForComparison(CHAT_STORE_PATH);
+  const unique = new Map(candidates.map(candidate => [normalizePathForComparison(path.resolve(candidate)), candidate]));
+  unique.delete(canonicalKey);
+  return [...unique.values()];
 }
 
 async function readLegacySnapshot(): Promise<PersistedChatSnapshot | null> {
