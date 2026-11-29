@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { copyStoredChat, prepareStoredChat, loadChatById, loadChatSnapshot, patchChatSnapshot, saveChatSnapshot } from '../../../lib/chat-store';
+import { copyStoredChat, prepareStoredChat, loadChatById, loadChatHistory, patchChatSnapshot, saveChatSnapshot } from '../../../lib/chat-store';
 import { rejectCrossOrigin } from '../agent/_shared';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
 import { observeLocalInstallation, withTelemetryScope } from '../../../lib/telemetry/runtime';
@@ -41,8 +41,11 @@ export async function GET(req: NextRequest) {
       const chat = await loadChatById(chatId, true);
       return NextResponse.json({ chat }, { headers: noStoreHeaders });
     }
-    const snapshot = await loadChatSnapshot();
-    if (snapshot.savedAt > 0 && req.nextUrl.searchParams.get('knownRevision') === String(snapshot.savedAt)) {
+    const knownRevision = req.nextUrl.searchParams.get('knownRevision');
+    const revision = Number(knownRevision);
+    const wantsDelta = req.nextUrl.searchParams.get('delta') === '1' && Number.isFinite(revision) && revision > 0;
+    const { snapshot, update } = await loadChatHistory(wantsDelta ? revision : undefined);
+    if (snapshot.savedAt > 0 && knownRevision === String(snapshot.savedAt)) {
       return new NextResponse(null, { status: 204, headers: noStoreHeaders });
     }
     const context = telemetryClientContext(req);
@@ -57,7 +60,7 @@ export async function GET(req: NextRequest) {
         threadCount: snapshot.chats.length, projectCount: workspaces.size,
       }), context);
     }
-    return NextResponse.json(snapshot, { headers: noStoreHeaders });
+    return NextResponse.json(update, { headers: noStoreHeaders });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Unable to load chats' }, { status: 500, headers: noStoreHeaders });
   }

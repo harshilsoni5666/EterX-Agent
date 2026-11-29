@@ -6268,7 +6268,7 @@ function DeepWorkUI() {
         const pendingRevision = pendingChatRestoreRevisionRef.current;
         let readConfirmed = false;
         try {
-          const endpoint = baseRevision > 0 ? `/api/chats?knownRevision=${baseRevision}` : '/api/chats';
+          const endpoint = baseRevision > 0 ? `/api/chats?delta=1&knownRevision=${baseRevision}` : '/api/chats';
           const response = await requestJson(endpoint, {
             cache: 'no-store', signal: restoreController.signal,
           }, 120_000);
@@ -6286,6 +6286,26 @@ function DeepWorkUI() {
             throw new Error('Chat restore returned an invalid snapshot');
           }
           const savedAt: number = snapshot.savedAt;
+          const storedChats: ChatSession[] = snapshot.chats;
+          if (snapshot.chatIds !== undefined && (!Array.isArray(snapshot.chatIds) ||
+              snapshot.chatIds.some((id: unknown) => typeof id !== 'string'))) {
+            throw new Error('Chat restore returned an invalid chat list');
+          }
+          const storedIds = new Set<string>(snapshot.chatIds ?? storedChats.map(chat => chat.id));
+          const normalizeChat = (chat: ChatSession) => enforceChatTraceOwnership({
+            ...chat,
+            traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
+          });
+          const normalizedChats: ChatSession[] = [];
+          let sliceStartedAt = performance.now();
+          for (const chat of storedChats) {
+            if (!isGeneratedEmptyChat(chat)) normalizedChats.push(normalizeChat(chat));
+            if (performance.now() - sliceStartedAt >= 6) {
+              await yieldToMainThread();
+              if (cancelled) return false;
+              sliceStartedAt = performance.now();
+            }
+          }
           // A local write can finish after this read started. Its acknowledgement
           // owns the newer snapshot, including any chats it deleted.
           if (baseRevision !== chatStoreRevisionRef.current && savedAt <= chatStoreRevisionRef.current) {
@@ -6295,15 +6315,9 @@ function DeepWorkUI() {
 
           const firstRestore = !chatSnapshotReadyRef.current;
           const hasLocalChatsBeforeRestore = chatsRef.current.length > 0;
-          const storedChats: ChatSession[] = snapshot.chats;
-          const storedIds = new Set(storedChats.map(chat => chat.id));
-          const normalizeChat = (chat: ChatSession) => enforceChatTraceOwnership({
-            ...chat,
-            traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
-          });
           const { chats: reconciled, restored, removedIds } = reconcileChatSnapshot({
             localChats: chatsRef.current,
-            storedChats: removeGeneratedEmptyChats(storedChats).map(normalizeChat),
+            storedChats: normalizedChats,
             storedIds,
             previousStoredIds: storedChatIdsRef.current,
             pendingDeletions: pendingChatDeletionIdsRef.current,
@@ -6328,18 +6342,21 @@ function DeepWorkUI() {
           readConfirmed = true;
           const restoredChats = sortChats(reconciled);
           const activeId = activeChatIdRef.current;
+          const previousActive = liveChatLedger.getChat(activeId ?? '');
           setChats(restoredChats);
           if (activeId && removedIds.has(activeId)) createNewChat();
           const restoredActive = restoredChats.find(chat => chat.id === activeChatIdRef.current);
           if (restoredActive) {
-            setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
+            if (restoredActive !== previousActive) {
+              setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
+            }
+            void hydrateChatHistory(restoredActive.id);
           }
           setChatHistoryStatus('ready');
           restoreRetryAttempt = 0;
           // Preserve chats created while the initial durable-write gate was
           // closed. Ordinary refreshes are reads and must not trigger saves.
           if (firstRestore && hasLocalChatsBeforeRestore) void persistChats();
-          if (restoredActive) void hydrateChatHistory(restoredActive.id);
           return true;
         } catch (error) {
           if (cancelled) return false;
