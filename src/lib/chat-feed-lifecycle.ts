@@ -689,7 +689,7 @@ export function isContextCompactionLive(log: any, logs: any[], running: boolean,
     if (candidate.type === 'model_usage' && candidate.contextRequestId && candidate.contextRequestId === log.contextRequestId) return true;
     if (candidate.type !== 'context_usage' || !candidate.contextRequestId) return false;
     if (candidate.contextRequestId === log.contextRequestId) {
-      return Boolean(log.compactionId && candidate.compactionId === log.compactionId && candidate.contextReplaced);
+      return Boolean(log.compactionId && candidate.compactionId === log.compactionId);
     }
     const nextRequestAt = contextRequestTime(candidate);
     if (requestAt && nextRequestAt && nextRequestAt < requestAt) return false;

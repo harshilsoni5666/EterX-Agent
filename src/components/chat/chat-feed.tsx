@@ -1984,7 +1984,7 @@ const RENDER_RELEVANT_LOG_FIELDS = [
   'icon', 'iconCategory', 'size', '_autonomyProxy', '_streamingCancelled', '_cancelTraceIdx', '_cancelledAt',
   '_autonomyCheckpoint', '_autonomyBoundaryFollowUp', '_connection', 'model', 'modelName',
   'phase', 'compactionId', 'beforeTokens', 'beforeTokensEstimated', 'afterTokens', 'contextWindow', 'modelProvider',
-  'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary', 'contextReplaced', 'auxiliaryRuntime',
+  'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary', 'auxiliaryRuntime',
   'provider', 'source', 'promptTokens', 'inputTokens', 'completionTokens', 'outputTokens',
   'totalTokens', 'providerReportedTotalTokens', 'cachedTokens', 'uncachedPromptTokens', 'cacheHitRatio',
   'visibleOutputTokens', 'generatedTokens',

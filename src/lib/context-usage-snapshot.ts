@@ -48,7 +48,7 @@ export const contextPayloadSuperseded = (previous: any, incoming: any): boolean 
   const previousRequest = contextRequestTime(previous), nextRequest = contextRequestTime(incoming);
   if (previousRequest && nextRequest && nextRequest < previousRequest) return true;
   return Boolean(previous?.contextRequestId && previous.contextRequestId === incoming?.contextRequestId
-    && previous.compactionId && !incoming.compactionId && incoming.contextReplaced !== true);
+    && previous.compactionId && !incoming.compactionId);
 };
 
 export const contextMeasurementTime = (log: any): number => {
@@ -91,10 +91,10 @@ export const mergeContextUsageSnapshot = (previous: any, incoming: any): any => 
   if (!previous) return { ...incoming, startTime: incoming?.timestamp || incoming?.startTime };
   const sameRequest = previous.contextRequestId && previous.contextRequestId === incoming.contextRequestId;
   // The POST receipt and the poll can carry the same sample. Preserve its
-  // server cursor, and never roll a committed capsule back to its preflight.
+  // server cursor, and keep the final compaction measurement over its preflight.
   if (contextPayloadSuperseded(previous, incoming)) return previous;
-  const advancesCommit = sameRequest && incoming.compactionId && !previous.compactionId;
-  if (!advancesCommit && (incomingMeasurementIsOlder(previous, incoming)
+  const finishesCompaction = sameRequest && incoming.compactionId && !previous.compactionId;
+  if (!finishesCompaction && (incomingMeasurementIsOlder(previous, incoming)
     || (sameRequest && contextUsageCursor(previous) !== null && contextUsageCursor(incoming) === null
       && contextMeasurementTime(previous) === contextMeasurementTime(incoming)))) return previous;
   return {

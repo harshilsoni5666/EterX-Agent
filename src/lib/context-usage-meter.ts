@@ -92,6 +92,11 @@ const calibratedPayload = (log: any) => log?.providerCalibrationApplied !== unde
 const isContextUsageReceipt = (log: any) => log?.type === 'model_usage' && log.phase !== 'chat_title' && log.usageScope !== 'turn';
 
 export const measureContextHistory = (logs: any[]) => {
+  const validPayload = (log: any) => log?.type === 'context_usage'
+    && log.usedTokens !== undefined && log.usedTokens !== null
+    && Number.isFinite(Number(log.usedTokens)) && Number(log.usedTokens) >= 0;
+  const terminalPayload = (log: any) => isTerminalContextCompaction(log)
+    && log.usage && validPayload({ ...log.usage, type: 'context_usage' });
   let latestRequestTime = 0;
   let latestPayload: any = null;
   const settledTransactions = new Set<string>();
@@ -118,7 +123,7 @@ export const measureContextHistory = (logs: any[]) => {
       if (isPendingContextCompaction(log) && settledTransactions.has(log.compactionId)) return false;
       if (isTerminalContextCompaction(log)) {
         if (log.compactionId) settledTransactions.add(log.compactionId);
-        if (log.phase === 'compacted') latestPayload = { ...log, ...log.usage, contextReplaced: true };
+        if (log.phase === 'compacted' || terminalPayload(log)) latestPayload = { ...log, ...log.usage };
       }
     } else if (log.type === 'context_usage') {
       if (contextPayloadSuperseded(latestPayload, log)) return false;
@@ -129,15 +134,9 @@ export const measureContextHistory = (logs: any[]) => {
   const latestModelLog = orderedLogs.findLast(log =>
     ['model_selection', 'context_usage', 'model_usage', 'context_compaction'].includes(log?.type)
     && log.phase !== 'chat_title' && contextMeasurementModel(log));
-  const validPayload = (log: any) => log?.type === 'context_usage'
-    && log.usedTokens !== undefined && log.usedTokens !== null
-    && Number.isFinite(Number(log.usedTokens)) && Number(log.usedTokens) >= 0;
   const committedPayload = (log: any) => log?.type === 'context_compaction' && log.phase === 'compacted'
     && log.afterTokens !== undefined && log.afterTokens !== null
     && Number.isFinite(Number(log.afterTokens)) && Number(log.afterTokens) >= 0;
-  const terminalPayload = (log: any) => log?.type === 'context_compaction'
-    && (log.phase === 'compacted' || log.phase === 'failed')
-    && log.usage && validPayload({ ...log.usage, type: 'context_usage' });
   let baselineIndex = -1;
   let latestCompactionEvent: any = null;
   for (let index = orderedLogs.length - 1; index >= 0; index -= 1) {

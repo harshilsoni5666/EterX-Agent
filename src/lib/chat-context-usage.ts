@@ -57,13 +57,15 @@ export function readChatContextUsage({ logs, chatId, draft = '', selectedModel, 
       && (latestUsage.contextReplaced === true || (latestUsage.configuredContextWindow && runtimeWindow <= latestUsage.configuredContextWindow))));
   const compaction = compatible && !recoveryEnded
     && (!isPendingContextCompaction(candidate) || isContextCompactionLive(candidate, logs, running, activeRunId)) ? candidate : null;
+  const recoveryWindow = Math.min(modelMaximum, normalizeContextWindow(compaction?.nextContextWindow));
+  const previousWindow = normalizeContextWindow(compaction?.contextWindow);
   // A later payload carries the actual recovery window, including a return to
   // the configured budget after a successful manual compaction.
   if (sameBudget && latestUsage?.configuredContextWindow === budget.configuredContextWindow && runtimeWindow > contextWindow) {
     contextWindow = Math.min(modelMaximum, runtimeWindow);
   } else if (sameBudget && compaction?.phase === 'failed' && (!compaction.contextRequestId
     || compaction.contextRequestId === latestUsage?.contextRequestId)) {
-    contextWindow = Math.min(modelMaximum, Math.max(contextWindow, normalizeContextWindow(compaction.nextContextWindow)));
+    contextWindow = Math.max(contextWindow, recoveryWindow);
   }
   return {
     ...meter,
@@ -87,8 +89,7 @@ export function readChatContextUsage({ logs, chatId, draft = '', selectedModel, 
       failureTier: Number(compaction.failureTier || 0) || undefined,
       nextAttemptTokens: Number(compaction.nextAttemptTokens || 0)
         ? Math.min(Number(compaction.nextAttemptTokens), Math.floor(modelMaximum * 0.96)) : undefined,
-      nextContextWindow: Number(compaction.nextContextWindow || 0)
-        ? Math.min(Number(compaction.nextContextWindow), modelMaximum) : undefined,
+      nextContextWindow: previousWindow > 0 && recoveryWindow > previousWindow ? recoveryWindow : undefined,
       summary: String(compaction.summary || '').trim() || undefined,
       timestamp: Number(compaction.timestamp || 0) || undefined,
     } : undefined,

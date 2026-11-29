@@ -2441,13 +2441,18 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
       lastAttemptAt: Date.now(),
       nextAttemptTokens: escalation.nextAttemptTokens,
     });
-    usage.contextWindow = escalation.nextContextWindow;
-    usage.utilizationPct = usage.usedTokens / usage.contextWindow * 100;
+    const compactionId = `ctx_journal_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const preservedUsage = {
+      ...usage,
+      compactionId,
+      contextWindow: escalation.nextContextWindow,
+      utilizationPct: usage.usedTokens / escalation.nextContextWindow * 100,
+    };
     emit({
       type: 'context_compaction',
       phase: 'failed',
-      compactionId: `ctx_journal_${Date.now()}`,
-      usage,
+      compactionId,
+      usage: preservedUsage,
       chatId: input.chatId,
       beforeTokens: usage.usedTokens,
       contextWindow: journalRetryWindow,
@@ -2459,8 +2464,8 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
       summary: `Full context preserved. ${String(error?.message || error || 'The continuity journal is unavailable.')}`.slice(0, 1_200),
       timestamp: Date.now(),
     });
-    emit({ type: 'context_usage', chatId: input.chatId, timestamp: Date.now(), ...usage });
-    return { contents: exactCallerContents, compacted: false, failed: true, usage };
+    emit({ type: 'context_usage', chatId: input.chatId, timestamp: Date.now(), ...preservedUsage });
+    return { contents: exactCallerContents, compacted: false, failed: true, usage: preservedUsage };
   }
   const rawPersistedFailure = sameRetryPolicy(continuityJournal.failureState) ? continuityJournal.failureState : undefined;
   const retryCeilingForActiveModel = Math.max(
@@ -3050,7 +3055,7 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
     } catch (error: any) {
       if (input.abortSignal?.aborted || String(error?.message || error) === 'CANCELLED_BY_USER') {
         telemetryOutcome = 'cancelled';
-        const preservedUsage = measurePayload(exactCallerContents, contextWindow);
+        const preservedUsage = { ...measurePayload(exactCallerContents, contextWindow), compactionId };
         emit({
           type: 'context_compaction', phase: 'failed', compactionId, chatId: input.chatId,
           usage: preservedUsage, beforeTokens: preservedUsage.usedTokens, contextWindow,
@@ -3119,7 +3124,7 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
         }
       }
 
-      const preservedUsage = measurePayload(exactCallerContents, nextContextWindow);
+      const preservedUsage = { ...measurePayload(exactCallerContents, nextContextWindow), compactionId };
       emit({
         type: 'context_compaction',
         phase: 'failed',
