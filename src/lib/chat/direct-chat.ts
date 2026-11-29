@@ -71,6 +71,8 @@ import { openWorkingContextCheckpoint } from '../agent/working-context-checkpoin
 import { formatUnknownError } from '../agent/error-format';
 import { CONTEXT_CONTINUITY_OPERATING_POLICY } from '../agent/context-operating-policy';
 import { FINAL_ANSWER_POLICY } from '../agent/response-format';
+import type { ChatInstructionMetadata } from '../chat-instructions';
+import { resolveChatInstructionPrompt } from '../chat-instructions.server';
 
 export type DirectChatHistoryMessage = {
   role: 'user' | 'model';
@@ -87,7 +89,7 @@ export type DirectChatAttachment = {
   inlineData?: { data?: string; mimeType?: string };
 };
 
-export type DirectChatRequest = {
+export type DirectChatRequest = ChatInstructionMetadata & {
   chatId?: string;
   prompt: string;
   history?: DirectChatHistoryMessage[];
@@ -113,12 +115,13 @@ type PreparedAttachment = DirectChatAttachment & {
 
 const MAX_OUTPUT_TOKENS = 8192;
 
-const buildDirectSystemInstruction = () => [
+const buildDirectSystemInstruction = async ({ chatId, chatInstructions }: DirectChatRequest) => [
   FINAL_ANSWER_POLICY,
   CONTEXT_CONTINUITY_OPERATING_POLICY,
   !isBuiltinToolEnabled('chat', 'web_search')
     ? 'Web search is disabled for Chat in Settings > Agents. Answer from supplied context and existing knowledge; do not claim to browse, search, or verify live information. Explain when current sources are needed.'
     : '',
+  await resolveChatInstructionPrompt(chatId, chatInstructions),
 ].filter(Boolean).join('\n\n');
 
 // Recalled memory and attachment catalogues change between turns. Keep them
@@ -789,7 +792,7 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
   const thinking = resolveDirectThinking(request, provider, model);
   let history = flattenHistory(request.history || []);
   const continuity = await prepareDirectContinuity(request, history);
-  const baseSystemInstruction = buildDirectSystemInstruction();
+  const baseSystemInstruction = await buildDirectSystemInstruction(request);
   let systemInstruction = baseSystemInstruction;
   const currentText = buildDirectRequestText(
     String(request.prompt || '').trim() || 'Please review the attached file or media and help me with it.',
@@ -1243,7 +1246,7 @@ export async function streamDirectChat(
   const thinking = resolveDirectThinking(request, provider, model);
   let history = flattenHistory(request.history || []);
   const continuity = await prepareDirectContinuity(request, history);
-  const baseSystemInstruction = buildDirectSystemInstruction();
+  const baseSystemInstruction = await buildDirectSystemInstruction(request);
   let systemInstruction = baseSystemInstruction;
   const firstKey = getProviderKeyRound(provider, request.runtimeSettings, request.chatId || request.runId)[0] || getProviderKey(provider, request.runtimeSettings);
   const key = firstKey;

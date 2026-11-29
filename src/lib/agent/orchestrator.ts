@@ -35,6 +35,7 @@ import { getEterxWorkspaceDir } from './storage-paths';
 import { isUserInitiatedCommunicationRequest } from './tools/communication/outbound_approval';
 import { adaptiveExperience, resolveSelfImprovementEnabled } from './self-improvement/engine';
 import { formatUnknownError } from './error-format';
+import { normalizeChatInstructions } from '../chat-instructions';
 
 /**
  * The Enhanced Orchestrator v2
@@ -512,6 +513,7 @@ export class AgentOrchestrator {
     context.selfImprovementEnabled = selfImprovementEnabled;
     context.runtimeSettings = runtimeSettings || null;
     context.ownerChatId = String(pinnedContext?.ownerChatId || projectId);
+    context.chatInstructions = normalizeChatInstructions(pinnedContext?.chatInstructions);
     // Runtime selection is per admission, never inherited from chat memory.
     context.agentProfile = pinnedContext?.agentProfile;
     context.runId = String(pinnedContext?.runId || '').trim() || undefined;

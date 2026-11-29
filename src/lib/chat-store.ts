@@ -11,6 +11,7 @@ import { visibleUserRequest } from './chat-user-payload';
 import { normalizeImportedTraces } from './imports/presentation';
 import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
+import { mergeChatInstructions, normalizeChatInstructions } from './chat-instructions';
 import { mergeChatCommitReceipts } from './git/chat-commits';
 import { recordTelemetry } from './telemetry/runtime';
 import {
@@ -111,6 +112,7 @@ function normalizePersistedChat(chat: any): any | null {
     ...chat,
     id: String(chat.id),
     title,
+    chatInstructions: normalizeChatInstructions(chat.chatInstructions),
     ...(legacyPreview ? { titleState: 'temporary' } : {}),
     updatedAt: Number.isFinite(chat.updatedAt)
       ? chat.updatedAt
@@ -718,6 +720,7 @@ function mergeChatForAction(durable: any, incoming: unknown) {
     ...mergeChatWorkspaceSelection(durable, candidate),
     ...mergeChatTitleMetadata(durable, candidate),
     ...mergeChatFocusDisposition(durable, candidate),
+    ...mergeChatInstructions(durable, candidate),
     workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, candidate.workspaceCommits),
     updatedAt: Math.max(Number(durable.updatedAt || 0), Number(candidate.updatedAt || 0)),
     traceLogs: mergeFeedTraceHistories(durable.traceLogs || [], candidate.traceLogs || []),
@@ -805,6 +808,7 @@ export async function saveChatSnapshot(chats: unknown[], savedAt: number, mutati
         ...mergeChatWorkspaceSelection(durable, chat),
         ...mergeChatTitleMetadata(durable, chat),
         ...mergeChatFocusDisposition(durable, chat),
+        ...mergeChatInstructions(durable, chat),
         workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
         traceLogs: mergeFeedTraceHistories(
           durable.traceLogs || [],
@@ -864,6 +868,7 @@ export async function patchChatSnapshot(
         ...mergeChatWorkspaceSelection(durable, chat),
         ...mergeChatTitleMetadata(durable, chat),
         ...mergeChatFocusDisposition(durable, chat),
+        ...mergeChatInstructions(durable, chat),
         workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
         traceLogs: mergeFeedTraceHistories(
           durable.traceLogs || [],

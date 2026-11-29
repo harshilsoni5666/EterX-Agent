@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { streamDirectChat } from '../../../../lib/chat/direct-chat';
+import { normalizeChatInstructions } from '../../../../lib/chat-instructions';
 import { runWithSubscriptionAccount } from '../../../../lib/agent/native-provider/turn';
 import { isNativeSessionProvider } from '../../../../lib/native-provider-contract';
 import { buildScopedRuntimeSettings } from '../../../../lib/agent/runtime-api-keys';
@@ -51,6 +52,7 @@ export async function POST(req: NextRequest) {
 
     const {
       prompt: rawPrompt,
+      chatInstructions,
       history = [],
       mediaAttachments = [],
       projectId = 'default_project',
@@ -174,6 +176,7 @@ export async function POST(req: NextRequest) {
           const run = () => streamDirectChat({
             chatId,
             prompt,
+            chatInstructions: normalizeChatInstructions(chatInstructions),
             history: normalizeHistory(history),
             mediaAttachments: chatMediaAttachments,
             mode,

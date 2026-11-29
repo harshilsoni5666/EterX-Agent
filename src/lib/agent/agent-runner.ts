@@ -88,6 +88,8 @@ import { getContextFabricForChat } from './context-fabric';
 import { hydratePersistedConversationContext } from './conversation-context';
 import { detectChatBoundaryFromHistory } from './chat-boundary';
 import { CONTEXT_CONTINUITY_OPERATING_POLICY } from './context-operating-policy';
+import { normalizeChatInstructions } from '../chat-instructions';
+import { resolveChatInstructionPrompt } from '../chat-instructions.server';
 
 // The standalone builder endpoint can import this runner without importing
 // AgentRegistry first, so ensure the complete builder tool surface is present.
@@ -535,6 +537,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       ...config,
       pinnedContext: {
         ...config.pinnedContext,
+        chatInstructions: normalizeChatInstructions(config.pinnedContext?.chatInstructions),
         runId: String(config.pinnedContext?.runId || '').trim() || `custom-run-${randomUUID()}`,
       },
     };
@@ -1067,6 +1070,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           const planEngine = sessionPlanEngine(modeScope);
           const iterationSystemInstruction = [systemInstruction, RUNTIME_CONTEXT_POLICY,
             planEnabled ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION, !planEnabled && swarmEnabled ? SWARM_MODE_INSTRUCTION : '',
+            await resolveChatInstructionPrompt(modeScope, config.pinnedContext.chatInstructions),
           ].filter(Boolean).join('\n');
           cachedSystemInstruction = iterationSystemInstruction;
           appendRuntimeContext(contents, 'gemini', buildRuntimeContextSections(

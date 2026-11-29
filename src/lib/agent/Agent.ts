@@ -127,6 +127,7 @@ import {
   resolveProviderPromptCacheMode,
 } from './provider-prompt-cache';
 import { appendRuntimeContext, buildRuntimeContextSections, RUNTIME_CONTEXT_POLICY } from './runtime-prompt-context';
+import { resolveChatInstructionPrompt } from '../chat-instructions.server';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import * as pathLib from 'path';
 import { getEterxAssetPath } from './storage-paths';
@@ -2708,7 +2709,7 @@ ${ message.text }
     let currentRequest = infra.userVisibleMessage;
     return runNativeProviderAgent(provider, context, model, message, history, mediaFiles, onTrace, {
       hasPendingInput: agentContext => Boolean(this.deferToolForPendingHumanSteering(agentContext)),
-      prepareTurn: (agentContext, emit) => {
+      prepareTurn: async (agentContext, emit) => {
         this.refreshWorkingModes(agentContext);
         const declarations = this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(agentContext), agentContext);
         const prompt = this.buildUniversalPromptParts(agentContext, infra.dynamicContextParts.join('\n\n'), infra.runtimeProfileContext);
@@ -2716,7 +2717,11 @@ ${ message.text }
           currentRequest, isCodingAgentProfile((agentContext as any).agentProfile) ? 12_000 : 4_000,
         );
         return {
-          instruction: [prompt.fullPrompt, agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION].join('\n\n'),
+          instruction: [
+            prompt.fullPrompt,
+            agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION,
+            await resolveChatInstructionPrompt(agentContext.ownerChatId, agentContext.chatInstructions),
+          ].filter(Boolean).join('\n\n'),
           runtimeContext: [prompt.runtimeContext, this.buildTemporalContext(agentContext), workingSet,
             this.getActivePlanStateContext(conversationScopeId), infra.executionGovernor.buildGuidance()].filter(Boolean).join('\n\n'),
           tools: signal => {
@@ -2811,7 +2816,8 @@ ${ message.text }
       : [];
     assertProviderToolsSupported(this.activeProvider, this.mistralModelName, modelWireCapabilities);
     const contextCacheEnabled = process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1';
-    const dynamicSystemContent = `━━━ DYNAMIC SYSTEM CONTEXT ━━━\n${dynamicSystemSuffix}`;
+    const baseDynamicSystemContent = `━━━ DYNAMIC SYSTEM CONTEXT ━━━\n${dynamicSystemSuffix}`;
+    let dynamicSystemContent = baseDynamicSystemContent;
     const systemContent = this.activeProvider === 'openai'
       ? buildOpenAISystemPromptContent(
           this.mistralModelName,
@@ -2900,6 +2906,22 @@ ${ message.text }
     let requestContextEstimatedTokens = 0;
     let activeContextRequestId = '';
     const compactCompatibleContext = async (forceCompaction = false): Promise<boolean> => {
+      if (context.chatInstructions?.length) {
+        const instructions = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
+        const next = [baseDynamicSystemContent, instructions].filter(Boolean).join('\n\n');
+        if (next !== dynamicSystemContent) {
+          for (const entry of messages) {
+            if (entry.role !== 'system') continue;
+            const update = (text: string) => text.replace(dynamicSystemContent, () => next);
+            if (typeof entry.content === 'string') entry.content = update(entry.content);
+            else if (Array.isArray(entry.content)) {
+              entry.content = entry.content.map((block: any) => typeof block.text === 'string'
+                ? { ...block, text: update(block.text) } : block);
+            }
+          }
+          dynamicSystemContent = next;
+        }
+      }
       const activeContextModelKey = `${this.activeProvider}:${this.mistralModelName}`;
       if (lastObservedCompatibleContextModelKey !== activeContextModelKey) {
         messages.splice(0, messages.length, ...rebaseWorkingTranscriptForModel(messages, 'compatible'));
@@ -3857,6 +3879,10 @@ ${ message.text }
       inputTokens: lastObservedContextInputTokens, localTokens: lastObservedContextLocalTokens,
     });
     const compactAnthropicContext = async (forceCompaction = false): Promise<boolean> => {
+      if (context.chatInstructions?.length) {
+        const instructions = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
+        systemBlocks[1].text = [dynamicSystemSuffix, instructions].filter(Boolean).join('\n\n');
+      }
       if (lastObservedAnthropicContextModel !== this.mistralModelName) {
         messages.splice(0, messages.length, ...rebaseWorkingTranscriptForModel(messages, 'anthropic'));
         lastObservedContextInputTokens = 0;
@@ -6691,6 +6717,7 @@ OUTPUT CONTRACT
     const _canUseContextCache =
       this.activeProvider === 'gemini' &&
       _runtimeToolNames === _cacheToolNames &&
+      !context.chatInstructions?.length &&
       isExplicitGeminiCacheEnabled();
     const _promptCacheIdentity = buildPromptCacheIdentity({
       provider: 'gemini',
@@ -6742,11 +6769,14 @@ OUTPUT CONTRACT
       ),
       ...(!_cachedContentName ? { systemInstruction: universalPromptParts.fullPrompt } : {}),
     };
+    let chatInstructionPrompt = '';
+    const currentGeminiSystemPrompt = () =>
+      [universalPromptParts.fullPrompt, chatInstructionPrompt].filter(Boolean).join('\n\n');
     const fallBackToUncachedGeminiConfig = () => {
       delete (config as any).cachedContent;
       _cachedContentName = null;
       _cachedContentModel = null;
-      config.systemInstruction = universalPromptParts.fullPrompt;
+      config.systemInstruction = currentGeminiSystemPrompt();
       if (_runtimeToolDecls.length) config.tools = [{ functionDeclarations: _runtimeToolDecls }];
       else delete config.tools;
     };
@@ -6935,6 +6965,10 @@ OUTPUT CONTRACT
 
     let lastObservedGeminiContextModel = this.modelName;
     const compactGeminiContext = async () => {
+      if (context.chatInstructions?.length) {
+        chatInstructionPrompt = await resolveChatInstructionPrompt(context.ownerChatId, context.chatInstructions);
+        config.systemInstruction = currentGeminiSystemPrompt();
+      }
       if (lastObservedGeminiContextModel !== this.modelName) {
         contents = rebaseWorkingTranscriptForModel(contents, 'gemini');
         lastObservedContextInputTokens = 0;
@@ -6949,7 +6983,7 @@ OUTPUT CONTRACT
           kind: 'gemini',
           contents,
           // Cached static input and the live suffix both occupy context.
-          systemInstruction: universalPromptParts.fullPrompt,
+          systemInstruction: currentGeminiSystemPrompt(),
           tools: _runtimeToolDecls,
           activeModel: { provider: 'gemini', modelId: this.modelName },
           rawSettings: (context as any).contextCompaction,
@@ -7200,7 +7234,7 @@ OUTPUT CONTRACT
         delete (config as any).tools;
         config.cachedContent = _cachedContentName;
       } else {
-        config.systemInstruction = universalPromptParts.fullPrompt;
+        config.systemInstruction = currentGeminiSystemPrompt();
       }
       // Measure the actual request after steering, mailbox delivery and runtime
       // context assembly. Cached static input also occupies model capacity.

@@ -26,11 +26,11 @@ type AgentContinuation = {
 };
 type NativeAgentHooks = {
   hasPendingInput?: (context: ProjectContext) => boolean;
-  prepareTurn: (context: ProjectContext, trace: Trace) => {
+  prepareTurn: (context: ProjectContext, trace: Trace) => Promise<{
     instruction: string;
     runtimeContext: string;
     tools: (signal: AbortSignal) => NativeMcpTool[];
-  };
+  }>;
   nextTurn: (context: ProjectContext, trace: Trace, pass: number) => Promise<AgentContinuation | undefined>;
 };
 const TOOL_DIRECTIONS = {
@@ -195,7 +195,7 @@ export async function runNativeProviderAgent(
     for (let pass = 0; ; pass++) {
       id = pass ? baseId + ':' + pass : baseId;
       const agentTrace: Trace = event => { thoughtEvent(true); emit(event); };
-      const prepared = hooks.prepareTurn(agentContext, agentTrace);
+      const prepared = await hooks.prepareTurn(agentContext, agentTrace);
       const result = await runSubscriptionTurn(provider, {
         chatId: context.ownerChatId || context.projectId, model, prompt: request.prompt, instruction: prepared.instruction,
         runtimeContext: prepared.runtimeContext, onPromptAccepted: request.onAccepted,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { AskUserInbox } from './ask-user-inbox';
+import type { ChatInstructionMetadata } from '../chat-instructions';
 
 // ==========================================
 // 1. TOOL SCHEMA
@@ -63,7 +64,7 @@ export const ProjectContextSchema = z.object({
   maxSubAgents: z.number().int().min(1).max(20).optional(),
   maxRetries: z.number().int().min(0).max(5).optional(),
 });
-export type ProjectContext = z.infer<typeof ProjectContextSchema> & { askUserInbox?: AskUserInbox };
+export type ProjectContext = z.infer<typeof ProjectContextSchema> & ChatInstructionMetadata & { askUserInbox?: AskUserInbox };
 
 // ==========================================
 // 3. TASK SCHEMA
