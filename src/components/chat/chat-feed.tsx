@@ -39,6 +39,7 @@ import { TurnChangesCard } from './turn-changes';
 import { WorkbenchChatContext } from './workbench-chat-action';
 import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-usage';
+import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useActivityScrollHandoff } from './use-activity-scroll-handoff';
 
@@ -675,6 +676,9 @@ const mergeDuplicateFeedLog = (previous: any, incoming: any) => {
   if (previous?.type === 'user_action' && incoming?.type === 'user_action') {
     return mergeUserTurnBoundaries(previous, incoming);
   }
+  if (previous?.type === 'context_compaction' && incoming?.type === 'context_compaction') {
+    return mergeContextCompactionSnapshot(previous, incoming);
+  }
   const previousText = String(previous?.text || '');
   const incomingText = String(incoming?.text || '');
   let text = incomingText.length >= previousText.length ? incomingText : previousText;
@@ -803,6 +807,8 @@ const getLandedTurnEventKeys = (log: any): string[] => {
   if (!log || log.type === 'answer') return [];
   const normalizedType = log.type === 'tool_call' ? 'command' : String(log.type || 'event');
   const owner = getFeedNarrativeOwner(log);
+  const compactionId = log.type === 'context_compaction' ? String(log.compactionId || '').trim() : '';
+  if (compactionId) return [JSON.stringify(['context_compaction', owner, compactionId])];
   const turnScope = String(log?._feedBoundaryId || log?.turnId || log?.runId || 'unscoped').trim();
   const buildKeys = (candidates: Array<[string, unknown]>) => candidates
     .map(([kind, value]) => {
@@ -830,7 +836,6 @@ const getLandedTurnEventKeys = (log: any): string[] => {
     ['thought', log.thoughtId],
     ['response', log.responseKey],
     ['message', log.messageId],
-    ['compaction', log.compactionId],
   ]);
   const isActionLifecycle = [
     'command', 'tool_call', 'exploration', 'file_edit', 'browser',
@@ -1045,6 +1050,10 @@ const dedupeFeedLogs = (logs: any[]) => {
     // transport path used the worker turn and another used the root turn.
     const resolvedBoundaryScope = String(log?._feedBoundaryId || '').trim();
     const traceScopes = [resolvedBoundaryScope || turnId || runId].filter(Boolean);
+    const compactionId = log?.type === 'context_compaction' ? String(log.compactionId || '').trim() : '';
+    if (compactionId) {
+      return [JSON.stringify(['context_compaction', chatScope, traceScopes[0] || visualScope, getFeedNarrativeOwner(log), compactionId])];
+    }
     const boundaryEventIdentity = isFeedTurnBoundary(log)
       ? String(log?.id || log?.messageId || log?.traceId || log?.steeringId || '').trim()
       : '';
@@ -1975,7 +1984,7 @@ const RENDER_RELEVANT_LOG_FIELDS = [
   'icon', 'iconCategory', 'size', '_autonomyProxy', '_streamingCancelled', '_cancelTraceIdx', '_cancelledAt',
   '_autonomyCheckpoint', '_autonomyBoundaryFollowUp', '_connection', 'model', 'modelName',
   'phase', 'compactionId', 'beforeTokens', 'beforeTokensEstimated', 'afterTokens', 'contextWindow', 'modelProvider',
-  'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary',
+  'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary', 'contextReplaced', 'auxiliaryRuntime',
   'provider', 'source', 'promptTokens', 'inputTokens', 'completionTokens', 'outputTokens',
   'totalTokens', 'providerReportedTotalTokens', 'cachedTokens', 'uncachedPromptTokens', 'cacheHitRatio',
   'visibleOutputTokens', 'generatedTokens',
@@ -2225,12 +2234,9 @@ const ChatFeedMessageGroup = React.memo(({
   // parent/key at completion and caused the starting row to disappear, remount,
   // or briefly duplicate inside Worked.
   const liveActionLogs: any[] = [];
-  const visibleGroupLogs = group.filter((l: any) =>
+  const rawStandardLogs = group.filter((l: any) =>
     isLiveUserVisibleTrace(l) &&
     !isHiddenStatusOnlyLog(l)
-  );
-  const rawStandardLogs = visibleGroupLogs.filter((log: any, index: number, logs: any[]) =>
-    shouldRenderContextCompactionEvent(log, index, logs, isThinkingTurn)
   );
   const normalizedStandardLogs = rawStandardLogs.map((rawLog: any) => {
     const log = rawLog.type === 'thought' && !isInternalStatusThought(rawLog)
@@ -2246,10 +2252,20 @@ const ChatFeedMessageGroup = React.memo(({
     // running transport or late tool settlement cannot revoke visible text.
     return log;
   }).filter((log: any) => Boolean(log));
-  const standardLogs = reconcileTerminalRunNotices(reconcileLandedTurnLogs(
+  const landedLogs = reconcileTerminalRunNotices(reconcileLandedTurnLogs(
     landedTurnLogsRef.current,
     normalizedStandardLogs,
   ));
+  // Settle compaction after merging sparse reconnect frames so the retained
+  // visible row cannot outlive its request. Usage receipts are evidence even
+  // though they have no row of their own.
+  let standardLogs = landedLogs;
+  if (landedLogs.some(log => log.type === 'context_compaction')) {
+    const contextLifecycleLogs = [...landedLogs, ...group.filter(log => log?.type === 'model_usage')];
+    standardLogs = landedLogs.filter((log, index) =>
+      shouldRenderContextCompactionEvent(log, index, contextLifecycleLogs, isThinkingTurn || isLiveSessionActive)
+    );
+  }
   landedTurnLogsRef.current = standardLogs;
   let processLogs: any[] = [];
   let finalAnswer: any = null;
@@ -2412,9 +2428,7 @@ const ChatFeedMessageGroup = React.memo(({
       }
       segments.push({ type: 'status', log, notice });
     } else if (log.type === 'context_compaction') {
-      // The sole successful lifecycle row belongs chronologically inside the
-      // existing work sequence. It must not split one query into two separate
-      // Working/Worked containers.
+      // Keep compaction in chronological order inside the current work sequence.
       currentThoughts.push(log);
     } else if (isAskUserPrompt(log)) {
       if (pinnedQuestionKeys?.has(getAskUserResponseKey(log))) return;

@@ -1,4 +1,4 @@
-import { contextMeasurementTime, contextUsageCursor, isPendingContextCompaction, isTerminalContextCompaction, mergeContextCompactionSnapshot, mergeContextUsageSnapshot } from './context-usage-snapshot';
+import { contextMeasurementTime, contextRequestTime, contextUsageCursor, isPendingContextCompaction, isTerminalContextCompaction, mergeContextCompactionSnapshot, mergeContextUsageSnapshot } from './context-usage-snapshot';
 import { modelUsageReceiptKey, mergeModelUsageReceipt } from './model-usage';
 import { sameUserAdmission, userAdmissionKey, reconcileQueuedTurnDelivery } from './steering-delivery';
 import { mergeUserAttachments, visibleUserRequest } from './chat-user-payload';
@@ -672,10 +672,12 @@ export function isContextCompactionLive(log: any, logs: any[], running: boolean,
   if (!contextTraceMatchesBoundary(log, boundary, activeRunId)) return false;
   const owner = getFeedTraceWorkerScope(log);
   const cursor = contextUsageCursor(log), at = contextMeasurementTime(log);
+  const requestAt = contextRequestTime(log);
   return !logs.some(candidate => {
     if (!candidate || candidate === log || candidate.auxiliaryRuntime || candidate.phase === 'chat_title') return false;
     if (log.runId && candidate.runId && log.runId !== candidate.runId) return false;
     if (log.turnId && candidate.turnId && log.turnId !== candidate.turnId) return false;
+    if (log.subAgentTurnId && candidate.subAgentTurnId && log.subAgentTurnId !== candidate.subAgentTurnId) return false;
     const nextCursor = contextUsageCursor(candidate);
     const later = log.runId && candidate.runId === log.runId && cursor !== null && nextCursor !== null
       ? nextCursor > cursor : contextMeasurementTime(candidate) >= at;
@@ -686,9 +688,12 @@ export function isContextCompactionLive(log: any, logs: any[], running: boolean,
     if (isTerminalContextCompaction(candidate) && log.compactionId && candidate.compactionId === log.compactionId) return true;
     if (candidate.type === 'model_usage' && candidate.contextRequestId && candidate.contextRequestId === log.contextRequestId) return true;
     if (candidate.type !== 'context_usage' || !candidate.contextRequestId) return false;
-    return candidate.contextRequestId === log.contextRequestId
-      ? Boolean(log.compactionId && candidate.compactionId === log.compactionId && candidate.contextReplaced)
-      : later && (nextCursor !== null || contextMeasurementTime(candidate) > at);
+    if (candidate.contextRequestId === log.contextRequestId) {
+      return Boolean(log.compactionId && candidate.compactionId === log.compactionId && candidate.contextReplaced);
+    }
+    const nextRequestAt = contextRequestTime(candidate);
+    if (requestAt && nextRequestAt && nextRequestAt < requestAt) return false;
+    return later && (nextCursor !== null || contextMeasurementTime(candidate) > at);
   });
 }
 
@@ -706,7 +711,7 @@ export const shouldRenderContextCompactionEvent = (
   return !logs.slice(index + 1).some(candidate =>
     candidate?.type === 'context_compaction'
     && String(candidate?.compactionId || '').trim() === compactionId
-    && getFeedTraceWorkerScope(candidate) === getFeedTraceWorkerScope(log)
+    && feedTraceOwnershipMatches(candidate, log)
     && (!isTerminalContextCompaction(log) || isTerminalContextCompaction(candidate))
   );
 };
