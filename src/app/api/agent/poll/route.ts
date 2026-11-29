@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { setMaxListeners } from 'node:events';
 import { agentRegistry } from '../../../../lib/agent/agent-registry';
 import { taskStore } from '../../../../lib/agent/task-store';
-import { getPendingProxyTaskCount } from '../../../../lib/agent/autonomy/proxy-control-plane';
+import { getPendingProxyTaskCount, readPendingProxyTaskCount } from '../../../../lib/agent/autonomy/proxy-control-plane';
 import { formatUnknownError } from '../../../../lib/agent/error-format';
 import {
   attachAgentApiSessionCookie,
@@ -18,8 +18,10 @@ import {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-async function readPollState(chatId: string, after: number, runId?: string, signal?: AbortSignal): Promise<any> {
-  let live: any = agentRegistry.getTraces(chatId, after, runId);
+type PollState = ReturnType<typeof agentRegistry.getTraces>;
+
+async function readPollState(chatId: string, after: number, runId?: string, signal?: AbortSignal): Promise<PollState> {
+  let live = agentRegistry.getTraces(chatId, after, runId);
   if (live.status !== 'idle') return live;
 
   let recovered = false;
@@ -66,6 +68,17 @@ async function readPollState(chatId: string, after: number, runId?: string, sign
   }
 }
 
+async function withPollQueueState(chatId: string, state: PollState, signal: AbortSignal) {
+  // Active chats share the server event loop. Read their counts off it, and
+  // keep the final handoff check synchronous so a successor cannot start
+  // between the terminal snapshot and the queue check.
+  const pendingProxyTaskCount = state.status === 'running'
+    ? await readPendingProxyTaskCount(chatId, signal)
+    : getPendingProxyTaskCount(chatId);
+  const { items: queuedFollowUps, queueRevision } = agentRegistry.getQueuedFollowUpSnapshot(chatId);
+  return { ...state, pendingProxyTaskCount, pendingFollowUpCount: queuedFollowUps.length, queuedFollowUps, queueRevision };
+}
+
 /** One browser request watches all live chats without exhausting HTTP slots. */
 export async function POST(req: NextRequest) {
   const originError = rejectCrossOrigin(req);
@@ -90,9 +103,7 @@ export async function POST(req: NextRequest) {
     if (item.denied) return { _pollError: 'Polling access denied for this chat.' };
     try {
       const result = await readPollState(item.chatId, item.after, item.runId, signal);
-      const { items: queuedFollowUps, queueRevision } = agentRegistry.getQueuedFollowUpSnapshot(item.chatId);
-      return { ...result, queuedFollowUps, queueRevision, pendingFollowUpCount: queuedFollowUps.length,
-        pendingProxyTaskCount: getPendingProxyTaskCount(item.chatId) };
+      return await withPollQueueState(item.chatId, result, signal);
     } catch (error) {
       return { _pollError: formatUnknownError(error, 'Agent polling failed') };
     }
@@ -258,14 +269,10 @@ export async function GET(req: NextRequest) {
       );
       result = await readPollState(chatId, afterIndex, requestedRunId || undefined, req.signal);
     }
-    result.pendingProxyTaskCount = getPendingProxyTaskCount(chatId);
-    const { items: queuedFollowUps, queueRevision } = agentRegistry.getQueuedFollowUpSnapshot(chatId);
-    result.queueRevision = queueRevision;
-    result.pendingFollowUpCount = queuedFollowUps.length;
-    result.queuedFollowUps = queuedFollowUps;
+    const response = await withPollQueueState(chatId, result, req.signal);
 
     // Return with anti-cache headers for maximum freshness
-    return attachAgentApiSessionCookie(new NextResponse(JSON.stringify(result), {
+    return attachAgentApiSessionCookie(new NextResponse(JSON.stringify(response), {
       status: 200,
       headers: {
         'Content-Type': 'application/json',
