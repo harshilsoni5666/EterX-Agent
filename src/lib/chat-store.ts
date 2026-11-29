@@ -858,6 +858,7 @@ export async function patchChatSnapshot(
   savedAt: number,
   deletedChatIds: unknown[] = [],
   mutationId = '',
+  baseRevision?: number,
 ): Promise<ChatSnapshotWriteResult> {
   const safeIds = Array.from(new Set(chatIds.filter(id => typeof id === 'string' && id.length > 0)));
   const deletedIds = new Set(
@@ -869,7 +870,10 @@ export async function patchChatSnapshot(
   chatStore.queue = chatStore.queue.catch(() => {}).then(async () => {
     const current = await readFromDisk();
     if (mutationId && current.lastMutationId === mutationId) return { ...current, applied: true };
-    if (savedAt < current.savedAt) return { ...current, applied: false };
+    // A new wall-clock timestamp does not make a stale window's edits safe.
+    if (baseRevision === undefined ? savedAt < current.savedAt : baseRevision !== current.savedAt) {
+      return { ...current, applied: false };
+    }
     const byId = new Map((current.chats as any[]).map(chat => [chat.id, chat]));
     const created = changed.filter(chat => !byId.has(chat.id) && !deletedIds.has(chat.id));
     for (const chat of changed) {
@@ -903,6 +907,11 @@ export async function patchChatSnapshot(
       ],
     });
     await writeSnapshot(next);
+    // Cleanup belongs to the committed deletion. Keep it ordered with chat
+    // writes, and leave it out of mutation replays after a lost response.
+    if (deletedIds.size) {
+      await removeChatMedia([...deletedIds]).catch(error => console.warn('[ChatStore] Deleted chat media cleanup failed', error));
+    }
     for (const chat of created) recordNewThread(chat, 'chat_store');
     return { ...next, applied: true };
   });

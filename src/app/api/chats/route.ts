@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { copyStoredChat, prepareStoredChat, loadChatById, loadChatSnapshot, patchChatSnapshot, saveChatSnapshot } from '../../../lib/chat-store';
-import { removeChatMedia } from '../../../lib/chat-media-store';
 import { rejectCrossOrigin } from '../agent/_shared';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
 import { observeLocalInstallation, withTelemetryScope } from '../../../lib/telemetry/runtime';
@@ -82,16 +81,14 @@ export async function PUT(req: NextRequest) {
     )) {
       return NextResponse.json({ error: 'Partial updates require chatIds and an optional deletedChatIds array' }, { status: 400, headers: noStoreHeaders });
     }
+    const baseRevision = body.baseRevision;
+    if (baseRevision !== undefined && (!Number.isFinite(baseRevision) || baseRevision < 0 || body.partial !== true)) {
+      return NextResponse.json({ error: 'baseRevision must be a non-negative number on a partial update' }, { status: 400, headers: noStoreHeaders });
+    }
     const mutationId = typeof body.mutationId === 'string' ? body.mutationId.trim().slice(0, 200) : '';
     const snapshot = await withTelemetryScope({}, () => body.partial === true && Array.isArray(body.chatIds)
-      ? patchChatSnapshot(body.chats, body.chatIds, savedAt, body.deletedChatIds, mutationId)
+      ? patchChatSnapshot(body.chats, body.chatIds, savedAt, body.deletedChatIds, mutationId, baseRevision)
       : saveChatSnapshot(body.chats, savedAt, mutationId), telemetryClientContext(req));
-    if (snapshot.applied && body.partial === true && Array.isArray(body.deletedChatIds)) {
-      // The transcript mutation is already committed. A media cleanup error
-      // must not report that successful save as failed and trigger a replay.
-      await removeChatMedia(body.deletedChatIds.filter((id: unknown) => typeof id === 'string'))
-        .catch(error => console.warn('[Chats] Deleted chat media cleanup failed', error));
-    }
     return NextResponse.json({ ok: true, applied: snapshot.applied, savedAt: snapshot.savedAt }, { headers: noStoreHeaders });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Unable to save chats' }, { status: 500, headers: noStoreHeaders });

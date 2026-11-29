@@ -185,7 +185,10 @@ async function main(): Promise<void> {
 
     console.log('Chat store checks passed: exact dialogue recovery and safe snapshot backup.');
   } finally {
-    await fs.remove(root);
+    assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(root).startsWith('eterx-chat-recovery-'));
+    // A debounced context checkpoint can finish during Windows cleanup.
+    await fs.rm(root, { recursive: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

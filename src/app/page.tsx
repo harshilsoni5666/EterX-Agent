@@ -119,6 +119,7 @@ import { getToolDisplayLabel, normalizeToolTraceName, normalizeToolTraceText } f
 import { canonicalizeThoughtStreamLogs, closeThoughtStreamsForBoundary, mergeThoughtStreamTrace } from '../lib/thought-stream-lifecycle';
 import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
 import { resolveChatSendTarget } from '../lib/chat-send-lifecycle';
+import { reconcileChatSnapshot } from '../lib/chat-snapshot-sync';
 import { projectSteeringDelivery, sameUserAdmission, steeringMessageIds, upsertQueuedSteering, settledQueueAdmissionIds, normalizeAdmissionId, queuedFollowUpKey } from '../lib/steering-delivery';
 import { mergeUserAttachments } from '../lib/chat-user-payload';
 import { mergeContextCompactionSnapshot, upsertContextUsageSnapshot } from '../lib/context-usage-snapshot';
@@ -2972,12 +2973,18 @@ function DeepWorkUI() {
   const activeChatIdRef = useRef<string | null>(null);
   const durableSnapshotTimerRef = useRef<NodeJS.Timeout | null>(null);
   const pendingDurableSnapshotWrite = useRef(false);
-  const lastChatSnapshotAtRef = useRef(0);
+  const chatStoreRevisionRef = useRef(0);
   const persistedChatVersionsRef = useRef<Map<string, number>>(new Map());
   const chatObjectVersionsRef = useRef<WeakMap<object, number>>(new WeakMap());
   const nextChatObjectVersionRef = useRef(0);
+  const chatPersistenceVersion = (chat: ChatSession) => {
+    const cached = chatObjectVersionsRef.current.get(chat);
+    if (cached !== undefined) return cached;
+    const version = ++nextChatObjectVersionRef.current;
+    chatObjectVersionsRef.current.set(chat, version);
+    return version;
+  };
   const durableChatWriteChainRef = useRef<Promise<void>>(Promise.resolve());
-  const chatWriteReservationRef = useRef(0);
   const chatSnapshotReadyRef = useRef(false);
   const pendingChatRestoreRevisionRef = useRef(0);
   const requestChatRestoreRef = useRef<((manual?: boolean) => Promise<boolean>) | null>(null);
@@ -4265,7 +4272,7 @@ function DeepWorkUI() {
     setChats(previous => {
       const updated = removeGeneratedEmptyChats(previous);
       if (updated.length === previous.length) return previous;
-      persistChats(updated);
+      void persistChats();
       return updated;
     });
     if (activeChatIdRef.current === chatId) {
@@ -4353,7 +4360,7 @@ function DeepWorkUI() {
       if (selectedChat && isGeneratedEmptyChat(selectedChat)) {
         setChats(previous => {
           const updated = previous.filter(chat => chat.id !== selectedChat.id);
-          persistChats(updated);
+          void persistChats();
           return updated;
         });
       }
@@ -4756,7 +4763,7 @@ function DeepWorkUI() {
                 }, ...prevChats];
               })();
           const sorted = sortChats(updated);
-          persistChats(sorted);
+          void persistChats();
           return sorted;
         });
 
@@ -6238,7 +6245,6 @@ function DeepWorkUI() {
     let cancelled = false;
     let restoreInFlight: Promise<boolean> | null = null;
     let lastRestoreAt = -Infinity;
-    let lastReadRevision = 0;
     const refreshInterval = 1500;
     let restoreRetryTimer: number | null = null;
     let restoreRetryAttempt = 0;
@@ -6265,13 +6271,17 @@ function DeepWorkUI() {
       if (manual) restoreRetryAttempt = 0;
 
       restoreInFlight = (async () => {
+        const baseRevision = chatStoreRevisionRef.current;
+        const pendingRevision = pendingChatRestoreRevisionRef.current;
+        let readConfirmed = false;
         try {
-          const endpoint = lastReadRevision > 0 ? `/api/chats?knownRevision=${lastReadRevision}` : '/api/chats';
+          const endpoint = baseRevision > 0 ? `/api/chats?knownRevision=${baseRevision}` : '/api/chats';
           const response = await requestJson(endpoint, {
             cache: 'no-store', signal: restoreController.signal,
           }, 120_000);
           if (cancelled) return false;
-          if (response.status === 204 && lastReadRevision > 0) {
+          if (response.status === 204 && baseRevision > 0) {
+            readConfirmed = true;
             restoreRetryAttempt = 0;
             if (activeChatIdRef.current) void hydrateChatHistory(activeChatIdRef.current);
             return true;
@@ -6285,59 +6295,57 @@ function DeepWorkUI() {
           const savedAt: number = snapshot.savedAt;
           // A local write can finish after this read started. Its acknowledgement
           // owns the newer snapshot, including any chats it deleted.
-          if (savedAt < lastChatSnapshotAtRef.current) {
+          if (baseRevision !== chatStoreRevisionRef.current && savedAt <= chatStoreRevisionRef.current) {
             restoreRetryAttempt = 0;
             return chatSnapshotReadyRef.current;
           }
 
           const firstRestore = !chatSnapshotReadyRef.current;
           const hasLocalChatsBeforeRestore = chatsRef.current.length > 0;
-          const appDataChats = removeGeneratedEmptyChats(snapshot.chats).filter(
-            chat => !pendingChatDeletionIdsRef.current.has(chat.id)
-          );
-          const mergedById = new Map(appDataChats.map(chat => [chat.id, chat]));
-          // Preserve local sends and streaming rows that arrived during the read.
-          for (const currentChat of chatsRef.current) {
-            if (pendingChatDeletionIdsRef.current.has(currentChat.id)) continue;
-            const durableChat = mergedById.get(currentChat.id);
-            mergedById.set(currentChat.id, durableChat
-              ? mergeConcurrentChatRevisions(durableChat, currentChat)
-              : currentChat);
+          const storedChats: ChatSession[] = snapshot.chats;
+          const storedIds = new Set(storedChats.map(chat => chat.id));
+          const normalizeChat = (chat: ChatSession) => enforceChatTraceOwnership({
+            ...chat,
+            traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
+          });
+          const { chats: reconciled, restored, removedIds } = reconcileChatSnapshot({
+            localChats: chatsRef.current,
+            storedChats: removeGeneratedEmptyChats(storedChats).map(normalizeChat),
+            storedIds,
+            previousStoredIds: storedChatIdsRef.current,
+            pendingDeletions: pendingChatDeletionIdsRef.current,
+            isDirty: chat => persistedChatVersionsRef.current.get(chat.id) !== chatPersistenceVersion(chat),
+            merge: (durable, local) => normalizeChat(mergeConcurrentChatRevisions(durable, local)),
+          });
+          for (const id of removedIds) {
+            persistedChatVersionsRef.current.delete(id);
+            chatDetailRequestsRef.current.get(id)?.controller.abort();
+            chatDetailRequestsRef.current.delete(id);
+            hydratedChatIdsRef.current.delete(id);
+            backgroundChatUpdatesRef.current.delete(id);
+            stopPolling(id);
+            removeRunningChat(id);
           }
-          const restoredChats = sortChats(Array.from(mergedById.values()))
-            .map(chat => enforceChatTraceOwnership({
-              ...chat,
-              traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
-            }));
-          storedChatIdsRef.current = new Set(appDataChats.map(chat => chat.id));
+          for (const chat of restored) {
+            persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
+          }
+          storedChatIdsRef.current = storedIds;
+          chatStoreRevisionRef.current = savedAt;
+          chatSnapshotReadyRef.current = true;
+          readConfirmed = true;
+          const restoredChats = sortChats(reconciled);
+          const activeId = activeChatIdRef.current;
           setChats(restoredChats);
+          if (activeId && removedIds.has(activeId)) createNewChat();
           const restoredActive = restoredChats.find(chat => chat.id === activeChatIdRef.current);
           if (restoredActive) {
             setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
           }
-          const restoredIds = new Set(restoredChats.map(chat => chat.id));
-          hydratedChatIdsRef.current = new Set(
-            [...hydratedChatIdsRef.current].filter(id => restoredIds.has(id)),
-          );
-          if (firstRestore && !hasLocalChatsBeforeRestore) {
-            // Restored rows are already durable. The first later edit should
-            // save that edit, not serialize every imported conversation.
-            const versions = new Map<string, number>();
-            for (const chat of restoredChats) {
-              const version = ++nextChatObjectVersionRef.current;
-              chatObjectVersionsRef.current.set(chat, version);
-              versions.set(chat.id, version);
-            }
-            persistedChatVersionsRef.current = versions;
-          }
-          lastReadRevision = savedAt;
-          lastChatSnapshotAtRef.current = savedAt;
-          chatSnapshotReadyRef.current = true;
           setChatHistoryStatus('ready');
           restoreRetryAttempt = 0;
           // Preserve chats created while the initial durable-write gate was
           // closed. Ordinary refreshes are reads and must not trigger saves.
-          if (firstRestore && hasLocalChatsBeforeRestore) void persistChats(restoredChats);
+          if (firstRestore && hasLocalChatsBeforeRestore) void persistChats();
           if (restoredActive) void hydrateChatHistory(restoredActive.id);
           return true;
         } catch (error) {
@@ -6358,7 +6366,10 @@ function DeepWorkUI() {
           restoreInFlight = null;
           lastRestoreAt = performance.now();
           if (!cancelled) {
-            if (pendingChatRestoreRevisionRef.current > lastChatSnapshotAtRef.current) {
+            if (readConfirmed && pendingChatRestoreRevisionRef.current === pendingRevision) {
+              pendingChatRestoreRevisionRef.current = 0;
+            }
+            if (pendingChatRestoreRevisionRef.current > chatStoreRevisionRef.current) {
               scheduleRestore(refreshInterval);
             } else {
               pendingChatRestoreRevisionRef.current = 0;
@@ -6381,7 +6392,7 @@ function DeepWorkUI() {
     window.addEventListener('online', refreshOnReconnect);
 
     const restoreRevision = (revision: number) => {
-      if (!Number.isFinite(revision) || revision <= lastChatSnapshotAtRef.current) return;
+      if (!Number.isFinite(revision) || revision <= chatStoreRevisionRef.current) return;
       pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, revision);
       if (restoreInFlight || pendingDurableSnapshotWrite.current) return;
       scheduleRestore(Math.max(0, refreshInterval - (performance.now() - lastRestoreAt)));
@@ -7142,109 +7153,82 @@ function DeepWorkUI() {
         chat.id,
       ),
     }));
-  const persistChats = async (chatList: ChatSession[], keepalive = false, forceFull = false): Promise<boolean> => {
+  const persistChats = async (keepalive = false): Promise<boolean> => {
     if (!chatSnapshotReadyRef.current) {
       debouncedSaveToFolder();
       return false;
     }
-    // Reserve chronology before yielding or entering the queue. A snapshot
-    // captured now must never acquire a newer revision merely by saving late.
-    const reservedSavedAt = Math.max(Date.now(), lastChatSnapshotAtRef.current + 1, chatWriteReservationRef.current + 1);
-    chatWriteReservationRef.current = reservedSavedAt;
-    // Queue preparation as well as the request. Concurrent saves must not
-    // serialize whole histories at once or compute against an older baseline.
-    const write = async (): Promise<boolean> => {
-    if (!chatSnapshotReadyRef.current) return false;
-    if (pendingChatRestoreRevisionRef.current > lastChatSnapshotAtRef.current) {
-      if (!await requestChatRestoreRef.current?.(true)) return false;
-    }
-    // A refresh or another queued operation can supersede this captured
-    // snapshot. Retry from the current ledger instead of promoting old data.
-    if (reservedSavedAt < lastChatSnapshotAtRef.current) return false;
-    let sliceStartedAt = performance.now();
-    const yieldToInteraction = async () => {
-      if (keepalive || performance.now() - sliceStartedAt < 6) return;
-      await yieldToMainThread();
-      sliceStartedAt = performance.now();
-    };
-    const persistenceVersion = (chat: ChatSession) => {
-      const cached = chatObjectVersionsRef.current.get(chat);
-      if (cached !== undefined) return cached;
-      // Installed chat snapshots are immutable (the previous signature cache
-      // already depended on that contract). Track object revisions instead of
-      // encoding and hashing every transcript just to decide whether to save
-      // it, then encoding the same history again for the actual request.
-      const version = ++nextChatObjectVersionRef.current;
-      chatObjectVersionsRef.current.set(chat, version);
-      return version;
-    };
-    const nextVersions = new Map<string, number>();
-    for (const chat of chatList) {
-      nextVersions.set(chat.id, persistenceVersion(chat));
-      await yieldToInteraction();
-    }
-    const previousVersions = persistedChatVersionsRef.current;
-    const changedChats = chatList.filter(chat => previousVersions.get(chat.id) !== nextVersions.get(chat.id));
-    const hasDeletion = Array.from(previousVersions.keys()).some(id => !nextVersions.has(id));
-    // Never report a successful flush before the authoritative AppData
-    // snapshot has been restored. This matters when the app is closed during
-    // the first render and a new chat was created before the GET completed.
-    if (!chatSnapshotReadyRef.current) return false;
-    if (!forceFull && changedChats.length === 0 && !hasDeletion) return true;
+    const writeChanges = async (): Promise<boolean | 'conflict'> => {
+      const baseRevision = chatStoreRevisionRef.current;
+      const chatList = chatsRef.current;
+      const chatIds = chatList.map(chat => chat.id);
+      const chatIdSet = new Set(chatIds);
+      const deletedChatIds = [...pendingChatDeletionIdsRef.current].filter(id => !chatIdSet.has(id));
+      const changedChats = chatList.filter(chat => persistedChatVersionsRef.current.get(chat.id) !== chatPersistenceVersion(chat));
+      if (!changedChats.length && !deletedChatIds.length) return true;
 
-    const serializedChats: string[] = [];
-    for (const chat of forceFull ? chatList : changedChats) {
-      const { traceLogs: storedLogs, ...metadata } = stripChatsForStorage([chat])[0];
-      const serializedLogs: string[] = [];
-      for (const log of storedLogs) {
-        // Encode complete rows without one uninterruptible stringify of a
-        // long conversation. JSON arrays represent undefined entries as null.
-        serializedLogs.push(JSON.stringify(log) ?? 'null');
-        await yieldToInteraction();
+      const serializedChats: string[] = [];
+      let sliceStartedAt = performance.now();
+      for (const chat of changedChats) {
+        const { traceLogs: storedLogs, ...metadata } = stripChatsForStorage([chat])[0];
+        const serializedLogs: string[] = [];
+        for (const log of storedLogs) {
+          serializedLogs.push(JSON.stringify(log) ?? 'null');
+          if (!keepalive && performance.now() - sliceStartedAt >= 6) {
+            await yieldToMainThread();
+            sliceStartedAt = performance.now();
+          }
+        }
+        const serializedMetadata = JSON.stringify(metadata);
+        serializedChats.push(`${serializedMetadata.slice(0, -1)},"traceLogs":[${serializedLogs.join(',')}]}`);
       }
-      const serializedMetadata = JSON.stringify(metadata);
-      serializedChats.push(`${serializedMetadata.slice(0, -1)},"traceLogs":[${serializedLogs.join(',')}]}`);
-      await yieldToInteraction();
-    }
-    const chatIds = chatList.map(chat => chat.id);
-    const chatIdSet = new Set(chatIds);
-    const deletedChatIds = Array.from(pendingChatDeletionIdsRef.current)
-      .filter(chatId => !chatIdSet.has(chatId));
-    const savedAt = reservedSavedAt;
-    const mutationId = crypto.randomUUID();
-    // State updaters can schedule several writes in one turn. Serialize
-    // filesystem writes so an older request cannot finish after a newer one
-    // and erase a freshly-created chat.
-      // Each chat was encoded once above, with opportunities for input between
-      // large histories. Assemble that valid JSON without traversing it again.
-      const body = `{"savedAt":${savedAt},"mutationId":${JSON.stringify(mutationId)},"chats":[${serializedChats.join(',')}],"chatIds":${JSON.stringify(chatIds)},"partial":true,"deletedChatIds":${JSON.stringify(deletedChatIds)}}`;
+
+      const savedAt = Math.max(Date.now(), baseRevision + 1);
+      const mutationId = crypto.randomUUID();
+      const body = `{"savedAt":${savedAt},"baseRevision":${baseRevision},"mutationId":${JSON.stringify(mutationId)},"chats":[${serializedChats.join(',')}],"chatIds":${JSON.stringify(chatIds)},"partial":true,"deletedChatIds":${JSON.stringify(deletedChatIds)}}`;
+      const keepRequestAlive = keepalive && new Blob([body]).size < 60_000;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const response = await requestJson('/api/chats', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body,
-          keepalive: keepalive && new Blob([body]).size < 60_000,
+          keepalive: keepRequestAlive,
         }).catch(() => null);
         const payload = response ? await response.json().catch(() => ({})) : {};
-        const durableSavedAt = Number(payload?.savedAt);
-        const saved = Boolean(response?.ok) && payload?.applied !== false
-          && Number.isFinite(durableSavedAt) && durableSavedAt >= savedAt;
-        if (saved) {
-          lastChatSnapshotAtRef.current = Math.max(lastChatSnapshotAtRef.current, durableSavedAt);
-          persistedChatVersionsRef.current = nextVersions;
+        const durableSavedAt = payload?.savedAt;
+        if (response?.ok && payload?.applied === true && Number.isFinite(durableSavedAt) && durableSavedAt >= savedAt) {
+          if (chatStoreRevisionRef.current === baseRevision || chatStoreRevisionRef.current === durableSavedAt) {
+            chatStoreRevisionRef.current = durableSavedAt;
+            for (const chat of changedChats) {
+              persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
+              storedChatIdsRef.current.add(chat.id);
+            }
+            for (const id of deletedChatIds) {
+              persistedChatVersionsRef.current.delete(id);
+              storedChatIdsRef.current.delete(id);
+            }
+          }
           deletedChatIds.forEach(chatId => pendingChatDeletionIdsRef.current.delete(chatId));
           notifyDurableChatSync(durableSavedAt);
           window.dispatchEvent(new CustomEvent('eterx_chats_updated', { detail: { savedAt: durableSavedAt, durable: true } }));
           return true;
         }
-        if (response?.ok && payload?.applied === false && Number.isFinite(durableSavedAt)) {
-          // Retrying this body would repeat the same revision conflict. Merge
-          // the latest durable history before scheduling a fresh snapshot.
-          pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, durableSavedAt);
-          await requestChatRestoreRef.current?.(true);
-          return false;
-        }
+        if (response?.ok && payload?.applied === false) return 'conflict';
         if (attempt < 2) await new Promise(resolve => window.setTimeout(resolve, 250 * (attempt + 1)));
+      }
+      return false;
+    };
+
+    const write = async (): Promise<boolean> => {
+      if (pendingChatRestoreRevisionRef.current > chatStoreRevisionRef.current && !await requestChatRestoreRef.current?.(true)) {
+        return false;
+      }
+      // Build each patch from the current ledger after the previous write or
+      // a conflict refresh. A queued save can outlive the chat it started for.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const result = await writeChanges();
+        if (result !== 'conflict') return result;
+        if (!await requestChatRestoreRef.current?.(true)) return false;
       }
       return false;
     };
@@ -7264,8 +7248,8 @@ function DeepWorkUI() {
         durableSnapshotTimerRef.current = null;
       }
       pendingDurableSnapshotWrite.current = false;
-      const flushedChats = flushBackgroundChatUpdates();
-      void persistChats(flushedChats, true, true);
+      flushBackgroundChatUpdates();
+      void persistChats(true);
       void flushAppStorage();
       void flushScheduledTaskWrites();
     };
@@ -7572,7 +7556,7 @@ function DeepWorkUI() {
         updateStatus('ready');
         // Persist exact recovered turns without blocking startup or other
         // conversations on their context stores.
-        void persistChats(chatsRef.current);
+        void persistChats();
       } catch {
         if (controller.signal.aborted) return;
         const currentChat = chatsRef.current.find(chat => chat.id === chatId);
@@ -7790,8 +7774,12 @@ function DeepWorkUI() {
       // New chats can reach this menu before their initial queued save. The
       // action endpoint requires a durable source, so finish that save first.
       if (!persistedChatVersionsRef.current.has(id)) {
-        let saved = await persistChats(flushBackgroundChatUpdates(id));
-        if (!saved) saved = await persistChats(flushBackgroundChatUpdates(id));
+        flushBackgroundChatUpdates(id);
+        let saved = await persistChats();
+        if (!saved) {
+          flushBackgroundChatUpdates(id);
+          saved = await persistChats();
+        }
         if (!saved) throw new Error('Could not save this chat. Please try again when it reconnects.');
       }
       const source = flushBackgroundChatUpdates(id).find(chat => chat.id === id);
@@ -7812,7 +7800,12 @@ function DeepWorkUI() {
       }
       const savedAt = Number(result.savedAt || 0);
       if (Number.isFinite(savedAt) && savedAt > 0) {
-        lastChatSnapshotAtRef.current = Math.max(lastChatSnapshotAtRef.current, savedAt);
+        // The action committed one chat. Read the whole revision before using
+        // it as the baseline for a patch from this window.
+        if (savedAt > chatStoreRevisionRef.current) {
+          pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, savedAt);
+          window.setTimeout(() => { void requestChatRestoreRef.current?.(); }, 0);
+        }
         notifyDurableChatSync(savedAt);
       }
       return result;
@@ -7870,7 +7863,7 @@ function DeepWorkUI() {
         runLocation,
         workspaceSelectionUpdatedAt: Math.max(Date.now(), Number(chat.workspaceSelectionUpdatedAt || 0) + 1),
       } : chat);
-      void persistChats(next);
+      void persistChats();
       return next;
     });
   });
@@ -7915,7 +7908,7 @@ function DeepWorkUI() {
     if (remaining.length === chat.chatInstructions.length) return;
     const updated = chatsRef.current.map(item => item.id === chatId ? { ...item, chatInstructions: remaining } : item);
     setChats(updated);
-    const saved = persistChats(updated).then(ok => ok || persistChats(chatsRef.current));
+    const saved = persistChats().then(ok => ok || persistChats());
     instructionWritesRef.current.set(chatId, saved);
     void saved.then(() => {
       if (instructionWritesRef.current.get(chatId) === saved) instructionWritesRef.current.delete(chatId);
@@ -7944,7 +7937,7 @@ function DeepWorkUI() {
       setChats(prev => {
         const updated = [chat!, ...prev];
         chatsRef.current = updated;
-        persistChats(updated);
+        void persistChats();
         return updated;
       });
       activeChatIdRef.current = builderChatId;
@@ -7965,7 +7958,7 @@ function DeepWorkUI() {
         setChats(previous => {
           const updated = previous.map(item => item.id === builderChatId ? { ...item, title: nextTitle, updatedAt: Date.now() } : item);
           chatsRef.current = updated;
-          persistChats(updated);
+          void persistChats();
           return updated;
         });
       }
@@ -7999,7 +7992,7 @@ function DeepWorkUI() {
     setChats(previous => {
       const updated = removeGeneratedEmptyChats(previous);
       if (updated.length === previous.length) return previous;
-      persistChats(updated);
+      void persistChats();
       return updated;
     });
     setActiveSubAgentTab(null);
@@ -8161,11 +8154,8 @@ function DeepWorkUI() {
       }
     } catch { }
 
-    setChats(prev => {
-      const updated = prev.filter(c => !deleteSet.has(c.id));
-      persistChats(updated, false, true);
-      return updated;
-    });
+    setChats(prev => prev.filter(chat => !deleteSet.has(chat.id)));
+    void persistChats();
 
     if (deletingActiveChat) {
       createNewChat();
@@ -8188,7 +8178,7 @@ function DeepWorkUI() {
         c.id === id ? { ...c, title: newTitle, titleState: 'manual' as const, titleUpdatedAt: Math.max(Date.now(), Number(c.titleUpdatedAt || 0) + 1) } : c
       );
       const sorted = sortChats(updated);
-      persistChats(sorted);
+      void persistChats();
       return sorted;
     });
   }, []);
@@ -8204,7 +8194,7 @@ function DeepWorkUI() {
         c.id === id ? { ...c, isFavorite: !c.isFavorite } : c
       );
       const sorted = sortChats(updated);
-      persistChats(sorted);
+      void persistChats();
       return sorted;
     });
   }, []);
@@ -8221,7 +8211,7 @@ function DeepWorkUI() {
       focusUpdatedAt: Math.max(Date.now(), Number(chat.focusUpdatedAt || 0) + 1),
     } : chat);
     setChats(next);
-    void persistChats(next);
+    void persistChats();
   }, [setChats]);
 
   const rememberWorkspaceCommit = useEventCallback((event: Event) => {
@@ -8233,7 +8223,7 @@ function DeepWorkUI() {
     if (workspaceCommits.length === (chat.workspaceCommits?.length ?? 0)) return;
     const next = previous.map(item => item === chat ? { ...item, workspaceCommits } : item);
     setChats(next);
-    void persistChats(next);
+    void persistChats();
   });
   useEffect(() => {
     window.addEventListener(CHAT_GIT_COMMIT_EVENT, rememberWorkspaceCommit);
@@ -8287,7 +8277,7 @@ function DeepWorkUI() {
       const updated = currentChats.map(chat => chat.id === chatId
         ? { ...chat, titleLastAttemptTurn: userTurn }
         : chat);
-      void persistChats(updated);
+      void persistChats();
       return updated;
     });
     titleAbortControllersRef.current.get(chatId)?.abort();
@@ -8340,7 +8330,7 @@ function DeepWorkUI() {
             };
           });
           const sorted = sortChats(updated);
-          persistChats(sorted);
+          void persistChats();
           return sorted;
         });
       }
@@ -9626,8 +9616,8 @@ function DeepWorkUI() {
         pendingDurableSnapshotWrite.current = false;
         // Persistence reads the authoritative ledger directly. A save must
         // not enqueue a React state update or replay an updater side effect.
-        void persistChats(chatsRef.current);
-        if (pendingChatRestoreRevisionRef.current > lastChatSnapshotAtRef.current) {
+        void persistChats();
+        if (pendingChatRestoreRevisionRef.current > chatStoreRevisionRef.current) {
           // A second window may have committed while this local debounce was
           // protecting an in-flight trace write. Reconcile it after the local
           // write has been queued so the remote revision is not stranded in
@@ -9730,12 +9720,8 @@ function DeepWorkUI() {
           await new Promise(resolve => window.setTimeout(resolve, 200));
         }
       }
-      const flushedChats = flushBackgroundChatUpdates();
-      // The normal chat write queue already tracks every changed/deleted chat.
-      // Do not force a full-history rewrite during an update: a long-lived
-      // workspace can contain a very large trace log and make the renderer
-      // miss the update flush deadline even when no new data is pending.
-      const chatsSaved = !needsChatStore() || await persistChats(flushedChats, false, false);
+      flushBackgroundChatUpdates();
+      const chatsSaved = !needsChatStore() || await persistChats();
       const preferencesSaved = await flushAppStorage();
       const scheduledTasksSaved = await flushScheduledTaskWrites();
       return chatsSaved && preferencesSaved && scheduledTasksSaved;
@@ -10997,10 +10983,7 @@ function DeepWorkUI() {
             }
 
             // Final folder snapshot save (immediate, not debounced).
-            setChats(currentChats => {
-              persistChats(currentChats);
-              return currentChats; // Don't update React state with stripped version
-            });
+            void persistChats();
 
             return; // Don't schedule next poll — we're done
           }
@@ -12918,7 +12901,7 @@ function DeepWorkUI() {
         workspaceSelectionsRef.current.delete(createdChatId);
         const updated = [newChat, ...prev];
         chatsRef.current = updated;
-        void persistChats(updated);
+        void persistChats();
         return updated;
       });
       if (!runOptionsOverride?.backgroundChat) setTraceLogs([userLog]);
@@ -12951,7 +12934,7 @@ function DeepWorkUI() {
               titleState: 'temporary' as const,
               titleUpdatedAt: Math.max(Date.now(), Number(chat.titleUpdatedAt || 0) + 1),
             } : chat);
-            void persistChats(updated);
+            void persistChats();
             return updated;
           });
         }
@@ -12983,7 +12966,7 @@ function DeepWorkUI() {
         ? { ...chat, modelSelection: requestedRunModelSelection }
         : chat
       );
-      void persistChats(updated);
+      void persistChats();
       return updated;
     });
 
@@ -13655,10 +13638,7 @@ function DeepWorkUI() {
         // perform the terminal snapshot flush. Commit the complete current
         // chat after every custom turn so prior turns, work notes, tool cards,
         // and the final answer survive navigation or an app restart.
-        setChats(currentChats => {
-          void persistChats(currentChats, false, true);
-          return currentChats;
-        });
+        void persistChats();
         if (customOutcome) {
           markChatUnreadIfBackground(chatIdToUse!, `custom:${clientRunId}:${customOutcome}`);
         }
@@ -14427,7 +14407,7 @@ function DeepWorkUI() {
           setChats(previous => {
             if (previous.some(chat => chat.id === id)) return previous;
             const next = [...previous, { id, title: DEFAULT_CHAT_TITLE, updatedAt: Date.now(), traceLogs: [], modelSelection: latestSettings.modelSelection, workspacePath: latestSettings.workspacePath, runLocation: latestSettings.runLocation }];
-            persistChats(next);
+            void persistChats();
             return next;
           });
         }
@@ -14670,7 +14650,7 @@ function DeepWorkUI() {
         const nextChats = [session, ...chatsRef.current.filter(chat => chat.id !== gatewayChatId)];
         chatsRef.current = nextChats;
         setChats(nextChats);
-        persistChats(nextChats);
+        void persistChats();
         const accepted = await handleSendLatestRef.current(prompt, [], gatewayChatId, {
           backgroundChat: true,
           followUpBehavior: gatewayState.config.busyInputMode === 'steer' ? 'steer' : 'queue',
@@ -16775,7 +16755,7 @@ function DeepWorkUI() {
                     onSelect={async (e) => {
                       e.preventDefault();
                       setActiveTopbarMenu(null);
-                      await persistChats(chatsRef.current, true);
+                      await persistChats(true);
                       await reloadApp();
                     }}
                   >
@@ -16793,7 +16773,7 @@ function DeepWorkUI() {
                     onSelect={async (e) => {
                       e.preventDefault();
                       setActiveTopbarMenu(null);
-                      await persistChats(chatsRef.current, true);
+                      await persistChats(true);
                       if ((window as any).electronAPI?.closeApp) {
                         await (window as any).electronAPI.closeApp();
                       } else {

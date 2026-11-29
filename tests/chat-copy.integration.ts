@@ -47,11 +47,19 @@ async function main() {
     first.chat.traceLogs[0].text = 'Changed copy';
     assert.equal((await store.loadChatById('original') as any).traceLogs[0].text, 'Read this file');
     const snapshot = await store.loadChatSnapshot();
-    await store.patchChatSnapshot([], (snapshot.chats as any[]).map(chat => chat.id), snapshot.savedAt + 1, ['original']);
+    const chatIds = (snapshot.chats as any[]).map(chat => chat.id);
+    const deleted = await store.patchChatSnapshot([], chatIds, snapshot.savedAt + 1, ['original'], 'delete-original', snapshot.savedAt);
+    assert.equal(deleted.applied, true);
+    const stale = await store.patchChatSnapshot([source], chatIds, deleted.savedAt + 10_000, [], 'stale-save', snapshot.savedAt);
+    assert.equal(stale.applied, false, 'a newer client timestamp must not bypass a stale base revision');
+    assert.equal(stale.savedAt, deleted.savedAt);
+    const replay = await store.patchChatSnapshot([], chatIds, snapshot.savedAt + 1, ['original'], 'delete-original', snapshot.savedAt);
+    assert.equal(replay.applied, true, 'retrying an acknowledged mutation is idempotent');
+    assert.equal(replay.savedAt, deleted.savedAt);
     assert.ok(await store.loadChatById(first.chat.id));
     assert.equal(await store.loadChatById('original'), null);
     await assert.rejects(store.copyStoredChat('missing'), /no longer exists/);
-    console.log('Chat copy checks passed: concurrent numbering, project/Recents placement, complete history, independent media and deletion.');
+    console.log('Chat copy checks passed: independent copies, revision conflicts and idempotent deletion.');
   } finally {
     assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('eterx-chat-copy-'));
