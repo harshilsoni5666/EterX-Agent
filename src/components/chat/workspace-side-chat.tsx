@@ -142,6 +142,9 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   const dictation = useLocalDictation({ getText: () => textRef.current, onText: setText, onError: setError });
   const [sending, setSending] = useState(false);
   const [showBottom, setShowBottom] = useState(false);
+  const handleFeedScroll = useCallback((node: HTMLDivElement) => {
+    setShowBottom(node.scrollHeight - node.scrollTop - node.clientHeight > 100);
+  }, []);
   const end = useRef<HTMLDivElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const submitLock = useRef(false);
@@ -281,7 +284,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
     <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
     {proxyControls.enabled && proxyConnectionError && <div className="eterx-workspace-inline-error" role="alert">{proxyConnectionError}<button onClick={() => setProxyConnectionRevision(revision => revision + 1)}>Retry Proxy connection</button></div>}
     {error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}
-    <ChatFeed workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} messagesEndRef={end} setSidebarOpen={ignore} sidebarOpen={false} handleScroll={event => { const node = event.currentTarget; setShowBottom(node.scrollHeight - node.scrollTop - node.clientHeight > 100); }} showScrollBottom={false} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
+    <ChatFeed workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} messagesEndRef={end} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
     <ChatInput
       {...controls}
       compacting={Boolean(controls.compacting || contextUsage?.compactionInProgress)}

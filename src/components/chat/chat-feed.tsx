@@ -61,8 +61,8 @@ interface ChatFeedProps {
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
   setSidebarOpen: (o: boolean) => void;
   sidebarOpen: boolean;
-  handleScroll: (e: any) => void;
-  showScrollBottom: boolean;
+  onScrollPositionChange: (container: HTMLDivElement) => void;
+  getInitialScrollPosition?: () => number | 'bottom';
   isCompressed?: boolean;
   onOpenAgentTeam?: (agentName?: string) => void;
   onOpenWorkbenchSettings?: (tab: 'connections' | 'computer') => void;
@@ -2727,7 +2727,7 @@ const ChatDateDivider = React.memo(({ label }: { label: string }) => (
 const ChatFeedContent = React.memo<ChatFeedProps>(({
   scrollContainerId = 'chat-container',
   focusedQuestion,
-  traceLogs: incomingTraceLogs, chatId, isThinking, messagesEndRef, setSidebarOpen, sidebarOpen, handleScroll: externalHandleScroll, showScrollBottom, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
+  traceLogs: incomingTraceLogs, chatId, isThinking, messagesEndRef, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
   const questionSource = useLiveChat(focusedQuestion?.ledger, focusedQuestion?.chatId || '');
@@ -3007,6 +3007,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const userTurns = useMemo(() => {
     const ERROR_PATTERNS = ['agent stopped', 'execution failed', 'agent execution', '*agent', 'error:', 'failed:'];
     const isErrorText = (t: string) => ERROR_PATTERNS.some(p => t.toLowerCase().startsWith(p));
+    let turnNumber = 0;
     return groups.map((g, idx) => {
       if (
         (g[0]?.type === 'user_action' || g[0]?.type === 'steering_received') &&
@@ -3031,6 +3032,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         const attachmentName = firstAttachment?.name || firstAttachment?.file?.name || null;
         return {
           idx,
+          turnNumber: ++turnNumber,
           responseIdx: hasAssistantGroup ? idx + 1 : null,
           userText: getVisibleUserBoundaryText(g[0]),
           // Navigation previews are excerpts, not another rich message renderer.
@@ -3047,8 +3049,11 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         };
       }
       return null;
-    }).filter(Boolean).slice(-MAX_TURN_NAV_ITEMS) as Array<{ idx: number; responseIdx: number | null; userText: string; assistantText: string; attachmentName: string | null }>;
+    }).filter(turn => turn !== null);
   }, [groups, isSubAgentTab]);
+  const railTurns = userTurns.length > MAX_TURN_NAV_ITEMS
+    ? [userTurns[0], ...userTurns.slice(1 - MAX_TURN_NAV_ITEMS)]
+    : userTurns;
 
   const getTurnNavigationTarget = (container: HTMLElement, turn: { idx: number; responseIdx?: number | null }) => {
     const responseGroup = typeof turn.responseIdx === 'number'
@@ -3058,12 +3063,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       || responseGroup?.querySelector<HTMLElement>('[data-chat-turn-work-note-anchor]')
       || container.querySelector<HTMLElement>(`[data-chat-group-index="${ turn.idx }"]`);
   };
-
-  useEffect(() => {
-    if (userTurns.length > 0) {
-      setActiveTurnIdx(userTurns.length - 1);
-    }
-  }, [conversationIdentity, userTurns.length]);
 
   useEffect(() => {
     const navContainer = navContainerRef.current;
@@ -3092,16 +3091,15 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [userTurns.length, conversationIdentity, updateNavOverflow]);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const feedContentRef = useRef<HTMLDivElement>(null);
+  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0;
   const prevTraceActivityRef = useRef('');
   const shouldAutoFollowRef = useRef(false);
   const userScrollIntentUntilRef = useRef(0);
-  const lastScrollTopRef = useRef<number | null>(null);
   const lastFaceTraceRef = useRef('');
   const lastFaceLiveNotifyAtRef = useRef(0);
   const scrollUpdateFrameRef = useRef<number | null>(null);
   const autoFollowFrameRef = useRef<number | null>(null);
-  const scrollRestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const restoredScrollIdentityRef = useRef<string | null>(null);
   const [previewUserMessage, setPreviewUserMessage] = useState<{ text: string; index: number } | null>(null);
   const workspaceVisible = useWorkspacePaneVisible();
   const [hoveredTurn, setHoveredTurn] = useState<{ turn: any; rect: DOMRect } | null>(null);
@@ -3126,6 +3124,11 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const AUTO_FOLLOW_THRESHOLD = 24;
   const traceActivitySignature = useMemo(() => getTraceActivitySignature(traceLogs), [traceLogs]);
 
+  useEffect(() => {
+    const lastTurnIdx = Math.max(0, userTurns.length - 1);
+    setActiveTurnIdx(current => shouldAutoFollowRef.current ? lastTurnIdx : Math.min(current, lastTurnIdx));
+  }, [conversationIdentity, userTurns.length]);
+
   const pinLatestMessage = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container || !shouldAutoFollowRef.current || !isAppVisible()) return;
@@ -3133,12 +3136,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     // Work panels and the floating composer can both shrink during a live
     // transition. Never issue an upward scroll for that temporary geometry;
     // the browser will clamp naturally if the document really became shorter.
-    if (nextScrollTop <= container.scrollTop + 1) {
-      lastScrollTopRef.current = container.scrollTop;
-      return;
-    }
-    lastScrollTopRef.current = nextScrollTop;
-    container.scrollTop = nextScrollTop;
+    if (nextScrollTop > container.scrollTop + 1) container.scrollTop = nextScrollTop;
   }, []);
 
   const scheduleAutoFollow = useCallback(() => {
@@ -3170,6 +3168,20 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   useActivityScrollHandoff(scrollContainerRef, pauseAutoFollow);
 
   React.useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || !hasFeedContent || !workspaceVisible || restoredScrollIdentityRef.current === conversationIdentity) return;
+
+    // Wait for history to mount before restoring the position in its own pane.
+    const position = isThinking ? 'bottom' : getInitialScrollPosition?.();
+    if (position !== undefined) {
+      container.scrollTop = position === 'bottom' ? container.scrollHeight : position;
+    }
+    shouldAutoFollowRef.current = container.scrollHeight - container.scrollTop - container.clientHeight <= AUTO_FOLLOW_THRESHOLD;
+    restoredScrollIdentityRef.current = conversationIdentity;
+    onScrollPositionChange(container);
+  }, [conversationIdentity, getInitialScrollPosition, hasFeedContent, isThinking, onScrollPositionChange, workspaceVisible]);
+
+  React.useLayoutEffect(() => {
     const previous = autoFollowActivationRef.current;
     const openedRunningConversation = isThinking && previous.identity !== conversationIdentity;
     const recoveredRunningConversation = isThinking && !previous.thinking;
@@ -3187,32 +3199,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   useEffect(() => {
     previousConversationIdentityRef.current = conversationIdentity;
     setPreviewUserMessage(null);
-    shouldAutoFollowRef.current = false;
-    userScrollIntentUntilRef.current = 0;
-    lastScrollTopRef.current = null;
-    if (autoFollowFrameRef.current !== null) {
-      window.cancelAnimationFrame(autoFollowFrameRef.current);
-      autoFollowFrameRef.current = null;
-    }
-    if (scrollRestoreTimerRef.current !== null) clearTimeout(scrollRestoreTimerRef.current);
-    // The page restores each conversation's saved scroll position shortly
-    // after mounting. Do not race that restore by forcing the new feed to the
-    // bottom first; adopt bottom-follow only when the restored viewport is
-    // actually at the live tail.
-    scrollRestoreTimerRef.current = setTimeout(() => {
-      scrollRestoreTimerRef.current = null;
-      const container = scrollContainerRef.current;
-      if (!container) return;
-      lastScrollTopRef.current = container.scrollTop;
-      const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-      const openedWhileRunning = autoFollowActivationRef.current.identity === conversationIdentity &&
-        autoFollowActivationRef.current.thinking;
-      if (distanceFromBottom <= AUTO_FOLLOW_THRESHOLD || openedWhileRunning) {
-        shouldAutoFollowRef.current = true;
-        scheduleAutoFollow();
-      }
-    }, 90);
-  }, [conversationIdentity, scheduleAutoFollow]);
+  }, [conversationIdentity]);
 
   useEffect(() => {
     if (!workspaceVisible) setHoveredTurn(null);
@@ -3242,19 +3229,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 
 
 
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    // showScrollBottom is derived from geometry and can briefly become true
-    // while a final answer replaces its streaming row. Never interpret that
-    // programmatic layout transition as the user choosing to read upward.
-    if (distanceFromBottom <= AUTO_FOLLOW_THRESHOLD) {
-      shouldAutoFollowRef.current = true;
-    }
-  }, [showScrollBottom]);
-
   React.useLayoutEffect(() => {
     const hasTraceActivity = traceActivitySignature !== prevTraceActivityRef.current;
     prevTraceActivityRef.current = traceActivitySignature;
@@ -3281,18 +3255,17 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     observer.observe(container);
     if (content) observer.observe(content);
     return () => observer.disconnect();
-  }, [conversationIdentity, scheduleAutoFollow]);
+  }, [conversationIdentity, hasFeedContent, scheduleAutoFollow]);
 
   useEffect(() => {
     return () => {
       if (scrollUpdateFrameRef.current !== null) {
         window.cancelAnimationFrame(scrollUpdateFrameRef.current);
+        scrollUpdateFrameRef.current = null;
       }
       if (autoFollowFrameRef.current !== null) {
         window.cancelAnimationFrame(autoFollowFrameRef.current);
-      }
-      if (scrollRestoreTimerRef.current !== null) {
-        clearTimeout(scrollRestoreTimerRef.current);
+        autoFollowFrameRef.current = null;
       }
     };
   }, []);
@@ -3325,7 +3298,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const handleScrollWrap = (e: React.UIEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    lastScrollTopRef.current = container.scrollTop;
     if (distanceFromBottom <= AUTO_FOLLOW_THRESHOLD) {
       shouldAutoFollowRef.current = true;
     } else if (performance.now() <= userScrollIntentUntilRef.current) {
@@ -3337,16 +3309,12 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         autoFollowFrameRef.current = null;
       }
     }
-    latestScrollContainerRef.current = container;
+    if (hasFeedContent && workspaceVisible) onScrollPositionChange(container);
 
     if (scrollUpdateFrameRef.current !== null) return;
     scrollUpdateFrameRef.current = window.requestAnimationFrame(() => {
       scrollUpdateFrameRef.current = null;
-      const latestContainer = latestScrollContainerRef.current;
-      if (!latestContainer) return;
-      externalHandleScroll({ currentTarget: latestContainer } as React.UIEvent<HTMLDivElement>);
-
-      const containerRect = latestContainer.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
       const containerCenter = containerRect.top + containerRect.height / 2;
       let closestIdx = -1;
       let minDistance = Infinity;
@@ -3359,7 +3327,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       while (low <= high) {
         const middle = (low + high) >>> 1;
         const turn = userTurns[middle];
-        const el = getTurnNavigationTarget(latestContainer, turn);
+        const el = getTurnNavigationTarget(container, turn);
         if (!el) { high = middle - 1; continue; }
         const rect = el.getBoundingClientRect();
         const center = rect.top + rect.height / 2;
@@ -3524,13 +3492,13 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                 data-overflow-bottom={navOverflow.bottom}
                 className="eterx-chat-turns-list flex max-h-[min(42vh,320px)] flex-col overflow-y-auto overscroll-contain"
               >
-                {userTurns.map((turn, k) => (
+                {railTurns.map(turn => (
                   <motion.button
                     type="button"
                     key={turn.idx}
-                    data-turn-index={k}
-                    aria-label={`Go to turn ${ k + 1 }: ${ turn.userText.slice(0, 80) }`}
-                    aria-current={activeTurnIdx === k ? 'step' : undefined}
+                    data-turn-index={turn.turnNumber - 1}
+                    aria-label={`Go to turn ${ turn.turnNumber }: ${ turn.userText.slice(0, 80) }`}
+                    aria-current={activeTurnIdx === turn.turnNumber - 1 ? 'step' : undefined}
                     className="eterx-chat-turn-marker group relative flex min-h-[18px] w-[34px] shrink-0 items-center justify-center rounded-lg py-1 text-left outline-hidden transition-colors duration-150 hover:bg-[var(--muted)] focus-visible:bg-[var(--muted)] focus-visible:ring-2 focus-visible:ring-[var(--accent)]/30"
                     whileTap={{ scale: 0.94 }}
                     transition={{ type: 'spring', stiffness: 520, damping: 32 }}
@@ -3539,7 +3507,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                     onFocus={(event) => showHoveredTurn({ turn, rect: event.currentTarget.getBoundingClientRect() })}
                     onBlur={hideHoveredTurn}
                     onKeyDown={(event) => { if (event.key === 'Escape') setHoveredTurn(null); }}
-                    onClick={() => navigateToTurn(turn, k)}
+                    onClick={() => navigateToTurn(turn, turn.turnNumber - 1)}
                   >
                     <span className="eterx-chat-turns-dot" aria-hidden="true" />
                   </motion.button>
@@ -3605,7 +3573,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
               </div>
             )}
 
-            {(traceLogs.length > 0 || steeringDelivery.pending.length > 0) && (
+            {hasFeedContent && (
               <div ref={feedContentRef} className={`eterx-chat-feed-content w-full mx-auto pb-4 relative ${ isAgentBuilderFeed ? 'eterx-agent-builder-feed-content' : '' } ${ isCompressed ? 'max-w-[460px] pt-14' : 'max-w-[var(--eterx-reference-composer-max)] pt-16' }`}>
                 <LocalFileWorkspaceContext.Provider value={workspacePath || null}>
                 <LocalFilePathsContext.Provider value={localFilePaths}>
