@@ -411,7 +411,8 @@ export function recoverCheckpointMeasurement(checkpoint: Checkpoint, logs: any[]
     const storedSystemTokens = Object.values(retained).reduce((sum, count) => sum + count, 0);
     checkpoint.fixedContext = isFixedContextSections(sample.fixedContext) ? sample.fixedContext : {
       totalsOnly: true,
-      system: { systemPrompt: Math.max(0, sample.systemTokens - storedSystemTokens), rules: 0, skills: 0, subagentDefinitions: 0 },
+      ...(sample.instructionRevision !== undefined ? { excludesChatInstructions: true } : {}),
+      system: { systemPrompt: Math.max(0, sample.systemTokens - storedSystemTokens - (sample.instructionTokens || 0)), rules: 0, skills: 0, subagentDefinitions: 0 },
       tools: { toolDefinitions: Math.max(0, sample.toolTokens), skills: 0, subagents: 0, mcpDynamicTools: 0 },
     };
   }

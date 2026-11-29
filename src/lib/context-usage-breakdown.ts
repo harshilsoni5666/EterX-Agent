@@ -2,6 +2,7 @@ export type ContextUsageBreakdown = {
   systemPrompt: number;
   toolDefinitions: number;
   rules: number;
+  instructions: number;
   skills: number;
   mcpDynamicTools: number;
   subagentDefinitions: number;
@@ -26,6 +27,7 @@ export const CONTEXT_USAGE_CATEGORIES: Array<{
   { key: 'systemPrompt', label: 'System prompt', color: '#A3A3A3' },
   { key: 'toolDefinitions', label: 'Tool definitions', color: '#B07EE8' },
   { key: 'rules', label: 'Rules', color: '#6BB87B' },
+  { key: 'instructions', label: 'Instructions', color: '#68BDBB' },
   { key: 'skills', label: 'Skills', color: '#C4A882' },
   { key: 'mcpDynamicTools', label: 'MCP & dynamic tools', color: '#B38BAD' },
   { key: 'subagentDefinitions', label: 'Subagent definitions', color: '#6B9FD4' },
@@ -389,7 +391,10 @@ export type ContextUsageMeasuredSections = {
   system: ReturnType<typeof measureSystemSections>;
   tools: ReturnType<typeof measureToolSections>;
 };
-export type FixedContextSections = Pick<ContextUsageMeasuredSections, 'system' | 'tools'> & { totalsOnly?: boolean };
+export type FixedContextSections = Pick<ContextUsageMeasuredSections, 'system' | 'tools'> & {
+  totalsOnly?: boolean;
+  excludesChatInstructions?: true;
+};
 
 export function isFixedContextSections(value: unknown): value is FixedContextSections {
   const sections = value as Partial<FixedContextSections> | null;
@@ -474,6 +479,7 @@ export const buildContextUsageBreakdown = (input: {
     systemPrompt,
     toolDefinitions: measuredTools.toolDefinitions,
     rules,
+    instructions: 0,
     skills,
     mcpDynamicTools: measuredTools.mcpDynamicTools + measuredConversation.mcpDynamicTools,
     subagentDefinitions,
@@ -514,6 +520,10 @@ export const normalizeContextUsageBreakdown = (
     normalized[key] > normalized[largest] ? key : largest
   , visibleKeys[0]);
   calibrated[largestKey] += safeUsedTokens - assigned;
+  if (normalized.instructions > 0 && calibrated.instructions === 0) {
+    calibrated.instructions = 1;
+    calibrated[largestKey] -= 1;
+  }
   return calibrated;
 };
 

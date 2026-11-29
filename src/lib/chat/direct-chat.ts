@@ -72,7 +72,7 @@ import { formatUnknownError } from '../agent/error-format';
 import { CONTEXT_CONTINUITY_OPERATING_POLICY } from '../agent/context-operating-policy';
 import { FINAL_ANSWER_POLICY } from '../agent/response-format';
 import type { ChatInstructionMetadata } from '../chat-instructions';
-import { resolveChatInstructionPrompt } from '../chat-instructions.server';
+import { openPinnedChatInstructions, pinnedInstructionUsage, withPinnedChatInstructions, type PinnedChatInstructions } from '../chat-instructions.server';
 
 export type DirectChatHistoryMessage = {
   role: 'user' | 'model';
@@ -100,6 +100,7 @@ export type DirectChatRequest = ChatInstructionMetadata & {
   modelThinkingCapability?: ModelThinkingCapabilities | null;
   modelWireCapabilities?: string[];
   contextCompaction?: unknown;
+  useChatInstructions?: boolean;
   runId?: string;
   runtimeSettings?: ScopedRuntimeSettings | null;
 };
@@ -115,13 +116,12 @@ type PreparedAttachment = DirectChatAttachment & {
 
 const MAX_OUTPUT_TOKENS = 8192;
 
-const buildDirectSystemInstruction = async ({ chatId, chatInstructions }: DirectChatRequest) => [
+const buildDirectSystemInstruction = () => [
   FINAL_ANSWER_POLICY,
   CONTEXT_CONTINUITY_OPERATING_POLICY,
   !isBuiltinToolEnabled('chat', 'web_search')
     ? 'Web search is disabled for Chat in Settings > Agents. Answer from supplied context and existing knowledge; do not claim to browse, search, or verify live information. Explain when current sources are needed.'
     : '',
-  await resolveChatInstructionPrompt(chatId, chatInstructions),
 ].filter(Boolean).join('\n\n');
 
 // Recalled memory and attachment catalogues change between turns. Keep them
@@ -274,6 +274,7 @@ const compactDirectHistoryAtBoundary = async (
   model: string,
   history: ReturnType<typeof flattenHistory>,
   systemInstruction: string,
+  pinnedInstructions: PinnedChatInstructions,
   currentText: string,
   fabric: ContextFabric | null,
   onEvent?: (event: Record<string, unknown>) => void,
@@ -331,6 +332,7 @@ const compactDirectHistoryAtBoundary = async (
     kind,
     contents,
     systemInstruction: uncapsuledSystemInstruction,
+    pinnedInstructions: pinnedInstructionUsage(pinnedInstructions),
     // Count the current request as conversation while keeping it outside the
     // older-history source. Provider assembly appends it exactly once later.
     additionalConversationContent: currentText,
@@ -792,7 +794,11 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
   const thinking = resolveDirectThinking(request, provider, model);
   let history = flattenHistory(request.history || []);
   const continuity = await prepareDirectContinuity(request, history);
-  const baseSystemInstruction = await buildDirectSystemInstruction(request);
+  const baseSystemInstruction = buildDirectSystemInstruction();
+  const readInstructions = await openPinnedChatInstructions(
+    request.chatId, request.chatInstructions, request.useChatInstructions === true || Boolean(request.chatInstructions?.length),
+  );
+  let pinnedInstructions = readInstructions();
   let systemInstruction = baseSystemInstruction;
   const currentText = buildDirectRequestText(
     String(request.prompt || '').trim() || 'Please review the attached file or media and help me with it.',
@@ -804,6 +810,7 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
     model,
     history,
     systemInstruction,
+    pinnedInstructions,
     currentText,
     continuity.fabric,
     undefined,
@@ -819,16 +826,17 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
         provider,
         request.runtimeSettings,
         async key => {
+          const providerSystem = withPinnedChatInstructions(systemInstruction, pinnedInstructions);
           if (isNativeSessionProvider(provider)) {
             return (await runSubscriptionTurn(provider, { chatId: request.chatId, model, prompt: currentText, history,
-              attachments: request.mediaAttachments, instruction: systemInstruction, thinking: thinking?.level })).text;
+              attachments: request.mediaAttachments, instruction: providerSystem, thinking: thinking?.level })).text;
           }
           const attachments = await prepareAttachments(request.mediaAttachments || [], provider, key, model, request.modelWireCapabilities);
           return provider === 'gemini'
-            ? runGeminiDirect(model, key, history, currentText, attachments, thinking, systemInstruction)
+            ? runGeminiDirect(model, key, history, currentText, attachments, thinking, providerSystem)
             : provider === 'anthropic'
-              ? runAnthropicDirect(model, key, history, currentText, attachments, thinking, systemInstruction, request.chatId || request.runId)
-              : runOpenAiCompatibleDirect(provider, model, key, history, currentText, attachments, thinking, systemInstruction,
+              ? runAnthropicDirect(model, key, history, currentText, attachments, thinking, providerSystem, request.chatId || request.runId)
+              : runOpenAiCompatibleDirect(provider, model, key, history, currentText, attachments, thinking, providerSystem,
                 request.chatId || request.runId, request.modelWireCapabilities);
         },
         undefined,
@@ -841,12 +849,14 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
         contextOverflowRecoveryAttempts >= 2
         || !isProviderContextLimitError(error)
       ) throw error;
+      pinnedInstructions = readInstructions();
       const emergency = await compactDirectHistoryAtBoundary(
         request,
         provider,
         model,
         history,
         baseSystemInstruction,
+        pinnedInstructions,
         currentText,
         continuity.fabric,
         undefined,
@@ -1246,7 +1256,11 @@ export async function streamDirectChat(
   const thinking = resolveDirectThinking(request, provider, model);
   let history = flattenHistory(request.history || []);
   const continuity = await prepareDirectContinuity(request, history);
-  const baseSystemInstruction = await buildDirectSystemInstruction(request);
+  const baseSystemInstruction = buildDirectSystemInstruction();
+  const readInstructions = await openPinnedChatInstructions(
+    request.chatId, request.chatInstructions, request.useChatInstructions === true || Boolean(request.chatInstructions?.length),
+  );
+  let pinnedInstructions = readInstructions();
   let systemInstruction = baseSystemInstruction;
   const firstKey = getProviderKeyRound(provider, request.runtimeSettings, request.chatId || request.runId)[0] || getProviderKey(provider, request.runtimeSettings);
   const key = firstKey;
@@ -1418,6 +1432,7 @@ export async function streamDirectChat(
     model,
     history,
     systemInstruction,
+    pinnedInstructions,
     currentText,
     continuity.fabric,
     event => emit(event),
@@ -1542,22 +1557,26 @@ export async function streamDirectChat(
           provider,
           request.runtimeSettings,
           async attemptKey => {
+            const providerSystem = withPinnedChatInstructions(systemInstruction, pinnedInstructions);
             if (isNativeSessionProvider(provider)) {
               return runSubscriptionTurn(provider, { chatId: request.chatId, model, prompt: currentText, history,
-                attachments: request.mediaAttachments, instruction: systemInstruction, thinking: thinking?.level, signal,
+                attachments: request.mediaAttachments, instruction: providerSystem, thinking: thinking?.level, signal,
                 onText: onDelta, onThought: onReasoningDelta,
-                onContextUsage: sample => emit({ ...sample, contextRequestId: activeContextRequestId }) });
+                onContextUsage: sample => emit({
+                  ...sample, contextRequestId: activeContextRequestId,
+                  instructionTokens: pinnedInstructions.tokens, instructionRevision: pinnedInstructions.revision,
+                }) });
             }
             const attemptAttachments = attemptKey === firstKey
               ? attachments
               : await prepareAttachments(request.mediaAttachments || [], provider, attemptKey, model, request.modelWireCapabilities, signal);
             const attemptText = currentText;
             return provider === 'gemini'
-              ? streamGeminiDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, systemInstruction, signal)
+              ? streamGeminiDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, providerSystem, signal)
               : provider === 'anthropic'
-                ? streamAnthropicDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, systemInstruction, signal, request.chatId || request.runId)
+                ? streamAnthropicDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, providerSystem, signal, request.chatId || request.runId)
                 : streamOpenAiCompatibleDirect(provider, model, attemptKey, history, attemptText, attemptAttachments, thinking,
-                  onDelta, onReasoningDelta, systemInstruction, signal, request.chatId || request.runId, request.modelWireCapabilities);
+                  onDelta, onReasoningDelta, providerSystem, signal, request.chatId || request.runId, request.modelWireCapabilities);
           },
           signal,
           (attempt, totalAttempts, error) => resetProviderAttemptLifecycle({
@@ -1579,12 +1598,14 @@ export async function streamDirectChat(
         ) throw error;
 
         resetProviderAttemptLifecycle();
+        pinnedInstructions = readInstructions();
         const emergency = await compactDirectHistoryAtBoundary(
           request,
           provider,
           model,
           history,
           baseSystemInstruction,
+          pinnedInstructions,
           currentText,
           continuity.fabric,
           event => emit(event),

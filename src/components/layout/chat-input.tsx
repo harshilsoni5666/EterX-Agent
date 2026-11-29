@@ -2797,7 +2797,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     : null;
   const contextUsageRows = contextUsageBreakdown
     ? CONTEXT_USAGE_CATEGORIES
-        .filter(category => category.key !== 'providerOverhead' || contextUsageBreakdown.providerOverhead > 0)
+        .filter(({ key }) => (key !== 'providerOverhead' && key !== 'instructions') || contextUsageBreakdown[key] > 0)
         .map(category => ({
           ...category,
           label: category.key === 'skills'
@@ -2806,6 +2806,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           tokens: contextUsageBreakdown[category.key],
         }))
     : [];
+  const instructionSegment = contextUsageRows.find(row => row.key === 'instructions');
   const dockPositionClass = isEmptyHome
     ? 'top-[45%] -translate-y-1/2'
     : `eterx-chat-input-dock-active top-auto bottom-0 ${isCompressed ? 'pb-4 pt-8' : 'pb-5 pt-10'} bg-[linear-gradient(180deg,transparent_0%,var(--background)_32%,var(--background)_100%)]`;
@@ -3094,7 +3095,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         <div key={row.key} className="eterx-context-panel-row flex h-7 items-center gap-2.5 rounded-[8px] px-1.5">
                           <span className="h-3 w-3 shrink-0 rounded-[3px]" style={{ backgroundColor: row.color }} aria-hidden="true" />
                           <span className="eterx-context-panel-row-label min-w-0 flex-1 truncate text-[12px] font-medium">{row.label}</span>
-                          <span className="eterx-context-panel-row-value shrink-0 text-[12px] font-medium tabular-nums">
+                          <span className="eterx-context-panel-row-value shrink-0 text-[12px] font-medium tabular-nums" title={row.key === 'instructions' ? `${row.tokens.toLocaleString()} tokens · retained across compaction` : undefined}>
                             {formatContextUsageTokenCount(row.tokens)}
                           </span>
                         </div>
@@ -3944,6 +3945,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   Number.isFinite(contextUsage!.usedTokens) ? contextUsage!.usedTokens : 0,
                 ));
                 const exactUtilization = Math.max(0, Math.min(100, (safeUsedTokens / safeContextWindow) * 100));
+                const instructionShare = safeUsedTokens > 0 && instructionSegment
+                  ? exactUtilization * instructionSegment.tokens / safeUsedTokens : 0;
                 const usedPercent = formatContextUsagePercent(exactUtilization);
                 const leftPercent = formatContextUsagePercent(100 - exactUtilization);
                 const contextLabel = contextUsage!.isEstimated ? 'Estimated context' : 'Context window';
@@ -3994,6 +3997,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         strokeDasharray={`${exactUtilization} 100`}
                         visibility={exactUtilization > 0 ? 'visible' : 'hidden'}
                       />
+                      {instructionSegment && instructionShare > 0 && (
+                        <circle
+                          cx="12" cy="12" r="7.5" fill="none" pathLength="100"
+                          stroke={instructionSegment.color} strokeWidth="2.4" strokeLinecap="round"
+                          strokeDasharray={`${instructionShare} 100`}
+                          strokeDashoffset={instructionShare - exactUtilization}
+                        />
+                      )}
                     </svg>
                   </button>
                 </Tooltip>

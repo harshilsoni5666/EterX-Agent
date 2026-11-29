@@ -53,6 +53,7 @@ export async function POST(req: NextRequest) {
     const {
       prompt: rawPrompt,
       chatInstructions,
+      useChatInstructions,
       history = [],
       mediaAttachments = [],
       projectId = 'default_project',
@@ -177,6 +178,7 @@ export async function POST(req: NextRequest) {
             chatId,
             prompt,
             chatInstructions: normalizeChatInstructions(chatInstructions),
+            useChatInstructions: useChatInstructions === true,
             history: normalizeHistory(history),
             mediaAttachments: chatMediaAttachments,
             mode,

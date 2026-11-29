@@ -11,7 +11,7 @@ import { visibleUserRequest } from './chat-user-payload';
 import { normalizeImportedTraces } from './imports/presentation';
 import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
-import { mergeChatInstructions, normalizeChatInstructions } from './chat-instructions';
+import { mergeChatInstructions, normalizeChatInstructions, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
 import { mergeChatCommitReceipts } from './git/chat-commits';
 import { recordTelemetry } from './telemetry/runtime';
 import {
@@ -39,11 +39,14 @@ export interface ChatSnapshotWriteResult extends PersistedChatSnapshot {
   applied: boolean;
 }
 
+type InstructionSelections = Map<string, NonNullable<ChatInstructionMetadata['chatInstructions']>>;
+
 type ChatStoreState = {
   queue: Promise<unknown>;
   snapshot: PersistedChatSnapshot | null;
   primarySignature: string | null;
   pendingRead: Promise<PersistedChatSnapshot> | null;
+  instructionSelections: InstructionSelections;
 };
 
 // Next can bundle the import and chat routes separately. Share the same file
@@ -51,8 +54,26 @@ type ChatStoreState = {
 const chatStoreGlobal = globalThis as typeof globalThis & { __eterxChatStore?: ChatStoreState };
 const chatStore = chatStoreGlobal.__eterxChatStore ||= {
   queue: Promise.resolve(), snapshot: null, primarySignature: null, pendingRead: null,
+  instructionSelections: new Map(),
 };
 const auditedDialogueChats = new WeakMap<object, any>();
+
+function cacheChatSnapshot(snapshot: PersistedChatSnapshot, primarySignature: string | null) {
+  const previous = chatStore.instructionSelections;
+  const byChatId: InstructionSelections = new Map();
+  for (const chat of snapshot.chats as Array<{ id: string } & ChatInstructionMetadata>) {
+    if (!chat.chatInstructions) continue;
+    const prior = previous.get(chat.id);
+    byChatId.set(chat.id, prior && sameChatInstructions(prior, chat.chatInstructions) ? prior : chat.chatInstructions);
+  }
+  chatStore.instructionSelections = byChatId;
+  chatStore.snapshot = snapshot;
+  chatStore.primarySignature = primarySignature;
+  return snapshot;
+}
+
+export const readCommittedChatInstructions = (chatId: string) =>
+  chatStore.instructionSelections.get(chatId);
 
 const emptySnapshot = (): PersistedChatSnapshot => ({
   version: CHAT_STORE_VERSION,
@@ -625,9 +646,7 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
     if (normalized.chats.length === 0 && normalized.savedAt === 0) {
       emptyMarker = normalized;
     } else {
-      chatStore.snapshot = normalized;
-      chatStore.primarySignature = fileSignature;
-      return normalized;
+      return cacheChatSnapshot(normalized, fileSignature);
     }
   } catch (error: any) {
     // A Windows lock, permission failure, or I/O error does not mean the
@@ -659,9 +678,7 @@ async function readSnapshotFromDisk(): Promise<PersistedChatSnapshot> {
     await replaceSnapshotFile(CHAT_STORE_PATH, corruptPath);
     console.warn(`[ChatStore] Preserved malformed chat data at ${corruptPath}`);
   }
-  chatStore.snapshot = recovered;
-  chatStore.primarySignature = null;
-  return recovered;
+  return cacheChatSnapshot(recovered, null);
 }
 
 async function replaceSnapshotFile(source: string, target: string): Promise<void> {
@@ -699,10 +716,10 @@ async function writeSnapshot(snapshot: PersistedChatSnapshot): Promise<void> {
   }
   // Retain the normalized snapshot after a save instead of reading and
   // rebuilding every conversation again on the very next request.
-  chatStore.primarySignature = await fs.stat(CHAT_STORE_PATH)
+  const signature = await fs.stat(CHAT_STORE_PATH)
     .then(snapshotFileSignature)
     .catch(() => null);
-  chatStore.snapshot = snapshot;
+  cacheChatSnapshot(snapshot, signature);
 }
 
 export async function loadChatSnapshot(): Promise<PersistedChatSnapshot> {

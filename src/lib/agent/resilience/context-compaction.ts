@@ -73,6 +73,8 @@ export type ContextCompactionUsage = {
   requestedContextWindow?: number;
   utilizationPct: number;
   systemTokens: number;
+  instructionTokens?: number;
+  instructionRevision?: string;
   conversationTokens: number;
   toolTokens: number;
   fixedContext?: FixedContextSections;
@@ -716,6 +718,7 @@ export const measureRuntimeContext = (input: {
   systemInstruction?: unknown;
   tools?: unknown;
   savedFixedContext?: FixedContextSections;
+  pinnedInstructions?: Readonly<{ tokens: number; revision: string }>;
   contextWindow: number;
   providerReportedInputTokens?: number;
   /** Local estimate of the exact request that produced that provider count. */
@@ -752,24 +755,35 @@ export const measureRuntimeContext = (input: {
     systemInstruction: combinedSystemText,
     tools: input.tools,
   });
+  const instructionTokens = input.pinnedInstructions?.tokens ?? 0;
   // Checkpoints keep the capsule, but omit the regenerated prompt and tool
   // schemas. Save only their component counts so an idle compact measures
   // the same envelope without storing instructions or counting a capsule twice.
   const baseMessages = embeddedSystemText.filter(text => !text.startsWith('[SYSTEM - COMPACTED CONTEXT CAPSULE '));
-  const fixedContext: FixedContextSections = input.savedFixedContext || {
+  const fixedContext: FixedContextSections = input.savedFixedContext ? { ...input.savedFixedContext } : {
     system: baseMessages.length === embeddedSystemText.length ? measuredSections.system
       : measureContextUsageSections({ systemInstruction: [standaloneSystemText, ...baseMessages].filter(Boolean).join('\n\n') }).system,
     tools: measuredSections.tools,
   };
+  if (input.savedFixedContext && !fixedContext.excludesChatInstructions && instructionTokens) {
+    // Earlier builds blended the instruction block into the fixed system
+    // totals. Reattribute it when compacting an older, idle checkpoint.
+    const legacySystem = Object.values(fixedContext.system).reduce((total, tokens) => total + tokens, 0);
+    const { systemPrompt, skills, rules, subagentDefinitions } = normalizeContextUsageBreakdown(
+      fixedContext.system, Math.max(0, legacySystem - instructionTokens),
+    );
+    fixedContext.system = { systemPrompt, skills, rules, subagentDefinitions };
+  }
+  fixedContext.excludesChatInstructions = true;
   if (input.savedFixedContext) {
-    const retained = measuredSections.system, fixed = input.savedFixedContext.system;
+    const retained = measuredSections.system, fixed = fixedContext.system;
     measuredSections.system = {
       systemPrompt: retained.systemPrompt + fixed.systemPrompt, skills: retained.skills + fixed.skills,
       rules: retained.rules + fixed.rules, subagentDefinitions: retained.subagentDefinitions + fixed.subagentDefinitions,
     };
     measuredSections.tools = input.savedFixedContext.tools;
   }
-  const systemTokens = Object.values(measuredSections.system).reduce((sum, value) => sum + value, 0);
+  const systemTokens = Object.values(measuredSections.system).reduce((sum, value) => sum + value, instructionTokens);
   const conversationTokens = Object.values(measuredSections.conversation).reduce((sum, value) => sum + value, 0)
     + additionalEstimatedTokens;
   const toolTokens = Object.values(measuredSections.tools).reduce((sum, value) => sum + value, 0);
@@ -797,6 +811,7 @@ export const measureRuntimeContext = (input: {
     measuredSections,
   });
   measuredBreakdown.conversation += additionalEstimatedTokens;
+  measuredBreakdown.instructions = instructionTokens;
   const breakdown = normalizeContextUsageBreakdown(measuredBreakdown, usedTokens);
   return {
     breakdownVersion: 3,
@@ -804,13 +819,14 @@ export const measureRuntimeContext = (input: {
     contextWindow: input.contextWindow,
     utilizationPct: input.contextWindow > 0 ? (usedTokens / input.contextWindow) * 100 : 0,
     systemTokens,
+    ...(input.pinnedInstructions ? { instructionTokens, instructionRevision: input.pinnedInstructions.revision } : {}),
     conversationTokens,
     toolTokens,
     fixedContext,
     localEstimatedTokens,
     providerInputTokens,
     providerCalibrationApplied: hasCalibration,
-    breakdown: fixedContext.totalsOnly ? undefined : breakdown,
+    breakdown: fixedContext.totalsOnly && !instructionTokens ? undefined : breakdown,
   };
 };
 
@@ -2210,6 +2226,8 @@ type CompactInput = {
   systemInstruction?: unknown;
   tools?: unknown;
   savedFixedContext?: FixedContextSections;
+  /** Pinned text is attached at dispatch. Only its size reaches compaction. */
+  pinnedInstructions?: Readonly<{ tokens: number; revision: string }>;
   activeModel: ContextCompactionModel;
   rawSettings?: unknown;
   runtimeSettings?: ScopedRuntimeSettings | null;
@@ -2260,6 +2278,7 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
       additionalConversationContent: input.additionalConversationContent,
       additionalConversationTokenEstimate: input.additionalConversationTokenEstimate,
       savedFixedContext: input.savedFixedContext, breakdownSources: input.breakdownSources,
+      pinnedInstructions: input.pinnedInstructions,
       providerReportedInputTokens: calibration === 'provider' ? input.providerReportedInputTokens : undefined,
       providerReportedLocalEstimatedTokens: calibration === 'provider' ? input.providerReportedLocalEstimatedTokens : undefined,
     });

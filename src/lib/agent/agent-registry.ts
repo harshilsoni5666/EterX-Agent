@@ -3,6 +3,7 @@ import { setRuntimeSwarmMode } from './swarm-mode';
 import { requestManualCompaction, isManualCompactionActive, getManualCompactionJob, getDirectCompactionRun, type ManualCompactionResult } from './manual-compaction';
 import { compactSavedWorkingContext, recoverCheckpointMeasurement, type ManualCompactionFallback } from './working-context-checkpoint';
 import { loadChatById } from '../chat-store';
+import { openPinnedChatInstructions, pinnedInstructionUsage } from '../chat-instructions.server';
 import { settleScheduledTaskRun } from '../scheduled-task-store';
 import { compactContextAtBoundary } from './resilience/context-compaction';
 import { GoogleGenAI } from '@google/genai';
@@ -2773,6 +2774,7 @@ class AgentRegistry {
       if (execution && !execution.settled) await execution.promise.catch(() => undefined);
       const fabric = await getContextFabricForChat(chatId);
       const savedTask = await taskStore.getTask(chatId);
+      const readInstructions = await openPinnedChatInstructions(chatId, undefined, true);
       let receipt: ManualCompactionResult = { status: 'failed', error: 'No context measurement was available.' };
       await compactSavedWorkingContext(chatId, async checkpoint => {
         const owner = run?.runId || historyRunId || checkpoint.runId;
@@ -2789,6 +2791,7 @@ class AgentRegistry {
           chatId, runId: owner, kind: checkpoint.kind === 'gemini' ? 'gemini' : 'provider',
           contents: checkpoint.contents,
           savedFixedContext: checkpoint.fixedContext,
+          pinnedInstructions: pinnedInstructionUsage(readInstructions()),
           activeModel: { provider: checkpoint.provider as any, modelId: checkpoint.model },
           providerReportedInputTokens: checkpoint.calibration?.inputTokens,
           providerReportedLocalEstimatedTokens: checkpoint.calibration?.localTokens,
@@ -2802,6 +2805,7 @@ class AgentRegistry {
           },
         });
         receipt = result.manualResult;
+        checkpoint.fixedContext = result.usage.fixedContext;
         return result.failed ? null : result.contents;
       }, fallback, fabric);
       return receipt;

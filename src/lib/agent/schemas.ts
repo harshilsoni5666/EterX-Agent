@@ -53,6 +53,7 @@ export const ProjectContextSchema = z.object({
   userPreferences: z.record(z.string(), z.any()).optional(),
   errorHistory: z.array(z.string()).optional(),
   userName: z.string().optional(),
+  useChatInstructions: z.boolean().optional(),
   allowAgentSpawning: z.boolean().optional(),
   planMode: z.boolean().optional(),
   planImplementation: z.object({ planId: z.string().min(1), revision: z.number().int().positive() }).optional(),

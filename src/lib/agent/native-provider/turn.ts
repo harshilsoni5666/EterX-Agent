@@ -4,6 +4,7 @@ import path from 'node:path';
 import { SUBSCRIPTION_PROVIDER_NAMES, type NativeSessionProvider } from '../../native-provider-contract';
 import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
+import { withPinnedChatInstructions, type PinnedChatInstructions } from '../../chat-instructions.server';
 import { assertProviderAvailable, providerAvailabilitySignal } from '../../app-presentation/posthog';
 import { runAntigravityTurn } from '../antigravity/turn';
 import { runWithAntigravityAccount } from '../antigravity/provider';
@@ -26,11 +27,12 @@ type AgentContinuation = {
 };
 type NativeAgentHooks = {
   hasPendingInput?: (context: ProjectContext) => boolean;
-  prepareTurn: (context: ProjectContext, trace: Trace) => Promise<{
+  prepareTurn: (context: ProjectContext, trace: Trace) => {
     instruction: string;
+    pinnedInstructions: PinnedChatInstructions;
     runtimeContext: string;
     tools: (signal: AbortSignal) => NativeMcpTool[];
-  }>;
+  };
   nextTurn: (context: ProjectContext, trace: Trace, pass: number) => Promise<AgentContinuation | undefined>;
 };
 const TOOL_DIRECTIONS = {
@@ -195,16 +197,20 @@ export async function runNativeProviderAgent(
     for (let pass = 0; ; pass++) {
       id = pass ? baseId + ':' + pass : baseId;
       const agentTrace: Trace = event => { thoughtEvent(true); emit(event); };
-      const prepared = await hooks.prepareTurn(agentContext, agentTrace);
+      const prepared = hooks.prepareTurn(agentContext, agentTrace);
       const result = await runSubscriptionTurn(provider, {
-        chatId: context.ownerChatId || context.projectId, model, prompt: request.prompt, instruction: prepared.instruction,
+        chatId: context.ownerChatId || context.projectId, model, prompt: request.prompt,
+        instruction: withPinnedChatInstructions(prepared.instruction, prepared.pinnedInstructions),
         runtimeContext: prepared.runtimeContext, onPromptAccepted: request.onAccepted,
         history: messages, attachments: request.attachments, thinking: context.selectedThinkingLevel, signal: context.abortSignal,
         agent: {
           context: agentContext, trace: agentTrace, tools: prepared.tools,
           hasPendingInput: () => hooks.hasPendingInput?.(agentContext) ?? false,
         },
-        onContextUsage: emit,
+        onContextUsage: sample => emit({
+          ...sample, instructionTokens: prepared.pinnedInstructions.tokens,
+          instructionRevision: prepared.pinnedInstructions.revision,
+        }),
         onText(delta) {
           thoughtEvent(true);
           if (!answerStart) answerStart = Date.now();

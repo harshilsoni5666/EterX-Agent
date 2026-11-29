@@ -66,8 +66,7 @@ import { Tooltip } from '../components/ui/tooltip';
 import { WorkspacePaneVisibleContext } from '../components/ui/workspace-pane-visibility';
 import { UsageLoadingFallback } from '../components/usage/usage-loading';
 import { safeCopyTextToClipboard } from '../components/ui/copy-button';
-import { getNativeFilePath, normalizePathForComparison } from '../lib/path-utils';
-import { getActionPreviewCandidates, previewBelongsToAction, getDiffStats } from '../components/chat/thought-sequence';
+import { getNativeFilePath } from '../lib/path-utils';
 import { captureProxyScreenshot, hasPendingProxyControlWrites, prepareProxyAttachments, readProxyManagerResponse, readProxyManagerSnapshot, waitForProxyControlWrites, writeProxyControl, type ProxyControlSettings, type ProxyManagerSnapshot } from '../lib/proxy-chat-client';
 import { Shimmer } from '../components/ui/shimmer';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -2420,10 +2419,7 @@ function DeepWorkUI() {
   const [isCommitsLoading, setIsCommitsLoading] = useState(false);
   const [currentBranch, setCurrentBranch] = useState('safe-hardening');
   const [branchSearch, setBranchSearch] = useState('');
-  const [gitBranches, setGitBranches] = useState<Array<{ name: string; uncommitted: string | null }>>([
-    { name: 'main', uncommitted: null },
-    { name: 'safe-hardening', uncommitted: 'Uncommitted: 1 file' }
-  ]);
+  const [gitBranches, setGitBranches] = useState(['main', 'safe-hardening']);
   const [isCreatingBranch, setIsCreatingBranch] = useState(false);
   const [newBranchName, setNewBranchName] = useState('');
   const [gitError, setGitError] = useState<string | null>(null);
@@ -2497,9 +2493,9 @@ function DeepWorkUI() {
           setIsHeaderGitRepo(false);
           setCurrentBranch('main');
           setGitBranches(previous => (
-            previous.length === 1 && previous[0]?.name === 'main' && previous[0]?.uncommitted === null
+            previous.length === 1 && previous[0] === 'main'
               ? previous
-              : [{ name: 'main', uncommitted: null }]
+              : ['main']
           ));
         }
         return;
@@ -2542,13 +2538,10 @@ function DeepWorkUI() {
                     })
                     .filter((b: string) => {
                       return b && !b.includes(' ') && !b.includes('Sandbox') && !b.includes('error:') && !b.includes('fatal:');
-                    })
-                    .map((name: string) => ({ name, uncommitted: null }));
+                    });
                   if (list.length > 0) {
                     setGitBranches(previous => (
-                      previous.length === list.length && previous.every((branch, index) => (
-                        branch.name === list[index]?.name && branch.uncommitted === list[index]?.uncommitted
-                      ))
+                      previous.length === list.length && previous.every((branch, index) => branch === list[index])
                         ? previous
                         : list
                     ));
@@ -12492,6 +12485,12 @@ function DeepWorkUI() {
     const chatInstructions = sendTarget.fromFreshComposer
       ? normalizeChatInstructions(composerStatesRef.current.new_chat?.draftInstructions)
       : targetChat ? targetChat.chatInstructions : runOptionsOverride?.chatInstructions;
+    const instructionContext = chatInstructions?.length ? {
+      // The first send can outrun the chat save. Follow-ups need only the
+      // owning chat ID so the server can reuse its committed selection.
+      useChatInstructions: true,
+      ...(!targetChat ? { chatInstructions } : {}),
+    } : {};
     const targetComposerState = targetChatIdAtSend
       ? composerStatesRef.current[targetChatIdAtSend]
       : undefined;
@@ -13017,7 +13016,7 @@ function DeepWorkUI() {
           headers: { 'Content-Type': 'application/json', 'X-EterX-Workspace-View': sidebarFocusGroupRef.current === null ? 'standard' : 'focus' },
           body: JSON.stringify({
             prompt: promptText,
-            chatInstructions,
+            ...instructionContext,
             history: chatHistory,
             mediaAttachments,
             projectId: chatIdToUse,
@@ -13392,7 +13391,7 @@ function DeepWorkUI() {
             runLocation: runLocationVal,
             permissionMode,
             pinnedContext: {
-              chatInstructions,
+              ...instructionContext,
               planMode: readChatPlanMode(chatIdToUse),
               planImplementation: runOptionsOverride?.planImplementation,
               swarmMode: readChatSwarmMode(chatIdToUse),
@@ -13655,7 +13654,7 @@ function DeepWorkUI() {
 
     const scheduledDelegation = runOptionsOverride?.scheduledTaskMode === 'subagent' || runOptionsOverride?.scheduledTaskMode === 'swarm';
     const requestPinnedContext = {
-      chatInstructions,
+      ...instructionContext,
       telemetryWorkspaceView: sidebarFocusGroupRef.current === null ? 'standard' : 'focus',
       planMode: scheduledDelegation ? false : readChatPlanMode(chatIdToUse),
       planImplementation: runOptionsOverride?.planImplementation,
@@ -16088,12 +16087,13 @@ function DeepWorkUI() {
       history: mainContextHistory,
       chatId: activeChatId,
       draft: inputValue,
+      chatInstructions: activeWorkspaceChat?.chatInstructions,
       selectedModel: parseModelEntryKey(effectiveMainModelSelection),
       fallbackModel: isAgentBuilderComposer ? { provider: fallback.provider, modelId: fallback.modelName } : undefined,
       running: isThinking,
       activeRunId: activeChatId ? directChatRunsRef.current.get(activeChatId)?.id || pollRunIdRef.current.get(activeChatId) : undefined,
     });
-  }, [activeChatId, agentMode, buildingAgentId, contextSettingsRevision, effectiveMainModelSelection,
+  }, [activeChatId, activeWorkspaceChat?.chatInstructions, agentMode, buildingAgentId, contextSettingsRevision, effectiveMainModelSelection,
     inputValue, isThinking, mainContextLogs, mainContextHistory]);
   // Compute effective thinking state
   const mainAgentState = currentSubAgents.find(agent => agent.name === 'Main');
@@ -16234,166 +16234,6 @@ function DeepWorkUI() {
         : activeTurnTraceLogs.includes(workPanelPlan)
   );
 
-  const chatChangeStats = useMemo(() => {
-    const fileStatusMap = new Map<string, { path: string; status: 'MOD' | 'ADD' | 'DEL' }>();
-    const fileDiffsMap = new Map<string, { additions: number; deletions: number }>();
-    const latestActions = new Map<string, any>();
-    for (const entry of traceLogs) {
-      const id = entry?.toolCallId || entry?.traceId || entry?.id || entry?._feedPresentationId;
-      if (entry?.type === 'file_edit' && id) latestActions.set(String(id), entry);
-    }
-
-    for (const log of traceLogs) {
-      if (!log) continue;
-
-      // Only process file_edit logs to calculate changes, avoiding duplicate count from file_preview logs
-      if (log.type !== 'file_edit') {
-        continue;
-      }
-      const actionId = log.toolCallId || log.traceId || log.id || log._feedPresentationId;
-      if (actionId && latestActions.get(String(actionId)) !== log) continue;
-      const previews = getActionPreviewCandidates(log, traceLogs).filter(preview => previewBelongsToAction(preview, log, traceLogs));
-      const resultPreview = previews.findLast(preview => preview.fileOperationResult || preview.result);
-      const filePreviews = previews.filter(preview => preview.type === 'file_preview');
-
-      const args = log.toolArgs || log.args || {};
-      const text = String(log.text || log.content || log.secondary || '').toLowerCase();
-      const rawResult = resultPreview?.fileOperationResult ?? resultPreview?.result ?? log.toolResult ?? log.result;
-      let structuredResult = rawResult;
-      if (typeof rawResult === 'string') {
-        try { structuredResult = JSON.parse(rawResult); } catch { structuredResult = null; }
-      }
-      if (structuredResult?.rolledBack || structuredResult?.success === false || structuredResult?.error || structuredResult?.operation === 'none') continue;
-      const structuredChanges = Array.isArray(structuredResult?.changes) && structuredResult.changes.length
-        ? structuredResult.changes
-        : [
-          ...(Array.isArray(structuredResult?.filesCreated) ? structuredResult.filesCreated.map((path: string) => ({ path, action: 'created' })) : []),
-          ...(Array.isArray(structuredResult?.filesModified) ? structuredResult.filesModified.map((path: string) => ({ path, action: 'modified' })) : []),
-          ...(Array.isArray(structuredResult?.filesDeleted) ? structuredResult.filesDeleted.map((path: string) => ({ path, action: 'deleted' })) : []),
-        ];
-      if (structuredChanges.length > 0) {
-        for (const change of structuredChanges) {
-          const filePath = String(change?.path || '').trim();
-          if (!filePath) continue;
-          const key = normalizePathForComparison(filePath);
-          const status: 'MOD' | 'ADD' | 'DEL' = change?.action === 'created' ? 'ADD' : change?.action === 'deleted' ? 'DEL' : 'MOD';
-          const previousStatus = fileStatusMap.get(key)?.status;
-          fileStatusMap.set(key, { path: filePath, status: previousStatus === 'ADD' && status === 'MOD' ? 'ADD' : status });
-          const existing = fileDiffsMap.get(key) || { additions: 0, deletions: 0 };
-          const preview = filePreviews.findLast(item => normalizePathForComparison(item.filepath || item.filename) === key);
-          const stats = getDiffStats(preview, null);
-          fileDiffsMap.set(key, {
-            additions: existing.additions + Math.max(0, Number(preview?.linesAdded ?? change?.additions ?? change?.linesAdded ?? stats?.added) || 0),
-            deletions: existing.deletions + Math.max(0, Number(preview?.linesRemoved ?? change?.deletions ?? change?.linesRemoved ?? stats?.removed) || 0),
-          });
-        }
-        continue;
-      }
-
-      // Determine file status if we edit or write to a file
-      let targetFile = '';
-      const argFilename = args.TargetFile || args.targetFile || args.filePath || args.filepath || args.path || args.filename || args.fileName || log.filepath || log.filePath || filePreviews.at(-1)?.filepath || '';
-      if (argFilename && typeof argFilename === 'string') {
-        targetFile = argFilename.trim();
-      } else {
-        const filename = log.filename || log.secondary || '';
-        if (filename && typeof filename === 'string') {
-          let cleaned = filename.trim();
-          if (cleaned.startsWith('"') && cleaned.endsWith('"')) {
-            cleaned = cleaned.substring(1, cleaned.length - 1);
-          }
-          if (cleaned.includes('.') || cleaned.includes('/') || cleaned.includes('\\')) {
-            const lastPart = cleaned.split(/[/\\]/).pop() || '';
-            if (lastPart.includes('.')) {
-              targetFile = cleaned;
-            }
-          }
-        }
-      }
-
-      if (targetFile) {
-        const key = normalizePathForComparison(targetFile);
-        let fileStatus: 'MOD' | 'ADD' | 'DEL' = 'MOD';
-        if (
-          text.includes('created file') ||
-          text.includes('new file') ||
-          text.includes('wrote file')
-        ) {
-          fileStatus = 'ADD';
-        } else if (text.includes('deleted file') || text.includes('deleting file')) {
-          fileStatus = 'DEL';
-        }
-
-        const existingStatus = fileStatusMap.get(key);
-        // Prefer absolute path if available (contains slashes)
-        const pathVal = (targetFile.includes('/') || targetFile.includes('\\')) ? targetFile : (existingStatus?.path || targetFile);
-        if (!existingStatus || fileStatus === 'ADD' || fileStatus === 'DEL') {
-          fileStatusMap.set(key, { path: pathVal, status: fileStatus });
-        } else {
-          existingStatus.path = pathVal;
-        }
-      }
-
-      // Extract additions/deletions
-      let logAdditions = 0;
-      let logDeletions = 0;
-      const matchedPreview = filePreviews.findLast(item => normalizePathForComparison(item.filepath || item.filename) === normalizePathForComparison(targetFile));
-      const recordedDiff = getDiffStats(matchedPreview, log);
-      const addVal = recordedDiff?.added || 0;
-      const delVal = recordedDiff?.removed || 0;
-
-      if (!isNaN(addVal)) logAdditions = addVal;
-      if (!isNaN(delVal)) logDeletions = delVal;
-
-      if (targetFile) {
-        const key = normalizePathForComparison(targetFile);
-        const existing = fileDiffsMap.get(key) || { additions: 0, deletions: 0 };
-        fileDiffsMap.set(key, {
-          additions: existing.additions + logAdditions,
-          deletions: existing.deletions + logDeletions
-        });
-      }
-    }
-
-    let summedAdditions = 0;
-    let summedDeletions = 0;
-    const filesList = Array.from(fileStatusMap.entries()).map(([key, info]) => {
-      const diffs = fileDiffsMap.get(key) || { additions: 0, deletions: 0 };
-      summedAdditions += diffs.additions;
-      summedDeletions += diffs.deletions;
-      return {
-        path: info.path,
-        status: info.status,
-        additions: diffs.additions,
-        deletions: diffs.deletions
-      };
-    });
-
-    return {
-      additions: summedAdditions,
-      deletions: summedDeletions,
-      files: filesList
-    };
-  }, [traceLogs]);
-
-  const fetchGitInfo = useCallback(async () => {
-    // Completely disconnected from executing real git command lines on host.
-    // Calculate session uncommitted files dynamically from chatChangeStats
-    const filesCount = chatChangeStats?.files?.length || 0;
-    const uncommittedText = filesCount > 0 ? `Uncommitted: ${ filesCount } file${ filesCount > 1 ? 's' : '' }` : null;
-
-    setGitBranches(prev => {
-      const hasCurrent = prev.some(b => b.name === currentBranch);
-      const updatedList = hasCurrent ? [...prev] : [...prev, { name: currentBranch, uncommitted: null }];
-      return updatedList.map(b => {
-        if (b.name === currentBranch) {
-          return { ...b, uncommitted: uncommittedText };
-        }
-        return b;
-      });
-    });
-  }, [chatChangeStats?.files?.length, currentBranch]);
-
   const handleCheckoutBranch = async (branchName: string) => {
     setGitError(null);
     setCurrentBranch(branchName);
@@ -16413,17 +16253,6 @@ function DeepWorkUI() {
         console.error('Failed to checkout branch:', err);
       }
     }
-
-    // Update the uncommitted count immediately for the checked-out branch
-    const filesCount = chatChangeStats?.files?.length || 0;
-    const uncommittedText = filesCount > 0 ? `Uncommitted: ${ filesCount } file${ filesCount > 1 ? 's' : '' }` : null;
-    setGitBranches(prev => {
-      const hasBranch = prev.some(b => b.name === branchName);
-      const updatedList = hasBranch ? [...prev] : [...prev, { name: branchName, uncommitted: null }];
-      return updatedList.map(b => {
-        return { ...b, uncommitted: b.name === branchName ? uncommittedText : null };
-      });
-    });
   };
 
   const handleCreateBranchSubmit = async () => {
@@ -16448,15 +16277,7 @@ function DeepWorkUI() {
       }
     }
 
-    const filesCount = chatChangeStats?.files?.length || 0;
-    const uncommittedText = filesCount > 0 ? `Uncommitted: ${ filesCount } file${ filesCount > 1 ? 's' : '' }` : null;
-    setGitBranches(prev => {
-      const hasBranch = prev.some(b => b.name === newName);
-      const updatedList = hasBranch ? [...prev] : [...prev, { name: newName, uncommitted: null }];
-      return updatedList.map(b => {
-        return { ...b, uncommitted: b.name === newName ? uncommittedText : null };
-      });
-    });
+    setGitBranches(previous => previous.includes(newName) ? previous : [...previous, newName]);
 
     setIsCreatingBranch(false);
     setNewBranchName('');
@@ -16518,9 +16339,6 @@ function DeepWorkUI() {
       .catch(() => setGitStatusList([]));
   }, [activeWorkspacePath]);
 
-  useEffect(() => {
-    fetchGitInfo();
-  }, [traceLogs.length, isThinking, fetchGitInfo]);
   const petMonitorTitle = useMemo(() => {
     const activeChat = activeChatId ? chats.find(chat => chat.id === activeChatId) : null;
     if (activeChat?.title && !isDefaultChatTitle(activeChat.title)) return activeChat.title;
@@ -17251,7 +17069,7 @@ function DeepWorkUI() {
                                 type="button"
                                 className={`eterx-git-menu-row w-full text-left px-2.5 py-1.5 text-[12px] font-semibold rounded-lg transition-all flex items-center justify-between ${ hoveredSubmenu === 'branch' ? 'text-white bg-white/5' : 'text-white/75 hover:text-white hover:bg-white/5' }`}
                                 aria-expanded={hoveredSubmenu === 'branch'}
-                                onClick={() => { setHoveredSubmenu(previous => previous === 'branch' ? null : 'branch'); fetchGitInfo(); }}
+                                onClick={() => setHoveredSubmenu(previous => previous === 'branch' ? null : 'branch')}
 
                               >
                                 <div className="flex min-w-0 flex-1 items-center gap-2 pr-2">
@@ -17344,20 +17162,20 @@ function DeepWorkUI() {
                                         Select Branch
                                       </div>
                                       <div className="flex flex-col gap-0.5 max-h-[220px] overflow-y-auto eterx-scrollbar">
-                                        {gitBranches.map(b => {
-                                          const isCurrent = b.name === currentBranch;
+                                        {(gitBranches.includes(currentBranch) ? gitBranches : [...gitBranches, currentBranch]).map(branch => {
+                                          const isCurrent = branch === currentBranch;
                                           return (
                                             <button
-                                              key={b.name}
+                                              key={branch}
                                               type="button"
                                               className={`eterx-git-menu-row group/item flex items-center justify-between px-2.5 py-1.5 text-[12px] font-semibold rounded-lg transition-colors leading-none ${ isCurrent ? 'bg-white/[0.08] text-white' : 'text-white/60 hover:text-white hover:bg-white/5' }`}
                                               onClick={() => {
-                                                handleCheckoutBranch(b.name);
+                                                handleCheckoutBranch(branch);
                                                 setGithubDropdownOpen(false);
                                                 setHoveredSubmenu(null);
                                               }}
                                             >
-                                              <span className="truncate pr-1 text-left">{b.name}</span>
+                                              <span className="truncate pr-1 text-left">{branch}</span>
                                               {isCurrent && <Check className="h-3 w-3 shrink-0" />}
                                             </button>
                                           );
