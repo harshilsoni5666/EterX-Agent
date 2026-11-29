@@ -1,10 +1,12 @@
 'use client';
 
+export const loadSettingsPanel = () => import('../components/layout/settings-panel').then(mod => mod.SettingsPanel);
+
 const loaders = {
   agents: () => import('../components/agents/agents-view'),
   channels: () => import('../components/channels/agent-channels-view'),
   projects: () => import('../components/projects/projects-view'),
-  settings: () => import('../components/layout/settings-panel'),
+  settings: loadSettingsPanel,
 };
 
 export type AppPanel = keyof typeof loaders;

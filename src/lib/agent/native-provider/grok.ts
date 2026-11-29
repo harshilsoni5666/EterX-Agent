@@ -3,32 +3,64 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { AntigravityAcpClient, AntigravityRpcError } from '../antigravity/acp';
 import { configOptions, sessionModels } from '../antigravity/session-config';
 import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
-import { effortOptions, isInlineImage, isInlineText, nativeApproval, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
-import { NativeProviderAuthError, type NativeAdapter, type NativeProfile, type NativeTurn, type NativeToolEvent } from './types';
+import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
+import { NativeProviderAuthError, NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile, type NativeTurn } from './types';
 import { acpNativeMcp } from './tools';
 
-const CANCELLED = { outcome: { outcome: 'cancelled' } };
 const isAuthError = (error: unknown) => error instanceof AntigravityRpcError &&
   (error.code === -32000 || /not authenticated|auth.*requir|sign in|log in/i.test(error.message));
+const CANCELLED = { outcome: { outcome: 'cancelled' } };
+const ETERX_PROFILE = {
+  name: 'eterx',
+  description: 'EterX conversation runtime',
+  // Keep Grok's tool lookup and dispatch helpers for the supplied session tools.
+  tools: ['search_tool', 'use_tool'],
+  injectDefaultTools: false,
+  agentsMd: false,
+  discoverSkills: false,
+  inheritSkills: false,
+};
 
 async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: NativeTurn,
   onUpdate?: (update: any, meta: any) => void) {
   const command = requireProviderCli('grok', profile.binaryPath);
-  const args = ['--no-auto-update', '--permission-mode', 'default', '--no-subagents', '--no-plan'];
-  if (turn && (!turn.context || turn.onlyEterxTools)) args.push('--tools', '', '--disable-web-search');
-  else if (turn?.context?.planMode) args.push('--tools', 'Read,Grep,Glob,LS', '--disable-web-search');
+  const mcp = turn?.mcp;
+  const allowedTools = new Set(mcp?.toolNames.map(name => 'eterx__' + name));
   const client = new AntigravityAcpClient({
-    command, args: [...args, 'agent', 'stdio'], cwd: turn?.cwd || profile.directory,
-    env: providerEnvironment('grok', profile), signal, name: 'Grok Build', initializeMeta: { clientType: 'extension' },
+    command,
+    args: ['--no-auto-update', '--disable-web-search', 'agent', '--no-leader',
+      ...(turn ? ['--model', turn.model.id] : []), 'stdio'],
+    cwd: turn?.cwd || profile.directory,
+    env: {
+      ...providerEnvironment('grok', profile),
+      GROK_MEMORY: '0',
+      GROK_CLAUDE_AGENTS_ENABLED: 'false',
+      GROK_CLAUDE_HOOKS_ENABLED: 'false',
+      GROK_CLAUDE_MCPS_ENABLED: 'false',
+      GROK_CLAUDE_RULES_ENABLED: 'false',
+      GROK_CLAUDE_SKILLS_ENABLED: 'false',
+      GROK_CURSOR_AGENTS_ENABLED: 'false',
+      GROK_CURSOR_HOOKS_ENABLED: 'false',
+      GROK_CURSOR_MCPS_ENABLED: 'false',
+      GROK_CURSOR_RULES_ENABLED: 'false',
+      GROK_CURSOR_SKILLS_ENABLED: 'false',
+    },
+    signal, name: 'Grok Build', initializeMeta: { clientType: 'extension' },
     cancelMeta: { cancelTrigger: 'ctrl_c' }, onUpdate,
     async onPermission(params) {
-      const tool = params?.toolCall;
-      if (!turn?.context || (turn.context.planMode && !['read', 'search'].includes(tool?.kind))) return CANCELLED;
-      const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === 'allow_once');
-      if (typeof option?.optionId !== 'string') return CANCELLED;
-      const title = typeof tool?.title === 'string' ? tool.title.slice(0, 180) : 'Grok Build action';
-      const approved = await nativeApproval(turn, 'grok-build', { title, kind: tool?.kind, input: tool?.rawInput }, title);
-      return approved ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
+      const call = params?.toolCall;
+      const input = call?.rawInput;
+      const wrapped = input?.variant === 'MCPTool' || input?.variant === 'UseTool';
+      // Only forward inline calls to this turn's EterX tools. The EterX tool
+      // executor applies the user's actual approval and workspace policies.
+      if (wrapped && (!Object.hasOwn(input, 'tool_input') || Object.hasOwn(input, 'tool_input_file') ||
+        Object.hasOwn(input, 'file'))) return CANCELLED;
+      const name = wrapped ? input.tool_name : call?._meta?.['x.ai/tool']?.name;
+      if (signal.aborted || typeof name !== 'string' || !allowedTools.has(name)) return CANCELLED;
+      const once = Array.isArray(params?.options) && params.options.find((option: any) => option?.kind === 'allow_once');
+      return typeof once?.optionId === 'string'
+        ? { outcome: { outcome: 'selected', optionId: once.optionId } }
+        : CANCELLED;
     },
   });
   try {
@@ -37,9 +69,18 @@ async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: Nati
       throw new Error('Update Grok Build to a release with support for local subscription sign-in.');
     }
     await client.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } });
-    const supportsMcp = info.agentCapabilities?.mcpCapabilities?.http === true;
-    if (turn?.onlyEterxTools && turn.mcp && !supportsMcp) throw new Error('Update Grok Build to use it with this custom agent.');
-    const session = await client.newSession(undefined, turn?.mcp && supportsMcp ? [acpNativeMcp(turn.mcp)] : []);
+    if (mcp && info.agentCapabilities?.mcpCapabilities?.http !== true) {
+      throw new NativeProviderSetupError('Update Grok Build to a version that can run EterX tools.');
+    }
+    const session = await client.newSession({
+      mcpServers: mcp ? [acpNativeMcp(mcp)] : [],
+      meta: {
+        agentProfile: ETERX_PROFILE,
+        autoMode: false,
+        yoloMode: false,
+        ...(turn && { systemPromptOverride: turn.systemPrompt }),
+      },
+    });
     return { client, info, session };
   } catch (error) {
     await client.dispose();
@@ -107,7 +148,6 @@ export const grokBuildAdapter: NativeAdapter = {
     let contextSize = 0;
     let settle!: (update: any) => void;
     const complete = new Promise<any>(resolve => { settle = resolve; });
-    const toolEvents = new Map<string, NativeToolEvent>();
     const { client, info, session } = await openGrok(profile, turn.signal, turn, (update, meta) => {
       if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text') {
         answer += update.content.text;
@@ -122,16 +162,6 @@ export const grokBuildAdapter: NativeAdapter = {
           usage = grokUsage(update.usage) ?? usage;
           settle(update);
         }
-      } else if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate) && typeof update.toolCallId === 'string') {
-        const previous = toolEvents.get(update.toolCallId);
-        const event: NativeToolEvent = {
-          id: update.toolCallId, label: update.title || previous?.label || 'Grok Build action',
-          status: update.status === 'failed' ? 'error' : update.status === 'completed' ? 'completed' : 'running',
-          kind: ['edit', 'delete', 'move'].includes(update.kind) ? 'edit' : ['read', 'search'].includes(update.kind) ? 'read' : previous?.kind,
-          filename: update.locations?.find?.((entry: any) => typeof entry?.path === 'string')?.path || previous?.filename,
-        };
-        toolEvents.set(event.id, event);
-        turn.onTool?.(event);
       }
       if (contextSize && Number.isSafeInteger(meta?.totalTokens)) turn.onContext?.(meta.totalTokens, contextSize);
     });
@@ -182,9 +212,11 @@ export const grokBuildAdapter: NativeAdapter = {
       if (reason === 'cancelled') throw new Error('CANCELLED_BY_USER');
       if (reason === 'rate_limit' || reason === 'usage_limit') {
         turn.onLimit?.({ kind: reason === 'usage_limit' ? 'plan' : 'request' });
-        throw new Error('Grok Build reported a usage limit. See Usage → Limits for this account.');
+        throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.');
       }
-      if (reason === 'error') throw new Error('Grok Build could not complete the turn. Check your Grok usage and try again.');
+      if (reason === 'error') {
+        throw new NativeProviderTurnFailure('Grok Build could not complete the turn. Check your Grok usage and try again.');
+      }
       return { text: answer, usage: usage ?? grokUsage(result?.usage ?? result?._meta?.usage) };
     } finally {
       await client.dispose();

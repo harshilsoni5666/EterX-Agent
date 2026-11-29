@@ -2,7 +2,7 @@ import { mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NextRequest } from 'next/server';
 import { getEterxDataDir } from '../../../lib/agent/storage-paths';
-import { isAnnouncementId, isRecord } from '../../../lib/app-presentation/contract';
+import { encodePresentation, isAnnouncementId, isRecord } from '../../../lib/app-presentation/contract';
 import { readAppPresentation } from '../../../lib/app-presentation/posthog';
 import { rejectCrossOrigin } from '../agent/_shared';
 
@@ -12,7 +12,8 @@ export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'no-store, private' };
 
 export async function GET() {
-  return Response.json(await readAppPresentation(), { headers });
+  const result = await readAppPresentation();
+  return Response.json({ ...result, data: encodePresentation(result.data) }, { headers });
 }
 
 export async function POST(request: NextRequest) {

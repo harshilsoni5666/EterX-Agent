@@ -8,6 +8,8 @@ export class AntigravityRpcError extends Error {
 }
 
 type Pending = { resolve: (result: any) => void; reject: (error: Error) => void };
+export type AcpReadTextFile = { path: string; line?: number; limit?: number };
+export type AcpHttpMcpServer = { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> };
 type ClientOptions = {
   command: string;
   args: string[];
@@ -19,6 +21,7 @@ type ClientOptions = {
   cancelMeta?: Record<string, unknown>;
   onUpdate?: (update: any, meta?: any) => void;
   onPermission?: (params: any) => Promise<unknown>;
+  onReadTextFile?: (params: AcpReadTextFile) => { content: string } | undefined;
 };
 
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
@@ -79,6 +82,10 @@ export class AntigravityAcpClient {
             result => this.write({ id, result }),
             () => this.write({ id, result: CANCELLED }),
           );
+        } else if (message.method === 'fs/read_text_file' && forSession && this.options.onReadTextFile) {
+          const result = this.options.onReadTextFile(params);
+          if (result) this.write({ id, result });
+          else this.write({ id, error: { code: -32602, message: 'Use the EterX workspace tools to read files.' } });
         } else {
           this.write({ id, error: { code: -32601, message: 'This ACP client does not provide that capability.' } });
         }
@@ -121,17 +128,20 @@ export class AntigravityAcpClient {
     const result = await this.request('initialize', {
       protocolVersion: 1,
       clientInfo: { name: 'eterx', title: 'EterX', version: '1.0.0' },
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+      clientCapabilities: { fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false }, terminal: false },
       _meta: this.options.initializeMeta,
     });
     if (result?.protocolVersion !== 1) throw new Error(this.name + ' does not support ACP version 1.');
     return result;
   }
 
-  async newSession(systemInstruction?: string, mcpServers: unknown[] = []) {
+  async newSession({ mcpServers = [], meta }: {
+    mcpServers?: AcpHttpMcpServer[];
+    meta?: Record<string, unknown>;
+  } = {}) {
     const session = await this.request('session/new', {
       cwd: this.options.cwd, mcpServers,
-      ...(systemInstruction ? { _meta: { antigravity: { systemPrompt: { append: systemInstruction } } } } : {}),
+      ...(meta && { _meta: meta }),
     });
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error(this.name + ' did not open a session.');
     this.sessionId = session.sessionId;

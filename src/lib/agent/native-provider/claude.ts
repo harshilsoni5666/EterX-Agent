@@ -1,7 +1,7 @@
-import type { ModelInfo, Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { ModelInfo, Options, Query, SDKAssistantMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
-import { effortOptions, isInlineImage, isInlineText, nativeApproval, readNativeAttachment, sanitizedCounts } from './shared';
-import { NativeProviderAuthError, type NativeAdapter, type NativeProfile, type NativeTurnResult } from './types';
+import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts } from './shared';
+import { NativeProviderAuthError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile, type NativeTurnResult } from './types';
 import type { NativeUsageWindow } from '../../native-provider-contract';
 
 const sdk = () => require('@anthropic-ai/claude-agent-sdk') as typeof import('@anthropic-ai/claude-agent-sdk');
@@ -19,9 +19,9 @@ function cli(profile: NativeProfile, args: string[], signal: AbortSignal) {
 
 function opts(profile: NativeProfile, cwd: string, abortController: AbortController): Options {
   return {
-    cwd, abortController, env: providerEnvironment('claude', profile),
+    cwd, abortController, env: { ...providerEnvironment('claude', profile), CLAUDE_AGENT_SDK_CLIENT_APP: 'eterx' },
     pathToClaudeCodeExecutable: requireProviderCli('claude', profile.binaryPath),
-    settingSources: [], strictMcpConfig: true, persistSession: false, permissionMode: 'default',
+    settingSources: [], skills: [], strictMcpConfig: true, persistSession: false, permissionMode: 'default', tools: [],
   };
 }
 
@@ -42,7 +42,9 @@ function rateWindows(windows: Record<string, any>): NativeUsageWindow[] {
 async function inspect(profile: NativeProfile, signal: AbortSignal) {
   const status = await cli(profile, ['auth', 'status'], signal);
   signal.throwIfAborted();
-  if (status.code !== 0) throw new NativeProviderAuthError('Sign in using Claude Code in Subscription settings.');
+  if (status.code !== 0) throw new NativeProviderAuthError(profile.claudeConfigDir !== undefined
+    ? 'Run claude auth login in your terminal, then connect that sign-in in EterX.'
+    : 'Sign in using Claude Code in Subscription settings.');
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
   const q = sdk().query({
@@ -53,7 +55,7 @@ async function inspect(profile: NativeProfile, signal: AbortSignal) {
         else controller.signal.addEventListener('abort', () => resolve(), { once: true });
       });
     })(),
-    options: { ...opts(profile, profile.directory, controller), tools: [] },
+    options: opts(profile, profile.directory, controller),
   });
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
@@ -112,40 +114,53 @@ export const claudeCodeAdapter: NativeAdapter = {
     }
     const controller = new AbortController();
     const abort = () => controller.abort(turn.signal.reason);
-    const tools = !turn.context || turn.onlyEterxTools ? [] : turn.context.planMode ? ['Read', 'Glob', 'Grep', 'LS']
-      : ['Read', 'Glob', 'Grep', 'LS', 'Edit', 'Write', 'MultiEdit', 'Bash'];
+    const mcp = turn.mcp;
+    const allowedTools = mcp?.toolNames.map(name => 'mcp__eterx__' + name) ?? [];
     const effort = turn.thinking && turn.model.thinking?.wireValues?.[turn.thinking];
-    turn.signal.throwIfAborted();
-    const q = sdk().query({
-      prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
-        yield { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: blocks } };
-      })(),
-      options: {
-        ...opts(profile, turn.cwd, controller), model: turn.model.id, tools, includePartialMessages: true,
-        ...(turn.mcp && { mcpServers: { eterx: { type: 'http' as const, url: turn.mcp.url, headers: { Authorization: turn.mcp.authorization } } } }),
-        ...(['low', 'medium', 'high', 'xhigh', 'max'].includes(effort || '') && { effort: effort as Options['effort'] }),
-        async canUseTool(name, args, options) {
-          // The named MCP endpoint applies EterX permissions before running its tools.
-          if (turn.mcp && turn.tools.some(tool => name === 'mcp__eterx__' + tool.name)) return { behavior: 'allow', updatedInput: args };
-          if (!tools.includes(name) || options.signal.aborted ||
-            !await nativeApproval(turn, 'claude-code', { name, input: args }, name)) {
-            return { behavior: 'deny', message: 'EterX did not approve this action.' };
-          }
-          return { behavior: 'allow', updatedInput: args };
-        },
-      },
-    });
     turn.signal.addEventListener('abort', abort, { once: true });
     if (turn.signal.aborted) abort();
     const limits = new Map<string, NativeUsageWindow>();
-    const actions = new Map<string, { label: string; filename?: string }>();
+    let onPromptAccepted = turn.onPromptAccepted;
+    const acceptPrompt = () => { onPromptAccepted?.(); onPromptAccepted = undefined; };
     let answer = '';
     let hasDeltas = false;
     let latestContext = 0;
+    let assistantError: SDKAssistantMessage['error'];
     let result: NativeTurnResult | undefined;
+    let query: Query | undefined;
     try {
-      for await (const event of q) {
-        if (event.type === 'stream_event' && event.event.type === 'content_block_delta') {
+      turn.signal.throwIfAborted();
+      query = sdk().query({
+        prompt: (async function* (): AsyncGenerator<SDKUserMessage> {
+          yield { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: blocks } };
+        })(),
+        options: {
+          ...opts(profile, turn.cwd, controller), model: turn.model.id, includePartialMessages: true,
+          systemPrompt: turn.systemPrompt,
+          ...(mcp && {
+            mcpServers: { eterx: {
+              type: 'http' as const, url: mcp.url, headers: { Authorization: mcp.authorization },
+              timeout: 15 * 60_000, alwaysLoad: true,
+            } },
+            // EterX checks the arguments, mode and approval before executing every tool.
+            allowedTools,
+          }),
+          ...(['low', 'medium', 'high', 'xhigh', 'max'].includes(effort || '') && { effort: effort as Options['effort'] }),
+          async canUseTool(name, args, { signal }) {
+            return !signal.aborted && !turn.signal.aborted && allowedTools.includes(name)
+              ? { behavior: 'allow', updatedInput: args }
+              : { behavior: 'deny', message: 'This tool is not available in EterX.' };
+          },
+        },
+      });
+      for await (const event of query) {
+        if (event.type === 'system' && event.subtype === 'init' && mcp) {
+          const status = event.mcp_servers?.find(server => server.name === 'eterx')?.status;
+          if (!status || ['failed', 'disabled', 'needs-auth'].includes(status)) {
+            throw new NativeProviderTurnFailure('Claude Code could not connect to the EterX tools for this turn.');
+          }
+        } else if (event.type === 'stream_event' && event.event.type === 'content_block_delta') {
+          acceptPrompt();
           const delta = event.event.delta;
           if (delta.type === 'text_delta') {
             hasDeltas = true;
@@ -153,29 +168,23 @@ export const claudeCodeAdapter: NativeAdapter = {
             turn.onText(delta.text);
           } else if (delta.type === 'thinking_delta') turn.onThought?.(delta.thinking);
         } else if (event.type === 'assistant') {
+          if (event.error) {
+            assistantError = event.error;
+            continue;
+          }
+          acceptPrompt();
           const usage = event.message.usage;
-          latestContext = (usage?.input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0) +
-            (usage?.cache_read_input_tokens ?? 0) + (usage?.output_tokens ?? 0);
+          if (usage) {
+            latestContext = (usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) +
+              (usage.cache_read_input_tokens ?? 0) + usage.output_tokens) || latestContext;
+          }
           for (const block of event.message.content) {
             if (block.type === 'text' && !hasDeltas) {
               answer += block.text;
               turn.onText(block.text);
-            } else if (block.type === 'tool_use') {
-              const input = block.input as { file_path?: unknown } | null;
-              const filename = typeof input?.file_path === 'string' ? input.file_path : undefined;
-              actions.set(block.id, { label: block.name, filename });
-              turn.onTool?.({ id: block.id, label: block.name, status: 'running', filename,
-                kind: /Edit|Write/.test(block.name) ? 'edit' : /Read|Grep|Glob|LS/.test(block.name) ? 'read' : 'command' });
             }
           }
           hasDeltas = false;
-        } else if (event.type === 'user' && Array.isArray(event.message.content)) {
-          for (const block of event.message.content) {
-            if (block.type !== 'tool_result') continue;
-            const action = actions.get(block.tool_use_id);
-            if (!action) continue;
-            turn.onTool?.({ id: block.tool_use_id, ...action, status: block.is_error ? 'error' : 'completed' });
-          }
         } else if (event.type === 'rate_limit_event') {
           const rate = event.rate_limit_info;
           const resetAt = typeof rate.resetsAt === 'number' && Number.isFinite(rate.resetsAt) && rate.resetsAt > 0
@@ -189,9 +198,12 @@ export const claudeCodeAdapter: NativeAdapter = {
           }
         } else if (event.type === 'result') {
           if (event.is_error || event.subtype !== 'success') {
-            if ('api_error_status' in event && event.api_error_status === 401) throw new NativeProviderAuthError('Sign in to Claude Code again.');
-            throw new Error('Claude Code could not complete the turn. Check the account or its plan limits and try again.');
+            if (assistantError === 'authentication_failed' || ('api_error_status' in event && event.api_error_status === 401)) {
+              throw new NativeProviderAuthError('Sign in to Claude Code again.');
+            }
+            throw new NativeProviderTurnFailure('Claude Code could not complete the turn. Check the account or its plan limits and try again.');
           }
+          acceptPrompt();
           const totals = Object.values(event.modelUsage);
           const input = totals.reduce((sum, row) => sum + row.inputTokens + row.cacheReadInputTokens + row.cacheCreationInputTokens, 0);
           const contextWindow = event.modelUsage[turn.model.id]?.contextWindow || totals.at(-1)?.contextWindow;
@@ -211,12 +223,12 @@ export const claudeCodeAdapter: NativeAdapter = {
         }
       }
       turn.signal.throwIfAborted();
-      if (!result) throw new Error('Claude Code stopped before producing a result.');
+      if (!result) throw new NativeProviderTurnFailure('Claude Code stopped before producing a result.');
       return result;
     } finally {
-      q.close();
       turn.signal.removeEventListener('abort', abort);
       controller.abort();
+      query?.close();
     }
   },
 };

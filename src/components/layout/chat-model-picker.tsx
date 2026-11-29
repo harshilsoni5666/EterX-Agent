@@ -26,6 +26,8 @@ type ChatModelPickerProps<Model extends PickerModel> = {
   models: Model[];
   loading: boolean;
   onOpenApiSettings?: () => void;
+  onOpenSubscriptionSettings?: () => void;
+  onOpenClaudeCodeSettings?: () => void;
   selectedModel: Model | null;
   browsedProvider: MainAgentProvider | null;
   onBrowseProvider: (provider: MainAgentProvider) => void;
@@ -109,7 +111,8 @@ function PickerScrollPane({ resetKey, revealSelection, scrollKey, scrollPosition
 }
 
 export function ChatModelPicker<Model extends PickerModel>({
-  anchorRef, openBelow, models, loading, onOpenApiSettings, selectedModel, browsedProvider, onBrowseProvider, scrollPositions,
+  anchorRef, openBelow, models, loading, onOpenApiSettings, onOpenSubscriptionSettings, onOpenClaudeCodeSettings,
+  selectedModel, browsedProvider, onBrowseProvider, scrollPositions,
   providerLabels, getThinkingOptions, getThinkingLevel, getFastMode,
   onSelectModel, onSelectThinking, onChangeFastMode, onClose,
 }: ChatModelPickerProps<Model>) {
@@ -319,10 +322,18 @@ export function ChatModelPicker<Model extends PickerModel>({
               }) : (
                 <div className="eterx-model-picker-empty">
                   <p role="status">{loading ? 'Loading models…' : query ? 'No matching models' : 'No models available'}</p>
-                  {!query && !loading && onOpenApiSettings && (
-                    <button type="button" className="mt-2 text-[var(--composer-menu-ink)] underline underline-offset-2" onClick={onOpenApiSettings}>
-                      Open API settings
-                    </button>
+                  {!query && !loading && (onOpenApiSettings || onOpenSubscriptionSettings || onOpenClaudeCodeSettings) && (
+                    <div className="mt-2 flex flex-wrap justify-center gap-x-3 gap-y-2 text-[var(--composer-menu-ink)]">
+                      {onOpenSubscriptionSettings && <button type="button" className="underline underline-offset-2" onClick={onOpenSubscriptionSettings}>
+                        Connect Antigravity
+                      </button>}
+                      {onOpenClaudeCodeSettings && <button type="button" className="underline underline-offset-2" onClick={onOpenClaudeCodeSettings}>
+                        Connect Claude Code
+                      </button>}
+                      {onOpenApiSettings && <button type="button" className="underline underline-offset-2" onClick={onOpenApiSettings}>
+                        Open API settings
+                      </button>}
+                    </div>
                   )}
                 </div>
               )}

@@ -171,7 +171,7 @@ import { recordProviderDispatch, updateTelemetryTurn } from '../telemetry/runtim
 import { providerAvailabilitySignal } from '../app-presentation/posthog';
 import { createCodexSubscriptionClient } from './codex-subscription-runtime';
 import { runNativeProviderAgent } from './native-provider/turn';
-import { isNativeSessionProvider } from '../native-provider-contract';
+import { isNativeSessionProvider, type NativeSessionProvider } from '../native-provider-contract';
 import { waitForSubscriptionHandoff } from './subscription-handoff';
 import { withFastRequestTags } from './model-fast-mode';
 import { formatUnknownError } from './error-format';
@@ -2297,6 +2297,7 @@ ${ message.text }
     contextFabric?: ContextFabric,
     currentRequest = '',
     loadedSkills: Set<string> = new Set<string>(),
+    requireApprovalScope = false,
   ): Promise<any> {
     const deferredForSteering = this.deferToolForPendingHumanSteering(context);
     if (deferredForSteering) return deferredForSteering;
@@ -2565,7 +2566,7 @@ ${ message.text }
     if (!capabilityDecision.allowed) {
       return recordRejectedTool({ error: capabilityDecision.reason || `Tool ${ canonicalToolName } is not allowed` });
     }
-    const blockedTool = await requestToolApproval(canonicalToolName, effectiveArgs, context);
+    const blockedTool = await requestToolApproval(canonicalToolName, effectiveArgs, context, { requireScope: requireApprovalScope });
     if (blockedTool) return recordRejectedTool(blockedTool);
 
     const admittedTraceFields = buildToolTraceFields(canonicalToolName, effectiveArgs, label);
@@ -2690,6 +2691,84 @@ ${ message.text }
     } finally {
       toolExec.dispose();
     }
+  }
+
+  private async runNativeAgentWithEterxTools(
+    provider: NativeSessionProvider,
+    context: ProjectContext,
+    model: string,
+    message: string,
+    history: any[],
+    mediaFiles: AgentMediaFile[],
+    onTrace?: (trace: any) => void,
+  ) {
+    const infra = await this.buildLoopInfrastructure(context, message, onTrace, mediaFiles);
+    const conversationScopeId = this.getConversationScope(context);
+    const loadedSkills = new Set<string>();
+    let currentRequest = infra.userVisibleMessage;
+    return runNativeProviderAgent(provider, context, model, message, history, mediaFiles, onTrace, {
+      prepareTurn: (agentContext, emit) => {
+        this.refreshWorkingModes(agentContext);
+        const declarations = this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(agentContext), agentContext);
+        const prompt = this.buildUniversalPromptParts(agentContext, infra.dynamicContextParts.join('\n\n'), infra.runtimeProfileContext);
+        const workingSet = infra.contextFabric.compileWorkingSet(
+          currentRequest, isCodingAgentProfile((agentContext as any).agentProfile) ? 12_000 : 4_000,
+        );
+        return {
+          instruction: [prompt.fullPrompt, agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION].join('\n\n'),
+          runtimeContext: [prompt.runtimeContext, this.buildTemporalContext(agentContext), workingSet,
+            this.getActivePlanStateContext(conversationScopeId), infra.executionGovernor.buildGuidance()].filter(Boolean).join('\n\n'),
+          tools: signal => {
+            const runContext = agentContext as ProjectContext & { abortSignal?: AbortSignal; runAbortSignal?: AbortSignal };
+            const toolContext = { ...runContext, abortSignal: signal, runAbortSignal: runContext.runAbortSignal ?? runContext.abortSignal };
+            return declarations.map(({ name, description, parameters }) => ({
+              name, description, inputSchema: parameters,
+              execute: async (args: unknown) => {
+                signal.throwIfAborted();
+                const result = await this.executeMistralToolCall({ name, arguments: args }, toolContext, emit, [],
+                  infra.callHistory, infra.toolCallCounts, infra.sharedCacheDisabled, infra.executionGovernor,
+                  infra.evidenceLedger, infra.contextFabric, currentRequest, loadedSkills, true);
+                const { output, image } = splitComputerToolResult(name, result);
+                return {
+                  content: [
+                    { type: 'text' as const, text: this.stringifyMistralToolOutput(output) ?? '' },
+                    ...(image ? [{ type: 'image' as const, ...image }] : []),
+                  ],
+                  ...(output?.error || output?.success === false ? { isError: true } : {}),
+                };
+              },
+            }));
+          },
+        };
+      },
+      nextTurn: async (agentContext, emit, pass) => {
+        const runContext = agentContext as ProjectContext & { isSubAgent?: boolean; chatMediaContext?: string };
+        const readSteering = () => runContext.isSubAgent ? [] : this.drainLiveSteering(runContext.projectId);
+        const pending = readSteering();
+        const handoff = pending.length ? '' : await this.drainDelegatedWorkBeforeCompletion(runContext, pass, [], emit, currentRequest);
+        const steering = pending.length ? pending : readSteering();
+        if (!steering.length) return handoff ? { prompt: handoff } : undefined;
+
+        const human = steering.filter(item => item.metadata?._autonomyProxy !== true);
+        if (human.length) currentRequest = human.map(item => item.text).join('\n\n');
+        this.observeLiveSteering(infra.contextFabric, steering, infra.adaptiveHarness);
+        runContext.chatMediaContext = await buildChatMediaContext(runContext.ownerChatId || runContext.projectId);
+        const attachments = new Map<string, AgentMediaFile>();
+        for (const item of human) {
+          for (const file of item.metadata?.attachments ?? []) {
+            const filepath = file?.path || file?.localPath;
+            if (typeof filepath !== 'string' || !filepath) continue;
+            const name = typeof file.name === 'string' ? file.name : filepath;
+            attachments.set(file.id || filepath, { path: filepath, name, mimeType: normalizeAttachmentMime(name, file.mimeType) });
+          }
+        }
+        return {
+          prompt: [handoff, this.formatLiveSteering(steering)].filter(Boolean).join('\n\n'),
+          attachments: [...attachments.values()],
+          onAccepted: () => this.acknowledgeLiveSteering(runContext.projectId, steering, emit),
+        };
+      },
+    });
   }
 
   private async runMistralReActLoop(
@@ -5659,7 +5738,9 @@ OUTPUT CONTRACT
     };
 
     if (isNativeSessionProvider(this.activeProvider)) {
-      return settleMainProviderRun(runNativeProviderAgent(this.activeProvider, context, activeModelName, message, preparedHistory, mediaFiles, onTrace));
+      return settleMainProviderRun(this.runNativeAgentWithEterxTools(
+        this.activeProvider, context, activeModelName, message, preparedHistory, mediaFiles, onTrace,
+      ));
     }
 
     if (this.activeProvider === 'anthropic') {

@@ -278,9 +278,8 @@
   }
 
   .eterx-app-shell[data-platform="macos"] {
-    /* Keep this gutter even while native controls are temporarily hidden.
-       Revealing them must never move or cover the sidebar button. */
-    --eterx-native-controls-left: 84px;
+    --eterx-native-controls-left: max(86px, env(titlebar-area-x, 0px));
+    --eterx-mac-titlebar-corner-width: 76px;
   }
 
   /* Native title-bar labels and controls should behave like window chrome,
@@ -302,11 +301,47 @@
   }
 
   .eterx-app-shell[data-platform="macos"] .eterx-window-drag-layer {
-    left: calc(var(--eterx-native-controls-left) + var(--eterx-sidebar-control-width));
+    left: var(--eterx-mac-titlebar-corner-width);
   }
 
-  .eterx-mac-topbar-sidebar-spacer {
-    width: max(0px, calc(var(--eterx-shell-sidebar-width) - var(--eterx-native-controls-left) - var(--eterx-sidebar-control-width)));
+  /* Keep the reveal area stationary and clear of the sidebar button. */
+  .eterx-mac-titlebar-corner {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--eterx-mac-titlebar-corner-width);
+    pointer-events: auto;
+    -webkit-app-region: no-drag;
+  }
+
+  .eterx-mac-titlebar-leading {
+    display: flex;
+    height: 100%;
+    align-items: center;
+    gap: 14px;
+    padding-left: var(--eterx-native-controls-left);
+    transition: padding-left 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .eterx-mac-titlebar-leading[data-controls-space="compact"] {
+    padding-left: 16px;
+  }
+
+  .eterx-mac-titlebar-brand {
+    min-width: 52px;
+  }
+
+  .eterx-app-shell[data-sidebar-open="true"] .eterx-mac-titlebar-leading {
+    min-width: var(--eterx-shell-sidebar-width);
+  }
+
+  .eterx-app-shell[data-platform="macos"][data-sidebar-open="false"] .eterx-topbar-actions {
+    margin-left: 14px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .eterx-mac-titlebar-leading {
+      transition: none;
+    }
   }
 
   .eterx-global-topbar {
@@ -399,8 +434,9 @@
     width: var(--eterx-shell-sidebar-width);
   }
 
-  .eterx-app-shell[data-platform="macos"] .eterx-sidebar-topbar {
-    padding-left: calc(12px + var(--eterx-native-controls-left));
+  .eterx-mac-sidebar-topbar-spacer {
+    /* Leave a drag surface after the wordmark and button at either position. */
+    margin-left: calc(var(--eterx-native-controls-left) + 106px);
   }
 
   .eterx-sidebar-closed-toggle {
@@ -5024,7 +5060,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-settings-scroll-frame {
-  --settings-fade-size: 12px;
+  --settings-fade-size: 16px;
+  --settings-fade-stops: #000, rgb(0 0 0 / 55%) 40%, transparent;
 }
 
 .eterx-settings-scroll-frame > :first-child {
@@ -5045,20 +5082,24 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 
 .eterx-settings-scroll-frame::before {
   inset-block-start: 0;
-  mask-image: linear-gradient(to bottom, #000, transparent);
+  mask-image: linear-gradient(to bottom, var(--settings-fade-stops));
 }
 
 .eterx-settings-scroll-frame::after {
   inset-block-end: 0;
-  mask-image: linear-gradient(to top, #000, transparent);
+  mask-image: linear-gradient(to top, var(--settings-fade-stops));
 }
 
 .eterx-settings-scroll-frame[data-fade-top]::before,
 .eterx-settings-scroll-frame[data-fade-bottom]::after {
-  opacity: 1;
+  opacity: 0.94;
 }
 
 @media (width < 40rem) {
+  .eterx-settings-nav-frame {
+    --settings-fade-size: 13px;
+  }
+
   .eterx-settings-nav-frame > nav {
     scroll-padding-block: 0;
     scroll-padding-inline: var(--settings-fade-size);
@@ -5077,12 +5118,12 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 
   .eterx-settings-nav-frame::before {
     inset: 0 auto var(--settings-scrollbar-height, 0px) 0;
-    mask-image: linear-gradient(to right, #000, transparent);
+    mask-image: linear-gradient(to right, var(--settings-fade-stops));
   }
 
   .eterx-settings-nav-frame::after {
     inset: 0 0 var(--settings-scrollbar-height, 0px) auto;
-    mask-image: linear-gradient(to left, #000, transparent);
+    mask-image: linear-gradient(to left, var(--settings-fade-stops));
   }
 
   .eterx-settings-nav-frame::before,
@@ -5094,14 +5135,21 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 
   .eterx-settings-nav-frame[data-fade-left]::before,
   .eterx-settings-nav-frame[data-fade-right]::after {
-    opacity: 1;
+    opacity: 0.94;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .eterx-settings-scroll-frame::before,
   .eterx-settings-scroll-frame::after {
-    transition: opacity 120ms ease-out;
+    transition: opacity 150ms var(--settings-ease-out, ease-out);
+  }
+}
+
+@media (forced-colors: active) {
+  .eterx-settings-scroll-frame::before,
+  .eterx-settings-scroll-frame::after {
+    display: none;
   }
 }
 
@@ -8001,110 +8049,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   outline: none !important;
 }
 
-.eterx-release-highlights {
-  --update-highlights-bg: #202020;
-  --update-text: #f1f1f1;
-  --update-muted: #a3a3a3;
-  --update-accent: #94c6fa;
-  --update-divider: #ffffff14;
-  background: var(--update-highlights-bg);
-  border-color: var(--update-divider);
-  color: var(--update-text);
-}
-
-:root[data-theme="light"] .eterx-release-highlights {
-  --update-highlights-bg: #fff;
-  --update-text: #242424;
-  --update-muted: #656565;
-  --update-accent: #1765ad;
-  --update-divider: #00000012;
-}
-
-.eterx-release-header {
-  background: linear-gradient(110deg, color-mix(in srgb, var(--update-accent) 11%, transparent), transparent 75%);
-  border-color: var(--update-divider);
-}
-
-.eterx-release-summary {
-  color: color-mix(in srgb, var(--update-text) 40%, var(--update-muted));
-}
-
-.eterx-release-muted { color: var(--update-muted); }
-.eterx-release-accent { color: var(--update-accent); }
-
-.eterx-release-icon {
-  color: var(--update-accent);
-  background: color-mix(in srgb, var(--update-accent) 10%, transparent);
-}
-
-.eterx-release-version {
-  border-color: var(--update-divider);
-  color: var(--update-muted);
-  background: color-mix(in srgb, currentColor 6%, transparent);
-}
-
-.eterx-release-version[data-available="true"] {
-  border-color: color-mix(in srgb, currentColor 25%, transparent);
-  color: var(--update-accent);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-
-.eterx-release-category {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 5px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 16px;
-  color: var(--update-accent);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-}
-
-.eterx-release-category[data-kind="improved"] { color: #c3b0ed; }
-.eterx-release-category[data-kind="fixed"] { color: #8acdb2; }
-.eterx-release-category[data-kind="security"] { color: #e4bd77; }
-:root[data-theme="light"] .eterx-release-category[data-kind="improved"] { color: #7052a4; }
-:root[data-theme="light"] .eterx-release-category[data-kind="fixed"] { color: #247454; }
-:root[data-theme="light"] .eterx-release-category[data-kind="security"] { color: #865e19; }
-
-.eterx-release-highlights .eterx-release-category-heading {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.eterx-release-highlights .eterx-release-category-heading::before,
-.eterx-release-highlights .eterx-release-category-heading::after {
-  content: '';
-  flex: 1;
-  border-top: 1px solid var(--update-divider);
-}
-
-.eterx-release-highlights .eterx-release-category {
-  gap: 0.375rem;
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  border-radius: 999px;
-  padding-inline: 0.5rem;
-  font-size: 11px;
-}
-
-.eterx-release-highlights .eterx-release-category::before {
-  content: '';
-  border: 2.5px solid currentColor;
-  border-radius: 50%;
-}
-
-@media (forced-colors: active) {
-  .eterx-release-highlights {
-    --update-highlights-bg: Canvas;
-    --update-text: CanvasText;
-    --update-muted: CanvasText;
-    --update-accent: LinkText;
-    --update-divider: CanvasText;
-  }
-}
-
 /* Keep the thread switcher quiet at rest. Its pill surface is feedback for
    hover or an open menu, so the header does not carry a permanent container. */
 .eterx-thread-tab {
@@ -8942,12 +8886,10 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   background: rgba(255, 255, 255, 0.012);
 }
 
-/* Keep the latest-message control centered above the complete composer,
-   including progress and queued-message panels, at every panel width. */
+/* Center within the dock's content area so the button follows the composer
+   when a side panel adds padding to the dock. */
 .eterx-composer-scroll-latest {
-  left: 50% !important;
-  right: auto !important;
-  margin-left: -16px !important;
+  align-self: center;
   transform: none !important;
   translate: none !important;
   scale: none !important;

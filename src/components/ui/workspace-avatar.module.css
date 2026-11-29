@@ -22,3 +22,9 @@
 .glyph {
   color: inherit;
 }
+
+.initials {
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}

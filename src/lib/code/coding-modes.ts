@@ -3,7 +3,7 @@ export const CODING_LITE_TOOLS = ['workspace_run_command', 'workspace_edit_file'
 export const CODING_HEAVY_TOOLS = [
   ...CODING_LITE_TOOLS,
   'workspace_workbench', 'browser_control', 'computer', 'screen_agent', 'web_search', 'ask_user', 'task_decomposer',
-  'task_checkpoint', 'context_memory', 'wait_timer', 'get_skill_guidelines',
+  'task_checkpoint', 'context_memory', 'scheduled_tasks', 'wait_timer', 'get_skill_guidelines',
 ] as const;
 
 export type CodingAgentId = 'coding-lite' | 'coding-heavy';

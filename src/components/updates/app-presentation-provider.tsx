@@ -117,12 +117,13 @@ export function AppPresentationProvider({ children }: { children: ReactNode }) {
         }
         const available = envelope.announcementsCurrent === true ? data.announcement : null;
         current = available;
-        setAnnouncement(shown => shown?.id === available?.id ? available : null);
+        setAnnouncement(shown => envelope.announcementsCurrent !== true && (shown?.video || shown?.media?.length)
+          ? shown : shown?.id === available?.id ? available : null);
         void offerAnnouncement();
       } catch {
         if (!active) return;
         current = null;
-        setAnnouncement(null);
+        setAnnouncement(shown => shown?.video || shown?.media?.length ? shown : null);
         nextAt = Date.now() + 30_000 + Math.floor(Math.random() * 10_000);
       } finally {
         request = undefined;

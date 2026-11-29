@@ -1,24 +1,22 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
-import type { AntigravityAllowance, AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
+import type { AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
 import { readModelUsage } from '../../model-usage';
+import { observeSubscriptionConnections } from '../../telemetry/runtime';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
-import { AntigravityAcpClient, AntigravityRpcError } from './acp';
+import { AntigravityAcpClient, AntigravityRpcError, type AcpHttpMcpServer, type AcpReadTextFile } from './acp';
 import { installAntigravity, supportsAntigravity } from './installation';
 import {
-  binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
+  ANTIGRAVITY_AGENT, antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
   type SavedAccount, type SavedAntigravity,
 } from './profiles';
 import { modelThinking, selectSessionModel, sessionModels, thinkingOption } from './session-config';
 
-const exec = promisify(execFile);
 const CALLBACK = 'https://antigravity.google/oauth-callback';
 const CHILD_ENV = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|USERPROFILE|LOGNAME|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|COMSPEC|TMP|TEMP|TMPDIR|LANG|LANGUAGE|LC_.+|XDG_.+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE)$/i;
-const MIN_ALLOWANCE_INTERVAL_MS = 15_000;
 
 type Operation = {
   activity: NonNullable<AntigravityState['activity']>;
@@ -30,11 +28,6 @@ type AccountRuntime = {
   turns: number;
   leases: number;
   lastTurn?: AntigravityTurnUsage;
-  allowanceRequest?: { controller: AbortController; settled?: Promise<void> };
-  allowanceTimer?: ReturnType<typeof setTimeout>;
-  allowanceStartedAt: number;
-  allowanceDirty: boolean;
-  allowanceError?: string;
 };
 type Runtime = {
   saved: SavedAntigravity;
@@ -45,7 +38,7 @@ type Runtime = {
   revision: number;
   usageRevision: number;
   listeners: Set<() => void>;
-  scope: AsyncLocalStorage<{ accountId: string | null; model?: string }>;
+  scope: AsyncLocalStorage<{ accountId: string }>;
   writes: Promise<void>;
 };
 const globals = globalThis as typeof globalThis & { __eterxAntigravityProvider?: Runtime };
@@ -60,7 +53,7 @@ function runtime(): Runtime {
 function accountRuntime(store: Runtime, id: string): AccountRuntime {
   const existing = store.accounts.get(id);
   if (existing) return existing;
-  const account = { turns: 0, leases: 0, allowanceStartedAt: 0, allowanceDirty: false };
+  const account = { turns: 0, leases: 0 };
   store.accounts.set(id, account);
   return account;
 }
@@ -78,25 +71,19 @@ function publish(store: Runtime) {
 
 function publicState(store: Runtime): AntigravityState {
   const { saved, operation } = store;
-  const connected = saved.version ? saved.accounts.filter(account => account.connected) : [];
-  const active = connected[0];
-  const models = new Map<string, AntigravityState['models'][number]>();
-  for (const account of connected) {
-    for (const model of account.models) if (!models.has(model.id)) models.set(model.id, { ...model, capabilities: account.capabilities });
-  }
+  const active = saved.version ? activeAccount(store) : undefined;
   return {
     revision: revision(store), usageRevision: `${store.epoch}:${store.usageRevision}`,
     supported: supportsAntigravity, version: saved.version, connected: Boolean(active), activeAccountId: active?.id ?? null,
-    models: [...models.values()],
+    models: active?.models.map(model => ({ ...model, capabilities: active.capabilities })) ?? [],
     capabilities: active?.capabilities ?? NO_MEDIA,
     activity: operation?.activity ?? null, activityAccountId: operation?.accountId ?? null,
     authorizationUrl: operation?.login && !operation.login.submitted ? operation.login.url : null,
     error: store.error,
-    accounts: saved.accounts.map(({ id, label, connected, allowance, allowanceUpdatedAt }) => {
+    accounts: saved.accounts.map(({ id, label, connected }) => {
       const live = store.accounts.get(id);
       return {
-        id, label, connected, allowance, allowanceUpdatedAt, runningTurns: runningTurns(live),
-        lastTurn: live?.lastTurn ?? null, allowanceError: live?.allowanceError ?? null, loadingAllowance: Boolean(live?.allowanceRequest),
+        id, label, connected, runningTurns: runningTurns(live), lastTurn: live?.lastTurn ?? null,
       };
     }),
   };
@@ -125,6 +112,7 @@ function save(store: Runtime, update: (saved: SavedAntigravity) => SavedAntigrav
     if (next.activeAccountId && !next.accounts.some(account => account.id === next.activeAccountId)) next.activeAccountId = null;
     await writeAntigravityProfiles(next);
     store.saved = next;
+    observeSubscriptionConnections('antigravity', next.accounts.filter(account => account.connected).length);
     publish(store);
   });
   store.writes = write.catch(() => undefined);
@@ -134,7 +122,7 @@ function save(store: Runtime, update: (saved: SavedAntigravity) => SavedAntigrav
 function saveAccount(store: Runtime, id: string, patch: Partial<SavedAccount>, signal?: AbortSignal) {
   return save(store, saved => {
     if (signal?.aborted || !saved.accounts.some(account => account.id === id)) return saved;
-    return { ...saved, activeAccountId: saved.activeAccountId || (patch.connected === true ? id : null),
+    return { ...saved,
       accounts: saved.accounts.map(account => account.id === id ? { ...account, ...patch } : account) };
   });
 }
@@ -166,11 +154,20 @@ function errorMessage(error: unknown, fallback: string): string {
     : fallback;
 }
 
-type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate' | 'onPermission'> & { mcpServers?: unknown[] };
+type TurnSetup = {
+  systemPromptAppend?: string;
+  mcpServers: AcpHttpMcpServer[];
+  readToolSchema: (directory: string, request: AcpReadTextFile) => { content: string } | undefined;
+};
+type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate' | 'onPermission'>;
 
-function createClient(id: string, options: SessionOptions) {
+function createClient(id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
   return new AntigravityAcpClient({ ...options, command: binary(),
-    args: ['acp', ...nativeProfileArgs(id), ...(options.mcpServers?.length ? ['--process-per-session'] : [])], env: env(id) });
+    args: ['acp', ...nativeProfileArgs(id), ...(turn ? ['--agent', ANTIGRAVITY_AGENT] : []),
+      ...(turn?.mcpServers.length ? ['--process-per-session'] : [])],
+    env: env(id),
+    onReadTextFile: turn && ((request: AcpReadTextFile) => turn.readToolSchema(antigravityMcpSchemas(id), request)),
+  });
 }
 
 async function authenticate(client: AntigravityAcpClient, id: string) {
@@ -180,12 +177,20 @@ async function authenticate(client: AntigravityAcpClient, id: string) {
   return info;
 }
 
-async function openClient(client: AntigravityAcpClient, id: string, instruction?: string, mcpServers: unknown[] = []) {
+async function openClient(client: AntigravityAcpClient, id: string, turn: TurnSetup) {
   const info = await authenticate(client, id);
-  const extension = info.agentCapabilities?._meta?.antigravity?.systemPrompt;
-  const session = await client.newSession(extension?.append === true ? instruction : undefined,
-    info.agentCapabilities?.mcpCapabilities?.http === true ? mcpServers : []);
-  return { accountId: id, info, session, appended: extension?.append === true };
+  const appended = info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+  const supportsMcp = info.agentCapabilities?.mcpCapabilities?.http === true;
+  if (turn.mcpServers.length && !supportsMcp) {
+    throw new Error('Update the Antigravity runtime in Settings → Subscription to use EterX tools.');
+  }
+  const session = await client.newSession({
+    mcpServers: turn.mcpServers,
+    meta: appended && turn.systemPromptAppend
+      ? { antigravity: { systemPrompt: { append: turn.systemPromptAppend } } }
+      : undefined,
+  });
+  return { accountId: id, info, session };
 }
 
 async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
@@ -276,114 +281,18 @@ function submitCode(store: Runtime, raw: unknown) {
   publish(store);
 }
 
-function parseAllowance(stdout: string): AntigravityAllowance[] {
-  let payload;
-  try { payload = JSON.parse(stdout.trim()); }
-  catch { throw new Error('Antigravity did not return plan limits for this account.'); }
-  const groups = [payload?.command?.data, payload?.data, payload].find(item => Array.isArray(item?.groups))?.groups;
-  if (!Array.isArray(groups)) throw new Error('Antigravity did not return plan limits for this account.');
-  const windows: AntigravityAllowance[] = [];
-  for (const group of groups) {
-    const name = String(group?.title || group?.label || group?.name || group?.display_name || group?.displayName || group?.group || 'Models').slice(0, 120);
-    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
-      const window = String(bucket?.window || bucket?.name || '').slice(0, 80);
-      if (!window) continue;
-      const fraction = bucket?.remaining_fraction ?? bucket?.remainingFraction;
-      const remaining = typeof fraction === 'number' && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? fraction : null;
-      const reset = Date.parse(bucket?.reset_time || bucket?.resetTime || '');
-      windows.push({ group: name, window, remaining, resetAt: Number.isFinite(reset) ? reset : null });
-    }
-  }
-  if (!windows.length) throw new Error('Antigravity did not return plan limits for this account.');
-  return windows.slice(0, 40);
-}
-
-async function refreshAllowance(id: string, signal: AbortSignal) {
-  requireProfileSignIn(id);
-  await prepareAntigravityProfile(id);
-  signal.throwIfAborted();
-  const command = exec(binary(), [...nativeProfileArgs(id), '--output-format', 'json', '--print', '/usage'], {
-    cwd: setupWorkspace(), env: env(id), timeout: 90_000, signal, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
-  });
-  const closed = new Promise<void>(resolve => command.child.once('close', () => resolve()));
-  let stdout: string;
-  try {
-    ({ stdout } = await command);
-  } catch {
-    throw new Error('Antigravity could not refresh plan limits.');
-  } finally {
-    await closed;
-  }
-  return parseAllowance(stdout);
-}
-
-function stopAllowance(live: AccountRuntime) {
-  clearTimeout(live.allowanceTimer);
-  live.allowanceTimer = undefined;
-  live.allowanceDirty = false;
-  live.allowanceRequest?.controller.abort();
-  live.allowanceError = undefined;
-  return live.allowanceRequest?.settled;
-}
-
 async function markDisconnected(store: Runtime, id: string) {
   const live = accountRuntime(store, id);
-  stopAllowance(live);
   live.lastTurn = undefined;
   await save(store, saved => {
     const accounts = saved.accounts.map(account => account.id !== id ? account : {
-      ...account, connected: false, models: [], capabilities: NO_MEDIA, allowance: [], allowanceUpdatedAt: null,
+      ...account, connected: false, models: [], capabilities: NO_MEDIA,
     });
-    return { ...saved, accounts, activeAccountId: saved.activeAccountId === id
-      ? accounts.find(account => account.connected)?.id ?? null : saved.activeAccountId };
+    return { ...saved, accounts, activeAccountId: saved.activeAccountId === id ? null : saved.activeAccountId };
   });
 }
 
-function queueAllowance(store: Runtime, id: string, force = false) {
-  const connected = () => store.saved.accounts.some(account => account.id === id && account.connected);
-  if (!store.saved.version || !connected() || signingOut(store.operation, id)) return;
-  const live = accountRuntime(store, id);
-  if (live.allowanceRequest) {
-    if (!force) live.allowanceDirty = true;
-    return;
-  }
-  if (live.allowanceTimer && !force) return;
-  clearTimeout(live.allowanceTimer);
-  live.allowanceTimer = undefined;
-  const start = () => {
-    live.allowanceTimer = undefined;
-    if (!connected() || signingOut(store.operation, id) || live.allowanceRequest) return;
-    const request: NonNullable<AccountRuntime['allowanceRequest']> = { controller: new AbortController() };
-    const { signal } = request.controller;
-    live.allowanceRequest = request;
-    live.allowanceStartedAt = Date.now();
-    live.allowanceError = undefined;
-    publish(store);
-    request.settled = refreshAllowance(id, signal).then(
-      allowance => saveAccount(store, id, { allowance, allowanceUpdatedAt: Date.now() }, signal),
-    ).catch(async error => {
-      if (signal.aborted) return;
-      if (authRequired(error)) {
-        await markDisconnected(store, id).catch(() => undefined);
-      } else live.allowanceError = errorMessage(error, 'Antigravity plan limits are unavailable.');
-    }).finally(() => {
-      live.allowanceRequest = undefined;
-      publish(store);
-      if (live.allowanceDirty) {
-        live.allowanceDirty = false;
-        queueAllowance(store, id);
-      }
-    });
-  };
-  if (force) start();
-  else {
-    live.allowanceTimer = setTimeout(start, Math.max(900, MIN_ALLOWANCE_INTERVAL_MS - (Date.now() - live.allowanceStartedAt)));
-    live.allowanceTimer.unref();
-  }
-}
-
-async function logout(store: Runtime, id: string, signal: AbortSignal) {
-  await stopAllowance(accountRuntime(store, id));
+async function logout(id: string, signal: AbortSignal) {
   if (!hasProfileSignIn(id)) return;
   await prepareAntigravityProfile(id);
   const client = createClient(id, { cwd: setupWorkspace(), signal });
@@ -419,16 +328,13 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
   const reset = action === 'disconnect-all';
   if (reset && !accounts.some(account => account.connected || hasProfileSignIn(account.id))) return publicState(store);
   if (!supportsAntigravity) throw new Error('Antigravity is unavailable on this desktop platform.');
-  if (action === 'install' && store.saved.version) return publicState(store);
   if (action !== 'install' && !store.saved.version) throw new Error('Install Antigravity before continuing.');
 
   const account = accountId ? accounts.find(item => item.id === accountId) : activeAccount(store);
-  if (action === 'usage') {
-    if (!account?.connected) throw new Error('Connect this Antigravity account to see its plan limits.');
-    queueAllowance(store, account.id, true);
-    return publicState(store);
-  }
   if (store.operation) throw new Error('Another Antigravity account action is in progress.');
+  if (action === 'install' && accounts.some(item => runningTurns(store.accounts.get(item.id)))) {
+    throw new Error('Wait for Antigravity turns to finish before updating the runtime.');
+  }
   const signingIn = action === 'sign-in';
   const target = reset || action === 'install' ? undefined : signingIn && !accountId
     ? newAntigravityAccount(randomUUID(), label?.trim() || `Google account ${accounts.length + 1}`)
@@ -456,7 +362,7 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
         let failure: unknown;
         for (const { id } of accounts) {
           try {
-            await logout(store, id, signal);
+            await logout(id, signal);
             await markDisconnected(store, id);
           } catch (error) { failure ??= error; }
         }
@@ -468,24 +374,21 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
             if (!accountId) await save(store, saved => ({ ...saved, accounts: [...saved.accounts, target] }));
             await signIn(store, id, operation);
             await save(store, saved => ({ ...saved, activeAccountId: id }));
-            queueAllowance(store, id);
             break;
           case 'switch':
             requireProfileSignIn(id);
-            await save(store, saved => ({ ...saved, activeAccountId: id }));
             if (!target.models.length) await probe(store, id, signal);
-            queueAllowance(store, id);
+            await save(store, saved => ({ ...saved, activeAccountId: id }));
             break;
           case 'refresh':
             await probe(store, id, signal);
-            queueAllowance(store, id);
             break;
           case 'sign-out':
-            await logout(store, id, signal);
+            await logout(id, signal);
             await markDisconnected(store, id);
             break;
           case 'remove':
-            await logout(store, id, signal);
+            await logout(id, signal);
             await save(store, saved => ({ ...saved, accounts: saved.accounts.filter(item => item.id !== id) }));
             store.accounts.delete(id);
             break;
@@ -517,43 +420,50 @@ export function recordAntigravityUsage(accountId: string, model: string, usage: 
   }
   store.usageRevision++;
   publish(store);
-  queueAllowance(store, accountId);
 }
 
 /** Keep the same profile across a turn's compaction, provider calls, and retries. */
 export function antigravityOffersModel(model: string) {
   const store = runtime();
-  return Boolean(store.saved.version && store.saved.accounts.some(account => account.connected && account.models.some(item => item.id === model)));
+  return Boolean(store.saved.version && turnAccount(store)?.models.some(item => item.id === model));
 }
 
 export function antigravityModelList() {
-  return publicState(runtime()).models.map(model => ({ provider: 'antigravity' as const, model: model.id }));
+  const store = runtime();
+  return store.saved.version ? turnAccount(store)?.models.map(model => ({ provider: 'antigravity' as const, model: model.id })) ?? [] : [];
+}
+
+function turnAccount(store: Runtime) {
+  const scope = store.scope.getStore();
+  return scope ? store.saved.accounts.find(account => account.id === scope.accountId && account.connected) : activeAccount(store);
 }
 
 export async function runWithAntigravityAccount<T>(run: () => Promise<T>, model?: string): Promise<T> {
   const store = runtime();
-  const scope = store.scope.getStore();
-  if (scope?.model === model && scope) return run();
-  const supportsModel = (account: SavedAccount) => account.connected && (!model || account.models.some(item => item.id === model));
-  if (scope && store.saved.accounts.some(account => account.id === scope.accountId && supportsModel(account))) return run();
-  const account = store.saved.accounts.find(account => supportsModel(account) && !signingOut(store.operation, account.id));
-  if (!account) return store.scope.run({ accountId: null, model }, run);
+  if (store.operation?.activity === 'installing') throw new Error('Wait for the Antigravity runtime update to finish before sending a message.');
+  const account = turnAccount(store);
+  if (!store.saved.version || !account || signingOut(store.operation, account.id)) {
+    throw new Error('Select a connected Antigravity account in Settings → Subscription.');
+  }
+  if (model && !account.models.some(item => item.id === model)) {
+    throw new Error('This model is unavailable on the active Antigravity account. Select an available model or switch accounts in Settings → Subscription.');
+  }
+  if (store.scope.getStore()) return run();
   const live = accountRuntime(store, account.id);
   live.leases++;
   publish(store);
-  try { return await store.scope.run({ accountId: account.id, model }, run); }
+  try { return await store.scope.run({ accountId: account.id }, run); }
   finally {
     live.leases--;
     publish(store);
   }
 }
 
-export async function withAntigravitySession<T>(options: SessionOptions & { instruction: string },
+export async function withAntigravitySession<T>(options: SessionOptions & { turn: TurnSetup },
   run: (client: AntigravityAcpClient, setup: Awaited<ReturnType<typeof openClient>>) => Promise<T>): Promise<T> {
   const store = runtime();
   if (!initializeCodexBridge()) throw new Error('Connect Antigravity in EterX desktop under Settings → Subscription.');
-  const scope = store.scope.getStore();
-  const account = scope ? store.saved.accounts.find(candidate => candidate.id === scope.accountId && candidate.connected) : activeAccount(store);
+  const account = turnAccount(store);
   if (!account || !store.saved.version || signingOut(store.operation, account.id)) {
     throw new Error('Sign in to Antigravity in Settings → Subscription before sending a message.');
   }
@@ -566,14 +476,13 @@ export async function withAntigravitySession<T>(options: SessionOptions & { inst
     requireProfileSignIn(account.id);
     await prepareAntigravityProfile(account.id);
     client = createClient(account.id, options);
-    const setup = await openClient(client, account.id, options.instruction, options.mcpServers);
+    const setup = await openClient(client, account.id, options.turn);
     return await run(client, setup);
   } catch (error) {
     if (authRequired(error)) {
       await markDisconnected(store, account.id).catch(() => undefined);
       throw new Error('Antigravity needs a fresh Google sign-in. Reconnect in Settings → Subscription.');
     }
-    if (!options.signal.aborted) queueAllowance(store, account.id);
     throw error;
   } finally {
     await client?.dispose();

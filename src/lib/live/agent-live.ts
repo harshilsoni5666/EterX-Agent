@@ -1671,15 +1671,19 @@ export class AgentLiveSession implements LiveSession {
                 },
                 {
                   name: 'manage_scheduled_tasks',
-                  description: 'Control the same tasks shown in the Tasks tab: list full settings, inspect execution history, create, rename, update, pause, resume, run now, or remove. The first run creates a full normal chat and repetitions continue in it. Use exact task, model, and agent IDs.',
+                  description: 'Manage tasks shown in Tasks, Attention Needed, and Scheduled work in chat. The first run creates a chat by default. Repetitions continue there. Use continueInCurrentChat or targetChatId to follow up in an existing conversation. Use exact task, model, and agent IDs.',
                   parameters: {
                     type: 'OBJECT',
                     properties: {
-                      operation: { type: 'STRING', description: 'One of: list, history, create, rename, update, pause, resume, run_now, remove' },
+                      operation: { type: 'STRING', description: 'One of list, history, create, rename, update, pause, resume, run_now, cancel, remove. Cancel keeps history.' },
                       task_id: { type: 'STRING', description: 'Exact task ID for every operation except list and create.' },
                       title: { type: 'STRING', description: 'Task title for create or update.' },
                       description: { type: 'STRING', description: 'Complete autonomous task instructions for create or update.' },
                       scheduled_at: { type: 'STRING', description: 'ISO date/time for create or update. Omit on create to schedule immediately.' },
+                      continueInCurrentChat: { type: 'BOOLEAN', description: 'Set on create when scheduled runs should continue this conversation.' },
+                      targetChatId: { type: 'STRING', description: 'Existing chat ID. Use an empty string to move a schedule to a new chat.' },
+                      executionMode: { type: 'STRING', description: 'Use agent, subagent, or swarm. Subagent starts a new worker at run time.' },
+                      subagentName: { type: 'STRING', description: 'Optional name for a worker in subagent mode.' },
                       priority: { type: 'STRING', description: 'low, medium, or high.' },
                       recurrence: { type: 'STRING', description: 'Exact Scheduling-tab rule: none, hourly, daily, weekdays, weekly, or custom:<interval/5-field cron>.' },
                       modelId: { type: 'STRING', description: 'Optional configured worker model.' },

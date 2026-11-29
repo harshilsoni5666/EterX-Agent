@@ -7,13 +7,6 @@ export type AntigravityModel = {
   capabilities?: { image: boolean; audio: boolean; embeddedContext: boolean };
 };
 
-export type AntigravityAllowance = {
-  group: string;
-  window: string;
-  remaining: number | null;
-  resetAt: number | null;
-};
-
 export type AntigravityTurnUsage = {
   model: string;
   completedAt: number;
@@ -27,10 +20,6 @@ export type AntigravityAccount = {
   connected: boolean;
   runningTurns: number;
   lastTurn: AntigravityTurnUsage | null;
-  allowance: AntigravityAllowance[];
-  allowanceUpdatedAt: number | null;
-  allowanceError: string | null;
-  loadingAllowance: boolean;
 };
 
 export type AntigravityState = {
@@ -50,7 +39,7 @@ export type AntigravityState = {
 };
 
 export const ANTIGRAVITY_ACTIONS = [
-  'state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove', 'usage',
+  'state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove',
 ] as const;
 
 export type AntigravityAction = typeof ANTIGRAVITY_ACTIONS[number];

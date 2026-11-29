@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowUpRight, CircleGauge, RefreshCw } from 'lucide-react';
 import { getDesktopSubscription, useChatGptSubscription, type ChatGptAccount, type ChatGptObservedUsage } from '../../lib/chatgpt-subscription-client';
-import { requestAntigravity, useAntigravity } from '../../lib/antigravity-client';
+import { useAntigravity } from '../../lib/antigravity-client';
 import { requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
 import { NATIVE_PROVIDER_INFO, NATIVE_PROVIDERS, type NativeProvider } from '../../lib/native-provider-contract';
 import type { AntigravityAccount } from '../../lib/antigravity-contract';
@@ -32,27 +32,7 @@ function observedTime(time: number | undefined) {
   return { iso: new Date(time).toISOString(), label: timestamp.format(time) };
 }
 
-function AntigravityAccountLimits({ account }: { account: AntigravityAccount }) {
-  const requested = useRef(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshError, setRefreshError] = useState('');
-  const loading = refreshing || account.loadingAllowance;
-
-  useEffect(() => {
-    if (account.loadingAllowance || requested.current || Date.now() - (account.allowanceUpdatedAt || 0) < 5 * 60_000) return;
-    requested.current = true;
-    void requestAntigravity('usage', { accountId: account.id }).catch(() => setRefreshError('Could not refresh this account’s plan limits.'));
-  }, [account.allowanceUpdatedAt, account.id, account.loadingAllowance]);
-
-  async function refresh() {
-    setRefreshing(true);
-    setRefreshError('');
-    try { await requestAntigravity('usage', { accountId: account.id }); }
-    catch { setRefreshError('Could not refresh this account’s plan limits.'); }
-    finally { setRefreshing(false); }
-  }
-
-  const updated = observedTime(account.allowanceUpdatedAt ?? undefined);
+function AntigravityAccountUsage({ account, active }: { account: AntigravityAccount; active: boolean }) {
   const turn = account.lastTurn;
   const turnTime = observedTime(turn?.completedAt);
   const counts = turn ? [turn.inputTokens === null ? '' : `${exactCount(turn.inputTokens)} input`,
@@ -62,58 +42,37 @@ function AntigravityAccountLimits({ account }: { account: AntigravityAccount }) 
     <div className={`${styles.limitRow} ${styles.limitProviderAccountHeader}`}>
       <div className={styles.limitAccount}>
         <strong>{account.label}</strong>
+        {active && <small className={styles.limitCurrent}>Current</small>}
       </div>
       <div className={styles.limitObservation} aria-live="polite">
         {account.runningTurns > 0 && <span className={styles.limitStatus} data-tone="neutral">
           <i className={styles.rowDot} aria-hidden="true" />{account.runningTurns === 1 ? 'Turn running' : `${account.runningTurns} turns running`}
         </span>}
-        {turn && <span className={styles.note}>
+        {turn ? <span className={styles.note}>
           {modelLabel(turn.model)}{counts.length ? ` · ${counts.join(' · ')} tokens` : ' · No token counts reported'}
           {turnTime && <> · <time dateTime={turnTime.iso}>{turnTime.label}</time></>}
-        </span>}
-        {updated && <span className={styles.note}>Limits updated <time dateTime={updated.iso}>{updated.label}</time></span>}
+        </span> : <span className={styles.note}>No recent turns</span>}
       </div>
-      <button type="button" className={styles.actionButton} aria-label={`Refresh plan limits for ${account.label}`} disabled={loading} onClick={() => void refresh()}>
-        <RefreshCw size={14} aria-hidden="true" className={loading ? 'animate-spin' : undefined} />Refresh limits
-      </button>
     </div>
-    {account.allowance.length > 0 && <ul className={styles.limitList}>
-      {account.allowance.map((item, index) => {
-        const reset = observedTime(item.resetAt ?? undefined);
-        const percent = item.remaining === null ? null : Math.round(item.remaining * 1_000) / 10;
-        const window = item.window.replace(/[_-]+/g, ' ');
-        return <li key={`${item.group}:${item.window}:${index}`} className={styles.limitRow}>
-          <div className={styles.limitAccount}><strong>{item.group}</strong><span className={styles.note}>{window}</span></div>
-          <div className={styles.limitObservation}>
-            <span className={styles.limitStatus} data-tone={percent === null ? 'neutral' : percent > 15 ? 'positive' : 'warning'}>
-              <i className={styles.rowDot} aria-hidden="true" />{percent === null ? 'Allowance unavailable' : `${percent}% remaining`}
-            </span>
-          </div>
-          {reset && <span className={styles.note}>Resets <time dateTime={reset.iso}>{reset.label}</time></span>}
-        </li>;
-      })}
-    </ul>}
-    {(refreshError || account.allowanceError) ? <p className={styles.limitEmpty} role="status">{refreshError || account.allowanceError}</p>
-      : !account.allowance.length && <p className={styles.limitEmpty} role="status">{loading ? 'Refreshing Antigravity plan limits…' : 'No plan limits have been reported yet.'}</p>}
   </div>;
 }
 
 function AntigravityLimits({ onManage }: { onManage: () => void }) {
   const state = useAntigravity();
   const accounts = state?.version ? state.accounts.filter(account => account.connected) : [];
-  return <section className={styles.limitPanel} aria-label="Antigravity subscription limits">
+  return <section className={styles.limitPanel} aria-label="Antigravity account usage">
     <div className={styles.limitHead}>
       <div className={styles.limitIdentity}>
         <div className={styles.limitProviderIcon}><ProviderIconAsset provider="antigravity" /></div>
         <div>
           <h2>Antigravity</h2>
-          <p className={styles.note}>Google account plan limits</p>
+          <p className={styles.note}>Recent EterX turns and reported tokens</p>
         </div>
       </div>
       <button type="button" className={styles.actionButton} onClick={onManage}>{accounts.length ? 'Manage accounts' : 'Connect Antigravity'}</button>
     </div>
-    {!accounts.length ? <p className={styles.limitEmpty}>Sign in with Google to view your Antigravity plan limits.</p>
-      : accounts.map(account => <AntigravityAccountLimits key={account.id} account={account} />)}
+    {!accounts.length ? <p className={styles.limitEmpty}>Sign in with Google to see Antigravity activity in EterX.</p>
+      : accounts.map(account => <AntigravityAccountUsage key={account.id} account={account} active={account.id === state?.activeAccountId} />)}
   </section>;
 }
 
@@ -147,6 +106,7 @@ function NativeProviderLimits({ provider, onManage }: { provider: NativeProvider
         <div className={styles.limitRow + ' ' + styles.limitProviderAccountHeader}>
           <div className={styles.limitAccount}><strong>{account.label}</strong></div>
           <div className={styles.limitObservation}>
+            {provider === 'claude-code' && account.id === state?.activeAccountId && <span className={styles.limitStatus}>Active account</span>}
             {account.runningTurns > 0 && <span className={styles.limitStatus} role="status">Turn running</span>}
             {account.limit && <span className={styles.limitStatus} data-tone="warning">
               {account.limit.kind === 'plan' ? 'Plan limit reported' : 'Request limit reported'}

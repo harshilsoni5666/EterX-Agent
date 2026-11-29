@@ -1,7 +1,9 @@
 'use client';
 
 import { subscriptionModelLabel, subscriptionThinkingCatalog, withSubscriptionModels } from '../../lib/subscription-models-client';
-import { SUBSCRIPTION_PROVIDER_NAMES } from '../../lib/native-provider-contract';
+import { desktopAntigravity } from '../../lib/antigravity-client';
+import { desktopNativeProvider } from '../../lib/native-provider-client';
+import { SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionProvider } from '../../lib/native-provider-contract';
 import { getModelFastMode, setModelFastMode } from '../../lib/model-fast-preferences';
 
 import { planStepLabels, planTitle, type PlanImplementation, type TaskTrackerState } from '../../lib/task-plan-trace';
@@ -62,6 +64,7 @@ import {
   type ModelSelectorEntry,
 } from '../../lib/agent/model-selector-store';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
+import { reportTelemetryInteraction } from '../../lib/telemetry/interaction-client';
 import { useManagedWorkspace } from '../../lib/use-managed-workspace';
 import { WorkspaceLocationMenu } from './workspace-location-menu';
 import { ProjectFolderPicker, projectFolderName, useProjectFolderBrowse } from './project-folder-picker';
@@ -348,7 +351,7 @@ export interface ChatInputProps {
   prepareManagedWorkspace?: boolean;
   chatModelSelection?: string;
   onModelSelectionChange?: (selection: string) => void;
-  onOpenSettingsTab?: (tab: 'api' | 'general') => void;
+  onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription', provider?: SubscriptionProvider) => void;
   chatTitle?: string;
   chatUsage?: ReturnType<typeof summarizeChatUsage>;
   onCompact?: () => Promise<void>;
@@ -2402,7 +2405,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (isNetworkPaused) return;
     if (!isAgentRunning && !activeConfiguredChatModel) {
       queuedSendRef.current = null;
-      showComposerNotice('Select a model', 'Choose a model from the chat picker. To connect a provider, add a key in Settings → API.');
+      showComposerNotice('Select a model', 'Choose a model in the picker. Connect a subscription or add an API key in Settings.');
       return;
     }
     queuedSendRef.current = null;
@@ -2460,7 +2463,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     }
 
     if (!isAgentRunning && !activeConfiguredChatModel) {
-      showComposerNotice('Select a model', 'Choose a model from the chat picker. To connect a provider, add a key in Settings → API.');
+      showComposerNotice('Select a model', 'Choose a model in the picker. Connect a subscription or add an API key in Settings.');
       return;
     }
     // Never invoke the send handler for an empty composer. This can happen
@@ -2620,6 +2623,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       target.modelName,
       target.capabilities,
     );
+    reportTelemetryInteraction({ kind: 'model-selected', selection: 'thinking', provider: target.provider,
+      model: target.modelName, effort: normalizedLevel });
     const next = { ...readModelThinkingLevels(), [option.optionKey]: normalizedLevel };
     setModelThinkingLevels(next);
     persistModelThinkingLevels(next);
@@ -2726,6 +2731,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     // over the previous model's composer-owned level. React batches both
     // callbacks into the same selection update, including sub-agent surfaces.
     const nextThinkingLevel = getEffectiveThinkingLevel(option);
+    reportTelemetryInteraction({ kind: 'model-selected', selection: 'model', provider: option.provider,
+      model: option.modelId || option.modelName, effort: nextThinkingLevel ?? undefined });
     if (onModelSelectionChange) {
       onModelSelectionChange(option.optionKey);
     }
@@ -4241,6 +4248,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         closeModelPicker();
                         onOpenSettingsTab('api');
                       })}
+                      onOpenSubscriptionSettings={onOpenSettingsTab && desktopAntigravity() ? () => {
+                        closeModelPicker();
+                        onOpenSettingsTab('subscription', 'antigravity');
+                      } : undefined}
+                      onOpenClaudeCodeSettings={onOpenSettingsTab && desktopNativeProvider() ? () => {
+                        closeModelPicker();
+                        onOpenSettingsTab('subscription', 'claude-code');
+                      } : undefined}
                       selectedModel={selectedModel}
                       browsedProvider={modelPickerProvider}
                       onBrowseProvider={setModelPickerProvider}

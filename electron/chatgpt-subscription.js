@@ -1030,7 +1030,10 @@ function createChatGptSubscription({
         headers: { Authorization: `Bearer ${tokens.accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      const headers = { 'Cache-Control': 'no-store', 'x-eterx-codex-connection': lease.id };
+      const headers = {
+        'Cache-Control': 'no-store', 'x-eterx-codex-connection': lease.id,
+        'x-eterx-local-account': crypto.createHash('sha256').update(profileId).digest('hex'),
+      };
       for (const name of ['content-type', 'retry-after', 'retry-after-ms', 'x-request-id']) {
         const value = upstream.headers.get(name);
         if (value) headers[name] = value;
@@ -1071,6 +1074,12 @@ function createChatGptSubscription({
       if (request.method === 'GET' && request.url === '/v1/models') {
         response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
           .end(JSON.stringify(state().models.map(model => model.id)));
+        return;
+      }
+      if (request.method === 'GET' && request.url === '/v1/connection-count') {
+        const count = (record?.profiles ?? []).filter(profile => profileStatus(profile) === 'connected').length;
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify(count));
         return;
       }
       if (request.method !== 'POST' || request.url !== '/v1/responses') {

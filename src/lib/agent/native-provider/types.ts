@@ -1,7 +1,7 @@
 import type { MainAgentThinkingLevel } from '../model-routing';
 import type { ProjectContext } from '../schemas';
 import type { NativeLimitSignal, NativeProviderModel, NativeUsageWindow } from '../../native-provider-contract';
-import type { NativeAgentTool, NativeMcp } from './tools';
+import type { NativeMcp, NativeMcpTool } from './tools';
 
 export type NativeAttachment = { name?: string; path?: string; mimeType: string; data?: string; inlineData?: { data?: string } | string };
 
@@ -11,30 +11,24 @@ export type NativeProfile = {
   directory: string;
   binaryPath?: string;
   method: 'browser' | 'api-key';
-};
-
-export type NativeToolEvent = {
-  id: string;
-  label: string;
-  status: 'running' | 'completed' | 'error';
-  kind?: 'read' | 'edit' | 'command';
-  filename?: string;
+  // A linked Claude Code login uses the recorded config directory, or the CLI default when null.
+  claudeConfigDir?: string | null;
 };
 
 export type NativeTurn = {
   cwd: string;
   model: NativeProviderModel;
   prompt: string;
+  systemPrompt: string;
   signal: AbortSignal;
   thinking?: MainAgentThinkingLevel;
   files: NativeAttachment[];
   context?: ProjectContext;
-  tools: NativeAgentTool[];
+  tools: NativeMcpTool[];
   mcp?: NativeMcp;
-  onlyEterxTools?: boolean;
+  onPromptAccepted?: () => void;
   onText: (text: string) => void;
   onThought?: (text: string) => void;
-  onTool?: (event: NativeToolEvent) => void;
   onContext?: (used: number, size: number) => void;
   onLimit?: (limit: NativeLimitSignal) => void;
 };
@@ -64,3 +58,4 @@ export type NativeAdapter = {
 
 export class NativeProviderSetupError extends Error {}
 export class NativeProviderAuthError extends NativeProviderSetupError {}
+export class NativeProviderTurnFailure extends Error {}

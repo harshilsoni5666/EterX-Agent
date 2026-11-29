@@ -2,13 +2,12 @@ import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
 import { AlarmClock, CircleAlert, CircleCheck, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, LoaderCircle, MessageCircleQuestionMark } from 'lucide-react';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
-import { appStorage } from '../../lib/client-storage';
-import { runScheduledTaskNow, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
+import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
 import { mergeChatCommitReceipts, readChatCommitTraces, type ChatCommitReceipt } from '../../lib/git/chat-commits';
 import { canSettleFocusItem, readFocusTrace, resolveFocusModel, type ChatFocusDisposition, type FocusGroup, type FocusStatus } from '../../lib/chat-focus';
 import { useLiveChats, type LiveChatLedger } from '../../lib/live-chat-ledger';
-import { canRunTaskFromFocus, isScheduledTaskDue, SCHEDULED_TASKS_STORAGE_KEY, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { formatScheduledDateTime, hasActiveTaskSchedule, isScheduledTaskDue, scheduledTaskChatId, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import type { IdentityAvatarDescriptor } from '../ui/identity-avatar';
 import { assignWorkspaceAvatars, useWorkspaceIcon, WorkspaceAvatar, workspaceIdentity, type WorkspaceIdentity, type WorkspaceSource } from '../ui/workspace-avatar';
 import { ProviderIconAsset } from '../ui/provider-icon';
@@ -18,7 +17,7 @@ import { FocusChatHover } from './sidebar-focus-hover';
 
 const scheduleStatuses: Partial<Record<ScheduledTaskRecord['status'], FocusStatus>> = {
   running: 'working', scheduled: 'scheduled', queued: 'queued',
-  paused: 'paused', failed: 'failed', completed: 'done',
+  paused: 'paused', failed: 'failed', completed: 'done', cancelled: 'stopped',
 };
 
 interface FocusWorkspace extends WorkspaceIdentity {
@@ -39,15 +38,6 @@ interface FocusChatDetails {
   commits: ChatCommitReceipt[];
 }
 
-function subscribeSchedules(onChange: () => void) {
-  const handleUpdate = (event: Event) => {
-    if ((event as CustomEvent<{ key: string }>).detail?.key === SCHEDULED_TASKS_STORAGE_KEY) onChange();
-  };
-  window.addEventListener('eterx-folder-storage-updated', handleUpdate);
-  return () => window.removeEventListener('eterx-folder-storage-updated', handleUpdate);
-}
-
-const readSchedules = () => appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '';
 const noSchedules = () => '';
 const noSubscription = () => () => {};
 
@@ -66,7 +56,10 @@ function scheduledTaskFocus(task: ScheduledTaskRecord, clock: number): {
     lastRun?.completedAt || 0,
     due ? task.scheduledTimestamp : 0,
   );
-  const attentionStatus = task.runNowRequestedAt ? 'queued' : due ? 'woke' : scheduleStatuses[task.status];
+  let attentionStatus = scheduleStatuses[task.status];
+  if (task.runNowRequestedAt || due) attentionStatus = 'queued';
+  else if (hasActiveTaskSchedule(task) && lastRun?.status === 'failed') attentionStatus = 'failed';
+  else if (hasActiveTaskSchedule(task) && lastRun?.status === 'cancelled') attentionStatus = 'stopped';
   if (task.status === 'running') return { group: 'working', status: 'working', attentionStatus, activityAt };
 
   // A due occurrence can be settled too. Only newer activity wakes it again.
@@ -76,9 +69,7 @@ function scheduledTaskFocus(task: ScheduledTaskRecord, clock: number): {
   return { group: 'attention', status: attentionStatus, attentionStatus, activityAt };
 }
 
-export const formatFocusDate = (at: number) => new Date(at).toLocaleString(undefined, {
-  month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-});
+export const formatFocusDate = (at: number) => formatScheduledDateTime(at);
 
 export function shortFocusTaskTitle(title: string) {
   const words = title.trim().split(/\s+/);
@@ -86,27 +77,21 @@ export function shortFocusTaskTitle(title: string) {
 }
 
 export function useSidebarFocus<T extends FocusChat>({
-  enabled, ledger, chats, chatScope, runningChats, knownChatIds,
+  enabled, ledger, chats, chatScope, runningChats,
 }: {
   enabled: boolean;
   ledger: LiveChatLedger;
   chats: T[];
   chatScope: ChatScope;
   runningChats?: Set<string>;
-  knownChatIds: ReadonlySet<string>;
 }) {
   const liveChats = useLiveChats(ledger, enabled);
   const snapshot = React.useSyncExternalStore(
-    enabled ? subscribeSchedules : noSubscription,
-    enabled ? readSchedules : noSchedules,
+    enabled ? subscribeScheduledTasks : noSubscription,
+    enabled ? readScheduledTaskCache : noSchedules,
     noSchedules,
   );
-  const schedules = React.useMemo((): ScheduledTaskRecord[] => {
-    try {
-      const records: unknown = JSON.parse(snapshot || '[]');
-      return Array.isArray(records) ? records.filter(task => task && typeof task.id === 'string') : [];
-    } catch { return []; }
-  }, [snapshot]);
+  const schedules = React.useMemo(() => parseScheduledTaskCache(snapshot), [snapshot]);
 
   const [clock, setClock] = React.useState(() => Date.now());
   React.useEffect(() => {
@@ -153,18 +138,29 @@ export function useSidebarFocus<T extends FocusChat>({
 
     const byChat = new Map(liveChats.map(chat => [chat.id, chat]));
     const scheduleByChat = new Map<string, ScheduledTaskRecord>();
+    const scopedChatIds = new Set(chats.map(chat => chat.id));
+    const findScopedChat = (task: ScheduledTaskRecord) => {
+      const runChat = scheduledTaskChatId(task);
+      if (runChat && scopedChatIds.has(runChat)) return runChat;
+      return task.originChatId && scopedChatIds.has(task.originChatId) ? task.originChatId : undefined;
+    };
     for (const task of schedules) {
-      if (!scheduleStatuses[task.status]) continue;
       const state = scheduledTaskFocus(task, clock);
       taskStates.set(task.id, state);
-      const chatId = task.chatId || task.history?.at(-1)?.chatId;
-      if (chatId && knownChatIds.has(chatId)) {
-        const current = scheduleByChat.get(chatId);
-        if (!current || Number(task.updatedAt || task.createdAt) > Number(current.updatedAt || current.createdAt)) {
-          scheduleByChat.set(chatId, task);
-        }
-      } else if (chatMatchesScope({ workspacePath: task.workspacePath }, chatScope)) {
-        unlinkedTasks[state.group].push(task);
+      const chatId = findScopedChat(task);
+      if (!chatId) continue;
+      const current = scheduleByChat.get(chatId);
+      const currentState = current && taskStates.get(current.id);
+      if (!currentState || (state.group === 'working' && currentState.group !== 'working') ||
+        (state.group === currentState.group && state.activityAt > currentState.activityAt) ||
+        (state.group === 'attention' && currentState.group === 'settled')) scheduleByChat.set(chatId, task);
+    }
+    for (const task of schedules) {
+      const chatId = findScopedChat(task);
+      if (chatId && scheduleByChat.get(chatId) === task) continue;
+      if (chatId || chatMatchesScope(task, chatScope)) {
+        const state = taskStates.get(task.id);
+        if (state) unlinkedTasks[state.group].push(task);
       }
     }
     for (const tasks of Object.values(unlinkedTasks)) {
@@ -189,9 +185,10 @@ export function useSidebarFocus<T extends FocusChat>({
       const scheduledStatus = taskState?.attentionStatus;
       const hasPendingSchedule = scheduledStatus === 'scheduled' || scheduledStatus === 'queued' ||
         scheduledStatus === 'paused' || scheduledStatus === 'woke';
+      const hasCurrentTaskResult = taskState && taskState.activityAt >= (trace?.activityAt || 0);
       const status: FocusStatus | undefined = working ? 'working' : awaitingInput ? 'input' : settled ? 'settled'
         : wakeAt ? (wakeAt > clock ? 'snoozed' : 'woke')
-          : hasPendingSchedule ? scheduledStatus : trace?.status || scheduledStatus;
+          : hasPendingSchedule || hasCurrentTaskResult ? scheduledStatus : trace?.status || scheduledStatus;
 
       groups[group].push(chat);
       details.set(chat.id, {
@@ -199,8 +196,9 @@ export function useSidebarFocus<T extends FocusChat>({
         status,
         task,
         question: awaitingInput ? trace?.question : undefined,
-        model: resolveFocusModel(trace, liveChat?.modelSelection || chat.modelSelection) || parseModelEntryKey(task?.model),
-        nextRunAt: wakeAt || (task && ['scheduled', 'queued', 'paused'].includes(task.status) ? task.scheduledTimestamp : undefined),
+        model: (task && !working && taskState?.attentionStatus ? parseModelEntryKey(task.model) : null) ||
+          resolveFocusModel(trace, liveChat?.modelSelection || chat.modelSelection),
+        nextRunAt: wakeAt || (task && (task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined))),
         commits: mergeChatCommitReceipts(
           liveChat?.workspaceCommits,
           liveChat ? readChatCommitTraces(liveChat.traceLogs, chat.id) : undefined,
@@ -208,7 +206,7 @@ export function useSidebarFocus<T extends FocusChat>({
       });
     }
     return { groups, details, unlinkedTasks, taskStates };
-  }, [enabled, liveChats, chats, chatScope, knownChatIds, runningChats, schedules, clock]);
+  }, [enabled, liveChats, chats, chatScope, runningChats, schedules, clock]);
 
   return { ...focusState, getWorkspace };
 }
@@ -291,6 +289,9 @@ export function FocusChatPreview({
       )}
       {task && task.title !== title && (
         <div className="eterx-focus-preview-line"><AlarmClock size={15} aria-hidden="true" /><span>{task.title}</span></div>
+      )}
+      {task && (
+        <div className="eterx-focus-preview-line"><span>{task.agentName}{task.lastError ? ` · ${task.lastError}` : ''}</span></div>
       )}
       {nextRunAt !== undefined && (
         <div className="eterx-focus-preview-line">
@@ -379,19 +380,19 @@ export function FocusTaskRow({ task, workspace, status, onOpen }: {
   status?: FocusStatus;
   onOpen: (task: ScheduledTaskRecord) => void;
 }) {
-  const upcoming = task.status === 'scheduled' || task.status === 'queued' || task.status === 'paused';
+  const nextRunAt = task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined);
   const lastRun = task.history?.at(-1);
-  const model = parseModelEntryKey(upcoming ? task.model : lastRun?.model) || parseModelEntryKey(task.model);
-  const eventAt = upcoming ? task.scheduledTimestamp : lastRun?.completedAt || lastRun?.startedAt || task.updatedAt || task.createdAt;
-  const eventTime = new Date(eventAt);
+  const model = parseModelEntryKey(nextRunAt !== undefined ? task.model : lastRun?.model) || parseModelEntryKey(task.model);
+  const eventAt = nextRunAt ?? lastRun?.completedAt ?? lastRun?.startedAt ?? task.updatedAt ?? task.createdAt;
+  const eventTime = formatFocusDate(eventAt);
   return (
     <FocusChatHover
       commits={[]}
       disabled={false}
       preview={
         <FocusChatPreview title={task.title} workspace={workspace} status={status} settled={status === 'settled'}
-          model={model} commits={[]} task={task} nextRunAt={upcoming ? task.scheduledTimestamp : undefined}
-          date={upcoming ? undefined : eventTime.toLocaleString()} />
+          model={model} commits={[]} task={task} nextRunAt={nextRunAt}
+          date={nextRunAt === undefined ? eventTime : undefined} />
       }
     >
       <div
@@ -413,15 +414,15 @@ export function FocusTaskRow({ task, workspace, status, onOpen }: {
           rowId={'task:' + task.id}
           workspace={workspace}
           status={status}
-          date={eventTime.toLocaleString()}
+          date={eventTime}
           title={<span className="eterx-sidebar-focus-title" title={task.title}>{shortFocusTaskTitle(task.title)}</span>}
-          metadata={formatFocusDate(eventAt)}
+          metadata={eventTime}
           model={model}
           actions={canSettleFocusItem(status) && (
             <FocusRowActions
-              title={task.title}
+              task={task}
+              onViewTask={onOpen}
               settled={status === 'settled'}
-              onRunNow={canRunTaskFromFocus(task, status === 'settled') ? () => runScheduledTaskNow(task.id) : undefined}
               onSettle={() => updateScheduledTaskFocus(task.id, { action: status === 'settled' ? 'restore' : 'settle' })}
             />
           )}

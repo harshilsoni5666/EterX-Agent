@@ -1,13 +1,11 @@
 .root {
-  --control-text: #e7e7e7;
-  --control-muted: #a0a0a0;
-  --control-line: #303030;
-  --control-hover: #232323;
-  --control-button-border: #414141;
-  --control-primary: #e7e7e7;
-  --control-primary-text: #1b1b1b;
-  --control-switch: #444;
-  --control-switch-on: #527fba;
+  --control-text: var(--settings-text);
+  --control-muted: var(--settings-muted);
+  --control-hover: var(--settings-surface-hover);
+  --control-primary: var(--settings-primary);
+  --control-primary-text: var(--settings-on-primary);
+  --control-switch: var(--settings-toggle-off);
+  --control-switch-on: var(--settings-primary);
   --control-ready: #91b6a0;
   --control-warning: #c8aa77;
   color: var(--control-text);
@@ -17,15 +15,6 @@
 }
 
 :global(:root[data-theme='light']) .root {
-  --control-text: #292927;
-  --control-muted: #6c6c67;
-  --control-line: #deded8;
-  --control-hover: #edede8;
-  --control-button-border: #ccccc5;
-  --control-primary: #30302e;
-  --control-primary-text: #fff;
-  --control-switch: #b7b7b1;
-  --control-switch-on: #426fa9;
   --control-ready: #39704e;
   --control-warning: #886321;
 }
@@ -35,7 +24,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px 24px;
-  margin: -12px 0 28px;
+  margin: 0 0 20px;
   color: var(--control-muted);
 }
 
@@ -56,7 +45,6 @@
   gap: 7px;
   min-height: 30px;
   padding: 4px 8px;
-  border: 1px solid transparent;
   border-radius: 5px;
   color: var(--control-muted);
   background: transparent;
@@ -76,7 +64,6 @@
   gap: 16px;
   min-height: 30px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--control-line);
 }
 
 .sectionHeader h4 {
@@ -170,7 +157,6 @@ label.label {
 
 .session {
   padding: 15px 0 0;
-  border-top: 1px solid var(--control-line);
 }
 
 .sessionHeading {
@@ -198,10 +184,9 @@ label.label {
   justify-content: center;
   min-height: 32px;
   padding: 6px 12px;
-  border: 1px solid var(--control-button-border);
   border-radius: 5px;
   color: var(--control-text);
-  background: transparent;
+  background: var(--settings-control);
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
@@ -216,7 +201,6 @@ label.label {
 
 .primaryButton,
 .primaryButton:hover:not(:disabled) {
-  border-color: var(--control-primary);
   color: var(--control-primary-text);
   background: var(--control-primary);
 }
@@ -232,7 +216,7 @@ label.label {
 }
 
 .root :is(button, summary):focus-visible {
-  outline: 2px solid var(--control-switch-on);
+  outline: 2px solid var(--settings-accent);
   outline-offset: 4px;
 }
 
@@ -255,7 +239,7 @@ label.label {
 }
 
 .details {
-  border-top: 1px solid var(--control-line);
+  margin-block-start: 8px;
 }
 
 .details summary {

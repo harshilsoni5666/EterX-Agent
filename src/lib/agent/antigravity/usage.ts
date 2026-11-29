@@ -47,13 +47,32 @@ function message(fields: Fields, field: number) {
   return bytes instanceof Uint8Array ? decodeFields(bytes) : undefined;
 }
 
-// Older ACP responses omit turn token counts. Read just the numeric usage
-// fields recorded by the native runtime for this EterX-created conversation.
-export function readAntigravityTurnUsage(file: string) {
+function readSessionLog<T>(file: string, read: (db: ReturnType<typeof openReadonlyDatabase>) => T): T | undefined {
   let db: ReturnType<typeof openReadonlyDatabase> | undefined;
   try {
     if (!lstatSync(file).isFile()) return undefined;
     db = openReadonlyDatabase(file);
+    return read(db);
+  } catch { return undefined; }
+  finally { try { db?.close(); } catch { /* The native log is advisory. */ } }
+}
+
+// The ACP runtime can stream a service diagnostic as text and return end_turn.
+// Each EterX request opens a fresh session, so its last step is turn-local.
+export function readAntigravityTurnError(file: string): string | undefined {
+  return readSessionLog(file, db => {
+    const row = db.prepare(`SELECT step_type AS type,
+      CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
+      FROM steps ORDER BY idx DESC LIMIT 1`).get();
+    if (row?.type !== 17) return undefined;
+    return row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
+  });
+}
+
+// Older ACP responses omit turn token counts. Read just the numeric usage
+// fields recorded by the native runtime for this EterX-created conversation.
+export function readAntigravityTurnUsage(file: string) {
+  return readSessionLog(file, db => {
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
     const sources = [
       { table: 'gen_metadata', query: 'SELECT hex(data) AS metadata FROM gen_metadata WHERE length(data) BETWEEN 1 AND 8388608', generated: true },
@@ -98,6 +117,6 @@ export function readAntigravityTurnUsage(file: string) {
         prompt_tokens_details: { cached_tokens: cached }, cache_write_tokens: written,
         completion_tokens_details: { reasoning_tokens: reasoning } };
     }
-  } catch { /* An absent or unsupported native usage store leaves token counts unavailable. */ }
-  finally { try { db?.close(); } catch { /* Usage must not affect the turn outcome. */ } }
+    return undefined;
+  });
 }

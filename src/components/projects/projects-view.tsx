@@ -6,12 +6,12 @@ import { isAccountModelProvider } from '../../lib/agent/model-selector-store';
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ChevronDown, Plus, Mic, ArrowUp, Check, ChevronRight, ChevronLeft, Calendar, Clock, Bot, Play, Trash2, ExternalLink, AlertCircle, CheckCircle2, Loader2, Search, Pencil, Pause, RotateCcw } from 'lucide-react';
-import { PremiumSend } from '../ui/premium-icons';
+import { ChevronDown, Plus, ArrowUp, Check, ChevronRight, ChevronLeft, Calendar, Clock, Bot, Play, Trash2, ExternalLink, AlertCircle, CheckCircle2, Loader2, Search, Pencil, Pause, RotateCcw } from 'lucide-react';
 import { ModelBadges, usePausedProviders } from '../updates/model-badges';
 import { Shimmer } from '../ui/shimmer';
-import { normalizeScheduledTask, scheduledTaskSection, SCHEDULED_TASKS_STORAGE_KEY, SCHEDULED_TASKS_UPDATED_EVENT, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
-import { pendingScheduledTaskWriteAt, persistScheduledTasks, readLocalScheduledTasks, runScheduledTaskNow } from '../../lib/scheduled-task-sync';
+import { compareQueuedScheduledTasks, formatScheduledDateTime, isValidScheduledRecurrence, parseScheduledDateTime, scheduledDateFields, scheduledTaskChatId, scheduledTaskSection, type ScheduledTaskFields, type ScheduledTaskMode, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { parseScheduledTaskCache, readScheduledTaskCache, refreshScheduledTasks, runScheduledTaskNow, subscribeScheduledTasks, updateScheduledTask } from '../../lib/scheduled-task-sync';
+import { CODING_MODES, getCodingMode } from '../../lib/code/coding-modes';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { isModelCatalogStorageKey, PROVIDER_BASE_URLS_STORAGE_KEY, readAvailableModelEntries, refreshSavedModelCatalog } from '../../lib/model-catalog-client';
 import { requestJson } from '../../lib/request-json';
@@ -174,13 +174,39 @@ const emitModelSettingsUpdate = (detail: unknown) => {
   } catch { }
 };
 
+type TaskWorkspaceContext = Pick<ScheduledTaskFields, 'workspacePath' | 'importFolder' | 'runLocation'>;
+
+export type ScheduleInChatRequest = TaskWorkspaceContext & {
+  chatId: string;
+  chatTitle: string;
+  model: string;
+  thinkingLevel: MainAgentThinkingLevel;
+  agent: { id: string | null; name: string };
+  sources: ScheduledTaskRecord['sources'];
+  executionMode: ScheduledTaskMode;
+  subagentName?: string;
+};
+
+const builtInTaskAgents = [
+  { id: null, name: 'General' },
+  ...CODING_MODES.map(mode => ({ id: mode.id, name: mode.label })),
+  { id: 'autonomous', name: 'Autonomous' },
+];
+
 interface ProjectsViewProps {
   selectedSection: string;
   setSelectedSection: (section: string) => void;
-  onOpenChat?: (chatId: string) => void;
+  onOpenChat?: (chatId: string) => void | Promise<void>;
   focusTaskRequest?: { id: string } | null;
   onFocusTaskHandled?: (request: null) => void;
   onOpenSettingsTab?: (tab: 'api') => void;
+  workspacePath: TaskWorkspaceContext['workspacePath'];
+  runLocation: TaskWorkspaceContext['runLocation'];
+  importFolder?: string;
+  scheduleInChat: ScheduleInChatRequest | null;
+  chatTargets: ReadonlyArray<TaskWorkspaceContext & { id: string; title: string }>;
+  onClearScheduleInChat: () => void;
+  onScheduleWithAgent: (request: string, model: string, thinkingLevel: MainAgentThinkingLevel) => Promise<void>;
 }
 
 export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
@@ -190,6 +216,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
   focusTaskRequest,
   onFocusTaskHandled,
   onOpenSettingsTab,
+  workspacePath,
+  runLocation,
+  importFolder,
+  scheduleInChat,
+  chatTargets,
+  onClearScheduleInChat,
+  onScheduleWithAgent,
 }) => {
   const pausedProviders = usePausedProviders();
   const [inputValue, setInputValue] = useState("");
@@ -203,7 +236,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
   // Manual scheduler reference states
   const [taskTitle, setTaskTitle] = useState("");
   const [taskDescription, setTaskDescription] = useState("");
-  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTask, setEditingTask] = useState<ScheduledTaskItem | null>(null);
+  const editingTaskId = editingTask?.id;
 
   // Recurrence state is loaded from the durable AppData-backed store.
   const [recurrence, setRecurrence] = useState(() => {
@@ -220,40 +254,50 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     return normalizeMainAgentThinkingLevel(appStorage.getItem('eterx_chat_thinking_level') || 'medium');
   });
   const [triggerTime, setTriggerTime] = useState('09:00');
+  const [targetChatId, setTargetChatId] = useState('');
+  const [executionMode, setExecutionMode] = useState<ScheduledTaskMode>('agent');
+  const [subagentName, setSubagentName] = useState('');
 
   // Agent selector state
   const [formAgent, setFormAgent] = useState<{ id: string | null; name: string }>({ id: null, name: 'General' });
-  const [availableAgents, setAvailableAgents] = useState<Array<{ id: string | null; name: string }>>([
-    { id: null, name: 'General' },
-    { id: 'coding', name: 'Coding' },
-  ]);
+  const [availableAgents, setAvailableAgents] = useState(builtInTaskAgents);
 
   // Date selector state
   const [dateOption, setDateOption] = useState<'today' | 'tomorrow' | 'custom'>('today');
-  const [customDateVal, setCustomDateVal] = useState<string>(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
-  });
+  const [customDateVal, setCustomDateVal] = useState(() => scheduledDateFields(Date.now()).customDate);
 
   // Scheduled tasks storage state
   const [runTaskError, setRunTaskError] = useState('');
-  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = JSON.parse(appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '[]');
-        return Array.isArray(saved) ? saved.map(normalizeScheduledTask) : [];
-      } catch {
-        return [];
-      }
+  const [nowClock, setNowClock] = useState(() => new Date());
+  const [taskActionPending, setTaskActionPending] = useState(false);
+  const taskActionInFlight = useRef(false);
+  const taskCache = React.useSyncExternalStore(subscribeScheduledTasks, readScheduledTaskCache, () => '');
+  const scheduledTasks = useMemo(() => parseScheduledTaskCache(taskCache), [taskCache]);
+
+  const performTaskAction = useCallback(async (action: () => void | Promise<void>) => {
+    if (taskActionInFlight.current) return;
+    taskActionInFlight.current = true;
+    setTaskActionPending(true);
+    setRunTaskError('');
+    try {
+      await action();
+    } catch (error) {
+      setRunTaskError(error instanceof Error ? error.message : 'Could not update the scheduled task.');
+    } finally {
+      taskActionInFlight.current = false;
+      setTaskActionPending(false);
     }
-    return [];
-  });
+  }, []);
+
+  const openRunChat = useCallback((chatId: string) => {
+    void performTaskAction(() => onOpenChat?.(chatId));
+  }, [onOpenChat, performTaskAction]);
 
   useEffect(() => {
     if (!focusTaskRequest) return;
     const task = scheduledTasks.find(item => item.id === focusTaskRequest.id);
     if (!task) return;
-    const section = scheduledTaskSection(task);
+    const section = scheduledTaskSection(task, nowClock.getTime());
     if (selectedSection !== section) {
       setSelectedSection(section);
       return;
@@ -264,11 +308,10 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     card.focus({ preventScroll: true });
     card.scrollIntoView({ block: 'nearest' });
     onFocusTaskHandled?.(null);
-  }, [focusTaskRequest, onFocusTaskHandled, scheduledTasks, selectedSection, setSelectedSection]);
+  }, [focusTaskRequest, nowClock, onFocusTaskHandled, scheduledTasks, selectedSection, setSelectedSection]);
 
   // Custom manual inputs
-  const [customTimeVal, setCustomTimeVal] = useState('9:00');
-  const [customTimePeriod, setCustomTimePeriod] = useState<'AM' | 'PM'>('AM');
+  const [customTimeVal, setCustomTimeVal] = useState('09:00');
   const [customRepeatVal, setCustomRepeatVal] = useState('');
   const [showCustomRepeatForm, setShowCustomRepeatForm] = useState(false);
 
@@ -278,108 +321,56 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
   const [activePopover, setActivePopover] = useState<string | null>(null);
   const [showSourceMenu, setShowSourceMenu] = useState(false);
 
-  // Load custom agents
   useEffect(() => {
-    const refreshAgents = () => {
-      try {
-      const custom = JSON.parse(appStorage.getItem('eterx_agents') || '[]');
-        const formatted = custom
-          .filter((a: any) => a.id !== 'default-1' && a.isSetup !== false)
-          .map((a: any) => ({ id: a.id as string, name: a.name as string }));
-        setAvailableAgents([
-          { id: null, name: 'General' },
-          { id: 'coding', name: 'Coding' },
-          { id: 'autonomous', name: 'Autonomous' },
-          ...formatted,
-        ]);
-      } catch { }
-    };
-    refreshAgents();
-    window.addEventListener('eterx_agents_updated', refreshAgents);
-    return () => window.removeEventListener('eterx_agents_updated', refreshAgents);
-  }, []);
-
-  // Listen for background task updates
-  useEffect(() => {
-    let disposed = false;
-    let inFlight = false;
     const controller = new AbortController();
-    const applyTasks = (tasks: ScheduledTaskItem[]) => {
-      if (disposed) return;
-      const serialized = JSON.stringify(tasks);
-      setScheduledTasks(previous => JSON.stringify(previous) === serialized ? previous : tasks);
-    };
-    const handleSync = () => {
+    const refreshAgents = async () => {
       try {
-      const tasks = JSON.parse(appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '[]');
-        applyTasks(Array.isArray(tasks) ? tasks.map(normalizeScheduledTask) : []);
+        const response = await requestJson('/api/agents/list', { cache: 'no-store', signal: controller.signal }, 15_000);
+        if (!response.ok) return;
+        const payload = await response.json();
+        if (controller.signal.aborted || !Array.isArray(payload?.agents)) return;
+        const ready = payload.agents
+          .filter((agent: any) => agent.agentId && agent.status === 'ready')
+          .map((agent: any) => ({ id: String(agent.agentId), name: String(agent.name || agent.agentId) }));
+        setAvailableAgents([...builtInTaskAgents, ...ready]);
       } catch { }
     };
-    const syncDurableTasks = async () => {
-      if (disposed || inFlight || !isAppVisible()) return;
-      inFlight = true;
-      try {
-      const pendingLocalWriteAt = pendingScheduledTaskWriteAt();
-        if (pendingLocalWriteAt && Date.now() - pendingLocalWriteAt < 15_000) return;
-      if (pendingLocalWriteAt) appStorage.removeItem('eterx_scheduled_tasks_sync_pending');
-        const beforeFetch = appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY);
-        const response = await requestJson('/api/scheduled-tasks', { cache: 'no-store', signal: controller.signal }, 15_000);
-        if (!response.ok) return;
-        const snapshot = await response.json();
-        if (disposed || pendingScheduledTaskWriteAt() || appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) !== beforeFetch) return;
-        const durable = Array.isArray(snapshot?.tasks) ? snapshot.tasks.map(normalizeScheduledTask) : [];
-      const local = JSON.parse(appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '[]');
-        if (durable.length === 0 && Number(snapshot?.savedAt || 0) <= 0 && Array.isArray(local) && local.length > 0) {
-          void persistScheduledTasks(local.map(normalizeScheduledTask));
-          return;
-        }
-      appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(durable));
-        applyTasks(durable);
-      } catch { } finally { inFlight = false; }
-    };
-    window.addEventListener(SCHEDULED_TASKS_UPDATED_EVENT, handleSync);
-    window.addEventListener('focus', syncDurableTasks);
-    const unsubscribeVisibility = subscribeAppVisibility(syncDurableTasks);
-    void syncDurableTasks();
-    const interval = window.setInterval(syncDurableTasks, 4000);
+    void refreshAgents();
+    window.addEventListener('eterx_agents_updated', refreshAgents);
     return () => {
-      disposed = true;
       controller.abort();
-      window.removeEventListener(SCHEDULED_TASKS_UPDATED_EVENT, handleSync);
-      window.removeEventListener('focus', syncDurableTasks);
-      unsubscribeVisibility();
-      window.clearInterval(interval);
+      window.removeEventListener('eterx_agents_updated', refreshAgents);
     };
   }, []);
 
-  const saveTasksState = useCallback((next: ScheduledTaskItem[]) => {
-    setScheduledTasks(next);
-    void persistScheduledTasks(next);
-  }, []);
+  useEffect(() => {
+    if (!scheduleInChat) return;
+    setScheduleMode('manual');
+    setEditingTask(null);
+    setTaskTitle(scheduleInChat.chatTitle);
+    setTaskDescription('');
+    setFormModel(scheduleInChat.model);
+    setFormThinkingLevel(scheduleInChat.thinkingLevel);
+    setFormAgent(scheduleInChat.agent);
+    setAttachedPins(scheduleInChat.sources);
+    setTargetChatId(scheduleInChat.chatId);
+    setExecutionMode(scheduleInChat.executionMode);
+    setSubagentName(scheduleInChat.subagentName || '');
+    setDateOption('today');
+    setCustomDateVal(scheduledDateFields(Date.now()).customDate);
+    setRunTaskError('');
+  }, [scheduleInChat]);
+
+  useEffect(() => { void refreshScheduledTasks().catch(() => {}); }, []);
 
   const computeScheduledTimestamp = useCallback((
     timeStr: string,
     dateOpt: 'today' | 'tomorrow' | 'custom',
     customDateStr?: string
   ): number => {
-    const now = new Date();
-    let targetDate = new Date();
-
-    if (dateOpt === 'tomorrow') {
-      targetDate.setDate(now.getDate() + 1);
-    } else if (dateOpt === 'custom' && customDateStr) {
-      const [y, m, d] = customDateStr.split('-').map(Number);
-      if (y && m && d) {
-        targetDate = new Date(y, m - 1, d);
-      }
-    }
-
-    const [hStr, mStr] = timeStr.split(':');
-    const h = parseInt(hStr || '9', 10);
-    const m = parseInt(mStr || '0', 10);
-
-    targetDate.setHours(h, m, 0, 0);
-    return targetDate.getTime();
+    const targetDate = new Date();
+    if (dateOpt === 'tomorrow') targetDate.setDate(targetDate.getDate() + 1);
+    return parseScheduledDateTime(dateOpt === 'custom' ? customDateStr || '' : scheduledDateFields(targetDate.getTime()).customDate, timeStr);
   }, []);
 
   const getDateDisplayLabel = useCallback((opt: 'today' | 'tomorrow' | 'custom', customVal: string) => {
@@ -397,43 +388,26 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     return 'Set date...';
   }, []);
 
-  const formatScheduledTimeLabel = useCallback((t: ScheduledTaskItem) => {
-    const scheduledDate = new Date(t.scheduledTimestamp);
-    const dLabel = Number.isFinite(scheduledDate.getTime())
-      ? scheduledDate.toLocaleDateString([], { month: 'short', day: 'numeric', year: scheduledDate.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })
-      : getDateDisplayLabel(t.dateOption, t.customDate || '');
-    const [hStr, mStr] = (t.triggerTime || '09:00').split(':');
-    let h = parseInt(hStr || '9', 10);
-    const m = parseInt(mStr || '0', 10);
-    const period = h >= 12 ? 'PM' : 'AM';
-    const displayHour = h % 12 === 0 ? 12 : h % 12;
-    const timeFormatted = `${displayHour}:${m.toString().padStart(2, '0')} ${period}`;
-    return `${dLabel} at ${timeFormatted}`;
-  }, [getDateDisplayLabel]);
+  const formatScheduledTimeLabel = (task: ScheduledTaskItem) => formatScheduledDateTime(task.scheduledTimestamp);
 
   // Task lists filtered & sorted per specification
   const myListTasks = useMemo(() => {
     return scheduledTasks
-      .filter(t => scheduledTaskSection(t) === 'my-list')
+      .filter(t => scheduledTaskSection(t, nowClock.getTime()) === 'my-list')
       .sort((a, b) => b.createdAt - a.createdAt);
-  }, [scheduledTasks]);
+  }, [scheduledTasks, nowClock]);
 
   const queueTasks = useMemo(() => {
-    const priorityWeight: Record<string, number> = { high: 3, medium: 2, low: 1 };
     return scheduledTasks
-      .filter(t => scheduledTaskSection(t) === 'queue')
-      .sort((a, b) => {
-        const weightDiff = (priorityWeight[b.priority] || 1) - (priorityWeight[a.priority] || 1);
-        if (weightDiff !== 0) return weightDiff;
-        return (a.runNowRequestedAt ?? a.scheduledTimestamp) - (b.runNowRequestedAt ?? b.scheduledTimestamp);
-      });
-  }, [scheduledTasks]);
+      .filter(t => scheduledTaskSection(t, nowClock.getTime()) === 'queue')
+      .sort(compareQueuedScheduledTasks);
+  }, [scheduledTasks, nowClock]);
 
   const completedTasks = useMemo(() => {
     return scheduledTasks
-      .filter(t => scheduledTaskSection(t) === 'completed')
+      .filter(t => scheduledTaskSection(t, nowClock.getTime()) === 'completed')
       .sort((a, b) => (b.executedAt || b.createdAt) - (a.executedAt || a.createdAt));
-  }, [scheduledTasks]);
+  }, [scheduledTasks, nowClock]);
 
   const renderRunHistory = useCallback((task: ScheduledTaskItem) => {
     const recentRuns = [...(task.history || [])].reverse().slice(0, 3);
@@ -451,19 +425,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                 run.status === 'failed' ? 'bg-rose-400' :
                 'bg-amber-400'
               }`} />
-              <span className="truncate text-[10.5px] text-white/55">
-                {new Date(run.startedAt).toLocaleString([], {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })} · {run.agentName} · {run.status}
+              <span className="truncate text-[10.5px] text-white/55" title={run.error}>
+                {formatScheduledDateTime(run.startedAt)} · {run.agentName} · {run.status}
               </span>
             </div>
             {run.chatId && onOpenChat && (
               <button
                 type="button"
-                onClick={() => onOpenChat(run.chatId)}
+                onClick={() => openRunChat(run.chatId)}
                 className="shrink-0 text-[10.5px] font-medium text-white/55 hover:text-white transition-colors cursor-pointer"
               >
                 Open chat
@@ -473,124 +442,125 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
         ))}
       </div>
     );
-  }, [onOpenChat]);
+  }, [onOpenChat, openRunChat]);
 
-  const handleScheduleTaskSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (!taskTitle.trim() || !modelOptions.some(option => option.optionKey === formModel)) return;
+  const renderTaskError = (task: ScheduledTaskItem) => task.lastError && task.status !== 'running' ? (
+    <p className="break-words text-[12px] text-rose-300">{task.lastError}</p>
+  ) : null;
 
-    const scheduledTs = computeScheduledTimestamp(triggerTime, dateOption, customDateVal);
+  const renderTaskChatLink = (task: ScheduledTaskItem) => {
+    const chatId = scheduledTaskChatId(task);
+    return chatId && onOpenChat ? (
+      <button type="button" onClick={() => openRunChat(chatId)} className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
+        Open chat
+      </button>
+    ) : null;
+  };
 
-    const previous = editingTaskId ? scheduledTasks.find(task => task.id === editingTaskId) : undefined;
-    const newTask: ScheduledTaskItem = normalizeScheduledTask({
-      ...(previous || {}),
-      title: taskTitle.trim(),
-      description: taskDescription.trim(),
-      model: formModel,
-      thinkingLevel: formThinkingOptions.some(option => option.id === formThinkingLevel) ? formThinkingLevel : undefined,
-      agentId: formAgent.id,
-      agentName: formAgent.name,
-      priority: priority as 'low' | 'medium' | 'high',
-      recurrence,
-      triggerTime,
-      dateOption,
-      customDate: customDateVal,
-      sources: [...attachedPins],
-      id: previous?.id || `task_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-      createdAt: previous?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-      scheduledTimestamp: scheduledTs,
-      status: 'scheduled',
-      runNowRequestedAt: undefined,
+  const handleScheduleTaskSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isFormValid) return;
+    void performTaskAction(async () => {
+      const scheduledAt = computeScheduledTimestamp(triggerTime, dateOption, customDateVal);
+      const unchangedTime = editingTask && Math.floor(scheduledAt / 60_000) === Math.floor(editingTask.scheduledTimestamp / 60_000);
+      if (!Number.isFinite(scheduledAt) || (!unchangedTime && scheduledAt <= Date.now())) {
+        throw new Error('Choose a future date and time for this task.');
+      }
+
+      const fields: Partial<ScheduledTaskFields> = {
+        title: taskTitle.trim(),
+        description: taskDescription.trim(),
+        model: formModel,
+        thinkingLevel: formThinkingOptions.some(option => option.id === formThinkingLevel) ? formThinkingLevel : null,
+        agentId: formAgent.id,
+        agentName: formAgent.name,
+        priority: priority as ScheduledTaskRecord['priority'],
+        recurrence,
+        sources: attachedPins,
+        executionMode,
+        subagentName: executionMode === 'subagent' ? subagentName.trim() : '',
+        scheduledTimestamp: unchangedTime ? undefined : scheduledAt,
+      };
+      const changedChat = !editingTask || targetChatId !== (scheduledTaskChatId(editingTask) || '');
+      if (changedChat) {
+        const target = targetChatId && (scheduleInChat?.chatId === targetChatId ? scheduleInChat : chatTargets.find(chat => chat.id === targetChatId));
+        if (targetChatId && !target) throw new Error('Choose an available conversation or start a new chat.');
+        fields.workspacePath = target ? target.workspacePath ?? null : workspacePath;
+        fields.runLocation = target ? target.runLocation || 'local' : runLocation;
+        fields.importFolder = (target ? target.importFolder : importFolder) || '';
+      }
+      const task = editingTask ? await updateScheduledTask({
+        id: editingTask.id, action: 'edit', fields, expectedUpdatedAt: editingTask.updatedAt,
+        chatId: changedChat ? targetChatId || null : undefined,
+      }) : await updateScheduledTask({
+        id: `task_${crypto.randomUUID()}`, action: 'create', chatId: targetChatId || undefined,
+        originChatId: scheduleInChat?.chatId, fields,
+      });
+
+      setTaskTitle('');
+      setTaskDescription('');
+      setAttachedPins([]);
+      setEditingTask(null);
+      setTargetChatId('');
+      setExecutionMode('agent');
+      setSubagentName('');
+      onClearScheduleInChat();
+      setSelectedSection(task ? scheduledTaskSection(task) : 'my-list');
     });
-
-    saveTasksState(previous
-      ? scheduledTasks.map(task => task.id === previous.id ? newTask : task)
-      : [newTask, ...scheduledTasks]);
-
-    // Reset form fields
-    setTaskTitle('');
-    setTaskDescription('');
-    setAttachedPins([]);
-    setEditingTaskId(null);
-
-    // Automatically switch to 'my-list' tab so user immediately sees their new task!
-    setSelectedSection('my-list');
   };
 
   const handleEditTask = useCallback((task: ScheduledTaskItem) => {
-    if (task.status === 'running') return;
-    setEditingTaskId(task.id);
+    if (task.status === 'running' || taskActionInFlight.current) return;
+    onClearScheduleInChat();
+    setScheduleMode('manual');
+    setRunTaskError('');
+    setEditingTask(task);
+    setTargetChatId(scheduledTaskChatId(task) || '');
+    setExecutionMode(task.executionMode || 'agent');
+    setSubagentName(task.subagentName || '');
     setTaskTitle(task.title);
     setTaskDescription(task.description);
     setFormModel(task.model || AUTO_MODEL_SELECTION);
     setFormThinkingLevel(task.thinkingLevel || 'medium');
-    setFormAgent({ id: task.agentId, name: task.agentName });
+    const coding = getCodingMode(task.agentId);
+    setFormAgent({ id: coding?.id ?? task.agentId, name: coding?.label ?? task.agentName });
     setPriority(task.priority);
     setRecurrence(task.recurrence);
-    setTriggerTime(task.triggerTime);
-    setDateOption(task.dateOption);
-    setCustomDateVal(task.customDate || new Date(task.scheduledTimestamp).toISOString().split('T')[0]);
-    setAttachedPins([...(task.sources || [])]);
-    if (task.recurrence.startsWith('custom:')) {
-      setCustomRepeatVal(task.recurrence.slice('custom:'.length));
-      setShowCustomRepeatForm(true);
-    }
+    const date = scheduledDateFields(task.scheduledTimestamp);
+    setTriggerTime(date.triggerTime);
+    setDateOption('custom');
+    setCustomDateVal(date.customDate);
+    setAttachedPins(task.sources);
+    const custom = task.recurrence.startsWith('custom:');
+    setCustomRepeatVal(custom ? task.recurrence.slice('custom:'.length) : '');
+    setShowCustomRepeatForm(custom);
     setSelectedSection('new-tasks');
-  }, [setSelectedSection]);
+  }, [onClearScheduleInChat, setSelectedSection]);
 
   const handleCancelEdit = useCallback(() => {
-    setEditingTaskId(null);
+    setEditingTask(null);
+    setTargetChatId('');
+    setExecutionMode('agent');
+    setSubagentName('');
+    onClearScheduleInChat();
     setTaskTitle('');
     setTaskDescription('');
     setAttachedPins([]);
-    setSelectedSection('my-list');
-  }, [setSelectedSection]);
-
-  const handleDeleteTask = useCallback((id: string) => {
-    saveTasksState(scheduledTasks.filter(t => t.id !== id));
-  }, [saveTasksState, scheduledTasks]);
-
-  const handleRunTaskNow = useCallback((id: string) => {
     setRunTaskError('');
-    try {
-      runScheduledTaskNow(id);
-      setSelectedSection('queue');
-    } catch (error) {
-      setRunTaskError(error instanceof Error ? error.message : 'Could not start this scheduled task.');
-    }
-  }, [setSelectedSection]);
-
-  const handleCancelQueuedRun = useCallback((id: string) => {
-    setRunTaskError('');
-    try {
-      const tasks = readLocalScheduledTasks();
-      const task = tasks.find(item => item.id === id);
-      if (!task || task.status === 'running') return;
-      if (task.runNowRequestedAt) task.runNowRequestedAt = undefined;
-      else if (task.status === 'queued') task.status = 'paused';
-      else return;
-
-      task.updatedAt = Date.now();
-      saveTasksState(tasks);
-      setSelectedSection(scheduledTaskSection(task));
-    } catch {
-      setRunTaskError('Could not cancel this scheduled task run.');
-    }
-  }, [saveTasksState, setSelectedSection]);
-
-  const handlePauseTask = useCallback((id: string) => {
-    saveTasksState(scheduledTasks.map(task => task.id === id && task.status !== 'running'
-      ? { ...task, status: 'paused' as const, runNowRequestedAt: undefined, updatedAt: Date.now() }
-      : task));
     setSelectedSection('my-list');
-  }, [saveTasksState, scheduledTasks, setSelectedSection]);
+  }, [onClearScheduleInChat, setSelectedSection]);
 
-  const handleResumeTask = useCallback((id: string) => {
-    saveTasksState(scheduledTasks.map(task => task.id === id
-      ? { ...task, status: task.scheduledTimestamp <= Date.now() ? 'queued' as const : 'scheduled' as const, updatedAt: Date.now() }
-      : task));
-  }, [saveTasksState, scheduledTasks]);
+  const handleTaskAction = (id: string, action: 'delete' | 'pause' | 'resume' | 'cancel-run' | 'run-now') => {
+    void performTaskAction(async () => {
+      if (action === 'run-now') {
+        await runScheduledTaskNow(id);
+        setSelectedSection('queue');
+        return;
+      }
+      const task = await updateScheduledTask({ id, action });
+      if (task) setSelectedSection(scheduledTaskSection(task));
+    });
+  };
 
   const detailsRef = useRef<HTMLDivElement>(null);
   const frequencyRef = useRef<HTMLDivElement>(null);
@@ -646,16 +616,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     }
   }, []);
 
-  // Sync custom time input values when opening the time popover
   useEffect(() => {
-    if (activePopover === 'time') {
-      const [hStr, mStr] = triggerTime.split(':');
-      const h = parseInt(hStr, 10);
-      const period = h >= 12 ? 'PM' : 'AM';
-      const displayHour = h % 12 === 0 ? 12 : h % 12;
-      setCustomTimeVal(`${ displayHour }:${ mStr }`);
-      setCustomTimePeriod(period);
-    }
+    if (activePopover === 'time') setCustomTimeVal(triggerTime);
   }, [activePopover, triggerTime]);
 
   // Sync custom repeat value when opening the repeat popover
@@ -800,11 +762,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     }
   }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (inputValue.trim()) {
-      setInputValue("");
-    }
+  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const request = inputValue.trim();
+    if (!request || !selectedModel) return;
+    void performTaskAction(async () => {
+      await onScheduleWithAgent(request, selectedModel.optionKey, safeThinkingLevel);
+      setInputValue('');
+    });
   };
 
   const menuItems = useMemo(() => [
@@ -839,8 +804,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
   };
 
   // The scheduling controls display minutes, so only publish minute changes.
-  const [nowClock, setNowClock] = useState(() => new Date());
-
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const syncClock = () => {
@@ -880,15 +843,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     for (let hour = 0; hour < 24; hour++) {
       for (let min of [0, 15, 30, 45]) {
         const optionMins = hour * 60 + min;
-        if (isSelectedDateToday && optionMins < currentMins) {
+        if (isSelectedDateToday && optionMins <= currentMins) {
           continue;
         }
-        const period = hour >= 12 ? 'PM' : 'AM';
-        const displayHour = hour % 12 === 0 ? 12 : hour % 12;
-        const displayMin = min.toString().padStart(2, '0');
-        const val = `${hour.toString().padStart(2, '0')}:${displayMin}`;
-        const label = `${displayHour}:${displayMin} ${period}`;
-        options.push({ value: val, label });
+        const value = `${String(hour).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+        options.push({ value, label: value });
       }
     }
     return options;
@@ -896,27 +855,18 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
 
   // Auto-advance triggerTime to next available future slot if selected time has passed today
   useEffect(() => {
-    if (isSelectedDateToday) {
-      const [hStr, mStr] = triggerTime.split(':');
-      const h = parseInt(hStr || '0', 10);
-      const m = parseInt(mStr || '0', 10);
-      const selMins = h * 60 + m;
-      const curMins = nowClock.getHours() * 60 + nowClock.getMinutes();
-
-      if (selMins < curMins && filteredTimeOptions.length > 0) {
-        setTriggerTime(filteredTimeOptions[0].value);
-      }
+    if (editingTaskId || !isSelectedDateToday) return;
+    const [hours, minutes] = triggerTime.split(':').map(Number);
+    const currentMinutes = nowClock.getHours() * 60 + nowClock.getMinutes();
+    if (hours * 60 + minutes > currentMinutes) return;
+    if (filteredTimeOptions.length > 0) setTriggerTime(filteredTimeOptions[0].value);
+    else {
+      setDateOption('tomorrow');
+      setTriggerTime('09:00');
     }
-  }, [isSelectedDateToday, triggerTime, nowClock, filteredTimeOptions]);
+  }, [editingTaskId, isSelectedDateToday, triggerTime, nowClock, filteredTimeOptions]);
 
-  // Format the current selected triggerTime to AM/PM display string
-  const timeDisplayLabel = useMemo(() => {
-    const [hStr, mStr] = triggerTime.split(':');
-    const h = parseInt(hStr, 10);
-    const period = h >= 12 ? 'PM' : 'AM';
-    const displayHour = h % 12 === 0 ? 12 : h % 12;
-    return `${ displayHour }:${ mStr } ${ period }`;
-  }, [triggerTime]);
+  const validCustomTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(customTimeVal.trim());
 
   // Form validation condition: True if title and instructions are entered
   const isFormValid = useMemo(() => {
@@ -998,27 +948,30 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
     }
   };
 
-  // Custom Repeat input format check: e.g. "3 days", "2 hours", "15 mins", or a 5-space Cron rule
   const isCustomRepeatValid = useMemo(() => {
     const val = customRepeatVal.trim().toLowerCase();
-    if (!val) return false;
-
-    // Check interval pattern
-    const intervalRegex = /^\d+\s*(min|mins|minute|minutes|hour|hours|day|days|week|weeks)$/i;
-    if (intervalRegex.test(val)) return true;
-
-    // Check cron structure (5 fields)
-    const cronParts = val.split(/\s+/);
-    if (cronParts.length === 5) {
-      return cronParts.every(part => /^[0-9\*\/\,\-]+$/.test(part));
-    }
-
-    return false;
+    return Boolean(val) && isValidScheduledRecurrence(`custom:${val}`, Date.now());
   }, [customRepeatVal]);
+
+  const isNewTaskSection = selectedSection === 'new-tasks' || selectedSection === 'new_tasks' || !selectedSection;
 
   return (
     <div className="eterx-agents-view flex-1 w-full h-full flex flex-col px-5 py-5 md:px-8 md:pt-6 md:pb-6 overflow-hidden relative z-20 bg-transparent select-none">
       {runTaskError && <p role="alert" className="mb-2 text-sm text-rose-400">{runTaskError}</p>}
+      <nav aria-label="Task sections" className="mb-3 flex shrink-0 gap-1 overflow-x-auto md:hidden">
+        {menuItems.map(item => (
+          <button key={item.id} type="button" aria-current={selectedSection === item.id ? 'page' : undefined}
+            onClick={() => setSelectedSection(item.id)} className="whitespace-nowrap rounded-lg px-2 py-1.5 text-xs text-white/75 aria-[current=page]:bg-white/10 aria-[current=page]:text-white">
+            {item.label}{item.count > 0 && ` (${item.count})`}
+          </button>
+        ))}
+      </nav>
+      {isNewTaskSection && (
+        <div className="mb-3 flex shrink-0 gap-1 md:hidden" aria-label="Scheduling method">
+          <button type="button" aria-pressed={scheduleMode === 'manual'} onClick={() => setScheduleMode('manual')} className="rounded-lg px-2 py-1.5 text-xs text-white/75 aria-pressed:bg-white/10">Manually</button>
+          <button type="button" aria-pressed={scheduleMode === 'agent'} onClick={() => setScheduleMode('agent')} className="rounded-lg px-2 py-1.5 text-xs text-white/75 aria-pressed:bg-white/10">By Agent</button>
+        </div>
+      )}
       <input type="file" multiple ref={sourceFileInputRef} onChange={handleBrowserSourceSelection} className="hidden" />
       <input
         type="file"
@@ -1039,7 +992,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
             transition={{ delay: 0.3 }}
             className="eterx-agents-library-panel flex-1 bg-[#0A0A0A]/70 backdrop-blur-xs border border-white/[0.04] rounded-[18px] p-6 w-full shadow-none flex flex-col items-center justify-between relative overflow-hidden"
           >
-            {scheduleMode === 'agent' ? (
+            {scheduleMode === 'agent' && isNewTaskSection ? (
               <>
                 {/* Centered Graphic and Description Text */}
                 <div className="flex-1 flex flex-col items-center justify-center text-center w-full">
@@ -1076,27 +1029,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && !e.shiftKey) {
                               e.preventDefault();
-                              if (inputValue.trim()) {
-                                setInputValue("");
-                              }
+                              if (!e.nativeEvent.isComposing) e.currentTarget.form?.requestSubmit();
                             }
                           }}
                         />
                       </div>
 
                       {/* Bottom Row containing controls styled like screenshot */}
-                      <div className="flex items-center justify-between w-full mt-1 overflow-visible relative">
-                        {/* Left side actions: Plus only */}
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-white/5 text-white/50 hover:text-white/80 transition-all cursor-pointer"
-                          >
-                            <Plus className="w-[18px] h-[18px]" strokeWidth={2.2} />
-                          </button>
-                        </div>
-
-                        {/* Right side actions: Model selector, Mic, Send */}
+                      <div className="flex items-center justify-end w-full mt-1 overflow-visible relative">
                         <div className="flex items-center gap-1 overflow-visible">
                           {/* Model Selector container */}
                           <div ref={modelSelectorRef} className="relative min-w-0 overflow-visible">
@@ -1245,15 +1185,9 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           </div>
 
                           <button
-                            type="button"
-                            className="w-7 h-7 flex items-center justify-center rounded-full hover:bg-white/5 text-white/40 hover:text-white/70 transition-all cursor-pointer mr-1"
-                          >
-                            <Mic className="w-4 h-4" strokeWidth={1.8} />
-                          </button>
-
-                          <button
                             type="submit"
-                            disabled={!inputValue.trim()}
+                            aria-label="Send scheduling request"
+                            disabled={!inputValue.trim() || !selectedModel || taskActionPending}
                             className="eterx-project-conversation-send w-[32px] h-[32px] rounded-full bg-white/20 disabled:bg-white/5 disabled:text-white/20 hover:bg-white/30 text-white flex items-center justify-center transition-all active:scale-[0.96] cursor-pointer"
                           >
                             <ArrowUp className="w-[16px] h-[16px]" strokeWidth={2.2} />
@@ -1264,12 +1198,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                   </div>
                 </div>
               </>
-            ) : (selectedSection === 'new-tasks' || selectedSection === 'new_tasks' || !selectedSection) ? (
+            ) : isNewTaskSection ? (
               /* Manual Mode layout: Structured scheduler form without vertical scrollbars */
               <div className="flex-1 w-full flex flex-col justify-between text-left max-w-[520px] mx-auto py-1 select-text">
 
                 {/* Form Fields Container */}
-                <form className="w-full flex flex-col flex-1 justify-between gap-4">
+                <form onSubmit={handleScheduleTaskSubmit} className="w-full flex flex-col flex-1 justify-between gap-4">
                   <div className="flex flex-col gap-4 w-full">
 
                     {/* Task Title (Borderless transparent) */}
@@ -1328,7 +1262,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                             <span className="text-[12.5px] text-white/50 font-medium">Model</span>
                             <div className="flex items-center gap-1">
                               <span className="text-[12.5px] text-white/90 font-medium">
-                                {allModelOptions.find(o => o.optionKey === formModel)?.label || 'Add API to load models'}
+                                {selectedFormModel?.label || (allModelOptions.length ? 'Choose a model' : 'Add API to load models')}
                               </span>
                               <ChevronDown className="w-3.5 h-3.5 text-white/40" />
                             </div>
@@ -1365,9 +1299,6 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                                     {option.optionKey === formModel && <Check className="w-3.5 h-3.5 text-white" strokeWidth={2.2} />}
                                   </button>
                                 ))}
-                                {allModelOptions.length === 0 && (
-                                  <div className="px-2.5 py-3 text-center text-[11px] text-white/45">Add an API key and save a real model in Settings.</div>
-                                )}
                               </motion.div>
                             )}
                           </AnimatePresence>
@@ -1521,6 +1452,36 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                       </div>
                     </div>
 
+                    <div className="grid grid-cols-2 gap-3 text-[12px] text-white/60">
+                      <label className="flex min-w-0 flex-col gap-1">
+                        Conversation
+                        <select value={targetChatId} onChange={event => setTargetChatId(event.target.value)}
+                          className="min-w-0 rounded-lg border border-white/10 bg-[#181818] px-2.5 py-1.5 text-white/90">
+                          <option value="">New chat</option>
+                          {targetChatId && !chatTargets.some(chat => chat.id === targetChatId) && (
+                            <option value={targetChatId}>{scheduleInChat?.chatTitle || 'Previous conversation'}</option>
+                          )}
+                          {chatTargets.map(chat => <option key={chat.id} value={chat.id}>{chat.title}</option>)}
+                        </select>
+                      </label>
+                      <label className="flex min-w-0 flex-col gap-1">
+                        Run mode
+                        <select value={executionMode} onChange={event => setExecutionMode(event.target.value as ScheduledTaskMode)}
+                          className="min-w-0 rounded-lg border border-white/10 bg-[#181818] px-2.5 py-1.5 text-white/90">
+                          <option value="agent">Selected agent</option>
+                          <option value="subagent">Sub-agent</option>
+                          <option value="swarm">Swarm</option>
+                        </select>
+                      </label>
+                      {executionMode === 'subagent' && (
+                        <label className="col-span-2 flex flex-col gap-1">
+                          Sub-agent name (optional)
+                          <input value={subagentName} maxLength={120} onChange={event => setSubagentName(event.target.value)}
+                            className="rounded-lg border border-white/10 bg-[#181818] px-2.5 py-1.5 text-white/90" />
+                        </label>
+                      )}
+                    </div>
+
                     {/* Frequency Container Card */}
                     <div className="flex flex-col gap-1 w-full">
                       <span className="text-[12px] font-semibold text-white/35 pl-1 mb-1 select-none">Frequency</span>
@@ -1652,7 +1613,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           >
                             <span className="text-[12.5px] text-white/50 font-medium">At</span>
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[12.5px] font-semibold text-white/90">{timeDisplayLabel}</span>
+                              <span className="text-[12.5px] font-semibold text-white/90">{triggerTime}</span>
                               <ChevronDown className="w-3.5 h-3.5 text-white/40" />
                             </div>
                           </button>
@@ -1672,44 +1633,22 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                                   <div className="flex items-center gap-1">
                                     <input
                                       type="text"
-                                      placeholder="09:00"
+                                      placeholder="HH:MM"
+                                      aria-label="Custom time in 24-hour format"
+                                      maxLength={5}
                                       value={customTimeVal}
                                       onChange={(e) => setCustomTimeVal(e.target.value)}
                                       className="flex-1 min-w-0 bg-[#0A0A0A]/60 border border-white/[0.08] rounded-lg px-2 py-1 text-[12px] text-white focus:outline-hidden focus:border-white/20 text-center"
                                     />
-                                    <div className="flex bg-white/[0.03] p-0.5 rounded-lg border border-white/[0.04] shrink-0 select-none">
-                                      {['AM', 'PM'].map((p) => {
-                                        const active = customTimePeriod === p;
-                                        return (
-                                          <button
-                                            type="button"
-                                            key={p}
-                                            onClick={() => setCustomTimePeriod(p as 'AM' | 'PM')}
-                                            className={`px-2 py-0.5 rounded-sm text-[10px] font-bold transition-all cursor-pointer ${ active ? 'bg-white text-black font-extrabold shadow-none' : 'text-white/60 hover:text-white'
-                                              }`}
-                                          >
-                                            {p}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
                                   </div>
                                   <button
                                     type="button"
+                                    disabled={!validCustomTime}
                                     onClick={() => {
-                                      let [hStr, mStr] = customTimeVal.split(':');
-                                      let h = parseInt(hStr || '9', 10);
-                                      let m = parseInt(mStr || '00', 10);
-                                      if (isNaN(h)) h = 9;
-                                      if (isNaN(m)) m = 0;
-                                      if (customTimePeriod === 'PM' && h < 12) h += 12;
-                                      if (customTimePeriod === 'AM' && h === 12) h = 0;
-                                      const hFormatted = h.toString().padStart(2, '0');
-                                      const mFormatted = m.toString().padStart(2, '0');
-                                      setTriggerTime(`${ hFormatted }:${ mFormatted }`);
+                                      setTriggerTime(customTimeVal.trim());
                                       setActivePopover(null);
                                     }}
-                                    className="w-full py-1.5 bg-white text-black font-semibold text-[11px] rounded-lg hover:bg-white/90 active:scale-[0.98] transition-all cursor-pointer text-center"
+                                    className="w-full py-1.5 bg-white text-black font-semibold text-[11px] rounded-lg hover:bg-white/90 active:scale-[0.98] transition-all cursor-pointer text-center disabled:opacity-45"
                                   >
                                     Apply
                                   </button>
@@ -1896,16 +1835,15 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                   {/* Fixed Create Schedule Button Section at bottom */}
                   <div className="mt-1 pt-2.5 border-t border-white/[0.03] w-full flex items-center justify-between gap-3 select-none shrink-0">
                     <div className="min-w-0">
-                      {editingTaskId && (
+                      {(editingTaskId || scheduleInChat) && (
                         <button type="button" onClick={handleCancelEdit} className="text-[12px] font-medium text-white/50 transition-colors hover:text-white">
-                          Cancel editing
+                          {editingTaskId ? 'Cancel editing' : 'Cancel'}
                         </button>
                       )}
                     </div>
                     <button
                       type="submit"
-                      disabled={!isFormValid}
-                      onClick={handleScheduleTaskSubmit}
+                      disabled={!isFormValid || taskActionPending}
                       className={`px-6 py-2.5 rounded-xl font-semibold text-[12.5px] transition-all duration-200 select-none ${ isFormValid
                           ? 'bg-white text-black hover:bg-white/90 active:scale-[0.98] cursor-pointer shadow-none'
                           : 'bg-white/5 text-white/30 border border-white/[0.04] cursor-not-allowed shadow-none'
@@ -1986,15 +1924,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           )}
                         </div>
 
+                        {renderTaskError(t)}
                         {renderRunHistory(t)}
 
                         <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.03]">
+                          {!t.history?.length && renderTaskChatLink(t)}
                           {t.status === 'paused' ? (
-                            <button type="button" onClick={() => handleResumeTask(t.id)} className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11.5px] font-medium transition-colors">
+                            <button type="button" onClick={() => handleTaskAction(t.id, 'resume')} className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11.5px] font-medium transition-colors">
                               <RotateCcw className="h-3 w-3" /> Resume
                             </button>
                           ) : (
-                            <button type="button" onClick={() => handlePauseTask(t.id)} className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
+                            <button type="button" onClick={() => handleTaskAction(t.id, 'pause')} className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
                               <Pause className="h-3 w-3" /> Pause
                             </button>
                           )}
@@ -2003,14 +1943,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRunTaskNow(t.id)}
+                            onClick={() => handleTaskAction(t.id, 'run-now')}
                             className="px-3 py-1 bg-white text-black hover:bg-[#E8E6E3] rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer active:scale-95"
                           >
                             Run Now →
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteTask(t.id)}
+                            onClick={() => handleTaskAction(t.id, 'delete')}
                             className="px-2.5 py-1 bg-white/5 hover:bg-rose-500/20 text-white/50 hover:text-rose-300 rounded-lg text-[11.5px] transition-colors cursor-pointer"
                           >
                             Delete
@@ -2074,19 +2014,17 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                             </span>
                           )}
                           <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-[11px] text-white/80 font-medium">
-                            Execution Time: {t.runNowRequestedAt || (t.status === 'running' && t.history?.at(-1)?.scheduleStatusAfterRun !== undefined)
-                              ? 'Now' : formatScheduledTimeLabel(t)}
+                            {t.status === 'running' ? 'Started' : 'Scheduled'}: {t.status === 'running'
+                              ? formatScheduledDateTime(t.history?.at(-1)?.startedAt ?? t.scheduledTimestamp)
+                              : t.runNowRequestedAt ? 'Now' : formatScheduledTimeLabel(t)}
                           </span>
                         </div>
 
+                        {renderTaskError(t)}
                         <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.03]">
-                          {t.chatId && onOpenChat && (
-                            <button type="button" onClick={() => onOpenChat(t.chatId!)} className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
-                              Open chat
-                            </button>
-                          )}
+                          {renderTaskChatLink(t)}
                           {t.status !== 'running' && (
-                            <button type="button" onClick={() => handleCancelQueuedRun(t.id)} className="px-2.5 py-1 bg-white/5 hover:bg-amber-500/15 text-white/50 hover:text-amber-200 rounded-lg text-[11.5px] transition-colors cursor-pointer">
+                            <button type="button" onClick={() => handleTaskAction(t.id, 'cancel-run')} className="px-2.5 py-1 bg-white/5 hover:bg-amber-500/15 text-white/50 hover:text-amber-200 rounded-lg text-[11.5px] transition-colors cursor-pointer">
                               {t.runNowRequestedAt ? 'Cancel extra run' : 'Cancel run'}
                             </button>
                           )}
@@ -2144,32 +2082,29 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                           )}
                           {t.executedAt && (
                             <span className="px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/[0.08] text-[11px] text-white/80 font-medium">
-                              Executed: {new Date(t.executedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              Executed: {formatScheduledDateTime(t.executedAt)}
                             </span>
                           )}
                         </div>
 
+                        {renderTaskError(t)}
                         {renderRunHistory(t)}
 
                         <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/[0.03]">
-                          {t.chatId && onOpenChat && (
-                            <button type="button" onClick={() => onOpenChat(t.chatId!)} className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
-                              Open chat
-                            </button>
-                          )}
+                          {!t.history?.length && renderTaskChatLink(t)}
                           <button type="button" onClick={() => handleEditTask(t)} className="inline-flex items-center gap-1 px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/60 hover:text-white rounded-lg text-[11.5px] transition-colors">
                             <Pencil className="h-3 w-3" /> Edit
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleRunTaskNow(t.id)}
+                            onClick={() => handleTaskAction(t.id, 'run-now')}
                             className="px-3 py-1 bg-white/10 hover:bg-white/20 text-white rounded-lg text-[11.5px] font-semibold transition-colors cursor-pointer"
                           >
                             Run Again
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteTask(t.id)}
+                            onClick={() => handleTaskAction(t.id, 'delete')}
                             className="px-2.5 py-1 bg-white/5 hover:bg-rose-500/20 text-white/50 hover:text-rose-300 rounded-lg text-[11.5px] transition-colors cursor-pointer"
                           >
                             Delete
@@ -2203,7 +2138,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                     <button
                       type="button"
                       key={mode}
-                      onClick={() => setScheduleMode(mode)}
+                      onClick={() => { setScheduleMode(mode); setSelectedSection('new-tasks'); }}
                       className={`group flex min-h-[36px] w-full items-center justify-center px-3 py-1.5 rounded-lg text-[12px] text-center transition-all duration-150 cursor-pointer border border-transparent relative select-none ${ isActive
                           ? 'text-white font-semibold'
                           : 'text-[#E8E6E3] hover:bg-white/[0.03] hover:text-white font-normal'

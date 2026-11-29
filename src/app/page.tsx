@@ -25,6 +25,8 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMe
 import { createPortal, flushSync } from 'react-dom';
 import dynamic from 'next/dynamic';
 import { createLazyPanel } from '../components/ui/lazy-panel';
+import { SettingsPanelLoader } from '../components/layout/settings-panel-loader';
+import { FeedbackDialog } from '../components/layout/feedback-dialog';
 import { Sidebar } from '../components/layout/sidebar';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
 import { CommandPalette } from '../components/layout/command-palette';
@@ -32,6 +34,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
 import { ChatInput } from '../components/layout/chat-input';
 import { ChatFeed, type FocusedQuestion } from '../components/chat/chat-feed';
+import { ScheduledWork } from '../components/chat/scheduled-work';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
@@ -143,6 +146,7 @@ import { mergeStreamingText, mergeVisibleNarrativeText } from '../lib/streaming-
 import { FilePanelProvider, useGlobalFilePanel } from '../contexts/FilePanelContext';
 import { isProjectFile } from '../lib/utils/file-icon-utils';
 import { appStorage, appStorageReady, flushAppStorage, flushDurableState, isAppStorageLoaded, registerDurableFlush, subscribeAppStorageKeys, FOLDER_STORAGE_READY_EVENT } from '../lib/client-storage';
+import { reportTelemetryInteraction } from '../lib/telemetry/interaction-client';
 import { DEFAULT_RUN_LOCATION_KEY, DEFAULT_WORKSPACE_PATH_KEY } from '../lib/project-folders';
 import { clearDraftChatPermissionMode, readChatPermissionPreference, rememberChatPermissionMode } from '../lib/chat-permission-preferences';
 import { isLocalModelProvider } from '../lib/agent/provider-runtime';
@@ -152,16 +156,17 @@ import { FloatingPetMonitor, PetThinkingLabel, getLatestPetMonitorText } from '.
 import { collectSpawnedAgentKeys, projectSubAgentFeed } from '../lib/sub-agent-feed';
 import { getFeedTraceWorkerScope } from '../lib/chat-feed-lifecycle';
 import {
-  computeNextScheduledRun,
-  finishScheduledTaskRun,
+  compareQueuedScheduledTasks,
   isScheduledTaskDue,
-  normalizeScheduledTask,
+  scheduledTaskChatId,
   scheduledTaskSection,
-  SCHEDULED_TASKS_STORAGE_KEY,
+  SCHEDULED_TASK_MODES,
+  type ScheduledTaskFields,
+  type ScheduledTaskMode,
   type ScheduledTaskRecord,
-  type ScheduledTaskRun,
 } from '../lib/scheduled-tasks';
-import { flushScheduledTaskWrites, pendingScheduledTaskWriteAt, readLocalScheduledTasks, runScheduledTaskNow, scheduledTaskFocusWriteInFlight, persistScheduledTasks as persistScheduledTaskRecords } from '../lib/scheduled-task-sync';
+import { flushScheduledTaskWrites, parseScheduledTaskCache, readScheduledTaskCache, refreshScheduledTasks, runScheduledTaskNow, ScheduledTaskRequestError, SCHEDULED_TASKS_WAKE_EVENT, subscribeScheduledTasks, updateScheduledTask } from '../lib/scheduled-task-sync';
+import type { ScheduleInChatRequest } from '../components/projects/projects-view';
 import {
   buildSubAgentPinnedContext,
   DEFAULT_SUB_AGENT_RUNTIME_SETTINGS,
@@ -180,11 +185,6 @@ import { fetchBatchedAgentPoll, reconnectAgentPollStreams } from '../lib/agent/p
 const UsageDashboard = dynamic(
   () => import('../components/usage/usage-dashboard').then(mod => mod.UsageDashboard),
   { ssr: false, loading: UsageLoadingFallback },
-);
-
-const SettingsPanel = dynamic(
-  () => import('../components/layout/settings-panel').then(mod => mod.SettingsPanel),
-  { ssr: false },
 );
 
 const IdePanel = dynamic(
@@ -206,6 +206,24 @@ const ProjectsView = dynamic(
   { ssr: false },
 );
 
+function ChatScheduledTaskMenuItem({ chatId, onOpen }: {
+  chatId: string;
+  onOpen: (task: ScheduledTaskRecord) => void;
+}) {
+  const cache = React.useSyncExternalStore(subscribeScheduledTasks, readScheduledTaskCache, () => '');
+  const task = useMemo(() => parseScheduledTaskCache(cache)
+    .filter(task => task.originChatId === chatId || scheduledTaskChatId(task) === chatId)
+    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))[0], [cache, chatId]);
+  if (!task) return null;
+  return (
+    <button type="button" onClick={() => onOpen(task)} title={task.title}
+      className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors">
+      <Calendar className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} aria-hidden="true" />
+      <span>View scheduled task</span>
+    </button>
+  );
+}
+
 const MonitorPanel = dynamic(
   () => import('../components/monitor/ModernMonitorPanel').then(mod => mod.MonitorPanel),
   { ssr: false },
@@ -218,6 +236,55 @@ const HeaderSidebarOpenIcon = ({ className = "w-[18px] h-[18px]", isOpen = false
     <path className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100" d={isOpen ? "M16 9l-3 3 3 3" : "M13 9l3 3-3 3"} strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+type MacTitlebarBridge = {
+  setMacTitlebarMode?: (mode: 'inactive' | 'workspace' | 'menu') => void;
+  revealMacTitlebarControls?: () => void;
+  onMacTitlebarSpaceChanged?: (callback: (reserved: boolean) => void) => () => void;
+};
+
+function getMacTitlebarBridge() {
+  return (window as Window & { electronAPI?: MacTitlebarBridge }).electronAPI;
+}
+
+function MacTitlebarLeading({ ready, menuOpen, children }: { ready: boolean; menuOpen: boolean; children: React.ReactNode }) {
+  const [spaceReserved, setSpaceReserved] = useState(true);
+  const lastRevealRequest = useRef(-Infinity);
+
+  useEffect(() => {
+    if (!ready) return;
+    const bridge = getMacTitlebarBridge();
+    const unsubscribe = bridge?.onMacTitlebarSpaceChanged?.(setSpaceReserved);
+    return () => {
+      unsubscribe?.();
+      bridge?.setMacTitlebarMode?.('inactive');
+    };
+  }, [ready]);
+
+  useEffect(() => {
+    if (ready) getMacTitlebarBridge()?.setMacTitlebarMode?.(menuOpen ? 'menu' : 'workspace');
+  }, [ready, menuOpen]);
+
+  function revealControls(event: React.PointerEvent<HTMLDivElement>) {
+    if (!ready || menuOpen || spaceReserved || event.pointerType === 'touch' || event.buttons) return;
+    // Pointer movement can also rearm the corner after the window regains focus.
+    if (event.timeStamp - lastRevealRequest.current < 120) return;
+    lastRevealRequest.current = event.timeStamp;
+    getMacTitlebarBridge()?.revealMacTitlebarControls?.();
+  }
+
+  return (
+    <>
+      <div aria-hidden="true" className="eterx-mac-titlebar-corner" onPointerEnter={revealControls} onPointerMove={revealControls} />
+      <div className="eterx-mac-titlebar-leading shrink-0" data-controls-space={spaceReserved ? 'reserved' : 'compact'}>
+        <span className="eterx-mac-titlebar-brand eterx-sidebar-brand-text flex h-8 items-center whitespace-nowrap">
+          EterX
+        </span>
+        {children}
+      </div>
+    </>
+  );
+}
 
 const getBasename = (path: string) => path.split(/[/\\]/).pop() || path;
 
@@ -1801,6 +1868,8 @@ function DeepWorkUI() {
   }, []);
   const [selectedProjectSection, setSelectedProjectSection] = useState('new-tasks');
   const [focusTaskRequest, setFocusTaskRequest] = useState<{ id: string } | null>(null);
+  const [scheduleInChat, setScheduleInChat] = useState<ScheduleInChatRequest | null>(null);
+  const clearScheduleInChat = useCallback(() => setScheduleInChat(null), []);
   const [pendingSteering, setPendingSteering] = useState<{ id: string, text: string, chatId: string, runId: string }[]>([]);
   const [queuedFollowUps, setQueuedFollowUpsState] = useState<QueuedFollowUp[]>([]);
   const queuedFollowUpsRef = useRef<QueuedFollowUp[]>([]);
@@ -1860,9 +1929,7 @@ function DeepWorkUI() {
   // Admission is scoped per chat. A process-wide latch made a send in chat A
   // silently block chat B until the first request was accepted or timed out.
   const sendAdmissionsRef = useRef<Map<string, number>>(new Map());
-  const scheduledTaskRunAdmissionsRef = useRef<Set<string>>(new Set());
-  const scheduledTaskIntervalsRef = useRef<Map<string, number>>(new Map());
-  const schedulerMountedAtRef = useRef(Date.now());
+  const scheduledTaskOperationsRef = useRef(new Set<string>());
   const runStartReadinessRef = useRef<Map<string, Promise<void>>>(new Map());
   const stopRequestsRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const steeringAdmissionsRef = useRef<Set<string>>(new Set());
@@ -2112,6 +2179,15 @@ function DeepWorkUI() {
   const [isRecording, setIsRecording] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarFocusGroup, setSidebarFocusGroup] = useState<FocusGroup | null>(null);
+  const sidebarFocusGroupRef = useRef<FocusGroup | null>(null);
+  const changeSidebarFocusGroup = useCallback((group: FocusGroup | null) => {
+    sidebarFocusGroupRef.current = group;
+    setSidebarFocusGroup(group);
+  }, []);
+  const workspaceView = sidebarFocusGroup === null ? 'standard' : 'focus';
+  useEffect(() => {
+    reportTelemetryInteraction({ kind: 'workspace-view', view: workspaceView });
+  }, [workspaceView]);
   const [focusQuestionTarget, setFocusQuestionTarget] = useState<(FocusQuestionTarget & { trigger: HTMLButtonElement }) | null>(null);
   const [desktopPlatform, setDesktopPlatform] = useState<'windows' | 'macos' | 'linux' | 'web'>('web');
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
@@ -2353,6 +2429,7 @@ function DeepWorkUI() {
   const handledUpdateSettingsRequest = useRef<number | null>(null);
   const hasAvailableUpdate = Boolean(desktopUpdate.availableVersion);
   const [activeTopbarMenu, setActiveTopbarMenu] = useState<'theme' | 'help' | null>(null);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const topbarThemeOpen = activeTopbarMenu === 'theme';
   const topbarHelpOpen = activeTopbarMenu === 'help';
   const setTopbarThemeOpen = (v: boolean) => setActiveTopbarMenu(v ? 'theme' : null);
@@ -2535,13 +2612,16 @@ function DeepWorkUI() {
       setHeaderSearchOpen(false);
       setHeaderSearchQuery("");
     }
+    if (view !== 'projects') setScheduleInChat(null);
     setActiveViewState(view);
   }, []);
   const openFocusTask = useCallback((task: ScheduledTaskRecord) => {
+    clearScheduleInChat();
     setSelectedProjectSection(scheduledTaskSection(task));
     setFocusTaskRequest({ id: task.id });
     setActiveView('projects');
-  }, [setActiveView]);
+    if (window.innerWidth < 960) setSidebarOpen(false);
+  }, [clearScheduleInChat, setActiveView]);
   const openFocusQuestion = useCallback((target: FocusQuestionTarget, trigger: HTMLButtonElement) => {
     setActiveView('chat');
     if (window.innerWidth < 960) setSidebarOpen(false);
@@ -3009,114 +3089,6 @@ function DeepWorkUI() {
       clearUnreadChat(activeChatId);
     }
   }, [activeChatId, activeView, clearUnreadChat]);
-
-  // Real-time scheduled tasks background runner
-  useEffect(() => {
-    let checking = false;
-    const checkTasks = async () => {
-      if (checking || scheduledTaskFocusWriteInFlight()) return;
-      if (!isAppVisible() && appStorage.getItem('eterx_background_scheduled_tasks') === 'false') return;
-      checking = true;
-      try {
-        const raw = appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : [];
-        let tasks: ScheduledTaskRecord[] = Array.isArray(parsed) ? parsed.map(normalizeScheduledTask) : [];
-        try {
-          const pendingLocalWriteAt = pendingScheduledTaskWriteAt();
-          if (pendingLocalWriteAt && Date.now() - pendingLocalWriteAt < 15_000) throw new Error('Local schedule write is still syncing.');
-          if (pendingLocalWriteAt) appStorage.removeItem('eterx_scheduled_tasks_sync_pending');
-          const response = await fetch('/api/scheduled-tasks', { cache: 'no-store' });
-          if (pendingScheduledTaskWriteAt()) return;
-          if (response.ok) {
-            const snapshot = await response.json();
-            if (pendingScheduledTaskWriteAt() || appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) !== raw) return;
-            const durable = Array.isArray(snapshot?.tasks) ? snapshot.tasks.map(normalizeScheduledTask) : [];
-            if (durable.length > 0 || tasks.length === 0 || Number(snapshot?.savedAt || 0) > 0) {
-              tasks = durable;
-              appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(tasks));
-            } else if (tasks.length > 0) {
-              void persistScheduledTaskRecords(tasks);
-            }
-          }
-        } catch { }
-        if (scheduledTaskFocusWriteInFlight()) return;
-        const now = Date.now();
-        let updated = false;
-        const dueTasks: ScheduledTaskRecord[] = [];
-
-        tasks.forEach(task => {
-          const due = isScheduledTaskDue(task, now);
-          if (due || (task.runNowRequestedAt && task.status !== 'running')) {
-            if (due && task.status === 'scheduled') {
-              task.status = 'queued';
-              task.updatedAt = now;
-              updated = true;
-            }
-            dueTasks.push(task);
-          } else if (
-            task.status === 'running' &&
-            task.chatId &&
-            !scheduledTaskRunAdmissionsRef.current.has(task.id) &&
-            now - schedulerMountedAtRef.current > 30_000 &&
-            !runningChatsRef.current.has(task.chatId)
-          ) {
-            const latestRun = task.history?.[task.history.length - 1];
-            const taskChat = chatsRef.current.find(chat => chat.id === task.chatId);
-            const runLogs = latestRun
-              ? (taskChat?.traceLogs || []).filter((log: any) =>
-                String(log?.runId || log?.turnId || '').trim() === latestRun.id
-              )
-              : [];
-            const terminalLog = [...runLogs].reverse().find(isTerminalWorkTrace);
-            const settledAnswer = runLogs.findLast((log: any, index: number) =>
-              isConclusiveSettledAnswerTrace(log, index, runLogs)
-            );
-            if (latestRun && (terminalLog || settledAnswer)) {
-              const terminalStatus = String(terminalLog?.status || terminalLog?.type || 'completed').toLowerCase();
-              const failed = ['failed', 'error', 'stopped', 'cancelled', 'canceled'].includes(terminalStatus);
-              const completedAt = Number(terminalLog?.endTime || terminalLog?.timestamp || settledAnswer?.endTime || settledAnswer?.timestamp || now);
-              const error = failed
-                ? String(terminalLog?.detail || terminalLog?.text || `Task ${terminalStatus}.`)
-                : undefined;
-              finishScheduledTaskRun(task, latestRun, failed ? 'failed' : 'completed', completedAt, error);
-              task.updatedAt = now;
-              updated = true;
-            } else if (latestRun && now - latestRun.startedAt > 2 * 60 * 1000) {
-              finishScheduledTaskRun(task, latestRun, 'failed', now,
-                'The app restarted before this scheduled run could be reattached. Review its chat before running it again.');
-              task.updatedAt = now;
-              updated = true;
-            }
-          }
-        });
-
-        if (updated) {
-          persistScheduledTaskRecords(tasks);
-        }
-        dueTasks.forEach(task => {
-          window.dispatchEvent(new CustomEvent('eterx_trigger_scheduled_task', { detail: { task } }));
-        });
-      } catch { }
-      finally { checking = false; }
-    };
-
-    const initializeScheduler = async () => {
-      try {
-        const desktopApi = (window as any).electronAPI;
-        const state = await desktopApi?.getGatewayState?.();
-        if (state?.config) {
-          appStorage.setItem('eterx_background_active_chats', String(Boolean(state.config.enabled && state.config.keepActiveChatsOnClose !== false)));
-          appStorage.setItem('eterx_background_scheduled_tasks', String(Boolean(state.config.enabled && state.config.runScheduledTasksInBackground !== false)));
-        }
-      } catch { }
-      await checkTasks();
-    };
-    void initializeScheduler();
-    const interval = setInterval(checkTasks, 5000);
-    return () => clearInterval(interval);
-  }, []);
-
-
 
   const revealNetworkBanner = useCallback(() => {
     // Connectivity is not an execution gate; this callback remains a no-op for
@@ -5401,263 +5373,137 @@ function DeepWorkUI() {
             }
 
             if (action === 'manage_scheduled_tasks') {
-              const requestedOperation = String(args.operation || 'list').toLowerCase();
-              const operation = requestedOperation === 'rename' ? 'update' : requestedOperation;
-              let tasks: ScheduledTaskRecord[] = [];
               try {
-                const saved = JSON.parse(appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '[]');
-                tasks = Array.isArray(saved) ? saved.map(normalizeScheduledTask) : [];
-              } catch {
-                tasks = [];
-              }
-              if (!pendingScheduledTaskWriteAt()) {
-                const beforeFetch = appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY);
-                try {
-                  const response = await fetch('/api/scheduled-tasks', { cache: 'no-store' });
-                  if (response.ok) {
-                    const snapshot = await response.json();
-                    if (pendingScheduledTaskWriteAt() || appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) !== beforeFetch) {
-                      tasks = readLocalScheduledTasks();
-                    } else if (Array.isArray(snapshot?.tasks)) {
-                      tasks = snapshot.tasks.map(normalizeScheduledTask);
-                      appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(tasks));
-                    }
-                  }
-                } catch { }
-              }
-              const saveScheduledTasks = (next: ScheduledTaskRecord[]) => {
-                persistScheduledTaskRecords(next);
-              };
-              const resolveTaskModel = (requested: unknown): { value?: string; error?: string } => {
-                const modelId = String(requested || '').trim();
-                if (!modelId || modelId === AUTO_MODEL_SELECTION || modelId.toLowerCase() === 'auto') {
-                  return { error: 'Select one exact added model; automatic model selection is not supported.' };
+                const operation = String(args.operation || 'list').toLowerCase();
+                const tasks = await refreshScheduledTasks();
+                if (operation === 'list') {
+                  return {
+                    totalTasks: tasks.length,
+                    tasks: tasks.slice(0, 100).map(task => ({ ...task, history: task.history?.slice(-5) || [] })),
+                  };
                 }
-                const match = readRuntimeModelEntries().find(entry =>
-                  modelEntryKey(entry.provider, entry.modelId) === modelId ||
-                  entry.modelId === modelId
-                );
-                return match
-                  ? { value: modelEntryKey(match.provider, match.modelId) }
-                  : { error: 'That model is not configured. Call list_available_models and use an exact returned ID.' };
-              };
-              const resolveTaskAgent = async (requestedId: unknown, requestedName: unknown) => {
-                const agentId = String(requestedId || '').trim();
-                if (!agentId || agentId === 'general') return { agentId: null, agentName: 'General' };
-                const codingMode = getCodingMode(agentId);
-                if (codingMode) return { agentId: codingMode.id, agentName: codingMode.label };
-                if (agentId === 'autonomous') return { agentId, agentName: 'Autonomous' };
-                try {
-                  const response = await fetch('/api/agents/list', { cache: 'no-store' });
-                  const payload = response.ok ? await response.json() : {};
-                  const match = (Array.isArray(payload?.agents) ? payload.agents : [])
-                    .find((agent: any) => String(agent.agentId || '') === agentId && agent.status === 'ready');
-                  return match
-                    ? { agentId, agentName: String(match.name || requestedName || agentId) }
-                    : { error: `Ready custom agent not found for ID: ${agentId}` };
-                } catch {
-                  return { error: `Could not load the ready custom agent from app storage: ${agentId}` };
+
+                const creating = operation === 'create';
+                const taskId = creating ? `task_${crypto.randomUUID()}` : String(args.task_id || '').trim();
+                const existing = tasks.find(task => task.id === taskId);
+                if (!creating && !existing) return { error: `Scheduled task not found for ID ${taskId || '(missing)'}.` };
+                if (operation === 'history') {
+                  return { taskId, title: existing!.title, runCount: existing!.runCount || 0, history: [...(existing!.history || [])].reverse() };
                 }
-              };
-              if (operation === 'list') {
-                return {
-                  totalTasks: tasks.length,
-                  tasks: tasks.slice(0, 100).map(task => ({
-                    ...task,
-                    history: task.history?.slice(-5) || [],
-                  })),
-                };
-              }
-              const taskId = String(args.task_id || '').trim();
-              const existingTask = taskId ? tasks.find(item => item.id === taskId) : undefined;
-              if (operation === 'history') {
-                if (!existingTask) return { error: `Scheduled task not found for ID: ${taskId || '(missing)'}` };
-                return {
-                  taskId,
-                  title: existingTask.title,
-                  runCount: existingTask.runCount || existingTask.history?.length || 0,
-                  history: [...(existingTask.history || [])].reverse(),
-                };
-              }
-              if (operation === 'create') {
-                const title = String(args.title || '').trim();
-                const description = String(args.description || title).trim();
-                if (!title || !description) return { error: 'A title and task description are required.' };
-                const resolvedModel = resolveTaskModel(args.modelId);
-                if (resolvedModel.error) return { error: resolvedModel.error };
-                const thinkingError = runtimeThinkingSelectionError(resolvedModel.value!, args.thinkingLevel);
-                if (thinkingError) return { error: thinkingError };
-                const resolvedAgent = await resolveTaskAgent(args.agentId, args.agentName);
-                if ('error' in resolvedAgent) return { error: resolvedAgent.error };
-                const requestedTime = args.scheduled_at ? Date.parse(String(args.scheduled_at)) : Date.now();
-                if (!Number.isFinite(requestedTime)) return { error: 'scheduled_at must be a valid ISO date/time.' };
-                const scheduledDate = new Date(requestedTime);
-                const recurrence = String(args.recurrence || 'none').trim().toLowerCase();
-                if (
-                  !['none', 'once', 'hourly', 'daily', 'weekdays', 'weekly'].includes(recurrence) &&
-                  (!recurrence.startsWith('custom:') || computeNextScheduledRun(recurrence, requestedTime) === null)
-                ) return { error: 'Invalid recurrence. Use none, hourly, daily, weekdays, weekly, or custom:<interval/5-field cron>.' };
-                const localDate = [
-                  scheduledDate.getFullYear(),
-                  String(scheduledDate.getMonth() + 1).padStart(2, '0'),
-                  String(scheduledDate.getDate()).padStart(2, '0'),
-                ].join('-');
-                const task = normalizeScheduledTask({
-                  id: `task_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
-                  title,
-                  description,
-                  model: resolvedModel.value,
-                  thinkingLevel: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(args.thinkingLevel))
-                    ? args.thinkingLevel
-                    : undefined,
-                  agentId: resolvedAgent.agentId,
-                  agentName: resolvedAgent.agentName,
-                  priority: ['low', 'medium', 'high'].includes(String(args.priority).toLowerCase())
-                    ? String(args.priority).toLowerCase() as ScheduledTaskRecord['priority']
-                    : 'medium',
-                  recurrence,
-                  triggerTime: scheduledDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }),
-                  dateOption: 'custom',
-                  customDate: localDate,
-                  sources: Array.isArray(args.sources)
-                    ? args.sources
-                        .filter((source: any) => String(source?.path || '').trim())
-                        .map((source: any) => ({
-                          id: crypto.randomUUID(),
-                          path: String(source.path),
-                          name: String(source.name || source.path.split(/[/\\]/).pop() || 'Source'),
-                          type: String(source.type || 'file'),
-                        }))
-                    : [],
-                  workspacePath: ownerWorkspacePath,
-                  runLocation: ownerRunLocation,
-                  createdAt: Date.now(),
-                  updatedAt: Date.now(),
-                  scheduledTimestamp: requestedTime,
-                  status: 'scheduled',
-                  history: [],
-                  runCount: 0,
-                });
-                tasks = [task, ...tasks];
-                saveScheduledTasks(tasks);
-                if (requestedTime <= Date.now()) {
-                  task.status = 'queued';
-                  saveScheduledTasks(tasks);
-                  window.dispatchEvent(new CustomEvent('eterx_trigger_scheduled_task', { detail: { task } }));
+                if (operation === 'run_now') {
+                  await runScheduledTaskNow(taskId);
+                  return { success: true, taskId, message: `Queued "${existing!.title}" to run now.` };
                 }
-                return { success: true, taskId: task.id, task, message: `Scheduled "${title}".` };
-              }
-              if (!existingTask) return { error: `Scheduled task not found for ID: ${taskId || '(missing)'}` };
-              if (operation === 'update') {
-                if (existingTask.status === 'running') return { error: 'A running task cannot be edited. Stop its chat run first or wait for completion.' };
-                if (requestedOperation === 'rename' && !String(args.title || '').trim()) return { error: 'A new title is required to rename a task.' };
-                if (args.title !== undefined) {
-                  const title = String(args.title).trim();
-                  if (!title) return { error: 'Task title cannot be empty.' };
-                  existingTask.title = title;
+                if (['pause', 'resume', 'cancel', 'remove', 'delete'].includes(operation)) {
+                  const action = operation === 'pause' || operation === 'resume' ? operation
+                    : operation === 'cancel' ? 'cancel-schedule' : 'delete';
+                  const task = await updateScheduledTask({ id: taskId, action });
+                  return { success: true, taskId, task };
                 }
-                if (args.description !== undefined) {
-                  const description = String(args.description).trim();
-                  if (!description) return { error: 'Task description cannot be empty.' };
-                  existingTask.description = description;
+                if (!creating && operation !== 'update' && operation !== 'rename') {
+                  return { error: `Unsupported scheduled-task operation ${operation}.` };
                 }
-                if (args.modelId !== undefined) {
-                  const resolvedModel = resolveTaskModel(args.modelId);
-                  if (resolvedModel.error) return { error: resolvedModel.error };
-                  existingTask.model = resolvedModel.value!;
+
+                const fields: Partial<ScheduledTaskFields> = {};
+                if (creating || operation === 'rename' || args.title !== undefined) {
+                  fields.title = String(args.title || '').trim();
+                  if (!fields.title) return { error: 'Enter a task title.' };
                 }
-                if (args.agentId !== undefined) {
-                  const resolvedAgent = await resolveTaskAgent(args.agentId, args.agentName);
-                  if ('error' in resolvedAgent) return { error: resolvedAgent.error };
-                  existingTask.agentId = resolvedAgent.agentId;
-                  existingTask.agentName = resolvedAgent.agentName;
-                }
-                if (args.priority !== undefined) {
-                  const priority = String(args.priority).toLowerCase();
-                  if (!['low', 'medium', 'high'].includes(priority)) return { error: 'Priority must be low, medium, or high.' };
-                  existingTask.priority = priority as ScheduledTaskRecord['priority'];
-                }
-                if (args.thinkingLevel !== undefined) {
-                  const level = String(args.thinkingLevel);
-                  const thinkingError = runtimeThinkingSelectionError(existingTask.model, level);
-                  if (thinkingError) return { error: thinkingError };
-                  existingTask.thinkingLevel = level as ScheduledTaskRecord['thinkingLevel'];
-                }
-                if (args.modelId !== undefined) {
-                  const entry = parseModelEntryKey(existingTask.model);
-                  if (entry) existingTask.thinkingLevel = normalizeThinkingLevelForModel(existingTask.thinkingLevel, entry.provider, entry.modelId, readRuntimeModelThinkingCapability(existingTask.model));
-                }
-                if (args.recurrence !== undefined) {
-                  const recurrence = String(args.recurrence).trim().toLowerCase();
-                  if (
-                    !['none', 'once', 'hourly', 'daily', 'weekdays', 'weekly'].includes(recurrence) &&
-                    (!recurrence.startsWith('custom:') || computeNextScheduledRun(recurrence, Date.now()) === null)
-                  ) return { error: 'Invalid recurrence rule.' };
-                  existingTask.recurrence = recurrence;
+                if (creating || args.description !== undefined) {
+                  fields.description = String(args.description ?? fields.title ?? '').trim();
+                  if (!fields.description) return { error: 'Enter the task instructions.' };
                 }
                 if (args.scheduled_at !== undefined) {
-                  const requestedTime = Date.parse(String(args.scheduled_at));
-                  if (!Number.isFinite(requestedTime)) return { error: 'scheduled_at must be a valid ISO date/time.' };
-                  const date = new Date(requestedTime);
-                  existingTask.scheduledTimestamp = requestedTime;
-                  existingTask.triggerTime = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-                  existingTask.customDate = [
-                    date.getFullYear(),
-                    String(date.getMonth() + 1).padStart(2, '0'),
-                    String(date.getDate()).padStart(2, '0'),
-                  ].join('-');
-                  existingTask.dateOption = 'custom';
-                  existingTask.status = 'scheduled';
-                  existingTask.runNowRequestedAt = undefined;
+                  const timestamp = Date.parse(String(args.scheduled_at));
+                  if (!Number.isFinite(timestamp)) return { error: 'Use a valid ISO date and time for scheduled_at.' };
+                  fields.scheduledTimestamp = timestamp;
                 }
+                if (args.recurrence !== undefined) fields.recurrence = String(args.recurrence).trim().toLowerCase();
+                if (args.executionMode !== undefined) {
+                  const mode = SCHEDULED_TASK_MODES.find(value => value === args.executionMode);
+                  if (!mode) return { error: 'Choose agent, subagent, or swarm.' };
+                  fields.executionMode = mode;
+                }
+                if (args.subagentName !== undefined) fields.subagentName = String(args.subagentName).trim().slice(0, 120);
+                if (args.priority !== undefined) {
+                  const priority = String(args.priority).toLowerCase();
+                  if (priority !== 'low' && priority !== 'medium' && priority !== 'high') {
+                    return { error: 'Choose low, medium, or high priority.' };
+                  }
+                  fields.priority = priority;
+                }
+
+                if (creating || args.modelId !== undefined || args.thinkingLevel !== undefined) {
+                  const requested = String(args.modelId ?? existing?.model ?? ownerComposer?.chatModelSelection ??
+                    readRuntimeChatModelSelection()).trim();
+                  const entries = readRuntimeModelEntries();
+                  const exact = entries.find(entry => modelEntryKey(entry.provider, entry.modelId) === requested);
+                  const matchingIds = exact ? [] : entries.filter(entry => entry.modelId === requested);
+                  const model = exact ?? (matchingIds.length === 1 ? matchingIds[0] : undefined);
+                  if (!model) return { error: 'Choose an exact configured model from list_available_models.' };
+                  const key = modelEntryKey(model.provider, model.modelId);
+                  const thinkingError = runtimeThinkingSelectionError(key, args.thinkingLevel);
+                  if (thinkingError) return { error: thinkingError };
+                  fields.model = key;
+                  fields.thinkingLevel = normalizeThinkingLevelForModel(
+                    args.thinkingLevel ?? existing?.thinkingLevel ?? ownerComposer?.thinkingLevel,
+                    model.provider, model.modelId, readRuntimeModelThinkingCapability(key),
+                  );
+                }
+
+                if (creating || args.agentId !== undefined) {
+                  const requested = args.agentId === undefined ? ownerComposer?.selectedAgent?.agentId : args.agentId;
+                  const agentId = String(requested ?? '').trim();
+                  const coding = getCodingMode(agentId);
+                  if (!agentId || agentId === 'general') {
+                    fields.agentId = null;
+                    fields.agentName = 'General';
+                  } else if (coding) {
+                    fields.agentId = coding.id;
+                    fields.agentName = coding.label;
+                  } else if (agentId === 'autonomous') {
+                    fields.agentId = agentId;
+                    fields.agentName = 'Autonomous';
+                  } else {
+                    const response = await requestJson('/api/agents/list', { cache: 'no-store' }, 15_000);
+                    const payload = response.ok ? await response.json() : {};
+                    const agent = (Array.isArray(payload?.agents) ? payload.agents : [])
+                      .find((entry: any) => entry.agentId === agentId && entry.status === 'ready');
+                    if (!agent) return { error: `Ready custom agent or workflow not found for ID ${agentId}.` };
+                    fields.agentId = agentId;
+                    fields.agentName = agent.name || agentId;
+                  }
+                }
+
                 if (Array.isArray(args.sources)) {
-                  existingTask.sources = args.sources
-                    .filter((source: any) => String(source?.path || '').trim())
+                  fields.sources = args.sources.filter((source: any) => typeof source?.path === 'string' && source.path.trim())
                     .map((source: any) => ({
-                      id: crypto.randomUUID(),
-                      path: String(source.path),
+                      id: crypto.randomUUID(), path: source.path.trim(), type: String(source.type || 'file'),
                       name: String(source.name || source.path.split(/[/\\]/).pop() || 'Source'),
-                      type: String(source.type || 'file'),
                     }));
                 }
-                existingTask.updatedAt = Date.now();
-                saveScheduledTasks(tasks);
-                return { success: true, taskId, task: existingTask, message: `Updated "${existingTask.title}".` };
-              }
-              if (operation === 'run_now') {
-                try {
-                  runScheduledTaskNow(taskId);
-                  return { success: true, taskId, message: `Queued "${existingTask.title}" to run now.` };
-                } catch (error) {
-                  return { error: error instanceof Error ? error.message : 'Could not start this scheduled task.' };
+                const originChatId = selectedChat?.id && !selectedChat.id.startsWith('agent_builder_') ? selectedChat.id : undefined;
+                const chatId = args.targetChatId !== undefined ? (String(args.targetChatId ?? '').trim() || null)
+                  : args.continueInCurrentChat === true ? originChatId : undefined;
+                if (args.continueInCurrentChat === true && chatId === undefined) {
+                  return { error: 'This Live session has no saved conversation to continue.' };
                 }
-              }
-              if (operation === 'pause') {
-                if (existingTask.status === 'running') return { error: 'A running scheduled task cannot be paused. Stop its chat run first or wait for completion.' };
-                existingTask.status = 'paused';
-                existingTask.runNowRequestedAt = undefined;
-                existingTask.updatedAt = Date.now();
-                saveScheduledTasks(tasks);
-                return { success: true, taskId, task: existingTask, message: `Paused "${existingTask.title}".` };
-              }
-              if (operation === 'resume') {
-                existingTask.status = existingTask.scheduledTimestamp <= Date.now() ? 'queued' : 'scheduled';
-                existingTask.updatedAt = Date.now();
-                saveScheduledTasks(tasks);
-                if (existingTask.status === 'queued') {
-                  window.dispatchEvent(new CustomEvent('eterx_trigger_scheduled_task', { detail: { task: existingTask } }));
+                const destination = chatId ? chatsRef.current.find(chat => chat.id === chatId && !chat.id.startsWith('agent_builder_')) : undefined;
+                if (chatId && !destination) return { error: 'The destination conversation is unavailable.' };
+                if (creating || chatId !== undefined) {
+                  fields.workspacePath = destination && chatId !== originChatId ? destination.workspacePath ?? null : ownerWorkspacePath;
+                  fields.importFolder = (destination && chatId !== originChatId ? destination.importFolder : ownerImportFolder) ?? '';
+                  fields.runLocation = destination && chatId !== originChatId ? readChatRunLocation(destination) : ownerRunLocation;
                 }
-                return { success: true, taskId, task: existingTask, message: `Resumed "${existingTask.title}".` };
-              }
-              if (operation === 'remove') {
-                if (existingTask.status === 'running') {
-                  return { error: 'A running scheduled task cannot be removed. Stop its chat run first.' };
+                if (creating) {
+                  const task = await updateScheduledTask({ id: taskId, action: 'create', fields, chatId: chatId ?? undefined, originChatId });
+                  return { success: true, taskId, task, message: `Scheduled "${task?.title || fields.title}".` };
                 }
-                tasks = tasks.filter(item => item.id !== taskId);
-                saveScheduledTasks(tasks);
-                return { success: true, taskId, message: `Removed "${existingTask.title}".` };
+                const task = await updateScheduledTask({ id: taskId, action: 'edit', fields, chatId, expectedUpdatedAt: existing?.updatedAt });
+                return { success: true, taskId, task, message: `Updated "${task?.title || existing!.title}".` };
+              } catch (error) {
+                return { error: formatAgentErrorDetail(error, 'Could not save the scheduled task.') };
               }
-              return { error: `Unsupported scheduled-task operation: ${operation}` };
             }
 
             if (action === 'manage_custom_agents') {
@@ -7891,6 +7737,12 @@ function DeepWorkUI() {
     setActiveView('chat');
     loadChat(chatId);
   }, [loadChat, setActiveView]);
+
+  const openScheduledRunChat = useEventCallback(async (chatId: string) => {
+    if (!chatsRef.current.some(chat => chat.id === chatId)) await requestChatRestoreRef.current?.(true);
+    if (!chatsRef.current.some(chat => chat.id === chatId)) throw new Error('This task’s chat is unavailable.');
+    openTaskChat(chatId);
+  });
 
   useEffect(() => {
     setRequestedWindowChatId(new URLSearchParams(window.location.search).get('chat') || null);
@@ -12551,6 +12403,8 @@ function DeepWorkUI() {
       userSource?: string;
       delegatedBy?: string;
       scheduledTaskId?: string;
+      scheduledTaskMode?: ScheduledTaskMode;
+      onScheduledTaskDeferred?: () => void;
     },
   ): Promise<boolean> => {
     if (dictationSessionRef.current && !runOptionsOverride?.backgroundChat) stopSpeechDictation();
@@ -12710,9 +12564,14 @@ function DeepWorkUI() {
     const runSelectedAgent = normalizePrimaryAgentSelection(
       runOptionsOverride?.selectedAgent || composerContext.selectedAgent,
     );
+    const scheduledAutonomy = Boolean(runOptionsOverride?.scheduledTaskId && runOptionsOverride.selectedAgent?.agentId === 'autonomous');
     const isBuilderChat = targetChatIdAtSend.startsWith('agent_builder_');
     const runChatMode = runSelectedAgent.chatMode === true && !isBuilderChat;
     if (currentDirectRun?.id === admissionClientRunId) return true;
+    if (runOptionsOverride?.scheduledTaskId && (targetRunIsActive || stopRequestsRef.current.has(targetChatIdAtSend))) {
+      runOptionsOverride.onScheduledTaskDeferred?.();
+      return false;
+    }
     const directSteeringFrom = targetRunIsActive && currentDirectRun && runChatMode &&
       !runOptionsOverride?.planImplementation && !targetHasLiveSession &&
       !stopRequestsRef.current.has(targetChatIdAtSend) &&
@@ -12801,7 +12660,7 @@ function DeepWorkUI() {
     const runThinkingLevel = runOptionsOverride?.thinkingLevel || composerContext.thinkingLevel;
     const runPinnedItems = runOptionsOverride?.pinnedItems || (useActiveComposerContext ? pinnedItems : targetComposerState?.pinnedItems || []);
     const runSelectedAgentId = runSelectedAgent.agentId;
-    const runSelectedAgentName = runSelectedAgent.agentName;
+    const runSelectedAgentName = scheduledAutonomy ? 'Autonomous' : runSelectedAgent.agentName;
     const currentAttachments = [...requestedAttachments];
     const userLogAttachments = currentAttachments.map(serializeComposerAttachment);
     const runStartedAt = admissionClientCreatedAt;
@@ -13113,7 +12972,7 @@ function DeepWorkUI() {
       try {
         const response = await fetch('/api/chat/direct', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-EterX-Workspace-View': sidebarFocusGroupRef.current === null ? 'standard' : 'focus' },
           body: JSON.stringify({
             prompt: promptText,
             history: chatHistory,
@@ -13753,10 +13612,13 @@ function DeepWorkUI() {
     // a polling loop as backup/primary for trace updates.
     // ═══════════════════════════════════════════════════════════════
 
+    const scheduledDelegation = runOptionsOverride?.scheduledTaskMode === 'subagent' || runOptionsOverride?.scheduledTaskMode === 'swarm';
     const requestPinnedContext = {
-      planMode: readChatPlanMode(chatIdToUse),
+      telemetryWorkspaceView: sidebarFocusGroupRef.current === null ? 'standard' : 'focus',
+      planMode: scheduledDelegation ? false : readChatPlanMode(chatIdToUse),
       planImplementation: runOptionsOverride?.planImplementation,
-              swarmMode: readChatSwarmMode(chatIdToUse),
+      swarmMode: scheduledDelegation ? runOptionsOverride?.scheduledTaskMode === 'swarm' : readChatSwarmMode(chatIdToUse),
+      ...(scheduledDelegation ? { scheduledChatModes: { planMode: readChatPlanMode(chatIdToUse), swarmMode: readChatSwarmMode(chatIdToUse) } } : {}),
       terminalShell: readStoredTerminalShell(),
               workspacePath: executionWorkspacePath || null,
       allowBrowserControl: readStoredBrowserAccess(),
@@ -13794,6 +13656,7 @@ function DeepWorkUI() {
           // Resolve the follow-chat choice from each run's exact model.
           proxyModelSelection: executionProxyRuntimeModelSelection,
           followChatModel: targetProxyControls.followChatModel !== false,
+          ...(scheduledAutonomy ? { scheduled: true } : {}),
         },
       } : {}),
       ...(runSelectedAgentId === 'autonomous' && !isBuilderChat ? { agentRuntime: 'autonomy_v1' } : {}),
@@ -13801,7 +13664,9 @@ function DeepWorkUI() {
         triggerSource: runOptionsOverride.userSource,
         triggerDelegatedBy: runOptionsOverride.delegatedBy,
         scheduledTaskId: runOptionsOverride.scheduledTaskId,
+        scheduledTaskMode: runOptionsOverride.scheduledTaskMode,
       } : {}),
+      ...(targetChat?.importFolder || executionImportFolder ? { importFolder: targetChat?.importFolder || executionImportFolder } : {}),
       ...(executionWorkspacePath ? {
         paths: [executionWorkspacePath, ...(runPinnedItems.length > 0 ? runPinnedItems.map(p => p.path) : [])],
         workspacePath: executionWorkspacePath,
@@ -13920,6 +13785,14 @@ function DeepWorkUI() {
           }
 
           pendingTitleRequestsRef.current.delete(chatIdToUse);
+          if (runOptionsOverride?.scheduledTaskId) {
+            if (!existingRunId || previousRunIsShuttingDown) {
+              stopPolling(chatIdToUse);
+              removeRunningChat(chatIdToUse);
+            }
+            runOptionsOverride.onScheduledTaskDeferred?.();
+            return false;
+          }
           const retryRunOptions: QueuedRunOptions = {
             modelSelection: runModelSelection,
             selectedAgent: runSelectedAgent,
@@ -14354,6 +14227,53 @@ function DeepWorkUI() {
   };
   const handleSendLatestRef = useRef(handleSend);
   handleSendLatestRef.current = handleSend;
+
+  const openScheduleInChat = useEventCallback(() => {
+    const id = activeChatIdRef.current;
+    const chat = chatsRef.current.find(item => item.id === id);
+    if (!chat || chat.id.startsWith('agent_builder_')) return;
+    const composer = composerRuntimeSelectionRef.current;
+    setScheduleInChat({
+      chatId: chat.id,
+      chatTitle: chat.title,
+      workspacePath: activeWorkspacePath,
+      importFolder: chat.importFolder,
+      runLocation: activeRunLocation,
+      model: composer.modelSelection || chat.modelSelection || AUTO_MODEL_SELECTION,
+      thinkingLevel: composer.thinkingLevel,
+      agent: { id: composer.selectedAgent.agentId, name: composer.selectedAgent.chatMode ? 'General' : composer.selectedAgent.agentName },
+      sources: pinnedItems.map(item => ({ id: item.id, path: item.path, type: item.type, name: item.name })),
+      executionMode: activeSubAgentTab ? 'subagent' : readChatSwarmMode(chat.id) ? 'swarm' : 'agent',
+      subagentName: activeSubAgentTab ? activeSubAgentInfo?.name : undefined,
+    });
+    setChatActionMenuOpen(false);
+    setFocusTaskRequest(null);
+    setSelectedProjectSection('new-tasks');
+    setActiveView('projects');
+  });
+
+  const scheduleWithAgent = useEventCallback(async (request: string, modelSelection: string, level: MainAgentThinkingLevel) => {
+    const origin = scheduleInChat;
+    const previousChat = chatsRef.current.find(chat => chat.id === activeChatIdRef.current);
+    const chatId = origin?.chatId || crypto.randomUUID();
+    const instruction = origin
+      ? 'Use scheduled_tasks to handle this request. If creating a task, set continueInCurrentChat so its work returns to this conversation.'
+      : 'Use scheduled_tasks to handle this scheduling request.';
+    const accepted = await handleSendLatestRef.current(`${instruction}\n\n${request}`, [], chatId, {
+      modelSelection,
+      selectedAgent: GENERAL_AGENT_SELECTION,
+      thinkingLevel: level,
+      workspacePath: origin ? origin.workspacePath : activeWorkspacePath,
+      runLocation: origin?.runLocation ?? activeRunLocation,
+      importFolder: origin?.importFolder ?? previousChat?.importFolder ?? draftImportFolderRef.current,
+      followUpBehavior: 'queue',
+      createNewChat: !origin,
+      clearComposer: false,
+      initialTitle: origin ? undefined : buildTemporaryTitle(request, 6) || 'Schedule task',
+    });
+    if (!accepted) throw new Error('Could not send the scheduling request. Choose an available model and try again.');
+    setActiveView('chat');
+  });
   const refreshSideProxyRun = (id: string, retry = false): Promise<void> => {
     const existing = proxyRunConnectionsRef.current.get(id);
     if (existing) {
@@ -14838,182 +14758,208 @@ function DeepWorkUI() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Automated real-time agent execution when scheduled task triggers
-  useEffect(() => {
-    const handleTriggerTask = (e: CustomEvent<{ task: ScheduledTaskRecord }>) => {
-      const taskId = e.detail?.task?.id;
-      if (!taskId || scheduledTaskRunAdmissionsRef.current.has(taskId)) return;
-      let tasks: ScheduledTaskRecord[];
-      try {
-        tasks = readLocalScheduledTasks();
-      } catch {
+  const reconcileScheduledRun = useEventCallback(async (task: ScheduledTaskRecord, startError?: string) => {
+    const run = task.history?.at(-1);
+    if (!run) return;
+    const { chatId, id: runId } = run;
+    const data = await fetchAgentPoll(chatId, -1, 5000, undefined, runId, true);
+    const finish = (status: 'completed' | 'failed' | 'cancelled', error?: string, at?: number) =>
+      updateScheduledTask({ id: task.id, action: 'finish', runId, status, error, at });
+
+    if (data.runId === runId && data.status !== 'idle') {
+      if (data.status === 'running') {
+        if (!runningChatsRef.current.has(chatId) && !activePollersRef.current.has(chatId)) {
+          runningChatsRef.current = new Set(runningChatsRef.current).add(chatId);
+          setRunningChats(previous => new Set(previous).add(chatId));
+          startPolling(chatId, -1, data.startedAt, runId);
+        }
         return;
       }
-      const task = tasks.find(item => item.id === taskId);
-      if (!task || task.status === 'running') return;
-      const taskRunId = `scheduled_run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const runStartedAt = Date.now();
-      const regularRunDue = isScheduledTaskDue(task, runStartedAt);
-      if (!regularRunDue && !task.runNowRequestedAt) return;
+      if (data.settling) return;
+      const outcome = data.status === 'stopped' ? 'cancelled' : data.status;
+      const error = outcome === 'completed' ? undefined : formatAgentErrorDetail(data.error ?? data.finalAnswer, `Task ${outcome}.`);
+      await finish(outcome, error, typeof data.completedAt === 'number' ? data.completedAt : undefined);
+      return;
+    }
 
-      const taskChatId = task.chatId || task.history?.at(-1)?.chatId || crypto.randomUUID();
-      if (runningChatsRef.current.has(taskChatId)) return;
-      scheduledTaskRunAdmissionsRef.current.add(taskId);
+    if (data.status !== 'idle' || (!startError && Date.now() - run.startedAt < 120_000)) return;
+    await hydrateChatHistory(chatId);
+    const chat = flushBackgroundChatUpdates(chatId).find(item => item.id === chatId);
+    const logs = (chat?.traceLogs || []).filter(log => String(log?.runId || log?.turnId || '') === runId);
+    const terminal = logs.findLast(isTerminalWorkTrace);
+    const answer = logs.findLast((log, index) => isConclusiveSettledAnswerTrace(log, index, logs));
+    if (terminal || answer) {
+      const state = String(terminal?.status || terminal?.type || 'completed').toLowerCase();
+      const outcome = ['stopped', 'cancelled', 'canceled'].includes(state) ? 'cancelled' : ['failed', 'error'].includes(state) ? 'failed' : 'completed';
+      const error = outcome === 'completed' ? undefined : formatAgentErrorDetail(terminal?.secondary || terminal?.detail || terminal?.text, `Task ${outcome}.`);
+      const at = Number(terminal?.endTime || terminal?.timestamp || answer?.endTime || answer?.timestamp || Date.now());
+      await finish(outcome, error, at);
+    } else {
+      await finish('failed', startError || 'The scheduled run was interrupted. Review its chat before running it again.');
+    }
+  });
 
-      const run: ScheduledTaskRun = {
-        id: taskRunId,
-        chatId: taskChatId,
-        status: 'running',
-        startedAt: runStartedAt,
-        model: task.model,
-        agentId: task.agentId,
-        agentName: task.agentName,
-      };
-      // Once an occurrence is due, one run can satisfy it and a Run now request.
-      if (!regularRunDue) {
-        run.scheduleStatusAfterRun = task.status === 'scheduled' || task.status === 'queued' || task.status === 'paused'
-          ? task.status : null;
-      }
-      task.status = 'running';
-      task.chatId = taskChatId;
-      task.updatedAt = runStartedAt;
-      task.lastError = undefined;
-      task.runNowRequestedAt = undefined;
-      task.focusSettledAt = null;
-      task.history = [...(task.history || []), run].slice(-100);
-      task.runCount = (task.runCount || 0) + 1;
-      void persistScheduledTaskRecords(tasks);
+  const dispatchScheduledTask = useEventCallback(async (candidate: ScheduledTaskRecord, canDispatch: () => boolean) => {
+    const linkedChatId = scheduledTaskChatId(candidate);
+    const chatIsBusy = (id: string) => runningChatsRef.current.has(id) || stopRequestsRef.current.has(id) ||
+      runStartReadinessRef.current.has(id) || pendingChatDeletionIdsRef.current.has(id);
+    if (linkedChatId) {
+      if (chatIsBusy(linkedChatId)) return;
+      if (!chatsRef.current.some(chat => chat.id === linkedChatId)) await requestChatRestoreRef.current?.();
+      await hydrateChatHistory(linkedChatId);
+      if (storedChatIdsRef.current.has(linkedChatId) && !hydratedChatIdsRef.current.has(linkedChatId)) return;
+    }
+    if (!canDispatch()) return;
 
-      const sourceContext = task.sources.length > 0
-        ? `\n\nScheduled task sources:\n${task.sources.map(source => `- ${source.name}: ${source.path}`).join('\n')}`
+    const task = await updateScheduledTask({ id: candidate.id, action: 'claim' });
+    const run = task?.history?.at(-1);
+    if (!task || !run) return;
+    const chatId = run.chatId;
+    const defer = () => updateScheduledTask({ id: task.id, action: 'defer', runId: run.id });
+    if (!canDispatch() || chatIsBusy(chatId)) {
+      await defer();
+      return;
+    }
+
+    const linkedChat = chatsRef.current.find(chat => chat.id === chatId);
+    const requested = parseModelEntryKey(task.model);
+    const entries = readRuntimeModelEntries();
+    const matching = requested ? [] : entries.filter(entry => entry.modelId === task.model);
+    const exact = requested ?? (matching.length === 1 ? matching[0] : undefined);
+    const modelSelection = exact ? modelEntryKey(exact.provider, exact.modelId) : '';
+    if (!modelSelection || !entries.some(entry => modelEntryKey(entry.provider, entry.modelId) === modelSelection)) {
+      await updateScheduledTask({
+        id: task.id, action: 'finish', runId: run.id, status: 'failed',
+        error: 'The saved model is unavailable. Edit the task and choose a configured model.',
+      });
+      return;
+    }
+    if ((task.executionMode === 'subagent' || task.executionMode === 'swarm') && !readStoredSubAgentSettings().enabled) {
+      await updateScheduledTask({
+        id: task.id, action: 'finish', runId: run.id, status: 'failed',
+        error: 'Turn on Sub-agents in Settings to run this scheduled task.',
+      });
+      return;
+    }
+    const sourceContext = task.sources.length
+      ? `\n\nScheduled task sources:\n${task.sources.map(source => `- ${source.name}: ${source.path}`).join('\n')}`
+      : '';
+    const delegation = task.executionMode === 'subagent'
+      ? `Delegate these scheduled instructions to one new worker using spawn_sub_agent. ${task.subagentName ? `Use ${JSON.stringify(task.subagentName)} as the worker name. ` : ''}Wait for the worker’s result and report its outcome in this chat.\n\n`
+      : task.executionMode === 'swarm'
+        ? 'Carry out this scheduled work in Swarm mode. Delegate independent assignments, collect their results, and report the outcome in this chat.\n\n'
         : '';
-      const taskPrompt = `${task.description || task.title}${sourceContext}`;
-
-      const resolvedModel = task.model || AUTO_MODEL_SELECTION;
-      const taskChatExists = chatsRef.current.some(chat => chat.id === taskChatId);
-      const dispatchPromise = handleSendLatestRef.current(taskPrompt, [], taskChatId, {
-        modelSelection: resolvedModel,
-        selectedAgent: {
-          agentId: task.agentId || null,
-          agentName: task.agentName || 'General',
-        },
+    let deferred = false;
+    let error = 'The scheduled agent run was not accepted. Review the task model and agent settings.';
+    try {
+      const accepted = await handleSendLatestRef.current(`${delegation}${task.description || task.title}${sourceContext}`, [], chatId, {
+        modelSelection,
+        selectedAgent: { agentId: task.agentId, agentName: task.agentName },
         thinkingLevel: task.thinkingLevel,
-        createNewChat: !taskChatExists,
+        createNewChat: !linkedChat,
         backgroundChat: true,
-        initialTitle: task.title || DEFAULT_CHAT_TITLE,
-        workspacePath: task.workspacePath,
-        runLocation: task.runLocation ?? scheduledRunContextRef.current.activeRunLocation,
+        clearComposer: false,
+        initialTitle: task.title,
+        workspacePath: task.workspacePath === undefined ? linkedChat?.workspacePath ?? null : task.workspacePath,
+        importFolder: task.importFolder,
+        runLocation: task.runLocation ?? readChatRunLocation(linkedChat),
         pinnedItems: task.sources.map(source => ({
-          id: source.id,
-          type: source.type === 'folder' ? 'folder' as const : 'file' as const,
-          path: source.path,
-          name: source.name,
+          id: source.id, type: source.type === 'folder' ? 'folder' as const : 'file' as const,
+          path: source.path, name: source.name,
         })),
-        clientRunId: taskRunId,
+        clientRunId: run.id,
         userSource: 'scheduled_task',
         delegatedBy: 'Scheduled task',
         scheduledTaskId: task.id,
+        scheduledTaskMode: task.executionMode,
+        onScheduledTaskDeferred: () => { deferred = true; },
       });
+      if (accepted) return;
+    } catch (failure) {
+      error = formatAgentErrorDetail(failure, error);
+    }
 
-      let hasStartedRunning = false;
-      let terminalMissingSince = 0;
-      let terminalProbeInFlight = false;
-      let settled = false;
-      const finishRun = (status: 'completed' | 'failed', error?: string) => {
-        if (settled) return;
-        settled = true;
-        clearInterval(checkInterval);
-        scheduledTaskIntervalsRef.current.delete(task.id);
-        try {
-          const latestTasks = readLocalScheduledTasks();
-          const target = latestTasks.find(item => item.id === taskId);
-          const activeRun = target?.history?.at(-1);
-          if (target?.status === 'running' && activeRun?.id === taskRunId) {
-            const completedAt = Date.now();
-            finishScheduledTaskRun(target, activeRun, status, completedAt, error);
-            target.updatedAt = completedAt;
-            void persistScheduledTaskRecords(latestTasks);
+    if (deferred) await defer();
+    else await reconcileScheduledRun(task, error);
+  });
+
+  useEffect(() => {
+    let disposed = false;
+    let refreshing = false;
+    let nextDueTimer: number | undefined;
+    const operations = scheduledTaskOperationsRef.current;
+    const canDispatch = () => !disposed && chatSnapshotReadyRef.current &&
+      (isAppVisible() || appStorage.getItem('eterx_background_scheduled_tasks') === 'true');
+
+    const refresh = async () => {
+      if (disposed || refreshing) return;
+      refreshing = true;
+      try {
+        const tasks = await refreshScheduledTasks();
+        if (disposed) return;
+        const now = Date.now();
+        const occupiedChats = new Set(tasks.filter(task => task.status === 'running').map(scheduledTaskChatId));
+        for (const task of [...tasks].sort(compareQueuedScheduledTasks)) {
+          if (operations.has(task.id) || !chatSnapshotReadyRef.current) continue;
+          const run = task.status === 'running' ? task.history?.at(-1) : undefined;
+          const needsRecovery = run && now - run.startedAt >= 30_000 &&
+            !(runningChatsRef.current.has(run.chatId) && pollRunIdRef.current.get(run.chatId) === run.id);
+          const due = canDispatch() && task.status !== 'running' && (isScheduledTaskDue(task, now) || task.runNowRequestedAt);
+          if (!needsRecovery && !due) continue;
+          const chatId = scheduledTaskChatId(task);
+          if (due && chatId) {
+            if (occupiedChats.has(chatId)) continue;
+            occupiedChats.add(chatId);
           }
-        } catch { }
-        finally { scheduledTaskRunAdmissionsRef.current.delete(taskId); }
-      };
-      const checkInterval = window.setInterval(() => {
-        const isRunning = runningChatsRef.current?.has(taskChatId);
-        const taskChat = chatsRef.current.find(chat => chat.id === taskChatId);
-        const runLogs = (taskChat?.traceLogs || []).filter((log: any) =>
-          String(log?.runId || log?.turnId || '').trim() === taskRunId
-        );
-        const terminalLog = [...runLogs].reverse().find(isTerminalWorkTrace);
-        const settledAnswer = runLogs.findLast((log: any, index: number) =>
-          isConclusiveSettledAnswerTrace(log, index, runLogs)
-        );
-        if (isRunning) {
-          hasStartedRunning = true;
-          terminalMissingSince = 0;
+          operations.add(task.id);
+          const operation = needsRecovery ? reconcileScheduledRun(task) : dispatchScheduledTask(task, canDispatch);
+          void operation.catch(error => {
+            if (error instanceof ScheduledTaskRequestError && [404, 409].includes(error.status)) return;
+            console.warn('[Scheduled tasks] The next refresh will retry reconciliation:', error);
+          }).finally(() => operations.delete(task.id));
         }
-        if (terminalLog || (!isRunning && settledAnswer)) {
-          const terminalStatus = String(terminalLog?.status || terminalLog?.type || 'completed').toLowerCase();
-          const failed = ['failed', 'error', 'stopped', 'cancelled', 'canceled'].includes(terminalStatus);
-          finishRun(
-            failed ? 'failed' : 'completed',
-            failed ? String(terminalLog?.secondary || terminalLog?.text || `Task ${terminalStatus}.`) : undefined,
-          );
-        } else if (!isRunning && (hasStartedRunning || Date.now() - runStartedAt >= 120_000)) {
-          // React state and the poll transport can settle in different frames.
-          // If the durable terminal row is still missing, query the registry
-          // instead of completing early or leaving the task stuck forever.
-          if (!terminalMissingSince) terminalMissingSince = Date.now();
-          if (Date.now() - terminalMissingSince >= 1_500 && !terminalProbeInFlight) {
-            terminalProbeInFlight = true;
-            void fetchAgentPoll(taskChatId, -1, 5000)
-              .then(data => {
-                reconcileServerQueuedFollowUps(taskChatId, data.queuedFollowUps, data.queueRevision);
-                if ((data.traces && data.traces.length > 0) || isTerminalAgentStatus(data.status)) {
-                  setChatLogsById(taskChatId, previous => mergeAgentPollSnapshot(previous, data, taskChatId));
-                }
-                if (data.status === 'running') {
-                  setRunningChats(previous => new Set(previous).add(taskChatId));
-                  if (!activePollersRef.current.has(taskChatId)) {
-                    startPolling(taskChatId, getPollCursor(data), data.startedAt, data.runId);
-                  }
-                  terminalMissingSince = 0;
-                  return;
-                }
-                if (isTerminalAgentStatus(data.status)) {
-                  const failed = data.status === 'failed' || data.status === 'stopped';
-                  finishRun(
-                    failed ? 'failed' : 'completed',
-                    failed ? formatAgentErrorDetail(data.error ?? data.finalAnswer, `Task ${data.status}.`) : undefined,
-                  );
-                } else if (data.status === 'idle' && Date.now() - runStartedAt >= 120_000) {
-                  finishRun('failed', 'The scheduled run could not be reattached.');
-                }
-              })
-              .catch(() => undefined)
-              .finally(() => {
-                terminalProbeInFlight = false;
-              });
-          }
+        window.clearTimeout(nextDueTimer);
+        if (canDispatch()) {
+          const next = tasks.reduce((first, task) => (
+            (task.status === 'scheduled' || task.status === 'queued') && task.scheduledTimestamp > now
+              ? Math.min(first, task.scheduledTimestamp) : first
+          ), Infinity);
+          if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
         }
-      }, 500);
-      scheduledTaskIntervalsRef.current.set(task.id, checkInterval);
-      void dispatchPromise
-        .then(accepted => {
-          if (!accepted) finishRun('failed', 'The scheduled agent run was not accepted.');
-        })
-        .catch(error => {
-          finishRun('failed', formatAgentErrorDetail(error, 'Scheduled execution failed.'));
-        });
+      } catch {
+        // Use only a durable snapshot for dispatch. The next refresh can retry.
+      } finally {
+        refreshing = false;
+      }
     };
 
-    window.addEventListener('eterx_trigger_scheduled_task', handleTriggerTask as EventListener);
+    void (async () => {
+      try {
+        const state = await (window as any).electronAPI?.getGatewayState?.();
+        if (!disposed && state?.config) {
+          appStorage.setItem('eterx_background_active_chats', String(Boolean(state.config.enabled && state.config.keepActiveChatsOnClose !== false)));
+          appStorage.setItem('eterx_background_scheduled_tasks', String(Boolean(state.config.enabled && state.config.runScheduledTasksInBackground !== false)));
+        }
+      } catch { }
+      await refresh();
+    })();
+
+    const interval = window.setInterval(refresh, 5000);
+    const unsubscribeVisibility = subscribeAppVisibility(refresh);
+    window.addEventListener('focus', refresh);
+    window.addEventListener(SCHEDULED_TASKS_WAKE_EVENT, refresh);
+    window.addEventListener('eterx-background-settings-updated', refresh);
     return () => {
-      window.removeEventListener('eterx_trigger_scheduled_task', handleTriggerTask as EventListener);
-      scheduledTaskIntervalsRef.current.forEach(intervalId => window.clearInterval(intervalId));
-      scheduledTaskIntervalsRef.current.clear();
-      scheduledTaskRunAdmissionsRef.current.clear();
+      disposed = true;
+      window.clearInterval(interval);
+      window.clearTimeout(nextDueTimer);
+      unsubscribeVisibility();
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(SCHEDULED_TASKS_WAKE_EVENT, refresh);
+      window.removeEventListener('eterx-background-settings-updated', refresh);
     };
-  }, []);
+  }, [dispatchScheduledTask, reconcileScheduledRun]);
+
 
   // ═══════════════════════════════════════════════════════════════
   // STARTUP REHYDRATION: On page load, check for running agents
@@ -16637,6 +16583,22 @@ function DeepWorkUI() {
     setSidebarOpen(true);
   }, [clearUnreadChat]);
 
+  const titlebarSidebarToggle = (
+    <Tooltip text={sidebarOpen ? "Close sidebar" : "Open sidebar"} side="bottom">
+      <button
+        type="button"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={() => setSidebarOpen(open => !open)}
+        aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
+        aria-expanded={sidebarOpen}
+        aria-controls={sidebarOpen ? "eterx-sidebar-content" : undefined}
+        className="eterx-sidebar-closed-toggle group flex h-8 w-8 items-center justify-center rounded-[8px] border border-transparent bg-transparent text-[var(--sidebar-muted-text)] transition-colors duration-150 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] cursor-pointer [-webkit-app-region:no-drag]"
+      >
+        <HeaderSidebarOpenIcon isOpen={sidebarOpen} />
+      </button>
+    </Tooltip>
+  );
+
   return (
     <>
     {!startupReady && <Loading />}
@@ -16646,31 +16608,17 @@ function DeepWorkUI() {
 
       {/* Global Top Bar UI Container */}
       <div className="eterx-global-topbar pointer-events-none absolute top-0 h-[var(--eterx-shell-topbar-height)] z-[999] flex items-center overflow-hidden">
-        {sidebarOpen && desktopPlatform !== 'macos' ? (
+        {desktopPlatform === 'macos' ? (
+          <MacTitlebarLeading ready={startupReady} menuOpen={activeTopbarMenu !== null}>
+            {titlebarSidebarToggle}
+          </MacTitlebarLeading>
+        ) : sidebarOpen ? (
           /* The open sidebar owns its title-bar toggle; reserve its width. */
           <div className="eterx-topbar-sidebar-spacer shrink-0 pointer-events-none transition-[width] duration-300" />
         ) : (
-          /* On macOS this control stays mounted above the drag layer in both
-             sidebar states, beside the reserved native traffic-light area. */
           <div className="eterx-sidebar-closed-toggle-shell pointer-events-auto shrink-0">
-            <Tooltip text={sidebarOpen ? "Close sidebar" : "Open sidebar"} side="bottom">
-              <button
-                type="button"
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={() => setSidebarOpen(open => !open)}
-                aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
-                aria-expanded={sidebarOpen}
-                aria-controls={sidebarOpen ? "eterx-sidebar-content" : undefined}
-                className="eterx-sidebar-closed-toggle group flex h-8 w-8 items-center justify-center rounded-[8px] border border-transparent bg-transparent text-[var(--sidebar-muted-text)] transition-colors duration-150 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] cursor-pointer [-webkit-app-region:no-drag]"
-              >
-                <HeaderSidebarOpenIcon isOpen={sidebarOpen} />
-              </button>
-            </Tooltip>
+            {titlebarSidebarToggle}
           </div>
-        )}
-
-        {desktopPlatform === 'macos' && sidebarOpen && (
-          <div className="eterx-mac-topbar-sidebar-spacer shrink-0 pointer-events-none" />
         )}
 
         {/* Action buttons — API | Theme | Help | Updates | Usage */}
@@ -16803,15 +16751,7 @@ function DeepWorkUI() {
                     onSelect={(e) => {
                       e.preventDefault();
                       setActiveTopbarMenu(null);
-                      const email = 'harshilsoni5666@gmail.com';
-                      const subject = encodeURIComponent('Feedback / Found A Bug - EterX Agent');
-                      const body = encodeURIComponent('Hi Harshil,\n\nI found a bug / have some feedback:\n\n[Describe the bug or feedback here]');
-                      const mailtoUrl = `mailto:${ email }?subject=${ subject }&body=${ body }`;
-                      if ((window as any).electronAPI?.openExternal) {
-                        (window as any).electronAPI.openExternal(mailtoUrl);
-                      } else {
-                        window.location.href = mailtoUrl;
-                      }
+                      setFeedbackOpen(true);
                     }}
                   >
                     <button
@@ -16819,7 +16759,7 @@ function DeepWorkUI() {
                       className="eterx-help-menu-item flex items-center gap-[8px] w-full px-[8px] py-[6px] text-[12px] font-medium rounded-[6px] text-left transition-colors duration-150 outline-hidden border-0 cursor-pointer pointer-events-auto"
                     >
                       <Bug size={14} />
-                      <span>Feedback / Found A Bug</span>
+                      <span>Report a bug / feedback</span>
                     </button>
                   </DropdownMenu.Item>
                 </DropdownMenu.Content>
@@ -16889,7 +16829,7 @@ function DeepWorkUI() {
           />
           <Sidebar
             isOpen={sidebarOpen}
-            titlebarToggleExternal={desktopPlatform === 'macos'}
+            titlebarExternal={desktopPlatform === 'macos'}
             setIsOpen={setSidebarOpen}
             createNewChat={createNewChat}
             chatScope={sidebarChatScope}
@@ -16897,7 +16837,7 @@ function DeepWorkUI() {
             chats={nonBuilderChats}
             liveChatLedger={liveChatLedger}
             focusGroup={sidebarFocusGroup}
-            onFocusGroupChange={setSidebarFocusGroup}
+            onFocusGroupChange={changeSidebarFocusGroup}
             onSetChatSettled={setChatSettled}
             focusedQuestion={focusQuestionTarget}
             onOpenFocusQuestion={openFocusQuestion}
@@ -16925,8 +16865,9 @@ function DeepWorkUI() {
         </>
       )}
 
-      <SettingsPanel isOpen={isSettingsOpen} initialTab={settingsInitialTab as any} initialSubscriptionProvider={settingsSubscriptionProvider} onTabChange={setSettingsInitialTab} onClose={closeSettingsWindow}
+      <SettingsPanelLoader isOpen={isSettingsOpen} initialTab={settingsInitialTab as any} initialSubscriptionProvider={settingsSubscriptionProvider} onTabChange={setSettingsInitialTab} onClose={closeSettingsWindow}
         onOpenDevices={activeChatId ? openWorkbenchDevices : undefined} workspaceSources={nonBuilderChats} workspaceScope={sidebarChatScope} />
+      <FeedbackDialog open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
 
       <div data-usage-open={isUsageOpen || undefined} className="eterx-workspace-shell min-w-0 flex-1 flex flex-col relative overflow-hidden z-10 transition-colors duration-300">
         {isUsageOpen && (
@@ -17089,12 +17030,14 @@ function DeepWorkUI() {
                                   <div className="eterx-chat-action-menu-divider my-1 h-px bg-white/[0.06]" />
 
                                   <button
-                                    onClick={() => setChatActionMenuOpen(false)}
+                                    type="button"
+                                    onClick={openScheduleInChat}
                                     className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
                                   >
                                     <Calendar className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
                                     <span>Schedule task...</span>
                                   </button>
+                                  {activeChatId && <ChatScheduledTaskMenuItem chatId={activeChatId} onOpen={openFocusTask} />}
 
                                   <div className="eterx-chat-action-menu-divider my-1 h-px bg-white/[0.06]" />
 
@@ -17450,14 +17393,16 @@ function DeepWorkUI() {
                         </svg>
                       </button>
                     </Tooltip>
-                    <Tooltip text="Side workspace" side="bottom">
-                      <button type="button" aria-label="Toggle side workspace" aria-pressed={workspaceControls.open} onClick={() => toggleWorkspace(terminalChatId)} className={`eterx-header-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-all duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] ${workspaceControls.open ? 'bg-white/[0.12] text-white' : 'bg-transparent text-[var(--sidebar-muted-text)]'}`}>
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <rect x="3" y="3" width="18" height="18" rx="4" />
-                          <path d="M17 7v10" />
-                        </svg>
-                      </button>
-                    </Tooltip>
+                    {!workspaceControls.open && (
+                      <Tooltip text="Side workspace" side="bottom">
+                        <button type="button" aria-label="Open side workspace" onClick={() => toggleWorkspace(terminalChatId)} className="eterx-header-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-all duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="4" />
+                            <path d="M17 7v10" />
+                          </svg>
+                        </button>
+                      </Tooltip>
+                    )}
                   </>
                 )}
                 {canUseMonitor && (
@@ -17493,10 +17438,17 @@ function DeepWorkUI() {
                 <ProjectsView
                   selectedSection={selectedProjectSection}
                   setSelectedSection={setSelectedProjectSection}
-                  onOpenChat={openTaskChat}
+                  onOpenChat={openScheduledRunChat}
                   focusTaskRequest={focusTaskRequest}
                   onFocusTaskHandled={setFocusTaskRequest}
                   onOpenSettingsTab={openSettingsWindow}
+                  workspacePath={activeWorkspacePath}
+                  runLocation={activeRunLocation}
+                  importFolder={activeChatId ? chats.find(chat => chat.id === activeChatId)?.importFolder : draftImportFolderRef.current}
+                  scheduleInChat={scheduleInChat}
+                  chatTargets={nonBuilderChats}
+                  onClearScheduleInChat={clearScheduleInChat}
+                  onScheduleWithAgent={scheduleWithAgent}
                 />
               ) : (
                 <>
@@ -17993,6 +17945,8 @@ function DeepWorkUI() {
                       isSubAgentTab={!!activeSubAgentTab}
                       liveState={isLiveSessionActive ? liveState : 'idle'}
                     />
+
+                    {activeChatId && <ScheduledWork key={activeChatId} chatId={activeChatId} onViewTask={openFocusTask} />}
 
                     <ChatInput
                       inputValue={inputValue}

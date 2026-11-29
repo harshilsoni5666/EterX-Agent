@@ -185,7 +185,7 @@ function ChannelAgentsPanel({ value, onChange, conversations }: { value: Channel
 type McpServerDraft = { id: string; name: string; transport: 'stdio' | 'streamable-http'; endpoint: string; command: string; args: string[]; status: 'ready' | 'connected'; lastError?: string };
 const publicMcpServer = (server: any): McpServerDraft => ({ id: String(server.id), name: String(server.name), transport: server.transport, endpoint: server.endpoint || '', command: server.command || '', args: Array.isArray(server.args) ? server.args : [], status: server.enabled && server.lastCheckedAt && !server.lastError ? 'connected' : 'ready', lastError: server.lastError });
 
-function McpGatewayPanel({ endpoint, enabled, running, onToggle, onCopy, onNotice, servers, setServers }: { baseUrl: string; endpoint: string; enabled: boolean; running: boolean; onToggle: (value: boolean) => void; onCopy: () => void; onNotice: (value: string) => void; servers: McpServerDraft[]; setServers: React.Dispatch<React.SetStateAction<McpServerDraft[]>> }) {
+function McpGatewayPanel({ endpoint, running, onCopy, onNotice, servers, setServers }: { endpoint: string; running: boolean; onCopy: () => void; onNotice: (value: string) => void; servers: McpServerDraft[]; setServers: React.Dispatch<React.SetStateAction<McpServerDraft[]>> }) {
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | undefined>();
   const [name, setName] = useState('');
@@ -243,7 +243,7 @@ function McpGatewayPanel({ endpoint, enabled, running, onToggle, onCopy, onNotic
     finally { setBusy(''); }
   };
   return <div>
-    <section className={styles.card}><div className={styles.row}><div><h2>Expose EterX to an MCP client</h2><p className={styles.muted}>Let another client read gateway conversations and use channel tools.</p></div><div className={styles.actions}><span className={`${styles.status} ${running ? styles.online : ''}`}>{running ? 'Listening' : enabled ? 'Gateway offline' : 'Off'}</span><Toggle label="MCP gateway bridge" checked={enabled} onChange={onToggle} /></div></div><div className={styles.endpoint}><code>{endpoint}</code><button type="button" className={styles.button} disabled={!running} onClick={onCopy}><Copy />Copy client config</button></div><p className={`${styles.muted} mt-3`}>Save gateway changes before connecting. The copied configuration includes the private access token.</p></section>
+    <section className={styles.card}><div className={styles.row}><div><h2>Expose EterX to an MCP client</h2><p className={styles.muted}>Let another client read gateway conversations and use channel tools.</p></div><div className={styles.actions}><span className={`${styles.status} ${running ? styles.online : ''}`}>{running ? 'Listening' : 'Gateway offline'}</span><span className={styles.status}>Always enabled</span></div></div><div className={styles.endpoint}><code>{endpoint}</code><button type="button" className={styles.button} disabled={!running} onClick={onCopy}><Copy />Copy client config</button></div><p className={`${styles.muted} mt-3`}>The MCP bridge is always enabled while the gateway is running. The copied configuration includes the private access token.</p></section>
     <section className={styles.card}><div className={styles.row}><div><h2>Give EterX tools from MCP servers</h2><p className={styles.muted}>Connect a remote endpoint or a local server. Tools are discovered when you connect. When editing, blank header and environment fields keep their saved values.</p></div><button type="button" className={styles.button} disabled={Boolean(busy)} onClick={() => { setAdding(current => !current); setEditingId(undefined); setName(""); setServerEndpoint(""); setCommand(""); setArgs(""); setHeaders(""); setEnv(""); }}>{adding ? 'Close editor' : 'Add server'}</button></div>
       {error && <div role="alert" className={`${styles.notice} ${styles.error} mt-4`}>{error}</div>}
       {adding && <fieldset disabled={Boolean(busy)} className="mt-5 min-w-0 border-0 p-0"><div className={styles.fields}>
@@ -397,7 +397,7 @@ const LegacyAgentChannelsView = React.memo(() => {
   const notify = (message: string, error = false) => { setNotice(message); setNoticeError(error); };
   const mergeState = (raw: Partial<GatewayConfig>): GatewayConfig => {
     const defaults = defaultConfig();
-    return { ...defaults, ...raw, busyInputMode: raw.busyInputMode === 'steer' ? 'steer' : 'queue', channelAgent: raw.channelAgent || defaults.channelAgent, platforms: Object.fromEntries(PLATFORMS.map(platform => [platform.id, { ...defaults.platforms[platform.id], ...raw.platforms?.[platform.id] }])) as GatewayConfig['platforms'] };
+    return { ...defaults, ...raw, mcpBridgeEnabled: true, busyInputMode: raw.busyInputMode === 'steer' ? 'steer' : 'queue', channelAgent: raw.channelAgent || defaults.channelAgent, platforms: Object.fromEntries(PLATFORMS.map(platform => [platform.id, { ...defaults.platforms[platform.id], ...raw.platforms?.[platform.id] }])) as GatewayConfig['platforms'] };
   };
   const loadState = useCallback(async (discard = false) => {
     setLoading(true);
@@ -504,7 +504,7 @@ const LegacyAgentChannelsView = React.memo(() => {
   };
   const copyMcpConfig = async () => {
     try {
-      if (!status?.running || !status.mcpEndpoint) throw new Error('Enable the gateway and MCP bridge, then save before copying the connection.');
+      if (!status?.running || !status.mcpEndpoint) throw new Error('Start the gateway before copying its connection.');
       const connection = await api?.getGatewayMcpConnection?.();
       if (!connection) throw new Error('The desktop gateway connection is unavailable.');
       const copied = await safeCopyTextToClipboard(JSON.stringify({ mcpServers: { 'eterx-gateway': { url: connection.url, headers: connection.headers } } }, null, 2));
@@ -610,7 +610,7 @@ const LegacyAgentChannelsView = React.memo(() => {
           </>}
         </div>
       </section>}
-      {gatewayMode === 'mcp' && <McpGatewayPanel baseUrl={baseUrl} endpoint={status?.mcpEndpoint || `${baseUrl}/mcp`} enabled={config.mcpBridgeEnabled} running={Boolean(status?.running && status?.mcpEndpoint)} onToggle={mcpBridgeEnabled => setConfig(current => ({ ...current, mcpBridgeEnabled }))} onCopy={() => void copyMcpConfig()} onNotice={setNotice} servers={mcpServers} setServers={setMcpServers} />}
+      {gatewayMode === 'mcp' && <McpGatewayPanel endpoint={status?.mcpEndpoint || `${baseUrl}/mcp`} running={Boolean(status?.running && status?.mcpEndpoint)} onCopy={() => void copyMcpConfig()} onNotice={setNotice} servers={mcpServers} setServers={setMcpServers} />}
     </fieldset>
     {gatewayMode === 'communication' && <section className={`${styles.card} mt-5`}><div className={styles.row}><h2>Recent conversations</h2><span className={styles.muted}>{status?.pendingDeliveryCount || 0} pending · {status?.failedDeliveryCount || 0} failed replies</span></div><div className={styles.inbox}>{conversations.filter(item => item.platform === selected.id).slice(0, 6).map(item => <div key={item.id} className={styles.inboxRow}><div className={styles.row}><strong className="text-xs">{item.title}</strong><span className={styles.muted}>{item.unreadCount ? `${item.unreadCount} unread` : `${item.messageCount} messages`}</span></div><p>{item.lastMessagePreview}</p></div>)}{!conversations.some(item => item.platform === selected.id) && <p className={styles.muted}>No messages received here yet. Connect the channel, save, and send a message from an approved account.</p>}</div></section>}
     <div hidden={gatewayMode !== 'skills'} className={styles.skills}><LiveSkillsGatewayPanel /></div>

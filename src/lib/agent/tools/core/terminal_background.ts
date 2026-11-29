@@ -15,7 +15,7 @@ import { buildTerminalShellInvocation } from './shell_resolver';
 import { getEterxWorkspaceDir } from '../../storage-paths';
 import { managedWorkspaces } from '../../workspace/managed';
 import { resolveTerminalOutputKind, terminalOutputPageChars, type TerminalOutputKind } from '../../source-read-policy';
-import { updateTelemetryTurn } from '../../../telemetry/runtime';
+import { recordTelemetry, updateTelemetryTurn } from '../../../telemetry/runtime';
 import { notifyWorkbench, terminalWorkbenchUrls } from '../../../workbench/events';
 
 type TerminalTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
@@ -308,7 +308,12 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
 
   task.process = child;
   task.pid = child.pid || undefined;
-  child.once('spawn', () => updateTelemetryTurn({ localCommand: true }));
+  let reportedStart = false;
+  child.once('spawn', () => {
+    reportedStart = true;
+    updateTelemetryTurn({ localCommand: true });
+    recordTelemetry('terminal.session.started', { terminalKind: 'agent' }, { key: task.id });
+  });
   // Lease metadata failure must not abandon an already spawned process before
   // its error/output listeners are installed. The parent lease remains held.
   try { releaseWorkspace.setProcess?.(child.pid); } catch { /* Keep the live parent lease. */ }
@@ -341,6 +346,13 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
         task.exitCode = exitCode;
         task.signal = signal || null;
         task.completedAt = Date.now();
+        if (reportedStart) {
+          recordTelemetry('terminal.session.finished', {
+            terminalKind: 'agent', terminalStatus: status === 'killed' ? 'cancelled' : status,
+          }, {
+            key: task.id, measurements: { durationMs: task.completedAt - task.startedAt, durationReports: 1 },
+          });
+        }
         abortSignal?.removeEventListener('abort', onAbort);
         if (handoffTimer) clearTimeout(handoffTimer);
         clearTaskTimers(task);

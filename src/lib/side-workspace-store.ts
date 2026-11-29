@@ -57,8 +57,8 @@ function normalizeWorkspaceTabs(next: WorkspaceState): WorkspaceState {
   for (const tab of next.tabs) if (tab.kind === 'chat' && tab.chatId && (!chatTabs.has(tab.chatId) || tab.id === next.activeId)) chatTabs.set(tab.chatId, tab.id);
   const unique = next.tabs.filter(tab => tab.kind !== 'chat' || !tab.chatId || chatTabs.get(tab.chatId) === tab.id);
   const workbenchIndex = unique.findIndex(tab => tab.kind === 'workbench');
-  if (workbenchIndex > 0) {
-    return { ...next, tabs: [unique[workbenchIndex], ...unique.slice(0, workbenchIndex), ...unique.slice(workbenchIndex + 1)] };
+  if (workbenchIndex >= 0 && workbenchIndex < unique.findLastIndex(tab => tab.kind !== 'workbench')) {
+    return { ...next, tabs: [...unique.filter(tab => tab.kind !== 'workbench'), ...unique.filter(tab => tab.kind === 'workbench')] };
   }
   return unique.length === next.tabs.length ? next : { ...next, tabs: unique };
 }

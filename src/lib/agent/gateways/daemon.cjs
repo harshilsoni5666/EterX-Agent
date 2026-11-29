@@ -114,7 +114,7 @@ function mergeConfig(raw = {}) {
     launchAtLogin: Boolean(raw.launchAtLogin),
     autoDispatch: raw.autoDispatch === true,
     busyInputMode: raw.busyInputMode === 'steer' ? 'steer' : 'queue',
-    mcpBridgeEnabled: raw.mcpBridgeEnabled !== false,
+    mcpBridgeEnabled: true,
     // Connector credentials have their own encrypted AppData vault. Never
     // duplicate them into gateway configuration or return them to a renderer.
     connectorProfiles: {},

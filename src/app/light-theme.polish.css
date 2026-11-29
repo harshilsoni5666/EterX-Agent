@@ -418,49 +418,8 @@
   color: var(--light-ink) !important;
 }
 
-:root[data-theme="light"] .eterx-settings-dialog :is(.eterx-setting-row, .eterx-settings-stack) {
-  background: var(--light-canvas) !important;
-  border-color: var(--light-line) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-stack-row {
-  border-color: var(--light-line) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog :is(.eterx-setting-row, .eterx-settings-stack-row):focus-within {
-  background: var(--light-surface) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-setting-label {
-  color: var(--light-ink) !important;
-}
-
-:root[data-theme="light"] :is(.eterx-setting-description, .eterx-connectors-desc) {
+:root[data-theme="light"] .eterx-connectors-desc {
   color: var(--light-muted) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-setting-row[data-danger="true"] {
-  background: var(--light-danger-soft) !important;
-  border-color: #f0ccd1 !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-setting-row[data-danger="true"] .eterx-setting-label {
-  color: var(--light-danger) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-settings-segment {
-  color: var(--light-secondary) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-settings-segment[aria-pressed="true"],
-:root[data-theme="light"] .eterx-settings-dialog .eterx-settings-segment[aria-pressed="true"]:hover {
-  background: var(--light-selected) !important;
-  color: var(--light-ink) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-settings-segment[aria-pressed="false"]:hover {
-  background: var(--light-hover) !important;
-  color: var(--light-ink) !important;
 }
 
 :root[data-theme="light"] .eterx-tooltip-card,
@@ -475,10 +434,6 @@
 
 :root[data-theme="light"] :is(.eterx-work-menu-row, .eterx-work-menu-task-row, .eterx-chat-action-menu-item):not(:disabled):not([data-danger="true"]):not([class*="text-red-"]):hover {
   background: var(--light-hover) !important;
-}
-
-:root[data-theme="light"] .eterx-settings-dialog .eterx-settings-segment:not(:disabled):active {
-  background: var(--light-pressed) !important;
 }
 
 /* Technical content gets a quiet neutral frame. Token-level syntax and diff
@@ -551,7 +506,7 @@
 }
 
 :root[data-theme="light"] [role="switch"] > :is(span, div) {
-  background-color: var(--light-canvas) !important;
+  background-color: var(--settings-toggle-thumb, var(--light-canvas)) !important;
 }
 
 :root[data-theme="light"] [role="switch"][aria-checked="false"]:not(:disabled):hover {

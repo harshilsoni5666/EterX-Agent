@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { useAntigravity } from './antigravity-client';
 import { useChatGptSubscription } from './chatgpt-subscription-client';
 import { appStorage, subscribeAppStorageKeys } from './client-storage';
 import { useNativeProviders } from './native-provider-client';
@@ -46,7 +45,6 @@ function activeNotice(
 
 export function useSubscriptionLimitNotices(enabled: boolean) {
   const codex = useChatGptSubscription();
-  const antigravity = useAntigravity();
   const native = useNativeProviders();
   const [clock, setClock] = useState(0);
   const notices = useMemo(() => {
@@ -59,16 +57,6 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
       activeNotice(notices, now, account.id, {
         provider: 'codex', accountLabel: account.label, kind: usage.status === 'plan-limit' ? 'plan' : 'request', observedAt: usage.observedAt,
       }, usage.retryAt);
-    }
-    for (const account of antigravity?.accounts ?? []) {
-      if (!antigravity?.version || !account.connected || !account.allowanceUpdatedAt) continue;
-      for (const window of account.allowance) {
-        if (window.remaining !== 0) continue;
-        activeNotice(notices, now, account.id, {
-          provider: 'antigravity', accountLabel: account.label, kind: 'included',
-          window: [window.group, window.window].filter(Boolean).join(' · '), observedAt: account.allowanceUpdatedAt,
-        }, window.resetAt);
-      }
     }
     for (const provider of NATIVE_PROVIDERS) {
       for (const account of native?.providers[provider].accounts ?? []) {
@@ -88,7 +76,7 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
     }
     return [...new Map(notices.map(notice => [notice.id, notice])).values()].sort((a, b) => b.observedAt - a.observedAt);
   // The clock revision expires notices even when the provider remains idle.
-  }, [enabled, codex, antigravity, native, clock]);
+  }, [enabled, codex, native, clock]);
 
   useEffect(() => {
     if (!notices.length) return;

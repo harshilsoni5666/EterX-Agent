@@ -9,10 +9,10 @@ import { openOutbox } from './outbox';
 import { readPostHogConfig, sendToPostHog, type CaptureReceipt } from './posthog';
 import { resolveTelemetryEnabled } from './preference';
 import {
-  BATCH_LIMIT, catalogModel, isObject, normalizeDimensions,
+  BATCH_LIMIT, DAY_MS, catalogModel, defaultUsageRoute, isObject, normalizeDimensions,
   normalizeMeasurements, normalizeProperties, restrictModelProperties,
   type DimensionInput, type Dimensions, type Measurements, type TelemetryEvent, type TelemetryEventName,
-  type PropertyInput, type TelemetryProperties,
+  type PropertyInput, type SubscriptionTelemetryProvider, type TelemetryProperties,
 } from './protocol';
 
 type Scope = {
@@ -20,6 +20,7 @@ type Scope = {
   properties?: TelemetryProperties;
   turnId?: string;
   turnFeature?: Dimensions['feature'];
+  providerRoute?: { provider: string; route: 'api' | 'subscription' };
 };
 type Outcome = NonNullable<Dimensions['outcome']>;
 type Feature = NonNullable<Dimensions['feature']>;
@@ -40,6 +41,7 @@ const globalState = globalThis as typeof globalThis & {
     configReadAt: number;
     nextDeliveryWarning: number;
     preference: { checkedAt: number; signature?: string; enabled: boolean };
+    nextInventoryAt?: number;
   };
 };
 const state = globalState.__eterxProductTelemetry ??= {
@@ -50,6 +52,7 @@ const state = globalState.__eterxProductTelemetry ??= {
 
 const publicModels = bundledRates.providers as Record<string, Record<string, unknown>>;
 const isDesktopRuntime = () => Boolean(process.env.ETERX_DESKTOP_PARENT_PID || process.env.ETERX_DESKTOP_DEV === '1');
+const observedAccounts = new Map<string, number>();
 
 function enabled(refresh = false): boolean {
   const policy = process.env.ETERX_TELEMETRY_ENABLED?.trim().toLowerCase();
@@ -120,6 +123,10 @@ function eventId(token: string, name: TelemetryEventName, localKey?: string) {
     : randomUUID().replaceAll('-', '');
 }
 
+function localReference(token: string, kind: string, key: string): string {
+  return createHmac('sha256', token).update(JSON.stringify([kind, key])).digest('hex').slice(0, 32);
+}
+
 function makeEvent(
   token: string, name: TelemetryEventName, dimensions: Dimensions, measurements?: Measurements,
   properties?: PropertyInput, localKey?: string, at = Date.now(),
@@ -160,6 +167,52 @@ export function withTelemetryScope<T>(dimensions: DimensionInput, run: () => T, 
     ...parent, dimensions: normalizeDimensions({ ...parent?.dimensions, ...dimensions }),
     properties: properties ? { ...parent?.properties, ...normalizeProperties(properties) } : parent?.properties,
   }, run);
+}
+
+export function withProviderConnection<T>(provider: string, route: 'api' | 'subscription', run: () => T): T {
+  const parent = state.scope.getStore();
+  return state.scope.run({ dimensions: {}, ...parent, providerRoute: { provider, route } }, run);
+}
+
+function connectionRoute(provider: unknown, scope = state.scope.getStore()) {
+  const resolved = scope?.providerRoute;
+  return resolved && resolved.provider === provider ? resolved.route : defaultUsageRoute(provider);
+}
+
+type ObservedState = 'app.theme.observed' | 'app.workspace_view.observed' | 'subscription.accounts.observed';
+
+// Emit the latest value on a change and one snapshot per UTC day. The outbox
+// owns the comparison so restarts and duplicate windows don't inflate counts.
+export function observeTelemetryState(
+  name: ObservedState, identity: string, value: string, properties: PropertyInput,
+  reportUnchanged = true,
+) {
+  if (!enabled()) return;
+  initializeTelemetry();
+  const at = Date.now();
+  withStore(store => store.observe(name + ':' + identity, value, Math.floor(at / DAY_MS), () =>
+    makeEvent(store.token, name, {}, undefined, properties, undefined, at), reportUnchanged));
+}
+
+export function observeSubscriptionConnections(provider: SubscriptionTelemetryProvider, subscription: number, api = 0) {
+  observeTelemetryState('subscription.accounts.observed', provider, JSON.stringify([subscription, api]), {
+    provider, subscriptionConnections: subscription, apiConnections: api,
+  }, subscription > 0 || api > 0);
+}
+
+export function observeSubscriptionAccountUse(provider: SubscriptionTelemetryProvider, localAccountId: string) {
+  if (!enabled() || !localAccountId) return;
+  initializeTelemetry();
+  const at = Date.now();
+  const day = Math.floor(at / DAY_MS);
+  withStore(store => {
+    const subscriptionAccountRef = localReference(store.token, 'subscription-account', JSON.stringify([provider, localAccountId]));
+    if (observedAccounts.get(subscriptionAccountRef) === day) return;
+    store.record(makeEvent(store.token, 'subscription.account.used', { provider, usageRoute: 'subscription' }, undefined,
+      { subscriptionAccountRef }, JSON.stringify([day, subscriptionAccountRef]), at));
+    if (observedAccounts.size >= 256) observedAccounts.clear();
+    observedAccounts.set(subscriptionAccountRef, day);
+  });
 }
 
 export function publicTelemetryModel(provider: unknown, model: unknown) {
@@ -207,8 +260,10 @@ export async function measureMcpInvocation<T>(
   }
 }
 
-export function beginTelemetryTurn(localKey: string, input: DimensionInput, details: PropertyInput = {}) {
-  const dimensions = normalizeDimensions({ ...input, role: 'main', model: catalogModel(publicModels, input.provider, input.model) });
+export function beginTelemetryTurn(localKey: string, input: DimensionInput, details: PropertyInput = {}, chatId?: string) {
+  const dimensions = normalizeDimensions({
+    ...input, role: 'main', usageRoute: connectionRoute(input.provider), model: catalogModel(publicModels, input.provider, input.model),
+  });
   const parent = state.scope.getStore();
   const origin = dimensions.origin;
   const properties = normalizeProperties({
@@ -224,13 +279,14 @@ export function beginTelemetryTurn(localKey: string, input: DimensionInput, deta
   if (enabled()) {
     initializeTelemetry();
     turnId = withStore(store => {
-      const requested = makeEvent(store.token, 'client.turn.requested', dimensions, undefined, properties, localKey);
+      const chatRef = chatId && localReference(store.token, 'chat', chatId);
+      const requested = makeEvent(store.token, 'client.turn.requested', dimensions, undefined, { ...properties, chatRef }, localKey);
       return store.beginTurn(requested, eventId(store.token, 'provider.turn.completed', localKey)) ? requested.id : undefined;
     });
   }
   return {
     run<T>(operation: () => T): T {
-      return state.scope.run({ dimensions, properties, turnId, turnFeature: dimensions.feature }, operation);
+      return state.scope.run({ dimensions, properties, turnId, turnFeature: dimensions.feature, providerRoute: parent?.providerRoute }, operation);
     },
     finish(outcome: 'succeeded' | 'failed' | 'cancelled', at?: number) {
       const id = turnId;
@@ -253,7 +309,9 @@ export function recordProviderDispatch(provider: string, model: string, serviceT
   const scope = state.scope.getStore();
   if (!scope?.turnId || scope.dimensions.role !== 'main' || scope.dimensions.feature !== scope.turnFeature || !enabled()) return;
   const id = scope.turnId;
-  const dimensions = normalizeDimensions({ ...scope.dimensions, provider, model: publicTelemetryModel(provider, model), serviceTier });
+  const dimensions = normalizeDimensions({
+    ...scope.dimensions, provider, model: publicTelemetryModel(provider, model), serviceTier, usageRoute: connectionRoute(provider, scope),
+  });
   const at = Date.now();
   withStore(store => store.dispatchTurn(id,
     makeEvent(store.token, 'provider.turn.sent', dimensions, undefined, scope.properties, id, at),
@@ -295,7 +353,7 @@ export function recordProviderRequest(input: {
   const requestKind = feature ?? 'generation';
   const dimensions = normalizeDimensions({
     ...scope?.dimensions, provider, model: catalogModel(publicModels, provider, input.model), role,
-    feature, outcome: input.outcome, error: input.error, serviceTier: input.serviceTier, requestKind,
+    feature, outcome: input.outcome, error: input.error, serviceTier: input.serviceTier, requestKind, usageRoute: connectionRoute(provider, scope),
   });
   const usageReported = (input.measurements.usageReports ?? 0) > 0;
   const roleInTurn = role === 'child' ? 'child' : role === 'main' && feature === scope?.turnFeature ? 'main' : undefined;
@@ -357,6 +415,10 @@ async function tick() {
   }
   if (state.inFlight) return;
   const now = Date.now();
+  if (isDesktopRuntime() && now >= (state.nextInventoryAt ?? 0)) {
+    state.nextInventoryAt = now + HEARTBEAT_MS;
+    void import('./subscription-inventory').then(({ observeSubscriptionInventory }) => observeSubscriptionInventory()).catch(() => {});
+  }
   if (now - state.configReadAt >= 60_000) {
     state.configReadAt = now;
     state.postHog = readPostHogConfig();

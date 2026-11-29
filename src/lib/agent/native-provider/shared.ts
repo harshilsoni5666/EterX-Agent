@@ -2,9 +2,8 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
 import { normalizeModelThinkingCapabilities, type MainAgentThinkingLevel } from '../model-routing';
-import { requestToolApproval } from '../tool-approval-runtime';
 import type { NativeProvider } from '../../native-provider-contract';
-import type { NativeAttachment, NativeTurn } from './types';
+import type { NativeAttachment } from './types';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const levelNames: Partial<Record<string, MainAgentThinkingLevel>> = {
@@ -48,11 +47,6 @@ export async function readNativeAttachment(file: NativeAttachment) {
 
 export const isInlineText = (mime: string) => /^(?:text\/|application\/(?:json|xml|javascript|yaml|typescript)$)/.test(mime);
 export const isInlineImage = (mime: string) => /^image\/(png|jpeg|gif|webp)$/.test(mime);
-
-export async function nativeApproval(turn: NativeTurn, tool: string, args: Record<string, unknown>, label: string) {
-  if (!turn.context || turn.signal.aborted) return false;
-  return !await requestToolApproval(tool, args, { ...turn.context, abortSignal: turn.signal }, { label, requireScope: true });
-}
 
 export function sanitizedCounts(counts: Record<string, unknown>) {
   const result = Object.fromEntries(Object.entries(counts).filter(([, value]) =>

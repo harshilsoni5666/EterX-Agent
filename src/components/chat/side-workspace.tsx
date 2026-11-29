@@ -2,10 +2,10 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { ArrowUpRight, Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
+import { Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, resolveWorkspaceOwner, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
+import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, openWorkbenchView, resolveWorkspaceOwner, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
 import { createTerminal, showTerminal, useChatTerminalControls } from '../../lib/chat-terminal-store';
 import { ChatTerminalDock } from './chat-terminal-dock';
 import type { SideChatActions, SideChatSession } from './workspace-side-chat';
@@ -26,17 +26,20 @@ import { useTraceSelection } from '../../lib/use-trace-selection';
 import { useWorkspaceRoots } from '../../lib/use-workspace-roots';
 import { useWorkspaceScrollBoundary } from './use-workspace-scroll-boundary';
 import { revealInWorkspaceScroller } from './workspace-scroll';
+import { useAppVisibility } from '../../lib/app-visibility';
+import { useWorkbenchActivity } from '../../lib/workbench/use-activity';
+import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 
 const workspaceChoices = [
-  { kind: 'workbench', title: 'Workbench', detail: 'Follow local services and devices', icon: Blocks, key: 'W' },
-  { kind: 'plan', title: 'Plan', detail: 'Read the plan and follow its steps', icon: Lightbulb, key: 'P' },
-  { kind: 'chat', title: 'Side chat', detail: 'Keep two conversations in view', icon: MessagesCircle, key: 'S' },
-  { kind: 'subagents', title: 'Sub-Agents', detail: 'Follow agents and switch between their chats', icon: GitFork, key: 'A' },
-  { kind: 'files', title: 'Files', detail: 'Explore your project and read files', icon: FolderOpen, key: 'F' },
-  { kind: 'review', title: 'Review', detail: 'See the changes made in this chat', icon: FileCodeCorner, key: 'R' },
-  { kind: 'git', title: 'Git', detail: 'Stage, commit, and manage your branches', icon: GitBranch, key: 'G' },
-  { kind: 'terminal', title: 'Terminal', detail: 'Use your local shell', icon: TerminalSquare, key: 'T' },
-  { kind: 'browser', title: 'Browser', detail: 'Open websites and preview your work', icon: Globe, key: 'B' },
+  { kind: 'plan', title: 'Plan', icon: Lightbulb, key: 'P' },
+  { kind: 'chat', title: 'Side chat', icon: MessagesCircle, key: 'S' },
+  { kind: 'subagents', title: 'Sub-Agents', icon: GitFork, key: 'A' },
+  { kind: 'files', title: 'Files', icon: FolderOpen, key: 'F' },
+  { kind: 'review', title: 'Review', icon: FileCodeCorner, key: 'R' },
+  { kind: 'git', title: 'Git', icon: GitBranch, key: 'G' },
+  { kind: 'terminal', title: 'Terminal', icon: TerminalSquare, key: 'T' },
+  { kind: 'browser', title: 'Browser', icon: Globe, key: 'B' },
+  { kind: 'workbench', title: 'Workbench', icon: Blocks, key: 'W' },
 ] as const;
 const name = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const Files = memo(WorkspaceFiles);
@@ -57,9 +60,19 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const gitPreferences = useGitPreferences();
   const gitEnabled = gitPreferences.ready && gitPreferences.gitIntegration && gitPreferences.gitWorkspaceEnabled;
   const planAvailable = Boolean(mainChatId && plan);
+  const appVisible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const { snapshot: activity } = useWorkbenchActivity(mainChatId, appVisible && paneVisible);
+  const workbenchTab = state.tabs.find(tab => tab.kind === 'workbench');
+  const initialWorkbenchView = activity.targets.length ? 'services'
+    : activity.deviceId || activity.machine ? 'devices'
+    : activity.tasks.length ? 'runs' : undefined;
+  const workbenchAvailable = Boolean(initialWorkbenchView || workbenchTab?.workbenchWindow);
+  const workbenchDeviceMode = activity.deviceId ? 'devices' : 'windows';
   const choices = useMemo(() => workspaceChoices.filter(choice =>
     (choice.kind !== 'git' || gitEnabled) && (choice.kind !== 'plan' || planAvailable),
   ), [gitEnabled, planAvailable]);
+  const menuChoices = choices.filter(choice => choice.kind !== 'workbench' || workbenchAvailable);
   const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
   const reviewFiles = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner), [reviewLogs, owner]);
   const openedPaths = useMemo(() => state.tabs.filter(tab => tab.kind === 'files' && tab.path).map(tab => tab.path!), [state.tabs]);
@@ -99,7 +112,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const candidates = useMemo(() => {
     return folderState.roots;
   }, [folderState.roots]);
-  const openTerminal = async () => {
+  const openTerminal = useCallback(async () => {
     showTerminal(owner, 'right');
     let cwd = workspacePath;
     try { cwd = await (window as any).electronAPI?.workspaceFolderRoot({ workspacePath, candidates }) || cwd; } catch {}
@@ -107,16 +120,20 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     if (!terminal.tabCount) {
       await createTerminal(resolveWorkspaceOwner(owner), cwd);
     }
-  };
-  const choose = (kind: WorkspaceKind) => {
+  }, [owner, workspacePath, candidates, terminal.tabCount]);
+  const choose = useCallback((kind: WorkspaceKind) => {
     setMenu(false);
     if (kind === 'plan') {
       if (mainChatId && plan) openPlanInWorkspace(owner, mainChatId, plan);
       return;
     }
+    if (kind === 'workbench' && !workbenchTab) {
+      if (mainChatId) openWorkbenchView(owner, mainChatId, initialWorkbenchView, { mode: workbenchDeviceMode });
+      return;
+    }
     addWorkspaceTab(owner, kind);
     if (kind === 'terminal') void openTerminal();
-  };
+  }, [owner, mainChatId, plan, workbenchTab, initialWorkbenchView, workbenchDeviceMode, openTerminal]);
   const toggleMenu = async () => {
     if (menu) { setMenu(false); return; }
     const api = (window as any).electronAPI;
@@ -125,8 +142,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       if (!rect) return;
       setNativeMenu(true); setMenu(true);
       try {
-        const kind = await api.workspaceBrowserMenu(active.id, { x: rect.left, y: rect.bottom + 5, gitEnabled, planAvailable });
-        if (choices.some(choice => choice.kind === kind)) choose(kind as WorkspaceKind);
+        const kind = await api.workspaceBrowserMenu(active.id, { x: rect.left, y: rect.bottom + 5, gitEnabled, planAvailable, workbenchAvailable });
+        if (menuChoices.some(choice => choice.kind === kind)) choose(kind as WorkspaceKind);
       } catch { /* A closed or restarting browser can dismiss its menu. */ }
       finally { setMenu(false); setNativeMenu(false); }
     } else { setNativeMenu(false); setMenu(true); }
@@ -170,7 +187,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [owner, workspacePath, terminal.tabCount, candidates, choices, mainChatId, plan]);
+  }, [choices, choose]);
   useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
   const finish = (cancel = false) => {
     const movement = drag.current;
@@ -195,11 +212,30 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     return addWorkspaceTab(owner, 'files', { path, root, title: path ? name(path) : 'Files' });
   }, [owner, workspacePath]);
   useLayoutEffect(() => {
-    if (!menu || !panel.current || !menuRef.current) return;
-    const bounds = panel.current.getBoundingClientRect();
-    const anchor = menuRef.current.getBoundingClientRect();
-    panel.current.style.setProperty('--workspace-menu-left', `${Math.max(8, Math.min(bounds.width - 240, anchor.left - bounds.left))}px`);
-  }, [menu]);
+    const workspace = panel.current;
+    const add = menuRef.current;
+    const toolbar = add?.parentElement;
+    if (!menu || nativeMenu || !workspace || !add || !toolbar) return;
+    const positionMenu = () => {
+      const bounds = workspace.getBoundingClientRect();
+      const anchor = add.getBoundingClientRect();
+      const left = Math.max(8, Math.min(bounds.width - 240, anchor.left - bounds.left));
+      const bottom = Math.min(bounds.bottom, window.innerHeight);
+      const height = Math.max(0, bottom - toolbar.getBoundingClientRect().bottom - 6);
+      workspace.style.setProperty('--workspace-menu-left', `${left}px`);
+      workspace.style.setProperty('--workspace-menu-height', `${height}px`);
+    };
+    positionMenu();
+    const observer = new ResizeObserver(positionMenu);
+    observer.observe(workspace);
+    observer.observe(toolbar);
+    add.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      observer.disconnect();
+      workspace.style.removeProperty('--workspace-menu-left');
+      workspace.style.removeProperty('--workspace-menu-height');
+    };
+  }, [menu, nativeMenu]);
   return <aside ref={panel} className="eterx-side-workspace" data-expanded={state.expanded} style={{ width: workspaceWidth }} aria-label="Side workspace">
     <div className="eterx-workspace-resize" role="separator" aria-label="Resize side workspace" aria-orientation="vertical" aria-valuemin={Math.round(minWorkspaceWidth)} aria-valuemax={Math.round(maxWorkspaceWidth)} aria-valuenow={Math.round(Math.max(minWorkspaceWidth, Math.min(maxWorkspaceWidth, containerWidth * state.widthRatio)))} title="Drag to resize. Double-click to restore an equal split." tabIndex={0}
       onDoubleClick={() => updateWorkspace(owner, { widthRatio: 0.5, expanded: false })}
@@ -245,12 +281,47 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       <div ref={strip} className="eterx-workspace-tabs" role="tablist" aria-label="Workspace tabs">
         {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{tab.kind === 'chat' && tab.chatId ? chats.find(chat => chat.id === tab.chatId)?.title || tab.title : tab.title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${tab.title}`} onClick={() => closeWorkspaceTab(owner, tab.id)}><X size={13} /></button></div>; })}
       </div>
-      {state.tabs.length > 0 && <div ref={menuRef} className="eterx-workspace-add"><button aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => void toggleMenu()}><Plus size={18} /></button>{menu && !nativeMenu && <div className="eterx-workspace-add-menu" role="menu" onKeyDown={event => { if (event.key === 'Escape') { setMenu(false); menuRef.current?.querySelector('button')?.focus(); } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')); const index = items.indexOf(document.activeElement as HTMLButtonElement); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length; items[next]?.focus(); } }}>{choices.map(choice => <button role="menuitem" key={choice.kind} onClick={() => choose(choice.kind)}><choice.icon size={17} /><span>{choice.title}</span></button>)}</div>}</div>}
+      {state.tabs.length > 0 && <div ref={menuRef} className="eterx-workspace-add">
+        <button type="button" aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => void toggleMenu()}><Plus size={18} /></button>
+        {menu && !nativeMenu && <div className="eterx-workspace-add-menu" role="menu" aria-label="Add workspace tab" onBlur={event => {
+          if (!menuRef.current?.contains(event.relatedTarget)) setMenu(false);
+        }} onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            setMenu(false);
+            menuRef.current?.querySelector('button')?.focus();
+          } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+            const index = items.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+              : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length;
+            items[next]?.focus();
+          }
+        }}>
+          {menuChoices.map(({ kind, icon: Icon, title }) => <button
+            type="button" role="menuitem" tabIndex={-1} key={kind} onClick={() => {
+              choose(kind);
+              menuRef.current?.querySelector('button')?.focus();
+            }}
+          >
+            <Icon size={16} aria-hidden="true" />
+            <span>{title}</span>
+          </button>)}
+        </div>}
+      </div>}
       <button aria-label={state.expanded ? 'Restore split view' : 'Expand workspace'} onClick={() => updateWorkspace(owner, { expanded: !state.expanded })}>{state.expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
       <button aria-label="Hide workspace" title="Hide workspace" onClick={() => updateWorkspace(owner, { open: false })}><PanelRightClose size={16} /></button>
     </div>
     <div className="eterx-workspace-content" role="tabpanel">
-      {!active ? <div className="eterx-workspace-launcher eterx-scrollbar"><div className="eterx-workspace-launcher-grid">{choices.map(choice => <button key={choice.kind} data-featured={choice.kind === 'workbench' || undefined} onClick={() => choose(choice.kind)}><span className="eterx-workspace-launcher-icon"><choice.icon size={20} /></span><span><strong>{choice.title}</strong>{choice.kind === 'workbench' && <small>{choice.detail}</small>}</span>{choice.kind === 'workbench' && <ArrowUpRight size={16} />}</button>)}</div></div>
+      {!active ? <div className="eterx-workspace-launcher eterx-scrollbar">
+          <div className="eterx-workspace-launcher-grid">
+            {menuChoices.map(({ kind, icon: Icon, title }) => <button type="button" key={kind} onClick={() => choose(kind)}>
+              <span className="eterx-workspace-launcher-icon"><Icon size={20} aria-hidden="true" /></span>
+              <span><strong>{title}</strong></span>
+            </button>)}
+          </div>
+        </div>
         : active.kind === 'terminal' ? terminal.open && terminal.placement === 'right' ? <ChatTerminalDock chatId={owner} cwd={terminalRoot} embedded /> : <div className="eterx-workspace-empty"><TerminalSquare size={32} /><h3>Your terminal sessions</h3><p>{terminal.open ? 'The terminal is currently docked below the chat.' : 'Open your local shell in this workspace.'}</p><button onClick={() => void openTerminal()}>Open terminal here</button></div>
         : active.kind === 'plan' ? <WorkspacePlan key={active.id} tab={active} owner={owner} ledger={liveChatLedger}
             running={active.planChatId && active.planChatId !== owner ? runningChats.has(active.planChatId)

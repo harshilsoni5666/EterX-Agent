@@ -142,8 +142,9 @@ export async function POST(req: NextRequest) {
       mode: 'chat', origin: 'interactive', provider: selectedProvider, model: selectedModelId, effort: thinkingLevel,
     }, {
       ...telemetryClientContext(req), hasInput: Boolean(prompt), attachmentCount: chatMediaAttachments.length,
-      hasModel: true, interactionMode: 'chat',
-    });
+      hasModel: true, interactionMode: 'chat', agentType: 'chat',
+      workspaceView: req.headers.get('x-eterx-workspace-view'),
+    }, chatId);
     let completed = false;
     let streamClosed = false;
     const forwardAbort = () => streamAbortController.abort();

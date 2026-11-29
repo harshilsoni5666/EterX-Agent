@@ -21,6 +21,7 @@ import { revealInWorkspaceScroller } from './workspace-scroll';
 const views = [
   { id: 'services', label: 'Services', icon: Radio },
   { id: 'devices', label: 'Devices', icon: Smartphone },
+  { id: 'runs', label: 'Runs', icon: TerminalSquare },
 ] as const;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const leaf = (value: string) => value.split(/[\\/]/).filter(Boolean).at(-1) || value;
@@ -142,7 +143,15 @@ function WorkbenchRuns({ chatId, owner, root, visible, activity, loading, active
   </div>;
 }
 
-function WorkbenchServices({ chatId, activity, visible, selectedUrl, onOpen, onApi }: { chatId: string; activity: WorkbenchActivity; visible: boolean; selectedUrl?: string; onOpen: (url: string, label?: string) => void; onApi: (url: string) => void }) {
+function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, onOpen, onApi }: {
+  chatId: string;
+  activity: WorkbenchActivity;
+  loading: boolean;
+  visible: boolean;
+  selectedUrl?: string;
+  onOpen: (url: string, label?: string) => void;
+  onApi: (url: string) => void;
+}) {
   const [entry, setEntry] = useState('');
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState('');
@@ -174,24 +183,41 @@ function WorkbenchServices({ chatId, activity, visible, selectedUrl, onOpen, onA
   };
   return <div ref={list} className="eterx-wb-services eterx-scrollbar">
     <form className="eterx-wb-service-input" onSubmit={event => { event.preventDefault(); void pin(); }}>
-      <Globe size={16} /><input aria-label="Local service URL" value={entry} onChange={event => setEntry(event.target.value)} placeholder="http://localhost:3000" spellCheck={false} maxLength={2048} />
-      <button type="submit" className="eterx-wb-button" disabled={adding || !entry.trim()}><Plus size={15} />Add</button>
+      <Globe size={16} aria-hidden="true" />
+      <input type="text" aria-label="Local service URL" value={entry} onChange={event => setEntry(event.target.value)} placeholder="http://localhost:3000" spellCheck={false} maxLength={2048} />
+      <button type="submit" className="eterx-wb-button" disabled={adding || !entry.trim()}>
+        {adding ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+        {adding ? 'Adding…' : 'Add'}
+      </button>
     </form>
     {error && <p className="eterx-wb-error" role="alert">{error}</p>}
-    {!targets.length && <div className="eterx-wb-placeholder"><Radio size={29} strokeWidth={1.5} aria-hidden="true" /><strong>No local services yet</strong><span>Start a local service or add its URL to see it here.</span></div>}
+    {!targets.length && (loading
+      ? <div className="eterx-wb-placeholder" role="status"><Loader2 size={20} className="animate-spin" aria-hidden="true" />Loading services…</div>
+      : <div className="eterx-wb-placeholder">
+          <Radio size={25} strokeWidth={1.6} aria-hidden="true" />
+          <strong>No local services yet</strong>
+          <span>Start a local service or add its URL above.</span>
+        </div>)}
     {targets.length > 0 && <ul className="eterx-wb-list">
       {targets.map(target => {
         const task = activity.tasks.find(item => item.id === target.taskId);
         const ready = probes[target.url];
-        const primary = target.kind === 'api' ? 'Open API explorer' : 'Open live browser';
+        const isApi = target.kind === 'api';
+        const address = target.url.replace(/^https?:\/\//, '');
+        const action = isApi ? 'Open in API explorer' : 'Open in browser';
         const focused = target.kind + target.url === selectedKey;
-        return <li key={target.kind + target.url} ref={focused ? selected : undefined} className="eterx-wb-row" data-focused={focused || undefined}>
-          <button type="button" className="eterx-wb-row-main" title={target.url + '\n' + primary} onClick={() => target.kind === 'api' ? onApi(target.url) : onOpen(target.url, target.label)}>
-            <span className="eterx-wb-row-icon">{target.kind === 'api' ? <Braces size={17} /> : <Globe size={17} />}</span>
-            <span className="eterx-wb-row-copy"><strong>{target.label || target.url.replace(/^https?:\/\//, '')}</strong><small>{task ? task.command : target.kind === 'api' ? 'API endpoint' : 'Local web service'}</small></span>
-            <span className="eterx-wb-status" data-status={ready === true ? 'running' : ready === false ? 'failed' : 'unknown'}><i />{ready === true ? 'Listening' : ready === false ? 'Unavailable' : 'Reported'}</span>
+        return <li key={target.kind + target.url} ref={focused ? selected : undefined} className="eterx-wb-row eterx-wb-service-row" data-focused={focused || undefined}>
+          <button type="button" className="eterx-wb-row-main" title={target.url + '\n' + action} onClick={() => isApi ? onApi(target.url) : onOpen(target.url, target.label)}>
+            <span className="eterx-wb-row-icon" aria-hidden="true">{isApi ? <Braces size={17} /> : <Globe size={17} />}</span>
+            <span className="eterx-wb-row-copy">
+              <strong>{target.label || address}</strong>
+              <small>{target.label ? address : task?.command || (isApi ? 'API endpoint' : 'Local web service')}</small>
+            </span>
+            <span className="eterx-wb-status" data-status={ready === true ? 'running' : ready === false ? 'failed' : 'unknown'}>
+              <i aria-hidden="true" />{ready === true ? 'Listening' : ready === false ? 'Unavailable' : 'Reported'}
+            </span>
+            <ArrowUpRight className="eterx-wb-service-arrow" size={15} aria-hidden="true" />
           </button>
-          <button type="button" className="eterx-wb-icon" aria-label={primary} title={primary} onClick={() => target.kind === 'api' ? onApi(target.url) : onOpen(target.url, target.label)}><ArrowUpRight size={16} /></button>
           {target.kind === 'web' && <button type="button" className="eterx-wb-icon" title="Inspect as API" aria-label="Inspect as API" onClick={() => onApi(target.url)}><Braces size={15} /></button>}
           {!task && <button type="button" className="eterx-wb-icon" title="Remove saved target" aria-label="Remove saved target" onClick={() => void forget(target)}><X size={15} /></button>}
         </li>;
@@ -208,11 +234,15 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
   isActive: boolean;
   onOpenConnections: () => void;
 }) {
-  const visible = useAppVisibility() && useWorkspacePaneVisible() && isActive;
+  const appVisible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const visible = appVisible && paneVisible && isActive;
   const current = useWorkbenchActivity(chatId, visible);
   const [error, setError] = useState('');
   const onShareChange = useCallback((workbenchWindow?: string) => updateWorkspaceTab(owner, tab.id, { workbenchWindow }), [owner, tab.id]);
   const view = tab.workbenchView || 'services';
+  const activeSection = view === 'api' ? 'services' : view;
+  const hasRuns = current.snapshot.tasks.length > 0 || view === 'runs';
   const select = (next: WorkbenchView, url?: string) => updateWorkspaceTab(owner, tab.id, { workbenchView: next, ...(url && { workbenchUrl: url }) });
   const open = (url: string, label?: string) => {
     setError('');
@@ -224,18 +254,26 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
   if (!chatId) return <div className="eterx-wb-placeholder"><Blocks size={30} aria-hidden="true" /><strong>Development workbench</strong><span>Start a conversation to follow its services and devices.</span></div>;
   return <div className="eterx-wb-shell">
     <header className="eterx-wb-heading">
-      <div><h2>Workbench</h2><p title={workspacePath || undefined}>{workspacePath ? leaf(workspacePath) : 'Chat workspace'}</p></div>
-      <button type="button" className="eterx-wb-icon" title="Refresh workbench" aria-label="Refresh workbench" onClick={() => notifyWorkbenchClient(chatId)}><RotateCw size={15} /></button>
+      <div>
+        <h2>Workbench</h2>
+        {workspacePath && <p title={workspacePath}>{leaf(workspacePath)}</p>}
+      </div>
+      <button type="button" className="eterx-wb-icon" title="Refresh workbench" aria-label="Refresh workbench" onClick={() => notifyWorkbenchClient(chatId)}><RotateCw size={16} aria-hidden="true" /></button>
     </header>
     <nav className="eterx-wb-nav" aria-label="Workbench views">
-      {views.map(({ id, label, icon: Icon }) => <button type="button" key={id} aria-current={view === id ? 'page' : undefined} onClick={() => select(id)}><Icon size={16} strokeWidth={1.8} aria-hidden="true" />{label}{id === 'services' && current.snapshot.targets.length > 0 && <small>{current.snapshot.targets.length}</small>}</button>)}
+      {views.filter(({ id }) => id !== 'runs' || hasRuns).map(({ id, label, icon: Icon }) => <button
+        type="button" key={id} aria-current={activeSection === id ? 'page' : undefined} onClick={() => select(id)}
+      >
+        <Icon size={16} strokeWidth={1.8} aria-hidden="true" />
+        {label}
+      </button>)}
     </nav>
     {(error || current.error) && <p className="eterx-wb-error" role="alert">{error || current.error}</p>}
     {view === 'runs' && <WorkbenchRuns key={chatId} chatId={chatId} owner={owner} root={workspacePath} visible={visible}
       activity={current.snapshot} loading={current.loading} activeTaskId={tab.workbenchTaskId}
       onSelectTask={workbenchTaskId => updateWorkspaceTab(owner, tab.id, { workbenchTaskId })}
       onOpenTarget={target => target.kind === 'api' ? select('api', target.url) : open(target.url, target.label)} />}
-    {view === 'services' && <WorkbenchServices key={chatId} chatId={chatId} activity={current.snapshot} visible={visible} selectedUrl={tab.workbenchUrl} onOpen={open} onApi={url => select('api', url)} />}
+    {view === 'services' && <WorkbenchServices key={chatId} chatId={chatId} activity={current.snapshot} loading={current.loading} visible={visible} selectedUrl={tab.workbenchUrl} onOpen={open} onApi={url => select('api', url)} />}
     {view === 'api' && <WorkbenchApi key={chatId} chatId={chatId} initialUrl={tab.workbenchUrl} desktop={current.snapshot.desktop} onOpen={open} />}
     {view === 'devices' && <WorkbenchDevices key={chatId} chatId={chatId} selectedId={current.snapshot.deviceId} desktop={current.snapshot.desktop} visible={visible} onOpenConnections={onOpenConnections}
       mode={tab.workbenchDeviceMode || 'devices'} onModeChange={workbenchDeviceMode => updateWorkspaceTab(owner, tab.id, { workbenchDeviceMode })}

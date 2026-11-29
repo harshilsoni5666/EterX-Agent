@@ -1,0 +1,57 @@
+.menu {
+  max-width: min(260px, calc(100vw - 24px));
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
+}
+
+.menu [data-disabled] {
+  opacity: .5;
+  pointer-events: none;
+}
+
+.menu .cancel, .error {
+  color: var(--sidebar-focus-error, var(--destructive));
+}
+
+.error {
+  max-width: 230px;
+  margin: 5px 8px 6px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 8px;
+  width: 234px;
+  max-width: 100%;
+  padding: 8px;
+  color: var(--sidebar-text, var(--foreground));
+}
+
+.editor label {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.editor input, .editorActions button {
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.editorActions {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.editorActions button:hover, .editorActions button:focus-visible {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}

@@ -13,10 +13,10 @@ import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCO
 import { canSettleFocusItem, FOCUS_GROUPS, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
 import { getAskUserResponseKey } from '../../lib/ask-user';
 import type { LiveChatLedger } from '../../lib/live-chat-ledger';
-import { canRunTaskFromFocus, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { FocusChatPreview, FocusRowContent, FocusTaskRow, formatFocusDate, shortFocusTaskTitle, useSidebarFocus } from './sidebar-focus';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
-import { runScheduledTaskNow } from '../../lib/scheduled-task-sync';
+import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { FocusChatHover } from './sidebar-focus-hover';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../chat/chat-history-notice';
 
@@ -1637,7 +1637,7 @@ const normalizeProjectPath = (value: unknown) => String(value || '').trim();
 
 interface SidebarProps {
   isOpen: boolean;
-  titlebarToggleExternal?: boolean;
+  titlebarExternal?: boolean;
   setIsOpen: (open: boolean) => void;
   createNewChat: () => void;
   chatScope: ChatScope;
@@ -1673,7 +1673,7 @@ interface SidebarProps {
 
 export const Sidebar = React.memo<SidebarProps>(
   ({
-    isOpen, titlebarToggleExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, activeView, setActiveView, runningChats, unreadChats, onSettingsClick, isThinking,
+    isOpen, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, activeView, setActiveView, runningChats, unreadChats, onSettingsClick, isThinking,
     liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask,
 }) => {
   const reduceMotion = useReducedMotion();
@@ -1864,9 +1864,8 @@ export const Sidebar = React.memo<SidebarProps>(
     () => chatScope.kind === 'recents' ? chats : chats.filter(chat => chatMatchesScope(chat, chatScope)),
     [chats, chatScope],
   );
-  const knownChatIds = React.useMemo(() => new Set(chats.map(chat => chat.id)), [chats]);
   const { groups: focusGroups, details: focusDetails, unlinkedTasks, taskStates, getWorkspace } = useSidebarFocus({
-    enabled: focusMode, ledger: liveChatLedger, chats: filteredChats, chatScope, runningChats, knownChatIds,
+    enabled: focusMode, ledger: liveChatLedger, chats: filteredChats, chatScope, runningChats,
   });
   const focusExitStatuses = React.useMemo(() => {
     const statuses = new Map<string, FocusStatus | undefined>();
@@ -2500,36 +2499,35 @@ export const Sidebar = React.memo<SidebarProps>(
         </div>
 
         <div id="eterx-sidebar-content" className="relative z-10 flex flex-col h-full w-full overflow-hidden">
-          {/* Header containing Branding + Toggle */}
-          <div className="eterx-sidebar-topbar h-[var(--eterx-shell-topbar-height)] px-3 tracking-tight flex items-center justify-start [-webkit-app-region:drag]">
-            {titlebarToggleExternal ? (
-              <span aria-hidden="true" className="h-8 w-8 shrink-0" />
-            ) : (
-            <Tooltip text={isOpen ? "Close sidebar" : "Open sidebar"} side="right">
-              <button
-                type="button"
-                onMouseDown={(e) => { e.stopPropagation(); triggerGlassClick(e, 'sidebar-toggle'); }}
-                onMouseEnter={() => setToggleHovered(true)}
-                onMouseLeave={() => setToggleHovered(false)}
-                onFocus={() => setToggleHovered(true)}
-                onBlur={() => setToggleHovered(false)}
-                onClick={(e) => { e.stopPropagation(); setIsOpen(!isOpen); }}
-                aria-label={isOpen ? "Close sidebar" : "Open sidebar"}
-                aria-expanded={isOpen}
-                aria-controls="eterx-sidebar-content"
-                style={glassClickStyle('sidebar-toggle')}
-                className={`eterx-sidebar-click-surface eterx-sidebar-toggle ${ glassClickClass('sidebar-toggle') } h-8 w-8 rounded-[8px] bg-transparent transition-colors duration-150 ease-out text-[var(--sidebar-muted-text)] flex items-center justify-center cursor-pointer border border-transparent hover:bg-[var(--sidebar-toggle-hover-bg)] hover:border-transparent hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] [-webkit-app-region:no-drag]`}
-              >
-                <SidebarToggleIcon isOpen={isOpen} isHovered={toggleHovered} sizeClass="w-[18px] h-[18px]" />
-              </button>
-            </Tooltip>
-            )}
-            {isOpen && (
-              <span className="eterx-sidebar-brand-text text-[var(--sidebar-text)] font-bold text-[19px] ml-3.5 select-none tracking-[0.01em] [-webkit-app-region:no-drag] leading-none flex items-center h-8 translate-y-[0.5px]">
-                EterX
-              </span>
-            )}
-          </div>
+          {titlebarExternal ? (
+            <div aria-hidden="true" className="eterx-sidebar-topbar eterx-mac-sidebar-topbar-spacer shrink-0" />
+          ) : (
+            <div className="eterx-sidebar-topbar h-[var(--eterx-shell-topbar-height)] px-3 tracking-tight flex items-center justify-start [-webkit-app-region:drag]">
+              <Tooltip text={isOpen ? "Close sidebar" : "Open sidebar"} side="right">
+                <button
+                  type="button"
+                  onMouseDown={(e) => { e.stopPropagation(); triggerGlassClick(e, 'sidebar-toggle'); }}
+                  onMouseEnter={() => setToggleHovered(true)}
+                  onMouseLeave={() => setToggleHovered(false)}
+                  onFocus={() => setToggleHovered(true)}
+                  onBlur={() => setToggleHovered(false)}
+                  onClick={(e) => { e.stopPropagation(); setIsOpen(!isOpen); }}
+                  aria-label={isOpen ? "Close sidebar" : "Open sidebar"}
+                  aria-expanded={isOpen}
+                  aria-controls="eterx-sidebar-content"
+                  style={glassClickStyle('sidebar-toggle')}
+                  className={`eterx-sidebar-click-surface eterx-sidebar-toggle ${ glassClickClass('sidebar-toggle') } h-8 w-8 rounded-[8px] bg-transparent transition-colors duration-150 ease-out text-[var(--sidebar-muted-text)] flex items-center justify-center cursor-pointer border border-transparent hover:bg-[var(--sidebar-toggle-hover-bg)] hover:border-transparent hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] [-webkit-app-region:no-drag]`}
+                >
+                  <SidebarToggleIcon isOpen={isOpen} isHovered={toggleHovered} sizeClass="w-[18px] h-[18px]" />
+                </button>
+              </Tooltip>
+              {isOpen && (
+                <span className="eterx-sidebar-brand-text text-[var(--sidebar-text)] font-bold text-[19px] ml-3.5 select-none tracking-[0.01em] [-webkit-app-region:no-drag] leading-none flex items-center h-8 translate-y-[0.5px]">
+                  EterX
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Navigation Actions */}
           <nav aria-label="Primary navigation" className={`px-3 pb-1.5 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
@@ -2882,13 +2880,14 @@ export const Sidebar = React.memo<SidebarProps>(
                       : task ? shortFocusTaskTitle(task.title) : undefined;
                     const focusActions = focusChat && !isSelectMode && canSettleFocusItem(focusChat.status) ? (
                       <FocusRowActions
-                        title={task?.title || chat.title}
+                        task={task}
+                        onViewTask={onOpenFocusTask}
                         settled={focusChat.group === 'settled'}
-                        onRunNow={task && canRunTaskFromFocus(task, focusChat.group === 'settled') ? () => {
-                          runScheduledTaskNow(task.id);
-                          if (focusChat.group === 'settled') onSetChatSettled(chat.id, false);
-                        } : undefined}
-                        onSettle={() => onSetChatSettled(chat.id, focusChat.group !== 'settled')}
+                        onSettle={async () => {
+                          const settled = focusChat.group !== 'settled';
+                          if (task) await updateScheduledTaskFocus(task.id, { action: settled ? 'settle' : 'restore' });
+                          onSetChatSettled(chat.id, settled);
+                        }}
                       />
                     ) : undefined;
                     const questionKey = getAskUserResponseKey(focusChat?.question);
@@ -3259,6 +3258,15 @@ export const Sidebar = React.memo<SidebarProps>(
                   <span aria-live="polite">Copying…</span>
                 </> : <><CopyChatIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Copy Chat</>}
               </button>
+              {menuFocusChat?.task && (
+                <button type="button" role="menuitem" onClick={event => {
+                  event.stopPropagation();
+                  onOpenFocusTask(menuFocusChat.task!);
+                  setMenuState(null);
+                }} className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)]">
+                  <AlarmClockCheck className="h-4 w-4 shrink-0" aria-hidden="true" />View scheduled task
+                </button>
+              )}
               {menuFocusChat && canSettleFocusItem(menuFocusChat.status) && (
                 <button
                   type="button"

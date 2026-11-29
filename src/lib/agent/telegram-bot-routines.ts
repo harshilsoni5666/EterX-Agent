@@ -18,6 +18,9 @@ export function writeBotRoutines(routines: BotRoutine[]) {
 /** The existing scheduled_tasks tool gets a Telegram destination, not a second
  * scheduler agent or a desktop chat. Changes stay scoped to the owning bot. */
 export function operateBotRoutine(input: any, context: any) {
+  if (input.targetChatId !== undefined || (input.executionMode && input.executionMode !== 'agent')) {
+    return { success: false, message: 'Telegram routines run with this bot in this conversation.' };
+  }
   const bot = context.telegramBot;
   const routines = readBotRoutines();
   const owned = routines.filter(item => item.botId === bot.id);
@@ -40,7 +43,7 @@ export function operateBotRoutine(input: any, context: any) {
     if (!Number.isFinite(timestamp)) return { success: false, message: 'Use an ISO scheduledAt with a timezone.' };
     routine.nextAt = timestamp;
   }
-  if (input.operation === 'pause') routine.enabled = false;
+  if (input.operation === 'pause' || input.operation === 'cancel') routine.enabled = false;
   if (['resume', 'run_now'].includes(input.operation)) { routine.enabled = true; if (input.operation === 'run_now') routine.nextAt = Date.now(); }
   if (!existing && owned.length >= 100) return { success: false, message: 'This bot has reached its 100 routine limit.' };
   writeBotRoutines([...routines.filter(item => item.id !== routine.id), routine]);

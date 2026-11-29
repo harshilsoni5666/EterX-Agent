@@ -25,6 +25,7 @@ vm.runInNewContext(source.slice(start, end), {
   nativeThemeColors: () => ({}), readNativeTheme: () => 'dark', process: { platform: 'win32' },
   NATIVE_FRAME_HEIGHT: 32, BrowserWindow: Window, getSystemIconPath: () => '', IS_DESKTOP_DEVELOPMENT: true,
   path: require('node:path'), __dirname: 'electron', chatWindows, registerNativeThemedWindow() {}, attachNativeContextMenu() {},
+  attachMacTitlebarControls() {},
   shell: { openExternal() {} }, isTrustedAppUrl: url => url.startsWith('http://127.0.0.1:3000'), isQuitting: false,
   requestRendererDurableFlush: async (timeout, attempts, options) => { flushes.push(options.targetWindow); return true; },
   dialog: { showMessageBox() { throw Error('Unexpected save failure'); } }, URL, getAppTarget: () => 'http://127.0.0.1:3000',

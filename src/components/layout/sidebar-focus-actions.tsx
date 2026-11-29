@@ -1,14 +1,16 @@
 import React from 'react';
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { AlarmClock, Check, MessageCircleQuestionMark, Play, Reply, RotateCcw } from 'lucide-react';
+import { Check, MessageCircleQuestionMark, Reply, RotateCcw } from 'lucide-react';
+import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { ScheduledTaskMenu } from '../ui/scheduled-task-menu';
 
-export function FocusRowActions({ settled, title, onRunNow, onSettle }: {
+export function FocusRowActions({ settled, task, onViewTask, onSettle }: {
   settled: boolean;
-  title: string;
-  onRunNow?: () => void | Promise<void>;
+  task?: ScheduledTaskRecord;
+  onViewTask?: (task: ScheduledTaskRecord) => void;
   onSettle: () => void | Promise<void>;
 }) {
   const [busy, setBusy] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
   const pending = React.useRef(false);
   const [error, setError] = React.useState('');
   const run = async (action: () => void | Promise<void>) => {
@@ -28,28 +30,9 @@ export function FocusRowActions({ settled, title, onRunNow, onSettle }: {
   const SettleIcon = settled ? RotateCcw : Check;
 
   return (
-    <span className="eterx-focus-row-actions" data-interacting={busy || undefined}>
-      {onRunNow && (
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild>
-            <button type="button" disabled={busy} aria-label={`Run options for ${title}`}
-              onClick={event => event.stopPropagation()}>
-              <AlarmClock size={15} aria-hidden="true" />
-            </button>
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              aria-label={`Run ${title}`}
-              className="eterx-sidebar-menu eterx-focus-run-menu"
-              side="bottom" align="end" sideOffset={6} collisionPadding={10}
-              onClick={event => event.stopPropagation()}
-            >
-              <DropdownMenu.Item onSelect={() => void run(onRunNow)} className="eterx-sidebar-menu-item">
-                <Play size={14} aria-hidden="true" /> Run now
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+    <span className="eterx-focus-row-actions" data-interacting={busy || menuOpen || undefined}>
+      {task && onViewTask && (
+        <ScheduledTaskMenu task={task} disabled={busy} onViewTask={onViewTask} onOpenChange={setMenuOpen} />
       )}
 
       <button type="button" disabled={busy} onClick={event => {

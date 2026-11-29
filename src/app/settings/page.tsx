@@ -1,8 +1,8 @@
 'use client';
 
-import dynamic from 'next/dynamic';
 import { useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import { SettingsPanelLoader } from '../../components/layout/settings-panel-loader';
 import { isAccountModelProvider } from '../../lib/agent/model-selector-store';
 
 type SettingsTab =
@@ -12,7 +12,6 @@ type SettingsTab =
   | 'configuration'
   | 'personalization'
   | 'shortcuts'
-  | 'mcp'
   | 'hooks'
   | 'subscription'
   | 'api'
@@ -42,7 +41,6 @@ const VALID_TABS = new Set<SettingsTab>([
   'configuration',
   'personalization',
   'shortcuts',
-  'mcp',
   'hooks',
   'subscription',
   'api',
@@ -57,25 +55,6 @@ const VALID_TABS = new Set<SettingsTab>([
   'archives',
 ]);
 
-const SettingsLoadingShell = () => (
-  <div
-    aria-hidden="true"
-    className="fixed inset-0"
-    style={{
-      background: 'var(--eterx-settings-shell-bg, #151515)',
-      color: 'var(--eterx-settings-shell-fg, #F4F4F4)',
-    }}
-  />
-);
-
-const SettingsPanel = dynamic(
-  () => import('../../components/layout/settings-panel').then(mod => mod.SettingsPanel),
-  {
-    ssr: false,
-    loading: () => <SettingsLoadingShell />,
-  },
-);
-
 export default function SettingsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -87,7 +66,7 @@ export default function SettingsPage() {
   }, [searchParams]);
 
   return (
-    <SettingsPanel
+    <SettingsPanelLoader
       isOpen
       initialTab={initialTab}
       initialSubscriptionProvider={isAccountModelProvider(subscriptionProvider) ? subscriptionProvider : 'codex'}

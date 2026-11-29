@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getEterxDataDir } from '../../../lib/agent/storage-paths';
 import { attachAgentApiSessionCookie, getOrCreateAgentApiSession, rejectCrossOrigin } from '../agent/_shared';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
-import { observeTelemetryClient, refreshTelemetryPreference } from '../../../lib/telemetry/runtime';
+import { observeTelemetryClient, observeTelemetryState, refreshTelemetryPreference } from '../../../lib/telemetry/runtime';
+import { DEFAULT_THEME, isThemePreference } from '../../../lib/theme-config';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -92,13 +93,23 @@ const writePreferences = async (values: Record<string, string>) => {
   }
 };
 
+function observeTheme(raw: string | undefined, context: ReturnType<typeof telemetryClientContext>) {
+  let theme: unknown;
+  try { theme = raw ? JSON.parse(raw)?.theme : undefined; }
+  catch { return; }
+  const preference = isThemePreference(theme) ? theme : DEFAULT_THEME;
+  observeTelemetryState('app.theme.observed', 'preference', preference, { ...context, themePreference: preference });
+}
+
 export async function GET(req: NextRequest) {
-  const response = NextResponse.json({ ok: true, values: readPreferences() });
+  const values = readPreferences();
+  const response = NextResponse.json({ ok: true, values });
   if (rejectCrossOrigin(req)) return response;
   const context = telemetryClientContext(req);
   if (!context.clientType) return response;
   const session = getOrCreateAgentApiSession(req);
   observeTelemetryClient(context, session.sessionId);
+  observeTheme(values.eterx_settings, context);
   return attachAgentApiSessionCookie(response, session);
 }
 
@@ -122,6 +133,9 @@ export async function PUT(req: NextRequest) {
         { status: 413 },
       );
     }
+    const changesSettings = Object.hasOwn(submittedValues, 'eterx_settings')
+      || (Array.isArray(body?.remove) && body.remove.includes('eterx_settings'));
+    const context = changesSettings ? telemetryClientContext(req) : {};
     await runSerializedPreferenceWrite(async () => {
       const current = readPreferences();
       const values = submittedValues;
@@ -135,11 +149,12 @@ export async function PUT(req: NextRequest) {
         });
       }
       await writePreferences(current);
+      if (changesSettings) {
+        refreshTelemetryPreference();
+        if (context.clientType) observeTheme(current.eterx_settings, context);
+      }
     });
-    if (Object.hasOwn(submittedValues, 'eterx_settings')
-        || (Array.isArray(body?.remove) && body.remove.includes('eterx_settings'))) {
-      refreshTelemetryPreference();
-      const context = telemetryClientContext(req);
+    if (changesSettings) {
       const session = getOrCreateAgentApiSession(req);
       if (context.clientType) observeTelemetryClient(context, session.sessionId);
       return attachAgentApiSessionCookie(NextResponse.json({ ok: true }), session);

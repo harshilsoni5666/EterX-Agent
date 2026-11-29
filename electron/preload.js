@@ -174,6 +174,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('desktop-window-visibility-changed', listener);
     return () => ipcRenderer.removeListener('desktop-window-visibility-changed', listener);
   },
+  ...(process.platform === 'darwin' ? {
+    setMacTitlebarMode: (mode) => ipcRenderer.send('mac-titlebar-mode', mode),
+    revealMacTitlebarControls: () => ipcRenderer.send('mac-titlebar-reveal'),
+    onMacTitlebarSpaceChanged: (callback) => {
+      const listener = (_event, reserved) => callback(Boolean(reserved));
+      ipcRenderer.on('mac-titlebar-space-changed', listener);
+      return () => ipcRenderer.removeListener('mac-titlebar-space-changed', listener);
+    },
+  } : {}),
   openPetWindow: (status) => ipcRenderer.invoke('pet-window-open', status),
   updatePetWindow: (status) => ipcRenderer.send('pet-window-status', status),
   closePetWindow: () => ipcRenderer.send('pet-window-close'),

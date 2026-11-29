@@ -21,6 +21,10 @@ export const EVENT_NAMES = [
   'mcp.delegated_task.finished', 'client.turn.requested', 'install.owner_observed', 'feature.used',
   'client.thread.started', 'server.boot.heartbeat', 'provider.sessions.stopped_all', 'provider.turn.sent',
   'provider.session.started', 'provider.session.stopped', 'provider.runtime_mode.changed', 'provider.request.responded',
+  'app.theme.observed', 'app.workspace_view.observed', 'app.model.selected',
+  'subscription.accounts.observed', 'subscription.account.used',
+  'terminal.session.started', 'terminal.session.finished', 'channel.message.accepted',
+  'schedule.created', 'schedule.run.finished',
 ] as const;
 export type TelemetryEventName = typeof EVENT_NAMES[number];
 const LEGACY_EVENT_NAMES = {
@@ -64,6 +68,17 @@ const TOOL_LABELS = ['external_mcp', 'computer_use', 'connector_mcp', 'spawn_sub
   'workspace_run_command', 'file_edit', 'browser_control', 'screen_agent', 'computer', 'screenshot_capture',
   'web_search', 'ask_user', 'other'] as const;
 const TERMINAL_STATUSES = ['succeeded', 'completed', 'failed', 'cancelled', 'interrupted', 'closed', 'pending'] as const;
+export const USAGE_ROUTES = ['api', 'subscription', 'local', 'unreported'] as const;
+export const THEME_PREFERENCES = ['dark', 'light', 'system'] as const;
+export const WORKSPACE_VIEWS = ['standard', 'focus'] as const;
+export const AGENT_TYPES = ['general', 'coding-lite', 'coding-heavy', 'custom', 'flow', 'builder', 'chat'] as const;
+export const CHANNEL_PLATFORMS = ['telegram', 'whatsapp', 'messenger', 'email', 'discord', 'signal', 'generic'] as const;
+export const TERMINAL_KINDS = ['interactive', 'agent'] as const;
+export const SCHEDULE_TRIGGERS = ['scheduled', 'manual'] as const;
+export const SCHEDULE_MODES = ['agent', 'subagent', 'swarm'] as const;
+export const SUBSCRIPTION_TELEMETRY_PROVIDERS = ['codex', 'antigravity', 'cursor', 'grok-build', 'claude-code'] as const;
+export type SubscriptionTelemetryProvider = typeof SUBSCRIPTION_TELEMETRY_PROVIDERS[number];
+export type UsageRoute = typeof USAGE_ROUTES[number];
 
 const CATEGORIES = {
   platform: PLATFORMS,
@@ -83,6 +98,7 @@ const CATEGORIES = {
   tool: TOOL_LABELS,
   requestKind: REQUEST_KINDS,
   serviceTier: SERVICE_TIERS,
+  usageRoute: USAGE_ROUTES,
 } as const;
 
 type CategoricalDimensions = { [K in keyof typeof CATEGORIES]: typeof CATEGORIES[K][number] };
@@ -90,13 +106,27 @@ export type Dimensions = Partial<CategoricalDimensions & { version: string; mode
 export type DimensionInput = Partial<Record<keyof Dimensions, unknown>>;
 const SAFE_VERSION = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-[a-z0-9.-]{1,24})?$/i;
 const SAFE_MODEL = /^[a-z0-9][a-z0-9._:+/-]{0,95}$/i;
-const LOCAL_OR_CUSTOM = new Set(['custom', 'ollama', 'lmstudio', 'vllm', 'llamacpp', 'opencode']);
+const LOCAL_USAGE_ROUTES = new Set(['custom', 'ollama', 'lmstudio', 'vllm', 'llamacpp', 'firecrawl_selfhosted']);
+const MODEL_IDS_WITHHELD = new Set([...LOCAL_USAGE_ROUTES, 'opencode']);
+
+export function defaultUsageRoute(provider: unknown): UsageRoute {
+  if (typeof provider !== 'string' || provider === 'cursor' || provider === 'unknown') return 'unreported';
+  if ((SUBSCRIPTION_TELEMETRY_PROVIDERS as readonly string[]).includes(provider)) return 'subscription';
+  if (LOCAL_USAGE_ROUTES.has(provider)) return 'local';
+  return (PROVIDERS as readonly string[]).includes(provider) ? 'api' : 'unreported';
+}
 
 export function catalogModel(catalog: Record<string, Record<string, unknown>>, provider: unknown, model: unknown) {
-  if (typeof provider !== 'string' || typeof model !== 'string' || LOCAL_OR_CUSTOM.has(provider)) return;
-  const models = catalog[provider === 'codex' ? 'openai' : provider];
-  const name = provider === 'gemini' ? model.replace(/^models\//, '') : model;
-  if (models && Object.hasOwn(models, name)) return name;
+  if (typeof provider !== 'string' || typeof model !== 'string' || MODEL_IDS_WITHHELD.has(provider)) return;
+  const knownCatalogs = provider === 'codex' ? ['codex', 'openai']
+    : provider === 'claude-code' ? ['claude-code', 'anthropic']
+    : provider === 'grok-build' ? ['grok-build', 'grok']
+    : provider === 'antigravity' || provider === 'cursor' ? [provider, 'gemini', 'anthropic', 'openai', 'grok']
+    : [provider];
+  for (const key of knownCatalogs) {
+    const name = key === 'gemini' ? model.replace(/^models\//, '') : model;
+    if (catalog[key] && Object.hasOwn(catalog[key], name)) return name;
+  }
 }
 
 export const MEASUREMENT_NAMES = [
@@ -139,6 +169,10 @@ const PROPERTY_ENUMS = {
   from: CATEGORIES.permissions, to: CATEGORIES.permissions, decision: ['approve-once', 'approve-session', 'reject'],
   feature: CATEGORIES.feature, variant: ['text', 'voice', 'image', 'video', 'standard', 'fast'],
   workspace: ['local', 'worktree', 'folder', 'none'], workspaceStrategy: ['local', 'worktree', 'folder', 'none'],
+  usageRoute: USAGE_ROUTES, themePreference: THEME_PREFERENCES, workspaceView: WORKSPACE_VIEWS,
+  agentType: AGENT_TYPES, channelPlatform: CHANNEL_PLATFORMS, terminalKind: TERMINAL_KINDS,
+  scheduleMode: SCHEDULE_MODES, scheduleTrigger: SCHEDULE_TRIGGERS,
+  selectionKind: ['model', 'thinking'],
   // EterX reporting dimensions that predate the field reference.
   origin: CATEGORIES.origin, role: CATEGORIES.role,
 } as const;
@@ -151,6 +185,7 @@ const PROPERTY_BOOLEANS = [
 const PROPERTY_INTEGERS = [
   'clientOsMajorVersion', 'osMajorVersion', 'projectCount', 'threadCount', 'reportVersion', 'callerDepth', 'durationSeconds',
   'cachedInputTokens', 'cacheCreationTokens', ...MEASUREMENT_NAMES,
+  'subscriptionConnections', 'apiConnections',
 ] as const;
 const VERSION_FIELDS = ['serverAppVersion', 'appCoreVersion', 'appVersion', 'clientAppVersion'] as const;
 const MODEL_PROVIDER_FIELDS = {
@@ -158,10 +193,11 @@ const MODEL_PROVIDER_FIELDS = {
 } as const;
 type ModelField = keyof typeof MODEL_PROVIDER_FIELDS;
 type PropertyEnums = { [K in keyof typeof PROPERTY_ENUMS]: typeof PROPERTY_ENUMS[K][number] };
+const LOCAL_REFERENCE_FIELDS = ['chatRef', 'subscriptionAccountRef'] as const;
 export type TelemetryProperties = Partial<PropertyEnums
   & Record<typeof PROPERTY_BOOLEANS[number], boolean>
   & Record<typeof PROPERTY_INTEGERS[number], number>
-  & Record<typeof VERSION_FIELDS[number] | ModelField | 'installId' | 'ownerId', string>>;
+  & Record<typeof VERSION_FIELDS[number] | typeof LOCAL_REFERENCE_FIELDS[number] | ModelField | 'installId' | 'ownerId', string>>;
 export type PropertyInput = Partial<Record<keyof TelemetryProperties, unknown>>;
 
 export type TelemetryEvent = {
@@ -223,6 +259,10 @@ export function normalizeProperties(input: PropertyInput): TelemetryProperties {
   for (const key of Object.keys(MODEL_PROVIDER_FIELDS) as ModelField[]) {
     const value = input[key];
     if (typeof value === 'string' && SAFE_MODEL.test(value) && !value.includes('..')) result[key] = value;
+  }
+  for (const key of LOCAL_REFERENCE_FIELDS) {
+    const value = input[key];
+    if (typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)) result[key] = value;
   }
   result.$process_person_profile = false;
   return result;

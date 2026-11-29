@@ -8,14 +8,29 @@ const win = process.platform === 'win32';
 const executableName = (name: string) => name + (win ? '.exe' : '');
 export const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 
+function windowsClaudeExecutables(directory: string) {
+  return [
+    path.join(directory, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
+    ...(path.basename(directory).toLowerCase() === 'links'
+      ? [path.join(directory, '..', 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe', 'claude.exe')]
+      : []),
+  ];
+}
+
 export function resolveProviderCli(name: 'grok' | 'claude', configured = '') {
   const filename = executableName(name);
   const home = homedir();
+  const windowsClaude = win && name === 'claude';
+  const { APPDATA, LOCALAPPDATA } = process.env;
   const directories = [
     ...String(process.env.PATH || '').split(path.delimiter), path.join(home, '.local', 'bin'),
     path.join(home, '.' + name, 'bin'), ...(name === 'grok' && process.env.GROK_HOME ? [path.join(process.env.GROK_HOME, 'bin')] : []),
+    ...(windowsClaude && APPDATA ? [path.join(APPDATA, 'npm')] : []),
+    ...(windowsClaude && LOCALAPPDATA ? [path.join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')] : []),
   ];
-  const candidates = configured ? [configured] : directories.filter(directory => path.isAbsolute(directory)).map(directory => path.join(directory, filename));
+  const candidates = configured ? [configured, ...(windowsClaude && /[\\/]claude\.(?:cmd|bat|ps1)$/i.test(configured)
+    ? windowsClaudeExecutables(path.dirname(configured)) : [])] : directories.filter(directory => path.isAbsolute(directory))
+    .flatMap(directory => [path.join(directory, filename), ...(windowsClaude ? windowsClaudeExecutables(directory) : [])]);
   return candidates.find(file => {
     if (!path.isAbsolute(file) || /^\\\\/.test(file) || (win && path.extname(file).toLowerCase() !== '.exe')) return false;
     try {
@@ -39,8 +54,9 @@ export function providerEnvironment(name: 'grok' | 'claude', profile: NativeProf
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key))),
     NODE_ENV: process.env.NODE_ENV,
   };
-  return name === 'grok' ? { ...env, GROK_HOME: profile.directory, NO_COLOR: '1' }
-    : { ...env, CLAUDE_CONFIG_DIR: profile.directory, DISABLE_AUTOUPDATER: '1', NO_COLOR: '1' };
+  if (name === 'grok') return { ...env, GROK_HOME: profile.directory, NO_COLOR: '1' };
+  const configDir = profile.claudeConfigDir === undefined ? profile.directory : profile.claudeConfigDir;
+  return { ...env, ...(configDir && { CLAUDE_CONFIG_DIR: configDir }), DISABLE_AUTOUPDATER: '1', NO_COLOR: '1' };
 }
 
 export async function runProviderCli(

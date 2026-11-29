@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { AsyncResource } from 'node:async_hooks';
 import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import type { SDKCustomTool, SDKImage, ModelListItem, TokenUsage, Run } from '@cursor/sdk';
 import { isConcreteModelId } from '../model-selector-store';
 import type { NativeLimitSignal, NativeProviderModel } from '../../native-provider-contract';
 import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl, waitForNative } from './shared';
-import { NativeProviderSetupError, type NativeAdapter, type NativeProfile } from './types';
+import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
 
 function sdk() {
   const modules = process.env.ETERX_RUNTIME_MODULES;
@@ -102,12 +104,22 @@ export const cursorAdapter: NativeAdapter = {
       else throw new Error('Cursor cannot open ' + name + ' in this chat.');
     }
     const effort = turn.thinking && turn.model.thinking?.wireValues?.[turn.thinking];
-    const customTools: Record<string, SDKCustomTool> = Object.fromEntries(turn.tools.map(({ name, ...tool }) => [name, tool]));
+    // Cursor gates systemPrompt by account. Load EterX's instructions as an
+    // always applied rule in the isolated turn directory.
+    const rules = path.join(turn.cwd, '.cursor', 'rules');
+    await mkdir(rules, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(rules, 'eterx.mdc'), '---\nalwaysApply: true\n---\n\n' + turn.systemPrompt,
+      { flag: 'wx', mode: 0o600 });
+    // SDK callbacks keep the EterX approval and account scope that created them.
+    const customTools: Record<string, SDKCustomTool> = Object.fromEntries(turn.tools.map(({ name, execute, ...tool }) => [
+      name, { ...tool, execute: AsyncResource.bind(execute) },
+    ]));
+    turn.signal.throwIfAborted();
     const agent = await waitForNative(Agent.create({
       apiKey, mode: 'agent', tools: turn.tools.length ? ['mcp'] : [],
       model: { id: turn.model.id, ...(effort && turn.model.effortId && { params: [{ id: turn.model.effortId, value: effort }] }) },
       local: { cwd: turn.cwd, store: new JsonlLocalAgentStore(path.join(profile.directory, 'sessions')),
-        settingSources: [], customTools, enableAgentRetries: false },
+        settingSources: ['project'], customTools, enableAgentRetries: false },
     }).then(open => {
       if (turn.signal.aborted) open.close();
       turn.signal.throwIfAborted();
@@ -146,10 +158,6 @@ export const cursorAdapter: NativeAdapter = {
           turn.onText(delta);
         } else if (event.type === 'thinking' && !sawThoughtDelta) turn.onThought?.(event.text);
         else if (event.type === 'usage') usage = event.usage;
-        else if (event.type === 'tool_call') turn.onTool?.({
-          id: event.call_id, label: event.name, status: event.status,
-          kind: /edit/i.test(event.name) ? 'edit' : /(?:read|inspect)/i.test(event.name) ? 'read' : 'command',
-        });
       }
       turn.signal.throwIfAborted();
       const result = await activeRun.wait();
@@ -157,9 +165,12 @@ export const cursorAdapter: NativeAdapter = {
         const limit = cursorLimit(result.error);
         if (limit) {
           turn.onLimit?.(limit);
-          throw new Error('Cursor limited this request. See Usage → Limits for this account.');
+          throw new NativeProviderTurnFailure('Cursor limited this request. See Usage → Limits for this account.');
         }
-        throw new Error('Cursor ended the turn before completing it.');
+        if (isAuthError(result.error)) {
+          throw new NativeProviderSetupError('Sign in to Cursor again in Settings → Subscription.');
+        }
+        throw new NativeProviderTurnFailure('Cursor ended the turn before completing it.');
       }
       return { text: answer || result.result || '', usage: tokens(result.usage ?? usage) };
     } finally {

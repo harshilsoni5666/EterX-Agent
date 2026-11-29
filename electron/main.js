@@ -36,7 +36,7 @@ if (packagedDependencyModuleRoot) {
   require('module').Module._initPaths();
 }
 
-const { GatewayDaemon, DEFAULT_CONFIG: DEFAULT_GATEWAY_CONFIG, mergeConfig: normalizeGatewayConfig, validateGatewayConfig } = require(app.isPackaged
+const { GatewayDaemon, DEFAULT_CONFIG: DEFAULT_GATEWAY_CONFIG, PLATFORMS: GATEWAY_PLATFORMS, mergeConfig: normalizeGatewayConfig, validateGatewayConfig } = require(app.isPackaged
   ? '../runtime/assets/gateways/daemon.cjs'
   : '../src/lib/agent/gateways/daemon.cjs');
 const { normalizeTelegramToken, verifyTelegramToken, setTelegramTransport, safeTelegramError, TELEGRAM_CLIENT_VERSION } = require(app.isPackaged
@@ -49,6 +49,7 @@ const { WhisperDictation } = require('./whisper-dictation');
 const { launchWindowsUpdateInstaller, prepareAppImageUpdate, activateAppImageUpdate, discardAppImageUpdate } = require('./update-installers');
 const { readUpdateInstallAttempt, writeUpdateInstallAttempt } = require('./update-install-state');
 const { normalizeReleaseNotes } = require('./release-notes');
+const { attachMacTitlebarControls } = require('./macos-titlebar');
 const { createChatGptSubscription, createCodexBridgeEnvironment, disposeCodexBridgeEnvironment } = require('./chatgpt-subscription');
 let codexBridgeEnvironment;
 let chatGptSubscription;
@@ -256,6 +257,7 @@ async function updateRendererPreferences(rawUpdate) {
   }
 
   const current = readRendererPreferences();
+  const previousSettings = current.eterx_settings;
   for (const [key, value] of Object.entries(submittedValues)) {
     if (
       RESERVED_RENDERER_PREFERENCE_KEYS.has(key)
@@ -270,6 +272,15 @@ async function updateRendererPreferences(rawUpdate) {
     });
   }
   await writeRendererPreferences(current);
+  if (previousSettings !== current.eterx_settings) {
+    desktopTelemetryPermission = undefined;
+    const previous = productTelemetrySettings(previousSettings);
+    const saved = productTelemetrySettings(current.eterx_settings);
+    if (previous?.theme !== saved?.theme || previous?.enabled !== saved?.enabled) {
+      if (saved) desktopTelemetry.record({ kind: 'theme', preference: saved.theme });
+      desktopTelemetry.wake();
+    }
+  }
 }
 
 function queueRendererPreferencesUpdate(update) {
@@ -284,7 +295,35 @@ Menu.setApplicationMenu(null);
 
 let mainWindow;
 const chatWindows = new Set();
-require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: () => mainWindow });
+let desktopTelemetryPermission;
+function productTelemetrySettings(raw) {
+  try {
+    const settings = raw === undefined ? {} : JSON.parse(raw);
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return;
+    return {
+      enabled: settings.telemetry === undefined || settings.telemetry === true,
+      theme: ['dark', 'light', 'system'].includes(settings.theme) ? settings.theme : 'dark',
+    };
+  } catch { /* Ignore unreadable settings. */ }
+}
+function desktopTelemetryAllowed() {
+  const now = Date.now();
+  if (desktopTelemetryPermission && now < desktopTelemetryPermission.until) return desktopTelemetryPermission.enabled;
+  let enabled = false;
+  try {
+    const local = readEnvFile(path.join(getEterxDataRoot(), '.env.local'));
+    const policy = (local.ETERX_TELEMETRY_ENABLED ?? process.env.ETERX_TELEMETRY_ENABLED)?.trim().toLowerCase();
+    enabled = policy === 'true' || (policy !== 'false' && productTelemetrySettings(readRendererPreferences().eterx_settings)?.enabled === true);
+  } catch { /* Ignore unreadable settings. */ }
+  desktopTelemetryPermission = { until: now + 1_000, enabled };
+  return enabled;
+}
+const desktopTelemetry = require('./telemetry-events').createDesktopTelemetry({
+  dataDirectory: getEterxDataRoot,
+  enabled: desktopTelemetryAllowed,
+  deliver: events => requestDesktopSubscription('/api/telemetry/desktop', events, 5_000, 'Telemetry storage is unavailable.'),
+});
+require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: () => mainWindow, onTelemetry: desktopTelemetry.record });
 require('./managed-workspaces').startWorkspaceCleanup();
 require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: () => mainWindow });
 let petWindow;
@@ -1264,7 +1303,9 @@ function configureApplicationMenu() {
   }
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
+    { role: 'fileMenu' },
     { role: 'editMenu' },
+    { role: 'viewMenu', submenu: [{ role: 'togglefullscreen' }] },
     { role: 'windowMenu' },
   ]));
 }
@@ -1975,7 +2016,12 @@ async function initializeGatewayDaemon(config) {
   gatewayDaemon = new GatewayDaemon({
     dataDir: path.join(getEterxDataRoot(), 'gateways'),
     config,
-    onEvent: (event) => publishGatewayEvent('gateway-input', event),
+    onEvent: (event) => {
+      if (event.kind === 'message' && !event.metadata?.routine && GATEWAY_PLATFORMS.includes(event.platform)) {
+        desktopTelemetry.record({ kind: 'channel-message', platform: event.platform });
+      }
+      publishGatewayEvent('gateway-input', event);
+    },
     onStatus: (status) => publishGatewayEvent('gateway-status', status),
   });
   if (gatewayDaemon.config.launchAtLogin) setGatewayLaunchAtLogin(true);
@@ -3538,7 +3584,7 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
   }
   const colors = nativeThemeColors(readNativeTheme());
   const chrome = process.platform === 'darwin'
-    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 12 } }
+    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 12 }, titleBarOverlay: true }
     : { titleBarStyle: 'hidden', titleBarOverlay: { color: colors.titleBar, symbolColor: colors.titleSymbol, height: NATIVE_FRAME_HEIGHT } };
   const chatWindow = new BrowserWindow({
     width: 1400, height: 900, minWidth: 400, minHeight: 400,
@@ -3551,6 +3597,7 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
     },
   });
   chatWindows.add(chatWindow);
+  attachMacTitlebarControls(chatWindow, isTrustedAppUrl);
   registerNativeThemedWindow(chatWindow);
   attachNativeContextMenu(chatWindow);
   chatWindow.setMenuBarVisibility(false);
@@ -3607,6 +3654,7 @@ function createWindow() {
     ? {
         titleBarStyle: 'hiddenInset',
         trafficLightPosition: { x: 14, y: 12 },
+        titleBarOverlay: true,
       }
     : {
         titleBarStyle: 'hidden',
@@ -3639,6 +3687,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js')
     }
   });
+  attachMacTitlebarControls(mainWindow, isTrustedAppUrl);
   if (process.platform !== 'darwin' && fs.existsSync(getSystemIconPath())) {
     mainWindow.setIcon(nativeImage.createFromPath(getSystemIconPath()));
   }
@@ -4215,7 +4264,7 @@ registerChatGptSubscriptionHandler('disconnect', (subscription, id) =>
 registerChatGptSubscriptionHandler('disconnect-all', subscription => subscription.disconnectAll());
 registerChatGptSubscriptionHandler('dismiss-plan-welcome', subscription => subscription.dismissPlanWelcome());
 
-const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove', 'usage']);
+const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove']);
 ipcMain.handle('antigravity-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
   const { action, accountId, label, code, revision } = input || {};
@@ -4228,7 +4277,7 @@ ipcMain.handle('antigravity-provider', (event, input) => {
   }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the Antigravity connection.');
 });
 
-const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'refresh', 'binary', 'sign-in', 'switch', 'cancel', 'sign-out', 'clear']);
+const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
 const NATIVE_PROVIDERS = new Set(['cursor', 'grok-build', 'claude-code']);
 ipcMain.handle('native-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
@@ -4903,6 +4952,11 @@ app.on('ready', async () => {
     console.error('[EterX] Could not prepare bundled server:', error);
   }
   if (isQuitting) return;
+  try {
+    const settings = productTelemetrySettings(readRendererPreferences().eterx_settings);
+    if (settings) desktopTelemetry.record({ kind: 'theme', preference: settings.theme });
+  } catch { /* Starting the app doesn't depend on telemetry. */ }
+  desktopTelemetry.wake();
 
   configureDesktopPermissions(session.defaultSession);
 

@@ -61,7 +61,3 @@
 :root[data-theme][data-ui-contrast]:not([data-ui-contrast='100']) .eterx-settings-dialog .eterx-setting-description {
   color: var(--muted-foreground) !important;
 }
-
-:root[data-theme][data-ui-contrast]:not([data-ui-contrast='100']) .eterx-settings-dialog :is(.eterx-settings-stack, .eterx-settings-stack-row, .eterx-setting-row:not([data-danger])) {
-  border-color: var(--border) !important;
-}

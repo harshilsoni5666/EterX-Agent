@@ -23,7 +23,7 @@ function loadChatPty(app) {
   return require(path.join(process.resourcesPath, 'runtime', 'terminal', 'node-pty'));
 }
 
-function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadChatPty(app) }) {
+function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadChatPty(app), onTelemetry = () => {} }) {
   const sessions = new Map();
   const owners = new Set();
   const authorize = (event) => {
@@ -36,6 +36,11 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     if (!session || session.owner !== event.sender) throw new Error('Terminal session is unavailable');
     return session;
   };
+  const finishTelemetry = (session, status) => {
+    if (session.telemetryFinished) return;
+    session.telemetryFinished = true;
+    onTelemetry({ kind: 'terminal-finished', status, durationMs: Math.round(performance.now() - session.startedAt) });
+  };
   const close = (id) => {
     const session = sessions.get(id);
     if (!session) return;
@@ -44,6 +49,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     clearTimeout(session.attachTimer);
     session.dataListener?.dispose();
     session.exitListener?.dispose();
+    finishTelemetry(session, 'closed');
     // An exited terminal can stay visible for hours. Its PID may have been
     // reused by then, so closing that tab must never signal it again.
     if (session.exitCode === undefined) {
@@ -85,7 +91,8 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
       throw new Error(`Could not start ${shell.label} on ${process.platform}/${process.arch}: ${error.message || error}`);
     }
     const id = randomUUID();
-    const session = { id, pty, releaseWorkspace, owner: event.sender, chatId: options.chatId, pending: '', outstanding: 0, timer: null, attached: false, visible: false, paused: false, cols: 100, rows: 24 };
+    const session = { id, pty, releaseWorkspace, owner: event.sender, chatId: options.chatId, pending: '', outstanding: 0, timer: null, attached: false, visible: false, paused: false, cols: 100, rows: 24, startedAt: performance.now() };
+    onTelemetry({ kind: 'terminal-started' });
     const send = (payload) => {
       if (session.owner.isDestroyed()) { close(id); return; }
       try { session.owner.send('chat-terminal-event', { id, ...payload }); }
@@ -110,6 +117,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     });
     session.exitListener = pty.onExit(({ exitCode }) => {
       session.exitCode = exitCode;
+      finishTelemetry(session, exitCode === 0 ? 'completed' : 'failed');
       releaseWorkspace();
       flush();
       if (session.attached) send({ exitCode });

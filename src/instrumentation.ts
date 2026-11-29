@@ -4,5 +4,7 @@ export async function register() {
     initializeCodexBridge();
     const { initializeTelemetry } = await import('./lib/telemetry/runtime');
     initializeTelemetry();
+    const { initializeFeedbackDelivery } = await import('./lib/feedback/delivery');
+    initializeFeedbackDelivery();
   }
 }

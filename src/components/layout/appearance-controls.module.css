@@ -1,32 +1,17 @@
 .appearance {
-  --appearance-active: #a6b9db;
-  --appearance-active-border: color-mix(in srgb, var(--appearance-active) 72%, transparent);
-  --appearance-active-fill: color-mix(in srgb, var(--appearance-active) 11%, transparent);
-  --appearance-muted: color-mix(in srgb, var(--foreground) 73%, var(--background));
-  --appearance-border: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --appearance-hover-border: color-mix(in srgb, var(--foreground) 25%, transparent);
-  --appearance-fill: color-mix(in srgb, var(--foreground) 3.5%, transparent);
-  --appearance-hover-fill: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --appearance-active: var(--settings-accent);
+  --appearance-active-fill: var(--settings-selected);
+  --appearance-muted: var(--settings-muted);
+  --appearance-fill: var(--settings-control);
+  --appearance-hover-fill: var(--settings-surface-hover);
   --appearance-control-width: 232px;
   display: grid;
   gap: 24px;
   container: appearance / inline-size;
 }
 
-:global(:root[data-theme='light']) .appearance {
-  --appearance-active: #45618b;
-}
-
-.appearance :global(.eterx-settings-stack) {
-  border-radius: 15px;
-}
-
 .workspaceSection {
   padding: 16px 20px;
-}
-
-.workspaceSection + .workspaceSection {
-  border-top: 1px solid var(--border);
 }
 
 .folderRow {
@@ -36,8 +21,7 @@
   gap: 14px;
 }
 
-.iconHeader,
-.iconToolbar {
+.iconHeader {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -71,12 +55,11 @@
 }
 
 :is(.folderButton, .action, .paletteOption) {
-  border: 1px solid var(--appearance-border);
   border-radius: 10px;
   background: var(--appearance-fill);
   color: var(--foreground);
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 150ms ease-out;
 }
 
 .folderButton {
@@ -120,9 +103,8 @@
 
 :global(:root) .folderMenu {
   margin-top: 10px;
-  border: 1px solid var(--appearance-border);
   border-radius: 10px;
-  background: var(--composer-menu-surface, var(--background));
+  background: var(--settings-menu);
 }
 
 :global(:root .eterx-composer-shell).folderMenu > :global(.eterx-status-popout-project) {
@@ -136,6 +118,27 @@
 
 :global(:root .eterx-composer-shell).folderMenu > :global(.eterx-status-popout-project > .eterx-status-menu-section) {
   max-height: 154px !important;
+}
+
+:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-popout-project .eterx-status-search) {
+  margin-inline: 0;
+  padding-inline: 9px;
+  border: 0 !important;
+  border-radius: 6px;
+  background: var(--settings-control) !important;
+}
+
+:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-search:focus-within) {
+  background: var(--settings-selected) !important;
+}
+
+:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-search):has(input:focus-visible) {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: -2px;
+}
+
+:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-popout-project .eterx-status-menu-rule) {
+  background: transparent;
 }
 
 .error {
@@ -163,97 +166,278 @@
   width: 36px;
   height: 36px;
   place-items: center;
-  border: 1px solid var(--appearance-border);
   border-radius: 9px;
   background: var(--appearance-fill);
   color: var(--foreground);
 }
 
-.iconActions {
+.iconEditor {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--settings-canvas);
+}
+
+.iconEditorLayout {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.iconPreview {
+  display: flex;
+  min-height: 122px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--settings-surface);
+  color: var(--appearance-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.iconEditorFields {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.iconModes {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--appearance-fill);
 }
 
-.iconStatus {
-  margin-top: 8px;
+.iconMode {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 3px 8px;
+  border-radius: 5px;
   color: var(--appearance-muted);
   font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
 }
 
-.suggestions {
-  margin-top: 14px;
+.iconMode:hover {
+  background: var(--settings-surface-hover);
+  color: var(--settings-text);
 }
 
-.iconToolbar {
-  justify-content: space-between;
-  margin-bottom: 5px;
-  color: var(--foreground);
+.iconMode[aria-pressed='true'] {
+  background: var(--settings-selected);
+  color: var(--settings-text);
+}
+
+.iconField, .iconUpload, .iconBackground, .glyphPicker {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.iconField > label, .iconLabel {
+  color: var(--settings-text);
   font-size: 12px;
   font-weight: 600;
 }
 
-.iconToolbar .action {
-  border-color: transparent;
-  background: transparent;
+.iconField small, .iconUpload small, .iconUpload [role='status'] {
   color: var(--appearance-muted);
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
-.iconGrid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
-  padding: 3px;
-  border: 1px solid var(--appearance-border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--background) 35%, transparent);
-}
-
-.iconGrid.iconLoading {
+.iconField > input, .glyphSearch, .customColor {
   display: flex;
-  min-height: 60px;
+  min-width: 0;
+  min-height: 33px;
   align-items: center;
-  justify-content: center;
   gap: 7px;
-  color: var(--appearance-muted);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--appearance-fill);
+  color: var(--settings-text);
   font-size: 12px;
 }
 
-.iconOption {
-  position: relative;
-  display: flex;
+.iconField > input { width: 100%; }
+.iconUpload .action { justify-self: start; }
+.glyphSearch svg { flex: none; color: var(--appearance-muted); }
+
+.glyphSearch input, .customColor input[type='text'] {
+  flex: 1;
   min-width: 0;
-  min-height: 52px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 4px 3px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--appearance-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.15;
-  cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  background: transparent;
+  outline: none;
 }
 
-.suggestedIcon { color: var(--foreground); }
+.glyphSearch:focus-within, .customColor:focus-within {
+  background: var(--settings-selected);
+}
 
-.iconOption[aria-pressed='true'] { color: var(--foreground); }
-.iconOption[aria-pressed='true'] .suggestedIcon { color: var(--appearance-active); }
+:is(.glyphSearch, .customColor):has(input:focus-visible) {
+  outline: 2px solid var(--appearance-active);
+  outline-offset: -2px;
+}
 
-.selectionIcon,
-.tileCheck {
-  flex: none;
+.glyphGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--settings-surface);
+}
+
+.glyphOption {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 35px;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--appearance-muted);
+  cursor: pointer;
+}
+
+.glyphOption:hover {
+  background: var(--settings-surface-hover);
+  color: var(--settings-text);
+}
+
+.glyphOption[aria-pressed='true'] {
+  background: var(--settings-selected);
+  color: var(--settings-text);
+}
+
+.glyphCheck {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
   color: var(--appearance-active);
 }
 
-.tileCheck {
-  position: absolute;
-  inset-block-start: 4px;
-  inset-inline-end: 4px;
+@media (prefers-reduced-motion: no-preference) {
+  .iconMode, .glyphOption, .iconReset, .iconSave {
+    transition: background-color 120ms ease-out, color 120ms ease-out, opacity 120ms ease-out;
+  }
+}
+
+.glyphNavigation, .glyphEmpty, .glyphPager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--appearance-muted);
+  font-size: 11.5px;
+}
+
+.glyphNavigation { justify-content: space-between; }
+.glyphNavigation > span { color: var(--settings-text); }
+.glyphPager .action { min-height: 26px; padding: 2px 4px; }
+.glyphEmpty { min-height: 42px; margin: 0; }
+
+.backgroundOptions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.autoColor, .colorSwatch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.autoColor {
+  padding-inline: 6px;
+  background: var(--appearance-fill);
+  color: var(--appearance-muted);
+  font-size: 11px;
+}
+
+.colorSwatch {
+  background: var(--icon-swatch);
+  color: var(--icon-swatch-ink);
+}
+
+.autoColor[aria-pressed='true'] {
+  background: var(--appearance-active-fill);
+  color: var(--settings-text);
+}
+
+.customColor {
+  width: 126px;
+  min-height: 29px;
+  padding: 2px 6px;
+}
+
+.customColor input[type='color'] {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.customColor input[type='color']::-webkit-color-swatch-wrapper { padding: 2px; }
+.customColor input[type='color']::-webkit-color-swatch { border: 0; border-radius: 4px; }
+.customColor input[type='color']::-moz-color-swatch { border: 0; border-radius: 4px; }
+.customColor input[type='text'] { font-family: var(--font-mono); font-size: 11px; }
+
+.iconEditorActions, .iconEditorActions > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.iconEditorActions {
+  justify-content: space-between;
+  margin-top: 20px;
+}
+
+.iconReset, .iconSave {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 31px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.iconReset { color: var(--appearance-muted); }
+.iconReset:hover { background: var(--appearance-hover-fill); color: var(--settings-text); }
+.iconSave { background: var(--settings-primary); color: var(--settings-on-primary); }
+.iconSave:hover:not(:disabled) { opacity: 0.88; }
+.iconSave:disabled { opacity: 0.48; cursor: not-allowed; }
+
+.selectionIcon {
+  flex: none;
+  color: var(--appearance-active);
 }
 
 .contrastControl {
@@ -268,7 +452,6 @@
 .contrastValue {
   min-width: 49px;
   padding: 4px 6px;
-  border: 1px solid var(--appearance-border);
   border-radius: 7px;
   background: var(--appearance-fill);
   color: var(--foreground);
@@ -290,7 +473,7 @@
 .contrastControl input::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 999px;
-  background: linear-gradient(to right, var(--appearance-active) var(--contrast-fill), var(--appearance-hover-border) var(--contrast-fill));
+  background: linear-gradient(to right, var(--appearance-active) var(--contrast-fill), var(--settings-track) var(--contrast-fill));
 }
 
 .contrastControl input::-webkit-slider-thumb {
@@ -298,15 +481,14 @@
   height: 14px;
   margin-top: -5px;
   appearance: none;
-  border: 2px solid var(--appearance-active);
   border-radius: 50%;
-  background: var(--background);
+  background: var(--settings-primary);
 }
 
 .contrastControl input::-moz-range-track {
   height: 4px;
   border-radius: 999px;
-  background: var(--appearance-hover-border);
+  background: var(--settings-track);
 }
 
 .contrastControl input::-moz-range-progress {
@@ -318,9 +500,8 @@
 .contrastControl input::-moz-range-thumb {
   width: 11px;
   height: 11px;
-  border: 2px solid var(--appearance-active);
   border-radius: 50%;
-  background: var(--background);
+  background: var(--settings-primary);
 }
 
 .paletteGrid {
@@ -394,22 +575,20 @@
   line-height: 1.25;
 }
 
-:is(.folderButton, .action, .iconOption, .paletteOption):hover:where(:not(:disabled)) {
-  border-color: var(--appearance-hover-border);
+:is(.folderButton, .action, .paletteOption):hover:where(:not(:disabled)) {
   background: var(--appearance-hover-fill);
 }
 
-:is(.folderButton[aria-expanded='true'], .action[aria-pressed='true'], .iconOption[aria-pressed='true'], .paletteOption[aria-pressed='true']) {
-  border-color: var(--appearance-active-border);
+:is(.folderButton[aria-expanded='true'], .action[aria-expanded='true'], .paletteOption[aria-pressed='true']) {
   background: var(--appearance-active-fill);
 }
 
-:is(.folderButton, .action, .iconOption, .paletteOption, .contrastControl input):focus-visible {
+:is(.folderButton, .action, .paletteOption, .contrastControl input, .iconMode, .glyphOption, .iconField > input, .autoColor, .colorSwatch, .iconReset, .iconSave):focus-visible {
   outline: 2px solid var(--appearance-active);
   outline-offset: 2px;
 }
 
-:is(.action, .iconOption):disabled {
+.action:disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -423,16 +602,11 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 9px;
   }
-}
 
-@container appearance (max-width: 400px) {
-  .iconGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
-@container appearance (max-width: 315px) {
-  .iconActions { flex-basis: 100%; }
+  .iconEditorLayout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .iconPreview { flex-direction: row; min-height: 76px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.folderButton, .action, .iconOption, .paletteOption) { transition: none; }
+  :is(.folderButton, .action, .paletteOption) { transition: none; }
 }

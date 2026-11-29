@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AntigravityAccount, AntigravityState } from '../../antigravity-contract';
 import { getEterxDataDir } from '../storage-paths';
@@ -8,6 +8,7 @@ import { antigravityBinaryName } from './installation';
 
 const LEGACY_PROFILE = 'legacy';
 const APP_DATA = 'antigravity-acp';
+export const ANTIGRAVITY_AGENT = 'eterx';
 const root = () => path.join(getEterxDataDir(), 'antigravity');
 const settings = () => path.join(root(), 'connection.json');
 export const setupWorkspace = () => path.join(root(), 'setup');
@@ -20,12 +21,12 @@ export const nativeProfileArgs = (id: string) => ['--gemini-dir', profile(id), '
 export const nativeProfileHome = profile;
 export const NO_MEDIA: AntigravityState['capabilities'] = { image: false, audio: false, embeddedContext: false };
 
-export type SavedAccount = Pick<AntigravityAccount, 'id' | 'label' | 'connected' | 'allowance' | 'allowanceUpdatedAt'> &
+export type SavedAccount = Pick<AntigravityAccount, 'id' | 'label' | 'connected'> &
   Pick<AntigravityState, 'models' | 'capabilities'>;
 export type SavedAntigravity = { version: string | null; activeAccountId: string | null; accounts: SavedAccount[] };
 
 export function newAntigravityAccount(id: string, label: string): SavedAccount {
-  return { id, label, connected: false, models: [], capabilities: NO_MEDIA, allowance: [], allowanceUpdatedAt: null };
+  return { id, label, connected: false, models: [], capabilities: NO_MEDIA };
 }
 
 export function isAntigravityAccountId(value: unknown): value is string {
@@ -58,8 +59,6 @@ export function readAntigravityProfiles(): SavedAntigravity {
         next.connected = true;
         next.models = Array.isArray(account.models) ? account.models : [];
         next.capabilities = account.capabilities || NO_MEDIA;
-        next.allowance = Array.isArray(account.allowance) ? account.allowance : [];
-        next.allowanceUpdatedAt = typeof account.allowanceUpdatedAt === 'number' ? account.allowanceUpdatedAt : null;
       }
       profiles.set(account.id, next);
     }
@@ -71,24 +70,76 @@ export function readAntigravityProfiles(): SavedAntigravity {
   } catch { return { version: null, activeAccountId: null, accounts: [] }; }
 }
 
-export async function writeAntigravityProfiles(saved: SavedAntigravity) {
-  const temporary = `${settings()}.${randomUUID()}.tmp`;
+async function replaceFile(filename: string, contents: string) {
+  const temporary = `${filename}.${randomUUID()}.tmp`;
   try {
-    await mkdir(root(), { recursive: true, mode: 0o700 });
-    await writeFile(temporary, JSON.stringify(saved), { flag: 'wx', mode: 0o600 });
-    await rename(temporary, settings());
+    await writeFile(temporary, contents, { flag: 'wx', mode: 0o600 });
+    await rename(temporary, filename);
   } finally { await unlink(temporary).catch(() => undefined); }
 }
+
+async function readManagedFile(filename: string) {
+  return readFile(filename, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return '';
+  });
+}
+
+export async function writeAntigravityProfiles(saved: SavedAntigravity) {
+  await mkdir(root(), { recursive: true, mode: 0o700 });
+  await replaceFile(settings(), JSON.stringify(saved));
+}
+
+export const antigravityMcpSchemas = (id: string) => path.join(profileData(id), 'mcp', ANTIGRAVITY_AGENT);
 
 export async function prepareAntigravityProfile(id: string) {
   const directory = profileData(id);
   await Promise.all([mkdir(directory, { recursive: true, mode: 0o700 }), mkdir(setupWorkspace(), { recursive: true, mode: 0o700 })]);
-  // Route native commands and mutations through the ACP permission callback.
-  await writeFile(path.join(directory, 'settings.json'), JSON.stringify({
-    auth: { type: 'oauth-personal' }, agentMode: '', toolPermission: 'request-review',
-    permissions: { ask: ['command(*)', 'write_file(*)', 'execute_url(*)', 'mcp(*)'] },
-  }), { flag: 'wx', mode: 0o600 })
-    .catch((error: NodeJS.ErrnoException) => { if (error.code !== 'EEXIST') throw error; });
+  const filename = path.join(directory, 'settings.json');
+  const previous = await readManagedFile(filename);
+  let saved: unknown;
+  try { saved = previous && JSON.parse(previous); } catch { /* Recover the app-managed settings. */ }
+  const schemaDirectory = antigravityMcpSchemas(id).replaceAll('\\', '/');
+  const contents = JSON.stringify({
+    ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}),
+    auth: { type: 'oauth-personal' }, agentMode: '', toolPermission: 'request-review', allowNonWorkspaceAccess: false,
+    permissions: {
+      deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
+      allow: [`read_file(${schemaDirectory})`, `mcp(${ANTIGRAVITY_AGENT}/*)`],
+    },
+  });
+  if (contents !== previous) await replaceFile(filename, contents);
+}
+
+export async function prepareAntigravityTurnWorkspace(instruction: string) {
+  // Workspace tools get their real working directory from EterX. Keeping ACP
+  // here also prevents it from discovering a project's hooks and MCP servers.
+  const sessions = path.join(root(), 'sessions');
+  await mkdir(sessions, { recursive: true, mode: 0o700 });
+  const cwd = await mkdtemp(path.join(sessions, 'turn-'));
+  const dispose = () => rm(cwd, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
+  const directory = path.join(cwd, '.agents', 'agents', ANTIGRAVITY_AGENT);
+  const contents = [
+    '---',
+    `name: ${ANTIGRAVITY_AGENT}`,
+    'description: EterX conversation runtime',
+    'mainAgent: true',
+    'subagent: false',
+    'commandExecutionPolicy: off',
+    // Antigravity registers session MCP tools after resolving this native list.
+    'tools: [view_file]',
+    '---',
+    instruction,
+    '',
+  ].join('\n');
+  try {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(directory, 'agent.md'), contents, { flag: 'wx', mode: 0o600 });
+    return { cwd, dispose };
+  } catch (error) {
+    await dispose();
+    throw error;
+  }
 }
 
 export function antigravityUsageFile(id: string, sessionId: string) {

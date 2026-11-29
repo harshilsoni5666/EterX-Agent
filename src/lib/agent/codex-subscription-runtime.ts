@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { OpenAI } from './model-clients';
 import { MODEL_REQUEST_TIMEOUT_MS } from './model-request-policy';
 import { isConcreteModelId } from './model-selector-store';
+import { observeSubscriptionAccountUse } from '../telemetry/runtime';
 
 type Bridge = { address: string; key: string } | null;
 const runtime = globalThis as typeof globalThis & { __eterxCodexBridge?: Bridge };
@@ -29,28 +30,37 @@ export function isTrustedDesktopSubscriptionRequest(request: Request): boolean {
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-export async function readCodexSubscriptionModelIds(signal?: AbortSignal): Promise<string[]> {
+async function readBridgeJson(path: '/v1/models' | '/v1/connection-count', signal?: AbortSignal): Promise<unknown> {
   const bridge = initializeCodexBridge();
-  if (!bridge || signal?.aborted) return [];
+  if (!bridge || signal?.aborted) return undefined;
   const deadline = AbortSignal.timeout(2500);
-  return new Promise<string[]>(resolve => {
-    const request = http.get({ socketPath: bridge.address, path: '/v1/models',
+  return new Promise(resolve => {
+    const request = http.get({ socketPath: bridge.address, path,
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       headers: { 'x-eterx-codex-bridge': bridge.key },
     }, response => {
       let data = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { if (data.length < 100_000) data += chunk; });
-      response.on('error', () => resolve([]));
+      response.on('error', () => resolve(undefined));
       response.on('end', () => {
         try {
-          const models = response.statusCode === 200 ? JSON.parse(data) : null;
-          resolve(Array.isArray(models) ? models.filter(id => typeof id === 'string' && isConcreteModelId(id)) : []);
-        } catch { resolve([]); }
+          resolve(response.statusCode === 200 ? JSON.parse(data) : undefined);
+        } catch { resolve(undefined); }
       });
     });
-    request.on('error', () => resolve([]));
+    request.on('error', () => resolve(undefined));
   });
+}
+
+export async function readCodexSubscriptionModelIds(signal?: AbortSignal): Promise<string[]> {
+  const models = await readBridgeJson('/v1/models', signal);
+  return Array.isArray(models) ? models.filter(id => typeof id === 'string' && isConcreteModelId(id)) : [];
+}
+
+export async function readCodexConnectionCount() {
+  const count = await readBridgeJson('/v1/connection-count');
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
 }
 
 function bridgeFetch(bridge: NonNullable<Bridge>): typeof fetch {
@@ -81,6 +91,10 @@ function bridgeFetch(bridge: NonNullable<Bridge>): typeof fetch {
         const current = response.headers['x-eterx-codex-connection'];
         // The private bridge only returns a new ID after an approved handoff.
         if (typeof current === 'string') connection = current;
+        const account = response.headers['x-eterx-local-account'];
+        if (status >= 200 && status < 300 && typeof account === 'string' && /^[a-f0-9]{64}$/.test(account)) {
+          observeSubscriptionAccountUse('codex', account);
+        }
         const headers = new Headers();
         for (const name of ['content-type', 'retry-after', 'retry-after-ms', 'x-request-id']) {
           const value = response.headers[name];

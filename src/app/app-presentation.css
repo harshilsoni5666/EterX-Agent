@@ -74,7 +74,7 @@
   --announcement-text: color-mix(in srgb, var(--foreground) 83%, var(--background));
   --announcement-line: color-mix(in srgb, var(--foreground) 15%, transparent);
 }
-:root[data-theme="dark"] .eterx-announcement { background: #2E2E2E; }
+:root[data-theme="dark"] .eterx-announcement:not(.eterx-announcement-bare) { background: #2E2E2E; }
 .eterx-announcement::backdrop { background: rgba(8, 9, 10, .36); }
 .eterx-announcement[open] { animation: eterx-announcement-in 140ms ease-out; }
 .eterx-announcement-frame { display: flex; flex-direction: column; max-height: min(82dvh, 860px); }
@@ -110,6 +110,74 @@
 }
 .eterx-announcement-scroll { min-height: 0; max-height: 100%; padding: 2px 26px 23px; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .eterx-announcement-scroll::-webkit-scrollbar { display: none; }
+.eterx-announcement-with-media .eterx-announcement-scroll > .eterx-announcement-gallery {
+  max-block-size: min(53dvh, 620px);
+  margin-inline: auto;
+}
+.eterx-announcement-media-copy { margin-block-start: 18px; }
+.eterx-announcement.eterx-announcement-bare {
+  inline-size: min(var(--announcement-width), calc(100vw - 32px), calc(min(82dvh, 860px) * var(--announcement-media-ratio)));
+  border: none;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+  -webkit-app-region: no-drag;
+}
+.eterx-announcement-bare .eterx-announcement-gallery { border-radius: 10px; background: #111214; }
+.eterx-announcement-media-header {
+  position: absolute;
+  z-index: 5;
+  top: 13px;
+  right: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.eterx-announcement.eterx-announcement-fullscreen {
+  inline-size: 100%;
+  block-size: 100%;
+  max-block-size: none;
+  border-radius: 0;
+  color: #fff;
+  overflow: hidden;
+  background: #090a0b;
+  --announcement-heading: #fff;
+  --announcement-text: #e3e5e7;
+  --announcement-line: rgb(255 255 255 / .15);
+}
+.eterx-announcement-fullscreen::backdrop { background: #090a0b; }
+.eterx-announcement-fullscreen .eterx-announcement-media-header {
+  top: max(16px, calc(env(titlebar-area-height, 30px) + 12px), env(safe-area-inset-top));
+  right: max(18px, env(safe-area-inset-right));
+}
+.eterx-announcement-fullscreen .eterx-announcement-media-body,
+.eterx-announcement-fullscreen .eterx-announcement-gallery {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: transparent;
+}
+.eterx-announcement-details-toggle { position: absolute; z-index: 4; bottom: 14px; left: 14px; }
+.eterx-announcement-media-details {
+  position: absolute;
+  z-index: 4;
+  left: 14px;
+  bottom: 62px;
+  box-sizing: border-box;
+  inline-size: min(100% - 28px, 500px);
+  max-block-size: min(65dvh, 630px);
+  padding: 17px 19px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--announcement-line);
+  border-radius: 13px;
+  background: rgb(24 26 30 / .9);
+  backdrop-filter: blur(18px);
+}
+.eterx-announcement-media-details > h2 { margin: 0 0 12px; font-size: 17px; }
 @keyframes eterx-announcement-in {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }

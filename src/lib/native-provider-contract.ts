@@ -44,6 +44,7 @@ export type NativeProviderAccount = {
   label: string;
   connected: boolean;
   method: 'browser' | 'api-key';
+  linkedCli?: boolean;
   runningTurns: number;
   lastTurn?: { model: string; input: number | null; output: number | null };
   limits?: NativeUsageWindow[];
@@ -51,7 +52,7 @@ export type NativeProviderAccount = {
   limit?: NativeLimitObservation;
 };
 
-export const NATIVE_PROVIDER_ACTIONS = ['watch', 'refresh', 'binary', 'sign-in', 'switch', 'cancel', 'sign-out', 'clear'] as const;
+export const NATIVE_PROVIDER_ACTIONS = ['watch', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
 export type NativeProviderAction = typeof NATIVE_PROVIDER_ACTIONS[number];
 export type NativeProviderRequest = {
   action: NativeProviderAction;

@@ -1,26 +1,47 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.55",
-  "summary": "Improved Focus questions and scheduled tasks, restored context and subscription details, and refreshed Settings and appearance controls.",
+  "version": "0.1.56",
+  "summary": "Expanded scheduled work and improved provider workflows, Workbench, Settings, and desktop controls.",
   "sections": [
+    {
+      "kind": "new",
+      "items": [
+        {
+          "title": "Scheduled work",
+          "description": "Added scheduled work to chats and connected it to Tasks and Attention Needed. Times use a 24-hour format, such as 23:00. Hovering over or selecting a time now offers actions to run a task immediately, change its time, view it in Tasks, or cancel the schedule while keeping its history. Tasks can start a new chat or continue an existing one with the selected agent, a fresh sub-agent, or Swarm mode."
+        },
+        {
+          "title": "Gateway MCP setup",
+          "description": "Removed the MCP entry and toggle from Settings. The gateway MCP bridge is now enabled whenever the gateway is running, with setup and connection details available in the Gateway MCP workspace. The gateway must be running for its endpoint to listen."
+        }
+      ]
+    },
     {
       "kind": "improved",
       "items": [
         {
-          "title": "Focus questions and scheduled tasks",
-          "description": "Updated pending questions to show Input by default and reveal Answer on hover or keyboard focus. Opening a question displayed it above the current composer and routed replies to the chat that asked without leaving the chat in view. Hiding the card left the question pending. Limited Focus alarms to scheduled tasks, including settled tasks, with Run now as the only alarm action. Running a daily task early added a one-time run and preserved its saved schedule in both Focus and Tasks."
+          "title": "Native provider workflows",
+          "description": "Updated Antigravity, Claude Code, Grok, and Cursor to use EterX tools and workflows."
         },
         {
-          "title": "Settings and token activity",
-          "description": "Refreshed Settings backgrounds, sidebars, Profile colors, and dropdowns in both themes. Restored scrollable loading skeletons for All chats and Action usage, and showed an error when Action usage failed to load. Removed User manual from General and Settings search."
+          "title": "Workbench navigation and layout",
+          "description": "Moved Workbench to the end of the side-panel launcher and add-tab menus when a service, run, selected device or VM, or shared window is available. It now uses the Browser row style, and a new tab opens the available activity. Refreshed the Workbench view with neutral colors, roomier service rows, and a scrollable add menu that fits shorter panels. Ctrl+Alt+W now opens Workbench directly while the side panel is open."
         },
         {
-          "title": "Project and folder appearance",
-          "description": "Redesigned Appearance → Project/Folder with a compact layout and neutral Lucide icons. Suggestions used the folder name and top-level filenames; Refresh showed five different symbols without changing the selection. Selected icons updated the existing Focus sidebar slot, custom uploads were preserved, and saved generated icons mapped to Lucide equivalents."
+          "title": "Updates page styling",
+          "description": "Added a subtle curved underline to What’s New and standard underlines to New, Improved, and Fixed."
         },
         {
-          "title": "Performance telemetry control",
-          "description": "Added a Settings toggle to enable or disable PostHog performance telemetry. Telemetry was enabled by default in the desktop app."
+          "title": "Settings download recovery",
+          "description": "Settings now retries timed-out downloads automatically. If a retry fails, Try again and Reload app appear in Settings so the rest of the app remains usable."
+        },
+        {
+          "title": "macOS title bar",
+          "description": "Updated the macOS title bar so hovering over the upper-left corner reveals the native window controls and slides EterX and the sidebar toggle to the right. They slide back when the pointer leaves the title bar, with consistent ordering whether the sidebar is open or closed."
+        },
+        {
+          "title": "Sidebar and chat controls",
+          "description": "When the sidebar is closed, API, Theme, Help, Updates, and Usage now have more space after the toggle, while open Theme and Help menus remain anchored. The scroll-to-bottom button follows the center of the chat input as the Work Panel opens, closes, or resizes. Changed the model picker’s Thinking menu background to charcoal (#171717)."
         }
       ]
     },
@@ -28,25 +49,8 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Chat replies and steering",
-          "description": "Corrected the Chat agent type and filtered the false “Agent connection did not start” warning from saved chats and completed replies. Steer now interrupted the active reply and started a direct response with the new guidance and conversation history, while keeping text already shown in the feed."
-        },
-        {
-          "title": "Context counts and provider caches",
-          "description": "Kept context usage measured against the selected model after switching models, and removed the approximate-count prefix from chat, Work Panel, and Settings. The cache badge followed the current request, and Gemini cache recovery no longer discarded a newly rebuilt cache."
-        },
-        {
-          "title": "Subscription settings",
-          "description": "Restored the Subscription provider panel, account controls, and subscription limit alerts."
-        }
-      ]
-    },
-    {
-      "kind": "new",
-      "items": [
-        {
-          "title": "Update status and announcements",
-          "description": "Removed the automatic Update available card that appeared when a release was detected. Settings → Updates now cleared its green success banner six seconds after it first appeared and did not show that same update's banner again on later launches. Updated the announcement dialog's dark background to match the supplied reference."
+          "title": "Scheduled task dispatch",
+          "description": "Fixed duplicate dispatch races and made task run outcomes persist in task history."
         }
       ]
     }

@@ -62,6 +62,7 @@ import { createProviderChatStream } from '../agent/provider-stream-adapter';
 import { meterModelResponse, meterModelStream } from '../usage/ledger';
 import { createCodexSubscriptionClient } from '../agent/codex-subscription-runtime';
 import { runSubscriptionTurn } from '../agent/native-provider/turn';
+import { NativeProviderSetupError, NativeProviderTurnFailure } from '../agent/native-provider/types';
 import { isNativeSessionProvider } from '../native-provider-contract';
 import { withFastRequestTags } from '../agent/model-fast-mode';
 import { compactContextAtBoundary } from '../agent/resilience/context-compaction';
@@ -1595,6 +1596,7 @@ export async function streamDirectChat(
       }
     }
   } catch (error: any) {
+    if (error instanceof NativeProviderTurnFailure || error instanceof NativeProviderSetupError) resetProviderAttemptLifecycle();
     if (continuity.fabric) {
       continuity.fabric.recordAssistantResponse(
         answerText.trim() || formatUnknownError(error, 'Direct chat failed.'),

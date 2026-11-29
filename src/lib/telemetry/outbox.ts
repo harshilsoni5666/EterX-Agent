@@ -46,6 +46,9 @@ export function openOutbox(owner = randomUUID()) {
       );
       CREATE INDEX IF NOT EXISTS queued_events ON events(sequence) WHERE payload IS NOT NULL;
       CREATE INDEX IF NOT EXISTS events_at ON events(at);
+      CREATE TABLE IF NOT EXISTS observations (
+        kind TEXT PRIMARY KEY, utc_day INTEGER NOT NULL, value TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS posthog_batches (
         id TEXT PRIMARY KEY, lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
         retry_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0
@@ -91,6 +94,9 @@ export function openOutbox(owner = randomUUID()) {
   }
   const knownEvent = db.prepare('SELECT 1 FROM events WHERE id = ?');
   const insertEvent = db.prepare('INSERT INTO events (id, at, payload) VALUES (?, ?, ?)');
+  const readObservation = db.prepare('SELECT utc_day, value FROM observations WHERE kind = ?');
+  const saveObservation = db.prepare(`INSERT INTO observations (kind, utc_day, value) VALUES (?, ?, ?)
+    ON CONFLICT(kind) DO UPDATE SET utc_day = excluded.utc_day, value = excluded.value`);
   const getTurn = db.prepare('SELECT * FROM turns WHERE id = ? AND finished = 0');
   const acknowledge = db.prepare('UPDATE events SET payload = NULL, batch_id = NULL WHERE id = ? AND batch_id = ?');
   const closeTurn = db.prepare(`UPDATE turns SET finished = 1, dimensions = '{}', measurements = '{}',
@@ -166,6 +172,15 @@ export function openOutbox(owner = randomUUID()) {
 
   return {
     token,
+    observe(kind: string, value: string, utcDay: number, event: () => TelemetryEvent, reportUnchanged: boolean) {
+      transaction(() => {
+        const previous = readObservation.get(kind);
+        if (!previous && !reportUnchanged) return;
+        if (previous?.value === value && (!reportUnchanged || previous.utc_day === utcDay)) return;
+        append(event());
+        saveObservation.run(kind, utcDay, value);
+      });
+    },
     record(event: TelemetryEvent, turnId?: string, usage?: 'main' | 'child') {
       transaction(() => {
         if (!append(event) || !turnId) return;
@@ -220,8 +235,13 @@ export function openOutbox(owner = randomUUID()) {
         if (turn.sent_at !== null) return;
         append(sent);
         append(session);
-        db.prepare('UPDATE turns SET sent_at = ?, session_stop_id = ?, session_dimensions = ? WHERE id = ?')
-          .run(sent.at, sessionStopId, JSON.stringify(session.dimensions), id);
+        const dimensions = JSON.parse(turn.dimensions) as TelemetryEvent['dimensions'];
+        const { provider, usageRoute } = sent.dimensions;
+        const updatedDimensions = dimensions.provider === provider && usageRoute
+          ? { ...dimensions, usageRoute }
+          : dimensions;
+        db.prepare('UPDATE turns SET sent_at = ?, session_stop_id = ?, session_dimensions = ?, dimensions = ? WHERE id = ?')
+          .run(sent.at, sessionStopId, JSON.stringify(session.dimensions), JSON.stringify(updatedDimensions), id);
       });
     },
     updateTurn(id: string, properties: TelemetryProperties, counts: Measurements) {

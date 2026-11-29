@@ -10,12 +10,11 @@ import {
 } from '../../lib/chatgpt-subscription-client';
 import { IdentityAvatar } from '../ui/identity-avatar';
 import { ProviderIconAsset } from '../ui/provider-icon';
+import styles from './subscription-providers.module.css';
 
-const card = 'rounded-xl border border-[var(--border)] bg-[var(--input-bg)]';
-const bodyText = 'text-[12px] leading-relaxed text-[var(--muted-foreground)]';
-const control = 'inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:cursor-not-allowed disabled:opacity-50';
-const secondary = `${control} border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--muted)]`;
-const primary = `${control} bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90`;
+const bodyText = styles.bodyText;
+const secondary = styles.button;
+const primary = styles.primary;
 const menuItem = 'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-[12px] font-medium outline-hidden transition-colors data-[highlighted]:bg-[var(--muted)] data-[highlighted]:text-[var(--foreground)]';
 const warning = 'text-amber-800 dark:text-amber-200';
 const positive = 'text-emerald-800 dark:text-emerald-300';
@@ -102,17 +101,17 @@ function AccountRow({
     : account.status === 'consent-required' ? 'Enable plan usage' : 'Reconnect';
 
   return (
-    <li className={`flex flex-wrap items-center gap-x-4 gap-y-2.5 px-4 py-3 ${selected && connected ? 'bg-emerald-500/[0.035]' : ''}`}>
-      <div className="flex min-w-0 flex-1 basis-[12rem] items-center gap-3">
-        <IdentityAvatar identity={account.id} name={title} size={40} />
+    <li className={styles.accountRow} data-active={selected && connected}>
+      <div className="flex min-w-0 flex-1 basis-36 items-center gap-2.5">
+        <IdentityAvatar identity={account.id} name={title} size={32} />
         <div className="min-w-0">
-          <p className="truncate text-[13px] font-semibold text-[var(--foreground)]" title={title}>{title}</p>
+          <p className={styles.rowTitle} title={title}>{title}</p>
           {subtitle && <p className={`mt-0.5 ${bodyText}`}>{subtitle}</p>}
         </div>
       </div>
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
         {connected && selected ? (
-          <span className={`inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold ${positive}`}>
+          <span className={styles.activeBadge}>
             <Check className="size-3" aria-hidden="true" /> Active
           </span>
         ) : connected ? (
@@ -124,12 +123,12 @@ function AccountRow({
         )}
         <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild>
-            <button type="button" className={`${secondary} h-9 w-9 px-0 data-[state=open]:bg-[var(--muted)] data-[state=open]:text-[var(--foreground)]`} disabled={disabled} aria-label={`Options for ${title}`}>
+            <button type="button" className={`${secondary} ${styles.iconButton}`} disabled={disabled} aria-label={`Options for ${title}`}>
               <MoreHorizontal className="size-4" aria-hidden="true" />
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12} className="z-[100100] min-w-40 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-1.5 text-[var(--foreground)] shadow-xl shadow-black/20">
+            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12} className="z-[100100] min-w-40 rounded-xl bg-[var(--input-bg)] p-1.5 text-[var(--foreground)] shadow-xl shadow-black/20">
               {connected && (
                 <DropdownMenu.Item className={menuItem} onSelect={() => onAction('connect')}>
                   <RefreshCw className="size-3.5" aria-hidden="true" /> Reconnect
@@ -155,17 +154,17 @@ function AccountRow({
 function UsageStatus({ usage }: { usage: ChatGptObservedUsage | null }) {
   const date = usage ? new Date(usage.observedAt) : null;
   return (
-    <section data-settings-search-target="chatgpt-usage" tabIndex={-1} className={card}>
-      <div className="flex items-start gap-3 p-4">
-        <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-[var(--muted)] text-[var(--muted-foreground)]">
+    <section data-settings-search-target="chatgpt-usage" tabIndex={-1} className={styles.section}>
+      <div className={`${styles.sectionHeader} ${styles.withIcon}`}>
+        <span className={styles.sectionIcon}>
           <CircleGauge className="size-4" aria-hidden="true" />
         </span>
-        <div className="min-w-0">
-          <h4 className="text-[13px] font-semibold text-[var(--foreground)]">ChatGPT usage status</h4>
-          <p className={`mt-1 ${bodyText}`}>Status reported by OpenAI for this account in EterX. Remaining plan usage and reset times are available in ChatGPT settings.</p>
+        <div className={styles.sectionCopy}>
+          <h4 className={styles.sectionTitle}>ChatGPT usage status</h4>
+          <p className={styles.sectionDescription}>Status reported by OpenAI for this account in EterX. Remaining plan usage and reset times are available in ChatGPT settings.</p>
         </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-t border-[var(--border)] px-4 py-3" role="status">
+      <div className={styles.statusRow} role="status">
         <span className={`flex items-center gap-2 text-[12px] font-medium ${usage ? usage.status === 'completed' ? positive : warning : 'text-[var(--muted-foreground)]'}`}>
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-current" />
           {usage ? usageLabels[usage.status] : 'No requests observed in this session'}
@@ -242,15 +241,15 @@ export function SubscriptionSettings() {
   }
 
   return (
-    <div className="space-y-4">
-      <section data-settings-search-target="chatgpt-subscription" tabIndex={-1} className={card}>
-        <div className="flex flex-wrap items-start gap-3.5 p-4">
-          <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-[var(--border)] bg-[var(--muted)]">
+    <div className={styles.sections}>
+      <section data-settings-search-target="chatgpt-subscription" tabIndex={-1} className={styles.section}>
+        <div className={`${styles.sectionHeader} ${styles.withIcon}`}>
+          <span className={styles.sectionIcon}>
             <ProviderIconAsset provider="codex" className="size-5" />
           </span>
-          <div className="min-w-0 flex-1 basis-[12rem]">
-            <h4 className="text-[14px] font-semibold text-[var(--foreground)]">Codex accounts</h4>
-            <p className={`mt-1 ${bodyText}`}>Connect your ChatGPT account and workspace.</p>
+          <div className={styles.sectionCopy}>
+            <h4 className={styles.sectionTitle}>Codex accounts</h4>
+            <p className={styles.sectionDescription}>Connect your ChatGPT account and workspace.</p>
           </div>
           {available && desktop && (accounts.length ? (
             <button type="button" className={secondary} disabled={busy} onClick={() => setDialog({ kind: 'add' })}>
@@ -262,17 +261,17 @@ export function SubscriptionSettings() {
         </div>
 
         {!desktop || state?.available === false ? (
-          <p className={`border-t border-[var(--border)] px-4 py-3 ${bodyText}`}>
+          <p className={`${styles.sectionBody} ${bodyText}`}>
             {state?.error || (desktop ? 'ChatGPT sign-in needs access to your system credential store.' : 'Open EterX desktop to connect a ChatGPT plan.')}
           </p>
         ) : !state ? (
-          <p className={`flex items-center gap-2 border-t border-[var(--border)] px-4 py-3 ${bodyText}`} role="status">
+          <p className={`flex items-center gap-2 ${styles.sectionBody} ${bodyText}`} role="status">
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> Loading accounts…
           </p>
         ) : (
           <>
             {orderedAccounts.length > 0 && (
-              <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]" aria-label="Saved ChatGPT accounts">
+              <ul className={styles.list} aria-label="Saved ChatGPT accounts">
                 {orderedAccounts.map(account => (
                   <AccountRow key={account.id} account={account} selected={account.id === state.activeAccountId}
                     disabled={busy} onSwitch={() => useAccount(account)}
@@ -281,7 +280,7 @@ export function SubscriptionSettings() {
               </ul>
             )}
             {state.authorizing && (
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] px-4 py-3">
+              <div className={styles.statusRow}>
                 <p className={`flex min-w-0 items-center gap-2 ${bodyText}`} role="status">
                   <LoaderCircle className="size-4 shrink-0 animate-spin" aria-hidden="true" />
                   {connecting?.email ? `Continue as ${connecting.email} in your browser.` : 'Choose your ChatGPT account and workspace in your browser.'}
@@ -290,12 +289,12 @@ export function SubscriptionSettings() {
               </div>
             )}
             {state.accountAction && (
-              <p className={`flex items-center gap-2 border-t border-[var(--border)] px-4 py-3 ${bodyText}`} role="status">
+              <p className={`flex items-center gap-2 ${styles.sectionBody} ${bodyText}`} role="status">
                 <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> {busyLabels[state.accountAction]}
               </p>
             )}
             {(actionError || state.error) && (
-              <p className={`border-t border-[var(--border)] px-4 py-3 text-[12px] leading-relaxed ${warning}`} role="status">{actionError || state.error}</p>
+              <p className={`${styles.sectionBody} text-[12px] leading-relaxed ${warning}`} role="status">{actionError || state.error}</p>
             )}
           </>
         )}
@@ -303,32 +302,32 @@ export function SubscriptionSettings() {
 
       {desktop && state?.available && state.status === 'connected' && (
         <>
-          <section data-settings-search-target="chatgpt-models" tabIndex={-1} className={card}>
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-              <div>
-                <h4 className="text-[13px] font-semibold text-[var(--foreground)]">Available models</h4>
-                <p className={`mt-0.5 ${bodyText}`}>Models for the active ChatGPT account.</p>
+          <section data-settings-search-target="chatgpt-models" tabIndex={-1} className={styles.section}>
+            <div className={styles.sectionHeader}>
+              <div className={styles.sectionCopy}>
+                <h4 className={styles.sectionTitle}>Available models</h4>
+                <p className={styles.sectionDescription}>Models for the active ChatGPT account.</p>
               </div>
               <button type="button" className={secondary} disabled={busy || state.refreshing} onClick={() => void perform(desktop.refreshModels)}>
                 <RefreshCw className={`size-3.5 ${state.refreshing ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh
               </button>
             </div>
             {state.models.length > 0 ? (
-              <ul className="eterx-scrollbar max-h-52 divide-y divide-[var(--border)] overflow-y-auto border-t border-[var(--border)]">
+              <ul className={`eterx-scrollbar ${styles.list} ${styles.modelList}`}>
                 {state.models.map(model => (
-                  <li key={model.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5">
-                    <span className="min-w-0 break-words text-[12px] font-medium text-[var(--foreground)]">{model.label}</span>
-                    {model.id !== model.label && <span className={`min-w-0 break-all ${bodyText}`}>{model.id}</span>}
+                  <li key={model.id} className={styles.row}>
+                    <span className={styles.rowTitle}>{model.label}</span>
+                    {model.id !== model.label && <span className={styles.modelId}>{model.id}</span>}
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className={`border-t border-[var(--border)] px-4 py-3 ${bodyText}`} role="status">
+              <p className={`${styles.sectionBody} ${bodyText}`} role="status">
                 {state.catalogError || (state.refreshing || !state.catalogReady ? 'Loading models…' : 'No models are available for this account.')}
               </p>
             )}
             {state.models.length > 0 && state.catalogError && (
-              <p className={`border-t border-[var(--border)] px-4 py-3 text-[12px] ${warning}`} role="status">{state.catalogError}</p>
+              <p className={`${styles.sectionBody} text-[12px] ${warning}`} role="status">{state.catalogError}</p>
             )}
           </section>
           <UsageStatus usage={state.usage} />
@@ -339,7 +338,7 @@ export function SubscriptionSettings() {
         <Dialog.Root open onOpenChange={open => { if (!open) closeDialog(); }}>
           <Dialog.Portal>
             <Dialog.Overlay className="fixed inset-0 z-[100101] bg-black/45 backdrop-blur-[2px]" />
-            <Dialog.Content data-subscription-dialog className="fixed top-1/2 left-1/2 z-[100102] w-[calc(100%_-_2rem)] max-w-[450px] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-5 text-[var(--foreground)] shadow-xl">
+            <Dialog.Content data-subscription-dialog className="fixed top-1/2 left-1/2 z-[100102] w-[calc(100%_-_2rem)] max-w-[450px] -translate-x-1/2 -translate-y-1/2 rounded-xl bg-[var(--input-bg)] p-5 text-[var(--foreground)] shadow-xl">
               <Dialog.Title className="text-[15px] font-semibold">{dialogCopy.title}</Dialog.Title>
               <Dialog.Description className={`mt-2 break-words ${bodyText}`}>{dialogCopy.description}</Dialog.Description>
               <div className="mt-5 flex flex-wrap justify-end gap-2">

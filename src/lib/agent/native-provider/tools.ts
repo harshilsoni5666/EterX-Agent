@@ -2,61 +2,28 @@ import { AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { ProjectContext } from '../schemas';
-import { getCustomAgentAllowedToolNames, isAgentBuilderRuntimeContext, isBuilderOnlyToolName, isCustomAgentRuntimeContext } from '../builder-agent';
-import { agentBuilderTools } from '../tools/automation/agent_builder';
-import { agentCommTool } from '../tools/core/agent_comm';
-import { askUserTool } from '../tools/core/ask_user';
-import { spawnSubAgentTool } from '../tools/core/spawn_sub_agent';
-import { getToolInputJsonSchema, globalToolRegistry } from '../tools/registry';
-import { enforceToolCapability } from '../tools/security/tool_policy';
-import { validateRegistryToolArgs } from '../tools/tool-args';
-import { workspaceEditFileTool } from '../tools/workspace/consolidated_edit';
-import { workspaceRunCommandTool } from '../tools/workspace/execution';
-import { requestToolApproval } from '../tool-approval-runtime';
 
-export type NativeAgentTool = {
+type NativeMcpResult = {
+  content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>;
+  isError?: boolean;
+};
+export type NativeMcpTool = {
   name: string;
   description: string;
   inputSchema: Record<string, any>;
-  execute(args: unknown): Promise<string>;
+  execute(args: unknown): Promise<string | NativeMcpResult>;
 };
-export type NativeMcp = { url: string; authorization: string; dispose(): void };
-
-export function nativeAgentTools(context: ProjectContext, signal: AbortSignal, includeWorkspace = false): NativeAgentTool[] {
-  const runtime = context as ProjectContext & { disableSubAgents?: boolean; _customAgentProfile?: Parameters<typeof getCustomAgentAllowedToolNames>[0] };
-  const allowed = isCustomAgentRuntimeContext(runtime) ? getCustomAgentAllowedToolNames(runtime._customAgentProfile) : null;
-  const canSpawn = context.allowAgentSpawning && !runtime.disableSubAgents && !context.planMode;
-  const toolContext = { ...runtime, abortSignal: signal,
-    runAbortSignal: (runtime as ProjectContext & { abortSignal?: AbortSignal }).abortSignal };
-  const definitions = isAgentBuilderRuntimeContext(context) ? agentBuilderTools
-    : allowed ? globalToolRegistry.getAllTools().filter(tool => allowed.has(tool.name) && !isBuilderOnlyToolName(tool.name) && (canSpawn || tool.name !== 'spawn_sub_agent'))
-    : [askUserTool, ...(canSpawn ? [spawnSubAgentTool, agentCommTool] : []),
-      ...(includeWorkspace ? [workspaceRunCommandTool, ...(context.planMode ? [] : [workspaceEditFileTool])] : [])];
-  return definitions.filter(tool => !allowed || allowed.has(tool.name)).map(tool => ({
-    name: tool.name, description: tool.modelDescription || tool.description, inputSchema: getToolInputJsonSchema(tool),
-    execute: AsyncResource.bind(async (input: unknown) => {
-      signal.throwIfAborted();
-      const result = validateRegistryToolArgs(tool, input);
-      if (!result.success) return JSON.stringify({ error: result.error });
-      const args = result.args;
-      const capability = enforceToolCapability(tool.name, args, toolContext);
-      if (!capability.allowed) return JSON.stringify({ error: capability.reason });
-      const blocked = await requestToolApproval(tool.name, args, toolContext, { requireScope: true });
-      if (blocked) return JSON.stringify(blocked);
-      const output = JSON.stringify(await tool.execute(args, toolContext)) || '';
-      return tool.name === 'ask_user' ? output : output.slice(0, 120_000);
-    }),
-  }));
-}
+export type NativeMcp = { url: string; authorization: string; toolNames: string[]; dispose(): void };
 
 /** A per-turn MCP endpoint for CLI providers. It is never exposed to the app's
  * public HTTP server and the provider receives only this turn's tool list. */
-export async function openNativeMcp(tools: NativeAgentTool[], signal: AbortSignal): Promise<NativeMcp | undefined> {
+export async function openNativeMcp(tools: NativeMcpTool[], signal: AbortSignal): Promise<NativeMcp | undefined> {
   if (!tools.length) return undefined;
   signal.throwIfAborted();
   const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
   const index = new Map(tools.map(tool => [tool.name, tool]));
+  // The incoming HTTP request does not own the chat's approval scope.
+  const execute = AsyncResource.bind((tool: NativeMcpTool, args: unknown) => tool.execute(args));
   const server = createServer(async (request, response) => {
     function reply(status: number, body?: unknown) {
       if (response.destroyed) return;
@@ -92,8 +59,8 @@ export async function openNativeMcp(tools: NativeAgentTool[], signal: AbortSigna
         if (!tool) { reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Unknown EterX tool.' } }); return; }
         try {
           signal.throwIfAborted();
-          const text = await tool.execute(rpc.params?.arguments ?? {});
-          respond({ content: [{ type: 'text', text }] });
+          const result = await execute(tool, rpc.params?.arguments ?? {});
+          respond(typeof result === 'string' ? { content: [{ type: 'text', text: result }] } : result);
         } catch {
           respond({ isError: true, content: [{ type: 'text', text: 'The EterX tool could not complete.' }] });
         }
@@ -116,8 +83,8 @@ export async function openNativeMcp(tools: NativeAgentTool[], signal: AbortSigna
   signal.addEventListener('abort', dispose, { once: true });
   const port = (server.address() as AddressInfo).port;
   if (signal.aborted) { dispose(); signal.throwIfAborted(); }
-  return { url: 'http://127.0.0.1:' + port + '/mcp', authorization, dispose };
+  return { url: 'http://127.0.0.1:' + port + '/mcp', authorization, toolNames: [...index.keys()], dispose };
 }
 
 export const acpNativeMcp = (bridge: NativeMcp) =>
-  ({ type: 'http', name: 'eterx', url: bridge.url, headers: [{ name: 'Authorization', value: bridge.authorization }] });
+  ({ type: 'http' as const, name: 'eterx', url: bridge.url, headers: [{ name: 'Authorization', value: bridge.authorization }] });

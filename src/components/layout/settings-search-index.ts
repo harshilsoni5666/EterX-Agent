@@ -41,7 +41,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Theme', keywords: 'dark mode light mode system theme color scheme display night white black' },
     { title: 'UI density', keywords: 'spacing text size font size compact comfortable default scaling zoom layout' },
     { title: 'Workspace folder', section: 'Project/Folder', target: 'workspace-folder', keywords: 'project folder directory path choose new chats recent' },
-    { title: 'Focus sidebar icon', section: 'Project/Folder', target: 'focus-sidebar-icon', fallbackTarget: 'workspace-folder', keywords: 'workspace folder logo avatar initials custom image upload suggested icons lucide refresh' },
+    { title: 'Focus sidebar icon', section: 'Project/Folder', target: 'focus-sidebar-icon', fallbackTarget: 'workspace-folder', keywords: 'project workspace folder icon logo avatar initials text letters lucide glyph background color hex custom image upload' },
     { title: 'Contrast', section: 'Readability', keywords: 'accessibility readability contrast text borders visibility' },
     { title: 'Diff colors', section: 'Readability', keywords: 'diff color scheme palette code review changes additions deletions accessibility' },
   ],
@@ -73,9 +73,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Language', keywords: 'app shell localization locale translation interface language' },
     { title: 'Personality', keywords: 'tone response style default behavior concise friendly formal' },
     { title: 'Custom instructions', keywords: 'system prompt preferences workflow guidance behavior persona rules', target: 'personal-instructions' },
-  ],
-  mcp: [
-    { title: 'Enable MCP bridge', keywords: 'model context protocol external client server gateway connection expose' },
   ],
   tokens: [
     { title: 'Show token count', keywords: 'display tokens input output prompt completion usage visibility', target: 'token-count' },
@@ -190,7 +187,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
 
 export type SettingsSearchTab =
   | 'general' | 'profile' | 'appearance' | 'import' | 'configuration' | 'agents'
-  | 'personalization' | 'mcp' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
+  | 'personalization' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
   | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates';
 
 export type SettingsSearchResult = Omit<Setting, 'keywords' | 'target'> & {

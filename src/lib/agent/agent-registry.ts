@@ -3,6 +3,7 @@ import { setRuntimeSwarmMode } from './swarm-mode';
 import { requestManualCompaction, isManualCompactionActive, getManualCompactionJob, getDirectCompactionRun, type ManualCompactionResult } from './manual-compaction';
 import { compactSavedWorkingContext, recoverCheckpointMeasurement, type ManualCompactionFallback } from './working-context-checkpoint';
 import { loadChatById } from '../chat-store';
+import { settleScheduledTaskRun } from '../scheduled-task-store';
 import { compactContextAtBoundary } from './resilience/context-compaction';
 import { GoogleGenAI } from '@google/genai';
 import { isPastedText, pastedTextManifest } from '../pasted-text';
@@ -1376,6 +1377,20 @@ class AgentRegistry {
     if (isManualCompactionActive(chatId) && !this.isRunning(chatId)) {
       return { status: 'cancelled', chatId, message: 'Context is compacting. Please send your message again when it finishes.' };
     }
+    // A queued user message or Proxy successor may reuse the preceding run's
+    // pinned context. Scheduling belongs only to the claimed occurrence.
+    if (pinnedContext?.triggerSource === 'scheduled_task' && !requestedRunId?.startsWith('scheduled_run_')) {
+      pinnedContext = {
+        ...pinnedContext,
+        ...pinnedContext.scheduledChatModes,
+        triggerSource: undefined,
+        triggerDelegatedBy: undefined,
+        scheduledTaskId: undefined,
+        scheduledTaskMode: undefined,
+        scheduledChatModes: undefined,
+        ...(pinnedContext.autonomy ? { autonomy: { ...pinnedContext.autonomy, scheduled: undefined } } : {}),
+      };
+    }
     const source = String(pinnedContext?.triggerSource || '').trim();
     const allowedBackgroundStart = Boolean(this.desktopClosePolicy && (
       (this.desktopClosePolicy.keepScheduled && (source === 'scheduled_task' || pinnedContext?.scheduledTaskId)) ||
@@ -1385,9 +1400,6 @@ class AgentRegistry {
       (desktopAdmissionEpoch !== undefined && desktopAdmissionEpoch !== this.getDesktopAdmissionEpoch()))) {
       return { status: 'cancelled', chatId, runId: requestedRunId, message: 'This request was stopped when the app window closed.' };
     }
-
-    if (typeof pinnedContext?.planMode === 'boolean') setRuntimePlanMode(chatId, pinnedContext.planMode);
-    if (typeof pinnedContext?.swarmMode === 'boolean') setRuntimeSwarmMode(chatId, pinnedContext.swarmMode);
 
     // Check if this chat already has a running agent
     const existing = this.executions.get(chatId);
@@ -1440,6 +1452,9 @@ class AgentRegistry {
           : 'The previous run is still shutting down. Try again in a moment.',
       };
     }
+
+    if (typeof pinnedContext?.planMode === 'boolean') setRuntimePlanMode(chatId, pinnedContext.planMode);
+    if (typeof pinnedContext?.swarmMode === 'boolean') setRuntimeSwarmMode(chatId, pinnedContext.swarmMode);
 
     let proxyControl = initializeProxyControl(chatId, pinnedContext?.autonomy);
     if (proxyControl.followChatModel && isModelProvider(pinnedContext?.selectedModelProvider) && pinnedContext?.selectedModelName) {
@@ -1551,8 +1566,12 @@ class AgentRegistry {
     this.executions.set(chatId, execution);
 
     let terminalPersistence: Promise<void> = Promise.resolve();
+    let completedScheduledWorker = false;
     // Build the trace callback that writes to the buffer
     const onTrace = (traceEvent: any) => {
+      if (traceEvent?.type === 'sub_agent_complete' && traceEvent.agentStatus === 'completed') {
+        completedScheduledWorker = true;
+      }
       if (traceEvent && typeof traceEvent === 'object') {
         const reportedRunId = String(traceEvent.runId || '').trim();
         const reportedTurnId = String(traceEvent.turnId || '').trim();
@@ -1734,6 +1753,10 @@ class AgentRegistry {
     const proxyOrigin = pinnedContext?.autonomy?.origin === 'proxy_manager';
     const triggerSource = String(pinnedContext?.triggerSource || '').trim();
     const triggerDelegatedBy = String(pinnedContext?.triggerDelegatedBy || '').trim();
+    const interactive = !proxyOrigin && !pinnedContext?.scheduledTaskId && (!triggerSource || triggerSource === 'human');
+    const codingAgent = getCodingMode(pinnedContext?.agentProfile)?.id;
+    const agentType = pinnedContext?.agentRuntime === 'agent_builder' ? 'builder'
+      : pinnedContext?.flowId ? 'flow' : pinnedContext?.agentRuntime === 'custom_agent' ? 'custom' : codingAgent ?? 'general';
     const telemetry = beginTelemetryTurn(JSON.stringify(['agent', chatId, execution.runId]), {
       mode: 'agent', provider: modelConfig.provider, model: execution.effectiveModel,
       feature: pinnedContext?.agentRuntime === 'agent_builder' ? 'builder' : undefined,
@@ -1746,7 +1769,10 @@ class AgentRegistry {
       workspace: pinnedContext?.workspacePath ? 'folder' : undefined,
       workspaceStrategy: pinnedContext?.runLocation,
       interactionMode: pinnedContext?.planMode === true ? 'plan' : 'agent',
-    });
+      agentType,
+      workspaceView: interactive ? pinnedContext?.telemetryWorkspaceView : undefined,
+      channelPlatform: triggerSource === 'gateway' && pinnedContext?.source === 'telegram-bot' ? 'telegram' : undefined,
+    }, interactive ? chatId : undefined);
     execution.telemetrySessionActive = telemetry.hasSession;
     // Every Main run begins with the same canonical user boundary. Human runs
     // may already have an optimistic local bubble; the client upserts this
@@ -2013,17 +2039,18 @@ class AgentRegistry {
         // Controls can change while Main is preparing its model and attachments.
         // Start the supervisor with the latest controls, not the admission snapshot.
         const latestProxyControl = readProxyControl(chatId);
+        const scheduledAutonomy = pinnedContext?.triggerSource === 'scheduled_task' && pinnedContext?.autonomy?.scheduled === true;
         const proxyContext = {
           ...(pinnedContext || {}),
           autonomy: {
             ...(pinnedContext?.autonomy || {}),
-            enabled: latestProxyControl.enabled,
-            paused: latestProxyControl.paused,
+            enabled: scheduledAutonomy || latestProxyControl.enabled,
+            paused: !scheduledAutonomy && latestProxyControl.paused,
             intervention: latestProxyControl.intervention,
             proxyModelSelection: latestProxyControl.modelSelection,
           },
         };
-        const autonomyEnabled = latestProxyControl.enabled;
+        const autonomyEnabled = proxyContext.autonomy.enabled;
         const proxyLease = autonomyEnabled && !isExternalProvider
           ? apiKeyPool.leaseSubAgentKey(chatId, 'user_proxy')
           : null;
@@ -2126,10 +2153,12 @@ class AgentRegistry {
         const responseText = response.finalAnswer || '';
         const wasCancelledByResponse = execution.cancelled || responseText === 'Stopped by user.';
         const responseFailed = response.success === false || /^Agent (Execution Failed|Error):/i.test(responseText);
+        const missingScheduledWorker = !wasCancelledByResponse && !responseFailed &&
+          pinnedContext?.triggerSource === 'scheduled_task' && pinnedContext?.scheduledTaskMode === 'subagent' && !completedScheduledWorker;
 
         publishTerminalResponse(
-          responseText,
-          wasCancelledByResponse ? 'stopped' : responseFailed ? 'failed' : 'completed',
+          missingScheduledWorker ? 'The scheduled sub-agent did not complete. Check the selected agent’s delegation access.' : responseText,
+          wasCancelledByResponse ? 'stopped' : responseFailed || missingScheduledWorker ? 'failed' : 'completed',
           response,
         );
         terminalStatus = execution.status;
@@ -2268,6 +2297,14 @@ class AgentRegistry {
         // crashes, or is stopped. Non-blocking — errors are swallowed.
         await terminalPersistence;
         await flushLedgerForChat(chatId).catch(() => {});
+        const scheduledTaskId = pinnedContext?.scheduledTaskId;
+        if (pinnedContext?.triggerSource === 'scheduled_task' && typeof scheduledTaskId === 'string') {
+          const scheduledOutcome = outcome === 'completed' ? 'completed' : outcome === 'stopped' ? 'cancelled' : 'failed';
+          const error = scheduledOutcome === 'completed' ? undefined : execution.error || execution.finalAnswer;
+          await settleScheduledTaskRun(scheduledTaskId, execution.runId, scheduledOutcome, finishedAt, error).catch(error => {
+            console.warn('[AgentRegistry] Could not save the scheduled run outcome:', error);
+          });
+        }
         execution.settled = true;
         if (execution.status === 'running') execution.status = terminalStatus;
         execution.completedAt = execution.completedAt || Date.now();

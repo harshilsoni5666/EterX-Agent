@@ -30,7 +30,8 @@ export function readPostHogConfig() {
   return endpoint && isPostHogProjectToken(token) ? { endpoint, token } : undefined;
 }
 
-type Config = NonNullable<ReturnType<typeof readPostHogConfig>>;
+export type PostHogConfig = NonNullable<ReturnType<typeof readPostHogConfig>>;
+type Config = PostHogConfig;
 type Batch = { requestId: string; attempts: number; events: TelemetryEvent[]; token: string };
 
 function installationId(token: string) {
@@ -81,9 +82,44 @@ export type CaptureReceipt = {
   failure?: string;
 };
 
+export type PostHogCaptureEvent = {
+  uuid: string;
+  event: string;
+  distinct_id: string;
+  timestamp: string;
+  options: { process_person_profile: boolean; disable_skew_correction: boolean };
+  properties: Record<string, unknown>;
+};
+
+export async function captureAnalyticsBatch(
+  config: Config, batch: { requestId: string; attempts: number; events: PostHogCaptureEvent[] },
+  signal: AbortSignal, client = CLIENT,
+): Promise<{ results?: Record<string, unknown>; retryAfter?: string; failure?: string }> {
+  const body = await compress(JSON.stringify({
+    created_at: new Date().toISOString(), batch: batch.events,
+  }));
+  const response = await fetch(config.endpoint, {
+    method: 'POST', body: new Uint8Array(body), redirect: 'error', cache: 'no-store', signal,
+    headers: {
+      authorization: `Bearer ${config.token}`, 'content-type': 'application/json', 'content-encoding': 'gzip',
+      'user-agent': client, 'posthog-sdk-info': client,
+      'posthog-request-id': batch.requestId, 'posthog-attempt': String(batch.attempts),
+      'posthog-request-timestamp': new Date().toISOString(),
+    },
+  });
+  const retryAfter = response.headers.get('retry-after') ?? undefined;
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => {});
+    return { retryAfter, failure: `http_${response.status}` };
+  }
+  const receipt: unknown = await response.json().catch(() => undefined);
+  if (!isObject(receipt) || !isObject(receipt.results)) return { retryAfter, failure: 'invalid_receipt' };
+  return { results: receipt.results, retryAfter };
+}
+
 export async function sendToPostHog(config: Config, batch: Batch, signal: AbortSignal): Promise<CaptureReceipt> {
   const installation = installationId(batch.token);
-  const events = new Map<string, { localId: string; event: NonNullable<ReturnType<typeof captureEvent>> }>();
+  const events = new Map<string, { localId: string; event: PostHogCaptureEvent }>();
   const settled: string[] = [];
   for (const local of batch.events) {
     const event = captureEvent(installation, local);
@@ -92,27 +128,12 @@ export async function sendToPostHog(config: Config, batch: Batch, signal: AbortS
   }
   let dropped = settled.length;
   if (!events.size) return { settled, dropped };
-  const body = await compress(JSON.stringify({
-    created_at: new Date().toISOString(), batch: [...events.values()].map(item => item.event),
-  }));
-  const response = await fetch(config.endpoint, {
-    method: 'POST', body: new Uint8Array(body), redirect: 'error', cache: 'no-store', signal,
-    headers: {
-      authorization: `Bearer ${config.token}`, 'content-type': 'application/json', 'content-encoding': 'gzip',
-      'user-agent': CLIENT, 'posthog-sdk-info': CLIENT,
-      'posthog-request-id': batch.requestId, 'posthog-attempt': String(batch.attempts),
-      'posthog-request-timestamp': new Date().toISOString(),
-    },
-  });
-  const retryAfter = response.headers.get('retry-after') ?? undefined;
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    return { settled, dropped, retryAfter, failure: `http_${response.status}` };
-  }
-  const receipt: unknown = await response.json();
-  if (!isObject(receipt) || !isObject(receipt.results)) return { settled, dropped, retryAfter, failure: 'invalid_receipt' };
+  const { results, retryAfter, failure } = await captureAnalyticsBatch(config, {
+    requestId: batch.requestId, attempts: batch.attempts, events: [...events.values()].map(item => item.event),
+  }, signal);
+  if (!results) return { settled, dropped, retryAfter, failure };
   for (const [uuid, item] of events) {
-    const result = receipt.results[uuid];
+    const result = results[uuid];
     if (!isObject(result)) continue;
     if (result.result === 'ok' || result.result === 'warning' || result.result === 'drop') settled.push(item.localId);
     if (result.result === 'drop') dropped++;

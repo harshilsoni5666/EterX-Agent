@@ -1,31 +1,38 @@
 .header {
   position: relative;
-  z-index: 40;
+  z-index: 2;
   display: flex;
+  grid-area: search;
   align-items: center;
-  justify-content: flex-end;
-  flex: 0 0 2.75rem;
-  padding-inline: 12px;
-  border-bottom: 1px solid var(--settings-border);
-  background-color: var(--settings-header);
+  min-width: 0;
+  min-height: var(--settings-topbar-height);
+  padding-inline: var(--settings-sidebar-gutter);
 }
 
 .field {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(242px, 100%);
+  width: 100%;
+  min-width: 0;
   height: 32px;
   padding-inline: 9px 4px;
-  border: 1px solid var(--settings-control-border);
-  border-radius: 8px;
-  background-color: var(--settings-control);
+  border-radius: 6px;
+  background-color: var(--settings-surface);
   color: var(--settings-text);
 }
 
+.field:hover {
+  background-color: var(--settings-control);
+}
+
 .field:focus-within {
-  background-color: var(--settings-surface-hover);
-  border-color: var(--settings-accent);
+  background-color: var(--settings-selected);
+}
+
+.field:has(input:focus-visible) {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: -2px;
 }
 
 .searchIcon {
@@ -52,6 +59,10 @@
   opacity: 1;
 }
 
+:global(:root[data-theme='light']) .header .field input::placeholder {
+  color: var(--settings-muted) !important;
+}
+
 .clear {
   display: grid;
   flex: 0 0 23px;
@@ -70,9 +81,9 @@
 
 .dropdown {
   position: absolute;
-  inset-block-start: calc(100% + 5px);
-  inset-inline-end: 12px;
-  width: min(350px, calc(100% - 24px));
+  inset-block-start: calc(100% - 3px);
+  inset-inline-start: var(--settings-sidebar-gutter);
+  width: min(350px, calc(100vw - 44px));
   max-height: min(310px, max(90px, calc(100dvh - 190px)));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -105,11 +116,8 @@
 
 .optionIcon {
   display: grid;
-  flex: 0 0 27px;
-  height: 27px;
+  flex: 0 0 23px;
   place-items: center;
-  border: 1px solid var(--settings-control-border);
-  border-radius: 6px;
   color: var(--settings-muted);
 }
 
@@ -161,12 +169,17 @@
   font-weight: 600;
 }
 
-.body [data-settings-search-highlight] {
-  outline: 2px solid #61aafa;
-  outline-offset: -2px;
-  border-radius: 7px;
-}
+@media (prefers-reduced-motion: no-preference) {
+  .field {
+    transition: background-color 120ms ease-out;
+  }
 
-:global(:root[data-theme='light']) .body [data-settings-search-highlight] {
-  outline-color: #176ac0;
+  .clear,
+  .option {
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+  }
+
+  .optionArrow {
+    transition: opacity 120ms ease-out;
+  }
 }

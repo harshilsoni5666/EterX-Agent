@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { readModelUsage } from '../../model-usage';
+import { observeSubscriptionConnections, withProviderConnection } from '../../telemetry/runtime';
 import {
   NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO, type NativeProvider, type NativeProviderModel, type NativeProviderRequest,
   type NativeLimitSignal, type NativeLimitObservation, type NativeProviderSnapshot, type NativeProviderStatus, type NativeUsageWindow,
@@ -15,18 +16,21 @@ import { grokBuildAdapter } from './grok';
 import { claudeCodeAdapter } from './claude';
 import { NativeProviderSetupError, type NativeAdapter, type NativeInspection, type NativeProfile } from './types';
 
-type Account = Pick<NativeProfile, 'id' | 'label' | 'method'> & { connected: boolean; models: NativeProviderModel[]; limits?: NativeUsageWindow[]; limitsUpdatedAt?: number };
+type Account = Pick<NativeProfile, 'id' | 'label' | 'method' | 'claudeConfigDir'> & {
+  connected: boolean; models: NativeProviderModel[]; limits?: NativeUsageWindow[]; limitsUpdatedAt?: number;
+};
 type Saved = { binaryPath: string; activeAccountId: string | null; accounts: Account[] };
 type Action = { activity: NonNullable<NativeProviderStatus['activity']>; accountId?: string; controller: AbortController;
   authorizationUrl?: string; deviceCode?: string };
 type LiveAccount = { leases: number; turns: number; lastTurn?: { model: string; input: number | null; output: number | null };
   limits?: NativeUsageWindow[]; limitsUpdatedAt?: number; limit?: NativeLimitObservation };
 type Entry = { saved: Saved; version: string | null; live: Map<string, LiveAccount>; action?: Action; error?: string };
+type AccountScope = { provider: NativeProvider; model?: string; id: string | null };
 type Runtime = {
   epoch: string; revision: number; usageRevision: number;
   entries: Map<NativeProvider, Entry>;
   subscribers: Set<() => void>;
-  scope: AsyncLocalStorage<{ provider: NativeProvider; model?: string; id: string | null }>;
+  scope: AsyncLocalStorage<AccountScope>;
 };
 
 const adapters: Record<NativeProvider, NativeAdapter> = {
@@ -43,17 +47,38 @@ const revision = (runtime: Runtime) => runtime.epoch + ':' + runtime.revision;
 export const isNativeProviderAccountId = (id: unknown): id is string =>
   typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
 
+function activeAccountId(provider: NativeProvider, accounts: Account[], selected: string | null | undefined) {
+  return accounts.find(account => account.id === selected && account.connected)?.id ??
+    (provider === 'claude-code' ? null : accounts.find(account => account.connected)?.id ?? null);
+}
+
+function availableAccounts(provider: NativeProvider, saved: Saved, scope?: AccountScope) {
+  const selected = scope?.provider === provider ? scope.id : saved.activeAccountId;
+  return saved.accounts.filter(account => account.connected && (provider !== 'claude-code' || account.id === selected));
+}
+
+function availableModels(provider: NativeProvider, saved: Saved, scope?: AccountScope) {
+  const models = new Map<string, NativeProviderModel>();
+  for (const account of availableAccounts(provider, saved, scope)) {
+    for (const model of account.models) if (!models.has(model.id)) models.set(model.id, model);
+  }
+  return [...models.values()];
+}
+
 function read(provider: NativeProvider): Saved {
   const defaults: Saved = { binaryPath: '', activeAccountId: null, accounts: [] };
   try {
     const value: Partial<Saved> = JSON.parse(readFileSync(path.join(directory(provider), 'accounts.json'), 'utf8'));
-    const accounts = Array.isArray(value.accounts) ? value.accounts.filter(account =>
-      isNativeProviderAccountId(account?.id) && typeof account.label === 'string' && Array.isArray(account.models) &&
-      (account.method === 'browser' || (provider === 'cursor' && account.method === 'api-key'))) : [];
+    const accounts = Array.isArray(value.accounts) ? value.accounts.filter(account => {
+      if (!isNativeProviderAccountId(account?.id) || typeof account.label !== 'string' || !Array.isArray(account.models)) return false;
+      if (account.method !== 'browser' && !(provider === 'cursor' && account.method === 'api-key')) return false;
+      const configDir = account.claudeConfigDir;
+      return configDir === undefined || (provider === 'claude-code' &&
+        (configDir === null || (typeof configDir === 'string' && path.isAbsolute(configDir))));
+    }) : [];
     return {
       binaryPath: typeof value.binaryPath === 'string' && path.isAbsolute(value.binaryPath) ? value.binaryPath : '',
-      activeAccountId: accounts.find(account => account.id === value.activeAccountId && account.connected)?.id ??
-        accounts.find(account => account.connected)?.id ?? null,
+      activeAccountId: activeAccountId(provider, accounts, value.activeAccountId),
       accounts,
     };
   } catch { return defaults; }
@@ -73,6 +98,16 @@ function publish(runtime: Runtime) {
   for (const subscriber of runtime.subscribers) subscriber();
 }
 
+function observeAccounts(provider: NativeProvider, saved: Saved) {
+  const accounts = saved.accounts.filter(account => account.connected === true);
+  observeSubscriptionConnections(provider, accounts.filter(account => account.method === 'browser').length,
+    accounts.filter(account => account.method === 'api-key').length);
+}
+
+export function observeNativeProviderAccounts() {
+  for (const provider of NATIVE_PROVIDERS) observeAccounts(provider, entry(state(), provider).saved);
+}
+
 function save(runtime: Runtime, provider: NativeProvider, next: Saved) {
   const dir = directory(provider);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -82,6 +117,7 @@ function save(runtime: Runtime, provider: NativeProvider, next: Saved) {
     renameSync(temporary, path.join(dir, 'accounts.json'));
   } finally { try { unlinkSync(temporary); } catch { /* Rename removes the temporary file. */ } }
   entry(runtime, provider).saved = next;
+  observeAccounts(provider, next);
   publish(runtime);
 }
 
@@ -89,8 +125,7 @@ function updateAccount(runtime: Runtime, provider: NativeProvider, account: Acco
   const saved = entry(runtime, provider).saved;
   const exists = saved.accounts.some(item => item.id === account.id);
   const accounts = exists ? saved.accounts.map(item => item.id === account.id ? account : item) : [...saved.accounts, account];
-  const active = activate ? account.id
-    : accounts.find(item => item.connected && item.id === saved.activeAccountId)?.id ?? accounts.find(item => item.connected)?.id ?? null;
+  const active = activate ? account.id : activeAccountId(provider, accounts, saved.activeAccountId);
   save(runtime, provider, { ...saved, accounts, activeAccountId: active });
 }
 
@@ -105,19 +140,15 @@ function buildSnapshot(runtime: Runtime): NativeProviderSnapshot {
   const providers = {} as NativeProviderSnapshot['providers'];
   for (const provider of NATIVE_PROVIDERS) {
     const { saved, version, live, action, error } = entry(runtime, provider);
-    const models = new Map<string, NativeProviderModel>();
-    for (const account of saved.accounts) {
-      if (!account.connected) continue;
-      for (const model of account.models) if (!models.has(model.id)) models.set(model.id, model);
-    }
     providers[provider] = {
       version, binaryPath: saved.binaryPath, activity: action?.activity ?? null, error,
       authorizationUrl: action?.authorizationUrl, deviceCode: action?.deviceCode,
       activeAccountId: saved.activeAccountId,
-      models: [...models.values()],
-      accounts: saved.accounts.map(({ id, label, connected, method, limits, limitsUpdatedAt }) => {
+      models: availableModels(provider, saved),
+      accounts: saved.accounts.map(({ id, label, connected, method, claudeConfigDir, limits, limitsUpdatedAt }) => {
         const current = live.get(id);
-        return { id, label, connected, method, runningTurns: running(current), lastTurn: current?.lastTurn, limit: current?.limit,
+        return { id, label, connected, method, ...(claudeConfigDir !== undefined && { linkedCli: true }),
+          runningTurns: running(current), lastTurn: current?.lastTurn, limit: current?.limit,
           limits: current?.limits ?? limits, limitsUpdatedAt: current?.limitsUpdatedAt ?? limitsUpdatedAt };
       }),
     };
@@ -144,6 +175,7 @@ async function watch(runtime: Runtime, after: string | undefined, signal: AbortS
 
 const asProfile = (provider: NativeProvider, account: Account, binaryPath: string): NativeProfile => ({
   id: account.id, label: account.label, method: account.method, directory: profileDirectory(provider, account.id), binaryPath,
+  claudeConfigDir: account.claudeConfigDir,
 });
 
 function inspectAccount(account: Account, inspection: NativeInspection): Account {
@@ -174,10 +206,15 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   if (request.accountId && !account) throw new NativeProviderSetupError('This provider account is unavailable.');
   if (request.action === 'switch') {
     if (!account?.connected) throw new NativeProviderSetupError('Connect this account first.');
+    store.error = undefined;
     save(runtime, provider, { ...saved, activeAccountId: account.id });
     return buildSnapshot(runtime);
   }
   const requested = request.action;
+  const linkCli = requested === 'link-cli';
+  if (linkCli && (provider !== 'claude-code' || (request.accountId && account?.claudeConfigDir === undefined))) {
+    throw new NativeProviderSetupError('Select an existing Claude Code CLI login.');
+  }
   const protectedAccounts = requested === 'clear' || requested === 'binary' ? saved.accounts : account ? [account] : [];
   if (['clear', 'binary', 'sign-out'].includes(requested) && protectedAccounts.some(item => running(store.live.get(item.id)))) {
     throw new NativeProviderSetupError('Wait for this provider’s active turns to finish.');
@@ -187,9 +224,13 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   const target = requested === 'sign-in' ? (request.accountId ? account! : {
     id: randomUUID(), label: request.label?.trim() || info(provider).auth + ' account ' + (saved.accounts.length + 1),
     connected: false, method: request.apiKey ? 'api-key' as const : 'browser' as const, models: [],
-  }) : account;
+  }) : linkCli ? linkedClaudeAccount(saved, request.accountId ? account : undefined) : account;
   if (requested === 'sign-in' && target?.connected) throw new NativeProviderSetupError('This account is already connected.');
-  const action: Action = { activity: requested === 'binary' ? 'refresh' : requested, accountId: target?.id, controller: new AbortController() };
+  if (requested === 'sign-in' && target?.claudeConfigDir !== undefined) {
+    throw new NativeProviderSetupError('Sign in through the installed Claude Code CLI, then connect it here.');
+  }
+  const action: Action = { activity: requested === 'binary' || requested === 'link-cli' ? 'refresh' : requested,
+    accountId: target?.id, controller: new AbortController() };
   const timeout = AbortSignal.timeout(requested === 'sign-in' ? 5 * 60_000 : requested === 'clear' ? 60_000 : 40_000);
   const signal = AbortSignal.any([action.controller.signal, timeout]);
   store.action = action;
@@ -206,10 +247,10 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
         if (!version && binaryPath) throw new NativeProviderSetupError('This path did not start the provider’s CLI.');
         save(runtime, provider, { ...store.saved, binaryPath });
         store.version = version;
-      } else if (requested === 'refresh' || requested === 'sign-in') {
+      } else if (requested === 'refresh' || requested === 'sign-in' || linkCli) {
         store.version = await adapter.version(store.saved.binaryPath, signal);
         if (!store.version) {
-          if (requested === 'sign-in') throw new NativeProviderSetupError('Install the provider’s CLI before connecting an account.');
+          if (requested === 'sign-in' || linkCli) throw new NativeProviderSetupError('Install the provider’s CLI before connecting an account.');
           return;
         }
         if (!target) return;
@@ -226,10 +267,10 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
             } });
           signal.throwIfAborted();
           updateAccount(runtime, provider, inspectAccount({ ...target, method: request.apiKey ? 'api-key' : 'browser' }, inspection), true);
-        } else if (target.connected) {
+        } else if (linkCli || target.connected) {
           const inspection = await adapter.inspect(profile, signal);
           signal.throwIfAborted();
-          updateAccount(runtime, provider, inspectAccount(target, inspection));
+          updateAccount(runtime, provider, inspectAccount(target, inspection), linkCli);
           const current = live(store, target.id);
           current.limits = undefined;
           current.limitsUpdatedAt = undefined;
@@ -238,15 +279,22 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
         const accounts = requested === 'clear' ? store.saved.accounts : target ? [target] : [];
         for (const item of accounts) {
           signal.throwIfAborted();
-          await adapter.signOut(asProfile(provider, item, store.saved.binaryPath), signal);
+          const linked = item.claudeConfigDir !== undefined;
+          if (!linked) await adapter.signOut(asProfile(provider, item, store.saved.binaryPath), signal);
           store.live.delete(item.id);
-          updateAccount(runtime, provider, disconnect(item));
+          if (linked) {
+            const remaining = store.saved.accounts.filter(account => account.id !== item.id);
+            save(runtime, provider, { ...store.saved, accounts: remaining,
+              activeAccountId: activeAccountId(provider, remaining, store.saved.activeAccountId) });
+          } else {
+            updateAccount(runtime, provider, disconnect(item));
+          }
         }
         if (requested === 'clear') save(runtime, provider, { ...store.saved, accounts: [], activeAccountId: null });
       }
     } catch (error) {
       if (action.controller.signal.aborted) return;
-      if (requested === 'refresh' && target?.connected && adapter.isAuthError?.(error)) {
+      if ((requested === 'refresh' || linkCli) && target?.connected && adapter.isAuthError?.(error)) {
         updateAccount(runtime, provider, disconnect(target));
       }
       store.error = errorText(provider, error, timeout.aborted ? 'did not respond in time. Try again.' : 'could not complete this action. Try again.');
@@ -258,26 +306,39 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   return buildSnapshot(runtime);
 }
 
+function linkedClaudeAccount(saved: Saved, account?: Account): Account {
+  if (account) return account;
+  const inherited = process.env.CLAUDE_CONFIG_DIR?.trim();
+  const claudeConfigDir = inherited ? path.resolve(inherited) : null;
+  return saved.accounts.find(item => item.claudeConfigDir === claudeConfigDir) ?? {
+    id: randomUUID(), label: 'Existing CLI login', method: 'browser', claudeConfigDir, connected: false, models: [],
+  };
+}
+
 /** Keep the selected credential fixed through compaction and generation. */
 export function nativeProviderOffersModel(provider: NativeProvider, model: string) {
-  return entry(state(), provider).saved.accounts.some(account => account.connected && account.models.some(item => item.id === model));
+  const runtime = state();
+  return availableAccounts(provider, entry(runtime, provider).saved, runtime.scope.getStore())
+    .some(account => account.models.some(item => item.id === model));
 }
 
 export function nativeProviderModelList() {
-  const { providers } = buildSnapshot(state());
-  return NATIVE_PROVIDERS.flatMap(provider => providers[provider].models.map(model => ({ provider, model: model.id })));
+  const runtime = state();
+  const scope = runtime.scope.getStore();
+  return NATIVE_PROVIDERS.flatMap(provider => availableModels(provider, entry(runtime, provider).saved, scope)
+    .map(model => ({ provider, model: model.id })));
 }
 
 export async function runWithNativeAccount<T>(provider: NativeProvider, model: string | undefined, run: () => Promise<T>): Promise<T> {
   const runtime = state();
   const pinned = runtime.scope.getStore();
-  if (pinned?.provider === provider && pinned.model === model) return run();
+  if (pinned?.provider === provider && (pinned.model === model || provider === 'claude-code')) return run();
   const store = entry(runtime, provider);
   const matches = (account: Account) => account.connected && (!model || account.models.some(item => item.id === model));
   const usable = (account: Account) => matches(account) &&
     store.action?.activity !== 'clear' && (store.action?.activity !== 'sign-out' || store.action.accountId !== account.id);
   if (pinned?.provider === provider && store.saved.accounts.some(account => account.id === pinned.id && matches(account))) return run();
-  const id = store.saved.accounts.find(usable)?.id;
+  const id = availableAccounts(provider, store.saved).find(usable)?.id;
   if (!id) return runtime.scope.run({ provider, model, id: null }, run);
   const current = live(store, id);
   current.leases++;
@@ -293,12 +354,18 @@ export async function withNativeProfile<T>(provider: NativeProvider, model: stri
     const runtime = state();
     const store = entry(runtime, provider);
     const account = store.saved.accounts.find(item => item.id === runtime.scope.getStore()?.id && item.connected);
-    if (!account) throw new NativeProviderSetupError('Connect a ' + info(provider).name + ' account that offers this model in Settings → Subscription.');
+    if (!account) throw new NativeProviderSetupError(provider === 'claude-code'
+      ? 'Select a Claude Code account that offers this model in Settings → Subscription.'
+      : 'Connect a ' + info(provider).name + ' account that offers this model in Settings → Subscription.');
     const adapter = adapters[provider];
     const current = live(store, account.id);
     current.turns++;
     publish(runtime);
-    try { return await run(adapter, asProfile(provider, account, store.saved.binaryPath), account.models); }
+    const route = account.method === 'api-key' ? 'api' : 'subscription';
+    try {
+      return await withProviderConnection(provider, route, () =>
+        run(adapter, asProfile(provider, account, store.saved.binaryPath), account.models));
+    }
     catch (error) {
       if (adapter.isAuthError?.(error)) {
         updateAccount(runtime, provider, disconnect(account));

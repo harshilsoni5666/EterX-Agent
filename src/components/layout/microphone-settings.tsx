@@ -28,7 +28,7 @@ const formatSize = (bytes: number) => bytes >= 1_000_000_000
   ? `${(bytes / 1_000_000_000).toFixed(2)} GB` : `${Math.round(bytes / 1_000_000)} MB`;
 const isBusy = (state: ModelState) => ['preparing', 'downloading', 'verifying'].includes(state.status);
 const Row = ({ title, searchTarget, description, children }: { title: string; searchTarget: string; description?: string; children: React.ReactNode }) => (
-  <div data-settings-search-target={searchTarget} tabIndex={-1} className="eterx-settings-stack-row flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] px-5 py-4 last:border-b-0">
+  <div data-settings-search-target={searchTarget} tabIndex={-1} className="eterx-settings-stack-row flex flex-wrap items-center justify-between gap-4">
     <div className="min-w-0 flex-1">
       <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">{title}</div>
       {description && <div className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[#A7A7A7]">{description}</div>}
@@ -167,7 +167,7 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
 
   return (
     <div>
-      <div className="eterx-settings-stack overflow-visible rounded-xl border border-white/[0.09] bg-[#202020]">
+      <div className="eterx-settings-stack">
         <Row title="Microphone" searchTarget="microphone-device" description="Used for voice chat and dictation">
           <Select value={microphoneDeviceId} onChange={onMicrophoneChange} options={deviceOptions} className="w-[230px] max-w-full" />
           <button type="button" onClick={() => void loadDevices(true)} disabled={deviceBusy} aria-label="Refresh microphones and allow access" title="Refresh microphones" className="p-2 text-[#A7A7A7] hover:text-[#F1F1F1] disabled:opacity-50">
@@ -178,7 +178,7 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
           <Select value={language} onChange={onLanguageChange} options={[{ value: 'auto', label: 'Auto-detect' }, ...languages]} className="w-[230px] max-w-full" />
         </Row>
         <Row title="Speech model" searchTarget="speech-model" description={selected ? `${selected.name} · ${selected.precision} · ${formatSize(selected.bytes)}` : modelId === 'large-v3-q5_0' ? 'Whisper Large v3 · Q5 · Default' : modelId}>
-          <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls="speech-model-manager" className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#2D2D2D] px-4 py-2 text-[13px] font-medium text-[#F2F2F2] hover:bg-[#363636]">
+          <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls="speech-model-manager" className="flex items-center gap-2 rounded-lg bg-[var(--settings-control)] px-4 py-2 text-[13px] font-medium text-[var(--settings-text)] hover:bg-[var(--settings-surface-hover)] aria-expanded:bg-[var(--settings-selected)]">
             Manage models <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
           </button>
         </Row>
@@ -187,14 +187,14 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
       {languageConflict && <p role="alert" className="mt-2 text-[12px] text-amber-400">The default model supports English only. Choose English, Auto-detect, or a multilingual model.</p>}
       <p className="mt-2 text-[12px] text-[#A7A7A7]">Changes apply the next time you start the microphone. Speech models run locally; live voice chat uses its configured provider.</p>
 
-      {expanded && <div id="speech-model-manager" className="eterx-settings-stack mt-4 overflow-hidden rounded-xl border border-white/[0.09] bg-[#202020]">
-        <div className="border-b border-white/[0.07] p-4">
+      {expanded && <div id="speech-model-manager" className="eterx-settings-stack mt-4 overflow-hidden">
+        <div className="p-4">
           <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">Local speech models</div>
           <p className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[#A7A7A7]">Download a model, then select Use to make it the default. Large models generally need more memory and processing time. Q5 and Q8 reduce download size; Original uses the original model precision.</p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <label className="relative min-w-[160px] flex-1">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#888]" />
-              <input aria-label="Search speech models" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search all speech models…" className="h-9 w-full rounded-lg border border-white/[0.08] bg-black/10 pl-9 pr-3 text-[12px] text-[#F1F1F1] outline-hidden focus:border-blue-400" />
+              <input aria-label="Search speech models" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search all speech models…" className="h-9 w-full rounded-lg bg-[var(--settings-control)] pl-9 pr-3 text-[12px] text-[var(--settings-text)] focus-visible:outline-2 focus-visible:outline-[var(--settings-accent)]" />
             </label>
             <label className="flex items-center gap-2 text-[12px] text-[#A7A7A7]"><input type="checkbox" checked={downloadedOnly} onChange={event => setDownloadedOnly(event.target.checked)} /> Downloaded</label>
           </div>
@@ -207,7 +207,7 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
             const active = model.id === modelId;
             const busy = isBusy(model);
             const incompatible = model.englishOnly && language !== 'auto' && language !== 'en';
-            return <div key={model.id} className="eterx-settings-stack-row flex items-center gap-4 border-b border-white/[0.07] px-4 py-3 last:border-0">
+            return <div key={model.id} className="eterx-settings-stack-row flex items-center gap-4">
               <div className="min-w-0 flex-1">
                 <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">{model.name} <span className="ml-1 text-[11px] font-normal text-[#A7A7A7]">{model.precision}</span></div>
                 <div className="eterx-setting-description mt-1 text-[11px] text-[#A7A7A7]">{formatSize(model.bytes)} · {model.englishOnly ? 'English only' : 'Multilingual'}{model.bundled ? ' · Included with EterX' : ''}</div>
@@ -228,7 +228,7 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
           })}
           {!catalogLoading && !catalogError && visibleModels.length === 0 && <p className="p-5 text-center text-[12px] text-[#A7A7A7]">No matching models.</p>}
         </div>
-        {!catalogLoading && !catalogError && <p className="border-t border-white/[0.07] px-4 py-2 text-[11px] text-[#A7A7A7]">{models.length} supported models and variants · Available offline after download</p>}
+        {!catalogLoading && !catalogError && <p className="px-4 py-2 text-[11px] text-[#A7A7A7]">{models.length} supported models and variants · Available offline after download</p>}
       </div>}
     </div>
   );
