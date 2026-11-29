@@ -23,7 +23,7 @@ import { normalizeChatAgentSelection } from '../../lib/chat-agent-selection';
 import { isFeedTurnBoundary } from '../../lib/chat-feed-lifecycle';
 import type { PlanImplementation } from '../../lib/task-plan-trace';
 import { PlanPanelOwner } from './task-plan-card';
-import { useChatMedia } from './chat-media';
+import { useChatMedia, useChatMediaRevision } from './chat-media';
 import type { ProxyAgentControlState } from './proxy-agent-controls';
 import { WorkspaceProxyControls, type WorkspaceProxyRequest } from './workspace-proxy-controls';
 import type { ProxyManagerSnapshot } from '../../lib/proxy-chat-client';
@@ -248,11 +248,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
     }
     return null;
   }, [ownedLogs]);
-  const attachmentRevision = useMemo(() => [...ownedLogs, ...(controls.queuedFollowUps || [])].flatMap(log => [
-    ...(Array.isArray(log.attachments) ? log.attachments.map((item: any) => `${item.id || ''}:${item.localPath || item.path || ''}`) : []),
-    ...((log.toolName || log.tool || log.name) === 'image_generator' && (log.result || log.output)
-      ? [`image:${log.id || log.toolCallId || ''}:${JSON.stringify(log.result || log.output)}`] : []),
-  ]).join('|'), [ownedLogs, controls.queuedFollowUps]);
+  const attachmentRevision = useChatMediaRevision(ownedLogs, controls.queuedFollowUps);
   const { items: chatMedia } = useChatMedia(chat ? id : null, attachmentRevision, false);
   const chatUsage = useMemo(() => summarizeChatUsage(ownedLogs), [ownedLogs]);
   const contextLogs = useMemo(() => selectMainContextLogs(ownedLogs, id), [ownedLogs, id]);

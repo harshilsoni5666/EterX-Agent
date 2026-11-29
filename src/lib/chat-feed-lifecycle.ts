@@ -20,6 +20,10 @@ const TERMINAL_WORK_TYPES = new Set([
   'error',
 ]);
 
+const TERMINAL_STATUS_TYPES = new Set(['done', 'error', 'agent_status', 'run_status']);
+const TERMINAL_TEXT_TYPES = new Set(['thought', 'progress', 'status', ...TERMINAL_STATUS_TYPES]);
+const NARRATIVE_TYPES = new Set(['thought', 'thought_stream', 'work_note', 'autonomy_proxy_status']);
+
 const TERMINAL_WORK_TEXT =
   /(?:generation stopped by user|agent stopped(?:\s*:|\b)|agent connection (?:failed|did not start)|agent start failed|custom agent (?:start|connection) failed)/i;
 
@@ -62,9 +66,12 @@ export const isFeedTurnBoundary = (log: any): boolean => Boolean(
   log && (log.type === 'user_action' || log.type === 'steering_received')
 );
 
-export const getFeedTraceWorkerScope = (log: any): string => String(
-  log?.subAgentChatId || log?.subAgentId || log?.subAgent || 'main',
-).trim().split('::sub-agent::').pop() || 'main';
+export const getFeedTraceWorkerScope = (log: any): string => {
+  const scope = String(log?.subAgentChatId || log?.subAgentId || log?.subAgent || 'main').trim();
+  const separator = '::sub-agent::';
+  const lastSeparator = scope.lastIndexOf(separator);
+  return (lastSeparator < 0 ? scope : scope.slice(lastSeparator + separator.length)) || 'main';
+};
 
 const FEED_ACTION_TYPES = new Set([
   'command', 'tool_call', 'exploration', 'file_edit', 'browser',
@@ -358,37 +365,24 @@ export const shouldRenderProgressTrace = (log: any): boolean => {
 export const isTerminalWorkTrace = (log: any): boolean => {
   if (!log || log.mainTurnTerminal === false || isFeedTurnBoundary(log)) return false;
 
-  const type = String(log.type || '').trim().toLowerCase();
-  const agentName = String(log.agentName || '').trim().toLowerCase();
+  const rawType = String(log.type || '').toLowerCase();
+  const type = rawType.trim();
+  const terminalType = TERMINAL_WORK_TYPES.has(type);
+  const terminalStatus = (log.mainTurnTerminal === true || TERMINAL_STATUS_TYPES.has(rawType)) &&
+    TERMINAL_WORK_STATUSES.has(String(log.status || '').trim().toLowerCase());
+  if (!terminalType && !terminalStatus && !TERMINAL_TEXT_TYPES.has(type)) return false;
+  if (log.subAgent || log.subAgentId || log.subAgentChatId || log.terminalTask || log.isSubAgent === true ||
+    type.startsWith('sub_agent_') || type.startsWith('inter_agent_') ||
+    String(log.agentRole || '').trim().toLowerCase() === 'sub_agent') return false;
+
   // Some delegated runtimes emit narrative rows with only agentName (without
   // the richer subAgentId/subAgentChatId fields). A non-Main name on a
   // thought/work-note row is still worker-owned and must not close Main's turn.
-  const namedDelegatedNarrative = Boolean(agentName) &&
-    !/^(?:main|main agent|assistant|eterx|eterx agent|root)$/.test(agentName) &&
-    ['thought', 'thought_stream', 'work_note', 'autonomy_proxy_status'].includes(type);
-  const explicitChildTrace = /^sub_agent_|^inter_agent_/.test(type) ||
-    Boolean(log.subAgent || log.subAgentId || log.subAgentChatId || log.terminalTask) ||
-    log.isSubAgent === true ||
-    String(log.agentRole || '').trim().toLowerCase() === 'sub_agent' ||
-    namedDelegatedNarrative;
-  const isMainAgentTrace = !log.subAgent &&
-    !log.subAgentId &&
-    !log.subAgentChatId &&
-    !log.terminalTask &&
-    !explicitChildTrace;
-  const status = String(log.status || '').trim().toLowerCase();
-  if (
-    TERMINAL_WORK_STATUSES.has(status) &&
-    isMainAgentTrace &&
-    (log.mainTurnTerminal === true || ['done', 'error', 'agent_status', 'run_status'].includes(String(log.type || '').toLowerCase()))
-  ) return true;
-
-  if (TERMINAL_WORK_TYPES.has(type) && isMainAgentTrace) return true;
-
-  const text = String(log.text || log.message || '').trim();
-  return isMainAgentTrace &&
-    ['thought', 'progress', 'status', 'agent_status', 'run_status', 'error', 'done'].includes(type) &&
-    TERMINAL_WORK_TEXT.test(text);
+  if (NARRATIVE_TYPES.has(type)) {
+    const agentName = String(log.agentName || '').trim().toLowerCase();
+    if (agentName && !/^(?:main|main agent|assistant|eterx|eterx agent|root)$/.test(agentName)) return false;
+  }
+  return terminalType || terminalStatus || TERMINAL_WORK_TEXT.test(String(log.text || log.message || '').trim());
 };
 
 /** Server cancellation, the stop response, and local cancellation share one event. */
@@ -730,10 +724,10 @@ const timelineIdentityAliases = (log: any): string[] => Array.from(new Set(
 
 const timelineIdentity = (log: any): string => timelineIdentityAliases(log)[0] || '';
 
-const normalizedTimelineType = (log: any): string =>
-  String(log?.type || '').trim().toLowerCase() === 'tool_call'
-    ? 'command'
-    : String(log?.type || '').trim().toLowerCase();
+const normalizedTimelineType = (log: any): string => {
+  const type = String(log?.type || '').trim().toLowerCase();
+  return type === 'tool_call' ? 'command' : type;
+};
 
 const timelineContentSignature = (log: any): string => String(
   log?.text ?? log?.question ?? log?.command ?? log?.output ?? log?.secondary ?? ''
@@ -1452,7 +1446,7 @@ export const settleFeedTraceLifecycles = (logs: any[]): any[] => {
       }
     }
 
-    const settledAnswer = isMainRunTrace(log) && isConclusiveSettledAnswerTrace(log, index, source);
+    const settledAnswer = log.type === 'answer' && isMainRunTrace(log) && isConclusiveSettledAnswerTrace(log, index, source);
     if (settledAnswer || isTerminalWorkTrace(log)) {
       const explicitTerminalStatus = String(log?.status || '').trim().toLowerCase();
       terminalStatus = ['stopped', 'cancelled', 'canceled'].includes(explicitTerminalStatus)
@@ -1489,20 +1483,25 @@ const normalizedRequestTimestamp = (value: unknown): number | null =>
 
 /** Remove only imported copies that can be tied back to an existing event. */
 const reconcileRecoveredDialogueCopies = (logs: any[]): any[] => {
+  const recovered = (log: any) => log?._recoveredBoundary === true || log?._recoveredExactText === true;
+  const isDialogue = (log: any) => log?.type === 'user_action' || log?.type === 'answer';
+  if (!logs.some(log => recovered(log) && isDialogue(log) && String(log.text || '').trim())) return logs;
+
   const genuine = new Map<string, any[]>();
   const key = (log: any) => JSON.stringify([
     log.type,
     String(log.subAgentChatId || log.subAgentId || log.subAgent || 'main'),
     log.type === 'user_action' ? visibleUserRequest(log.text).trim() : String(log.text || '').trim(),
   ]);
-  const recovered = (log: any) => log?._recoveredBoundary === true || log?._recoveredExactText === true;
   for (const log of logs) {
-    if (!['user_action', 'answer'].includes(log?.type) || recovered(log)) continue;
+    if (!isDialogue(log) || recovered(log)) continue;
     const identity = key(log);
-    genuine.set(identity, [...(genuine.get(identity) || []), log]);
+    const originals = genuine.get(identity);
+    if (originals) originals.push(log);
+    else genuine.set(identity, [log]);
   }
   return logs.filter(log => {
-    if (!['user_action', 'answer'].includes(log?.type) || !recovered(log) || !String(log.text || '').trim()) return true;
+    if (!isDialogue(log) || !recovered(log) || !String(log.text || '').trim()) return true;
     return !(genuine.get(key(log)) || []).some(original => {
       const chat = (item: any) => String(item.ownerChatId || item.chatId || '');
       if (chat(original) && chat(log) && chat(original) !== chat(log)) return false;
@@ -1611,7 +1610,7 @@ export const recoverMissingUserTurnBoundaries = (
   // in time. Existing synthetic boundaries are rehydrated in the next pass.
   const reservedRequestsByBoundary = new Map<number, typeof requests[number]>();
   source.forEach((log, index) => {
-    if (log?.type !== 'user_action' || log?._recoveredBoundary === true) return;
+    if (!requests.length || log?.type !== 'user_action' || log?._recoveredBoundary === true) return;
     const visibleText = normalizedRequestText(log.text);
     const request = claimRequest(log, visibleText, Boolean(visibleText));
     if (request) reservedRequestsByBoundary.set(index, request);
@@ -1619,7 +1618,7 @@ export const recoverMissingUserTurnBoundaries = (
 
   const hydratedSourceWithRecovery = source.map((log, index) => {
     if (
-      log?.type === 'user_action' &&
+      requests.length > 0 && log?.type === 'user_action' &&
       log?._recoveredBoundary !== true &&
       !normalizedRequestText(log.text)
     ) {
@@ -1887,17 +1886,18 @@ const timelineTraceIndex = (log: any): number | null => {
   return Number.isFinite(value) ? value : null;
 };
 
+const positiveTimelineTime = (value: unknown): number | null => {
+  const time = Number(value);
+  return Number.isFinite(time) && time > 0 ? time : null;
+};
+
 const timelineTimestamp = (log: any): number | null => {
   // Worker completions carry the execution start for duration display, but
   // their position in the transcript is the time they finished.
-  const times = /^sub_agent_(?:complete|answer|result|error|close)$/.test(String(log?.type || ''))
-    ? [log?.endTime, log?.timestamp, log?.startTime]
-    : [log?.startTime, log?.timestamp, log?.endTime];
-  const raw = times
-    .map(value => Number(value))
-    .find(value => Number.isFinite(value) && value > 0);
-  if (raw === undefined) return null;
-  let value = raw;
+  let value = /^sub_agent_(?:complete|answer|result|error|close)$/.test(String(log?.type || ''))
+    ? positiveTimelineTime(log?.endTime) ?? positiveTimelineTime(log?.timestamp) ?? positiveTimelineTime(log?.startTime)
+    : positiveTimelineTime(log?.startTime) ?? positiveTimelineTime(log?.timestamp) ?? positiveTimelineTime(log?.endTime);
+  if (value === null) return null;
   while (value > 10_000_000_000_000) value /= 1000;
   if (value < 10_000_000_000) value *= 1000;
   return value;
@@ -1994,6 +1994,9 @@ export const agentIdentitiesOverlap = (left: any, right: any): boolean => {
   const rightAliases = getAgentIdentityAliases(right);
   return [...leftAliases].some(alias => rightAliases.has(alias));
 };
+
+const transportIdentityFields = ['noteId', 'thoughtId', 'answerId', 'traceId', 'responseKey', 'messageId', 'steeringId', 'id'] as const;
+const lifecycleIdentityFields = ['toolCallId', 'noteId', 'thoughtId', 'answerId', 'responseKey', 'steeringId', 'id'] as const;
 
 /**
  * Restore trace order after polling/reconnects deliver an older event late.
@@ -2204,33 +2207,23 @@ export const orderFeedTimelineLogs = (logs: any[]): any[] => {
     const ownerChainScope = hasExplicitTurnScope
       ? eventScope
       : `${ chatScope }:${ runScope }`;
-    const scopedEventKeys = [
-      ['toolCallId', log?.toolCallId],
-      ['streamId', log?.noteId || log?.thoughtId
-        ? null
-        : log?.streamId
-          ? `${ String(log.streamId) }|${ String(log.streamStartedAt ?? log.startTime ?? log.timestamp ?? '') }|${ String(log.command || log.filepath || log.filename || log.secondary || timelineContentSignature(log)) }`
-          : null],
-      ['noteId', log?.noteId],
-      ['thoughtId', log?.thoughtId],
-      ['answerId', log?.answerId],
-      ['traceId', log?.traceId],
-      ['responseKey', log?.responseKey],
-      ['messageId', log?.messageId],
-      ['steeringId', log?.steeringId],
-      ['id', log?.id],
-    ]
-      .map(([field, value]) => {
-        const normalized = String(value ?? '').trim();
-        return normalized ? `${ eventScope }:${ type }:${ field }:${ normalized }` : '';
-      })
-      .filter(Boolean);
-    return Array.from(new Set([
-      // Child snapshots/results keep the owning action's placement even if a
-      // late transport path omitted or mis-stamped the newer turn identity.
-      ownerChainId ? `${ ownerChainScope }:ownerChain:${ ownerChainId }` : '',
-      ...scopedEventKeys,
-    ].filter(Boolean)));
+    const keys: string[] = [];
+    // Prefer the owning action even if a late result used a stale turn ID.
+    if (ownerChainId) keys.push(`${ ownerChainScope }:ownerChain:${ ownerChainId }`);
+    const prefix = `${ eventScope }:${ type }:`;
+    const toolCallId = String(log.toolCallId ?? '').trim();
+    if (toolCallId) keys.push(`${ prefix }toolCallId:${ toolCallId }`);
+    if (log.streamId && !log.noteId && !log.thoughtId) {
+      const time = log.streamStartedAt ?? log.startTime ?? log.timestamp ?? '';
+      const action = log.command || log.filepath || log.filename || log.secondary || timelineContentSignature(log);
+      const stream = `${ String(log.streamId) }|${ String(time) }|${ String(action) }`.trim();
+      keys.push(`${ prefix }streamId:${ stream }`);
+    }
+    for (const field of transportIdentityFields) {
+      const value = String(log[field] ?? '').trim();
+      if (value) keys.push(`${ prefix }${ field }:${ value }`);
+    }
+    return keys;
   };
 
   boundaryEntries.forEach((boundary) => {
@@ -2324,20 +2317,24 @@ export const orderFeedTimelineLogs = (logs: any[]): any[] => {
     return (sourceSelection || matches[0]).boundaryIndex;
   };
 
+  let boundariesByTimestamp: Array<{ time: number; index: number }> | undefined;
   const selectNearestTimestampBoundary = (log: any): number => {
     const logTime = timelineTimestamp(log);
     if (logTime === null) return -1;
-    let selected: TimelineEntry | null = null;
-    let selectedTime = -Infinity;
-    for (const boundary of boundaryEntries) {
-      const boundaryTime = timelineTimestamp(boundary.log);
-      if (boundaryTime === null || boundaryTime > logTime) continue;
-      if (boundaryTime >= selectedTime) {
-        selected = boundary;
-        selectedTime = boundaryTime;
-      }
+    // Legacy unscoped events have no owner key. Index boundary times once so
+    // a long transcript does not scan every turn on each of those events.
+    boundariesByTimestamp ??= boundaryEntries.flatMap(boundary => {
+      const time = timelineTimestamp(boundary.log);
+      return time === null ? [] : [{ time, index: boundary.boundaryIndex }];
+    }).sort((left, right) => left.time - right.time || left.index - right.index);
+    let low = 0;
+    let high = boundariesByTimestamp.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (boundariesByTimestamp[middle].time <= logTime) low = middle + 1;
+      else high = middle;
     }
-    return selected?.boundaryIndex ?? -1;
+    return boundariesByTimestamp[low - 1]?.index ?? -1;
   };
 
   const findOwnerBoundary = (log: any, sourceIndex: number): number => {
@@ -2487,10 +2484,10 @@ export const orderFeedTimelineLogs = (logs: any[]): any[] => {
   const lifecycleSnapshotIdentity = (log: any): string => {
     const type = normalizedTimelineType(log);
     const owner = `${getFeedTraceWorkerScope(log)}:${String(log?.subAgentTurnId || '')}`;
-    const identityField = [
-      'toolCallId', 'noteId', 'thoughtId', 'answerId', 'responseKey', 'steeringId', 'id',
-    ].find(field => String(log?.[field] ?? '').trim());
-    if (identityField) return `${owner}:${type}:${identityField}:${String(log[identityField]).trim()}`;
+    for (const field of lifecycleIdentityFields) {
+      const value = String(log?.[field] ?? '').trim();
+      if (value) return `${owner}:${type}:${field}:${value}`;
+    }
     const traceIndex = timelineTraceIndex(log);
     return traceIndex === null ? '' : `${owner}:${type}:trace:${traceIndex}`;
   };
