@@ -2813,6 +2813,12 @@ function DeepWorkUI() {
   const liveEphemeralChatIdRef = useRef<string | null>(null);
   const liveConversationRef = useRef<{ role: string; text: string }[]>([]);
 
+  useEffect(() => {
+    if (liveState !== 'idle' || !liveError) return;
+    const timer = window.setTimeout(() => setLiveError(null), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [liveState, liveError]);
+
   // Derived: isThinking for CURRENT active chat only
   const isLiveSessionActive =
     activeChatId !== null &&
