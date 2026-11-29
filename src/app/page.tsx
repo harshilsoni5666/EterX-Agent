@@ -1409,7 +1409,7 @@ function DeepWorkUI() {
   const workspaceMainPanelRef = useRef<HTMLDivElement>(null);
   const latestChatPanelWidthRef = useRef<number | null>(null);
   const preferredChatPanelRatioRef = useRef<number | null>(null);
-  const chatScrollPositionsRef = useRef<Record<string, number>>({});
+  const chatScrollPositionsRef = useRef(new Map<string, number>());
   const [chatPanelWidth, setChatPanelWidth] = useState<number | null>(null);
   const [isResizingPanels, setIsResizingPanels] = useState(false);
   const [inputValue, setInputValue] = useState("");
@@ -7734,20 +7734,6 @@ function DeepWorkUI() {
           })
           .catch(() => { /* offline — just show local state */ });
       }
-
-      setTimeout(() => {
-        const container = document.getElementById('chat-container');
-        if (container) {
-          const savedScroll = chatScrollPositionsRef.current[id];
-          if (runningChatsRef.current.has(id)) {
-            container.scrollTop = container.scrollHeight;
-          } else if (savedScroll !== undefined) {
-            container.scrollTop = savedScroll;
-          } else {
-            container.scrollTop = container.scrollHeight;
-          }
-        }
-      }, 50);
     }
   });
 
@@ -8031,17 +8017,6 @@ function DeepWorkUI() {
     }
     setBuildingAgentId(null);
     setBuildingAgentName(null);
-    setTimeout(() => {
-      const container = document.getElementById('chat-container');
-      if (container) {
-        const savedScroll = chatScrollPositionsRef.current['new_chat'];
-        if (savedScroll !== undefined) {
-          container.scrollTop = savedScroll;
-        } else {
-          container.scrollTop = container.scrollHeight;
-        }
-      }
-    }, 50);
   }, [applyComposerState, readFreshWorkspacePath, showFreshWorkspace, syncProjectScope, updateComposerState]);
 
   const deleteChats = useCallback((ids: string[]) => {
@@ -8348,17 +8323,19 @@ function DeepWorkUI() {
   };
 
   const scrollButtonIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => () => { if (scrollButtonIdleRef.current) clearTimeout(scrollButtonIdleRef.current); }, [activeChatId]);
-  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
-    const key = activeChatId || 'new_chat';
-    const previousTop = chatScrollPositionsRef.current[key] ?? scrollTop;
-    chatScrollPositionsRef.current[key] = scrollTop;
+  const feedKey = JSON.stringify([activeChatId, activeSubAgentTab]);
+  const getInitialFeedScrollPosition = useCallback(
+    () => chatScrollPositionsRef.current.get(feedKey) ?? (activeSubAgentTab ? 0 : 'bottom'),
+    [feedKey, activeSubAgentTab],
+  );
+  const handleFeedScroll = useCallback((container: HTMLDivElement) => {
+    const { scrollTop, scrollHeight, clientHeight } = container;
+    const previousTop = chatScrollPositionsRef.current.get(feedKey) ?? scrollTop;
+    chatScrollPositionsRef.current.set(feedKey, scrollTop);
     const next = scrollHeight - scrollTop - clientHeight > 100;
     if (scrollButtonIdleRef.current) clearTimeout(scrollButtonIdleRef.current);
     if (scrollTop < previousTop - 1) {
       setShowScrollBottom(false);
-      const container = e.currentTarget;
       scrollButtonIdleRef.current = setTimeout(() => {
         scrollButtonIdleRef.current = null;
         if (container.isConnected) setShowScrollBottom(container.scrollHeight - container.scrollTop - container.clientHeight > 100);
@@ -8366,7 +8343,10 @@ function DeepWorkUI() {
     } else {
       setShowScrollBottom(prev => prev === next ? prev : next);
     }
-  }, [activeChatId]);
+  }, [feedKey]);
+  useEffect(() => () => {
+    if (scrollButtonIdleRef.current) clearTimeout(scrollButtonIdleRef.current);
+  }, []);
 
   const answerChatQuestion = useCallback((ownerChatId: string, timestamp: number, answer: string | null, responseKey?: string) => {
     const key = getAskUserResponseKey({ responseKey, timestamp });
@@ -17807,7 +17787,7 @@ function DeepWorkUI() {
                     <ChatFeed
                       workspaceOwner={terminalChatId}
                       media={chatMedia}
-                      key={`${activeChatId || 'new-chat'}::${activeSubAgentTab || 'main'}`}
+                      key={feedKey}
                       workspacePath={activeWorkspacePath}
                       chatId={activeChatId}
                       traceLogs={effectiveDisplayLogs}
@@ -17815,8 +17795,8 @@ function DeepWorkUI() {
                       messagesEndRef={messagesEndRef}
                       setSidebarOpen={setSidebarOpen}
                       sidebarOpen={sidebarOpen}
-                      handleScroll={handleScroll}
-                      showScrollBottom={showScrollBottom}
+                      onScrollPositionChange={handleFeedScroll}
+                      getInitialScrollPosition={getInitialFeedScrollPosition}
                       isCompressed={isRightPanelVisible || sideTerminalVisible}
                       onAnswerAskUser={handleAnswerAskUser}
                       focusedQuestion={focusedQuestion}
@@ -17949,7 +17929,7 @@ function DeepWorkUI() {
                          const item = queuedFollowUpsRef.current.find(message => queuedFollowUpKey(message.chatId, message.id) === key);
                          return item ? removeQueuedFollowUp(item) : true;
                        }}
-                       showScrollBottom={showScrollBottom}
+                       showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
                        onScrollToBottom={() => {
                          const container = document.getElementById('chat-container');
                          if (container) {
