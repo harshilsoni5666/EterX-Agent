@@ -11963,16 +11963,8 @@ body.eterx-gateway-view section.mt-8 > main {
   line-height: 1.58 !important;
 }
 
-/* Context notices are status sentences, not one-line labels. Let the
-   complete message and token detail wrap inside the shared feed rail. */
 .eterx-context-compaction-content {
-  flex: 0 1 auto !important;
-  max-width: calc(100% - 2rem) !important;
-  overflow-x: auto !important;
-  overflow-y: hidden !important;
-  white-space: nowrap !important;
-  text-overflow: clip !important;
-  scrollbar-width: none;
+  overflow-wrap: anywhere;
 }
 
 .eterx-context-compaction {
@@ -11980,28 +11972,21 @@ body.eterx-gateway-view section.mt-8 > main {
   text-align: center;
 }
 
-.eterx-context-compaction-content::-webkit-scrollbar {
-  display: none;
-}
-
-.eterx-context-compaction-line {
-  flex: 0 1 clamp(1rem, 10vw, 7rem) !important;
+.eterx-context-compaction::before,
+.eterx-context-compaction::after {
+  content: "";
+  flex: 1 1 0;
+  max-width: 6rem;
+  height: 1px;
+  background: var(--border);
 }
 
 .eterx-context-compaction-label {
   color: #B8B6B2 !important;
 }
 
-.eterx-context-compaction[data-phase="compacted"] .eterx-context-compaction-label {
-  color: #B8B6B2 !important;
-}
-
 .eterx-context-compaction[data-phase="failed"] .eterx-context-compaction-label {
   color: #E09A9A !important;
-}
-
-.eterx-context-compaction-label .shimmer {
-  color: #B8B6B2 !important;
 }
 
 .eterx-context-compaction-detail {
@@ -12654,9 +12639,12 @@ body.eterx-gateway-view section.mt-8 > main {
   }
 }
 
-:root[data-theme="light"] .eterx-context-compaction-label,
-:root[data-theme="light"] .eterx-context-compaction-label .shimmer {
+:root[data-theme="light"] .eterx-context-compaction-label {
   color: #53534F !important;
+}
+
+:root[data-theme="light"] .eterx-context-compaction[data-phase="failed"] .eterx-context-compaction-label {
+  color: #9C3A3A !important;
 }
 
 .eterx-terminal-console {

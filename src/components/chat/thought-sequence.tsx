@@ -4696,10 +4696,10 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 };
 
 
-export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, pendingIndicatorMode, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, workbenchOnly = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, workbenchOnly?: boolean }) => {
+export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, pendingIndicatorMode, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
   const containerRef = useLiveFeedFlow(isThinking && isLast);
   const isFlowLog = (l: any) => {
-    if (workbenchOnly && !isWorkbenchTrace(l)) return false;
+    if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l)) return false;
     if (l?.type === 'progress' && String(l?.text || '').startsWith('This chat history differs from its saved working context.')) return false;
     const agentName = String(l?.agentName || l?.subAgent || '').trim().toLowerCase();
     const explicitlyMain = agentName === 'main';
@@ -4726,8 +4726,11 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
   const timelineLogs = useMemo(() => {
     const flowLogs = ensureStableFeedPresentationIds(logs).filter(isFlowLog);
     const liveFlowLogs = ensureStableFeedPresentationIds(liveLogs).filter(isFlowLog);
-    return reconcileSubAgentLifecycleRows(reconcileLiveActionLogs(flowLogs, liveFlowLogs));
-  }, [logs, liveLogs, isSubAgentTab, workbenchOnly]);
+    const timeline = reconcileSubAgentLifecycleRows(reconcileLiveActionLogs(flowLogs, liveFlowLogs));
+    if (!collapsed) return timeline;
+    const latestCompaction = timeline.findLast(log => log.type === 'context_compaction');
+    return timeline.filter(log => log.type !== 'context_compaction' || log === latestCompaction);
+  }, [logs, liveLogs, isSubAgentTab, collapsed]);
   const segs: any[] = [];
   let aBuf: any[] = [];
   let aBufFirstIdx = -1;

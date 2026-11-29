@@ -1585,8 +1585,11 @@ const ContextCompactionNotice = ({ log }: { log: any }) => {
   const before = Number.isFinite(Number(log?.beforeTokens)) ? Math.max(0, Number(log.beforeTokens)) : 0;
   const hasAfter = log?.afterTokens != null && Number.isFinite(Number(log.afterTokens)) && Number(log.afterTokens) >= 0;
   const after = hasAfter ? Number(log.afterTokens) : 0;
+  const beforeDescription = before > 0
+    ? `${log.beforeTokensEstimated === false ? '' : 'About '}${formatProviderTokenCount(before)}` : '';
   const nextAttempt = Number(log?.nextAttemptTokens || 0);
   const nextWindow = Number(log?.nextContextWindow || 0);
+  const currentWindow = Number(log?.contextWindow || 0);
   const active = phase === 'compacting' || phase === 'retrying';
   const cancelled = phase === 'failed' && /cancelled|canceled|stopped by user/i.test(String(log?.summary || ''));
   const label = phase === 'failed'
@@ -1599,23 +1602,24 @@ const ContextCompactionNotice = ({ log }: { log: any }) => {
   const detail = cancelled ? 'Context preserved.' : phase === 'failed'
     ? [
         'Full context preserved.',
-        nextAttempt > 0 ? `Next attempt at ${formatProviderTokenCount(nextAttempt)} tokens.` : '',
-        nextWindow > 0 ? `Chat budget raised to ${formatProviderTokenCount(nextWindow)} tokens.` : '',
+        Number.isFinite(nextAttempt) && nextAttempt > 0 ? `Next attempt at ${formatProviderTokenCount(nextAttempt)} tokens.` : '',
+        Number.isFinite(nextWindow) && currentWindow > 0 && nextWindow > currentWindow
+          ? `Chat budget raised to ${formatProviderTokenCount(nextWindow)} tokens.` : '',
       ].filter(Boolean).join(' ')
     : phase === 'compacted'
-      ? before > 0 && hasAfter
+      ? beforeDescription && hasAfter
         ? (
-            <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums">
-              <span>{formatProviderTokenCount(before)}</span>
-              <ArrowRight className="h-3.5 w-3.5 shrink-0 opacity-70" strokeWidth={1.6} aria-hidden="true" />
+            <span className="tabular-nums">
+              {beforeDescription}{' '}
+              <ArrowRight className="inline-block h-3.5 w-3.5 align-middle opacity-70" strokeWidth={1.6} aria-hidden="true" />
               <span className="sr-only">to</span>
-              <span>{formatProviderTokenCount(after)} tokens</span>
+              {' '}{formatProviderTokenCount(after) || '0'} tokens
             </span>
           )
         : ''
       : phase === 'retrying'
         ? String(log?.summary || '').trim()
-        : before > 0 ? `${formatProviderTokenCount(before)} tokens` : '';
+        : beforeDescription ? `${beforeDescription} tokens` : '';
 
   return (
     <div
@@ -1624,12 +1628,12 @@ const ContextCompactionNotice = ({ log }: { log: any }) => {
       role={phase === 'failed' && !cancelled ? 'alert' : 'status'}
       aria-live={active || phase === 'failed' ? 'polite' : undefined}
     >
-      <Info className="h-[15px] w-[15px] shrink-0 text-[var(--muted-foreground)]" strokeWidth={1.7} aria-hidden="true" />
-      <span className="eterx-context-compaction-content inline-flex min-w-0 items-baseline gap-1.5 text-[11.5px] leading-5">
+      <span className="eterx-context-compaction-content min-w-0 text-[11.5px] leading-5">
+        <Info className="mr-1.5 inline-block h-[15px] w-[15px] align-[-3px] text-[var(--muted-foreground)]" strokeWidth={1.7} aria-hidden="true" />
         <Shimmer active={active} className="eterx-context-compaction-label font-semibold">
           {label}
         </Shimmer>
-        {detail && <span className="eterx-context-compaction-detail">{detail}</span>}
+        {detail && <>{' '}<span className="eterx-context-compaction-detail">{detail}</span></>}
       </span>
     </div>
   );
@@ -1882,7 +1886,7 @@ const ThoughtSequence = ({
   };
 
   const isOpen = open;
-  const hasWorkbenchActions = turnLogs.some(isWorkbenchTrace);
+  const hasCollapsedActivity = turnLogs.some(log => log?.type === 'context_compaction' || isWorkbenchTrace(log));
   const hasRealActions = stepCount > 0 && turnLogs.some(log => !isWorkbenchTrace(log) && isMainStreamActionLog(log));
   const showTimeline = isOpen || !hasRealActions;
   const visibleWorkLogs = showThinkingInContainer ? turnLogs : turnLogs.filter(log => log?.type !== 'thought_stream');
@@ -1922,7 +1926,7 @@ const ThoughtSequence = ({
         </div>
       )}
 
-      {(showTimeline || hasWorkbenchActions) && (
+      {(showTimeline || hasCollapsedActivity) && (
         <div className="overflow-hidden">
           <ThinkingProcess
             logs={logs}
@@ -1937,7 +1941,7 @@ const ThoughtSequence = ({
             isAgentBuilder={isAgentBuilder}
             onEditUserMessage={onEditUserMessage}
             renderContextCompaction={renderFeedContextCompaction}
-            workbenchOnly={!showTimeline}
+            collapsed={!showTimeline}
           />
         </div>
       )}
@@ -1970,7 +1974,7 @@ const RENDER_RELEVANT_LOG_FIELDS = [
   'broadcast', 'broadcastRecipientRuns', 'unreadCount', '_teamPollSignature',
   'icon', 'iconCategory', 'size', '_autonomyProxy', '_streamingCancelled', '_cancelTraceIdx', '_cancelledAt',
   '_autonomyCheckpoint', '_autonomyBoundaryFollowUp', '_connection', 'model', 'modelName',
-  'phase', 'compactionId', 'beforeTokens', 'afterTokens', 'contextWindow', 'modelProvider',
+  'phase', 'compactionId', 'beforeTokens', 'beforeTokensEstimated', 'afterTokens', 'contextWindow', 'modelProvider',
   'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary',
   'provider', 'source', 'promptTokens', 'inputTokens', 'completionTokens', 'outputTokens',
   'totalTokens', 'providerReportedTotalTokens', 'cachedTokens', 'uncachedPromptTokens', 'cacheHitRatio',
