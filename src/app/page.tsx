@@ -39,7 +39,7 @@ import { ScheduledWork } from '../components/chat/scheduled-work';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
-import { useChatMedia } from '../components/chat/chat-media';
+import { useChatMedia, useChatMediaRevision } from '../components/chat/chat-media';
 import { ChatTerminalDock } from '../components/chat/chat-terminal-dock';
 import { WorkPanel } from '../components/chat/work-panel';
 import { workbenchTraceResult } from '../lib/workbench/activity-trace';
@@ -2403,11 +2403,10 @@ function DeepWorkUI() {
     setWorkPanel(null);
     if (restoreFocus) workPanelTriggerRef.current?.focus({ preventScroll: true });
   }, []);
-  const attachmentRevision = useMemo(() => [...traceLogs, ...queuedFollowUps.filter(item => item.chatId === activeChatId)].flatMap(log => [
-    ...(Array.isArray(log.attachments) ? log.attachments.map((item: any) => `${item.id || ''}:${item.localPath || item.path || ''}`) : []),
-    ...((log.toolName || log.tool || log.name) === 'image_generator' && (log.result || log.output)
-      ? [`image:${log.id || log.toolCallId || ''}:${JSON.stringify(log.result || log.output)}`] : []),
-  ]).join('|'), [traceLogs, queuedFollowUps, activeChatId]);
+  const selectedQueuedFollowUps = useMemo(
+    () => queuedFollowUps.filter(item => item.chatId === activeChatId), [queuedFollowUps, activeChatId],
+  );
+  const attachmentRevision = useChatMediaRevision(traceLogs, selectedQueuedFollowUps);
   const { items: chatMedia, error: chatMediaError, retry: retryChatMedia } = useChatMedia(activeChatId, attachmentRevision, workPanelOpen);
   const [isHeaderGitRepo, setIsHeaderGitRepo] = useState(false);
   const [githubDropdownOpen, setGithubDropdownOpen] = useState(false);
@@ -17937,7 +17936,7 @@ function DeepWorkUI() {
                          setBuildingAgentName(null);
                          setActiveView('projects');
                        }}
-                       queuedFollowUps={activeSubAgentTab ? [] : queuedFollowUps.filter(message => message.chatId === activeChatId)}
+                       queuedFollowUps={activeSubAgentTab ? [] : selectedQueuedFollowUps}
                        chatMedia={chatMedia}
                         onSendQueuedFollowUp={(requested) => {
                           const key = queuedFollowUpKey(requested.chatId || activeChatIdRef.current || '', requested.id);

@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizePathForComparison } from '../../lib/path-utils';
+import { useTraceSelection } from '../../lib/use-trace-selection';
 
 export type ChatMediaItem = {
   id: string; name: string; mimeType: string; path: string;
@@ -16,6 +17,42 @@ export function findChatMedia(items: ChatMediaItem[], attachment: { id?: string;
   const path = normalizePathForComparison(attachment.localPath || attachment.path);
   return items.find(item => (attachment.id && item.id === attachment.id) || (path &&
     [item.path, item.originalPath].some(value => normalizePathForComparison(value) === path)));
+}
+
+type ChatMediaSource = {
+  id?: string;
+  toolCallId?: string;
+  toolName?: string;
+  tool?: string;
+  name?: string;
+  attachments?: Array<{ id?: string; localPath?: string; path?: string }>;
+  result?: unknown;
+  output?: unknown;
+};
+
+const imageResult = (log: ChatMediaSource) =>
+  (log.toolName || log.tool || log.name) === 'image_generator' && (log.result || log.output);
+
+const hasChatMedia = (log: ChatMediaSource) => Boolean(log &&
+  ((Array.isArray(log.attachments) && log.attachments.length) || imageResult(log)));
+
+function mediaRevisionParts(log: ChatMediaSource): string[] {
+  const parts = Array.isArray(log.attachments)
+    ? log.attachments.map(item => `${item.id || ''}:${item.localPath || item.path || ''}`)
+    : [];
+  const image = imageResult(log);
+  if (image) parts.push(`image:${log.id || log.toolCallId || ''}:${JSON.stringify(image)}`);
+  return parts;
+}
+
+export function useChatMediaRevision(logs: ChatMediaSource[], queued?: ChatMediaSource[]): string {
+  const mediaLogs = useTraceSelection(logs, hasChatMedia);
+  // Reuse the serialized image results while unrelated text or tool rows stream.
+  const savedRevision = useMemo(() => mediaLogs.flatMap(mediaRevisionParts).join('|'), [mediaLogs]);
+  return useMemo(() => {
+    const queuedRevision = queued?.flatMap(mediaRevisionParts).join('|') || '';
+    return savedRevision && queuedRevision ? `${savedRevision}|${queuedRevision}` : savedRevision || queuedRevision;
+  }, [savedRevision, queued]);
 }
 
 export function useChatMedia(chatId: string | null, revision: string, menuOpen: boolean) {
