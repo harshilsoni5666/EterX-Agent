@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import type { SDKCustomTool, SDKImage, ModelListItem, TokenUsage, Run } from '@cursor/sdk';
 import { isConcreteModelId } from '../model-selector-store';
 import type { NativeLimitSignal, NativeProviderModel } from '../../native-provider-contract';
-import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl, waitForNative } from './shared';
+import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl, waitForNative } from './shared';
 import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
 
 function sdk() {
@@ -50,7 +50,7 @@ async function credential(profile: NativeProfile) {
 function tokens(usage?: TokenUsage) {
   if (!usage) return undefined;
   return sanitizedCounts({
-    prompt_tokens: usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens,
+    prompt_tokens: usage.inputTokens,
     completion_tokens: usage.outputTokens, cached_tokens: usage.cacheReadTokens,
     cache_write_tokens: usage.cacheWriteTokens, reasoning_tokens: usage.reasoningTokens,
   });
@@ -129,50 +129,60 @@ export const cursorAdapter: NativeAdapter = {
     const abort = () => { void run?.cancel().catch(() => undefined); };
     turn.signal.addEventListener('abort', abort, { once: true });
     try {
-      turn.signal.throwIfAborted();
       let answer = '';
-      let usage: TokenUsage | undefined;
-      let sawTextDelta = false;
-      let sawThoughtDelta = false;
-      const activeRun = await waitForNative(agent.send({ text: texts.join('\n\n'), images }, {
-        onDelta({ update }) {
-          if (update.type === 'text-delta') {
-            sawTextDelta = true;
-            answer += update.text;
-            turn.onText(update.text);
-          } else if (update.type === 'thinking-delta') {
-            sawThoughtDelta = true;
-            turn.onThought?.(update.text);
+      let usage: ReturnType<typeof tokens>;
+      let message: string | { text: string; images: SDKImage[] } = { text: texts.join('\n\n'), images };
+      const appendText = (text: string) => {
+        answer += text;
+        turn.onText(text);
+      };
+      for (;;) {
+        turn.signal.throwIfAborted();
+        let sawTextDelta = false;
+        let sawThoughtDelta = false;
+        run = await waitForNative(agent.send(message, {
+          onDelta({ update }) {
+            if (turn.signal.aborted) return;
+            if (update.type === 'text-delta' && update.text) {
+              sawTextDelta = true;
+              appendText(update.text);
+            } else if (update.type === 'thinking-delta' && update.text) {
+              sawThoughtDelta = true;
+              turn.onThought?.(update.text);
+            } else if (update.type === 'tool-call-started') {
+              turn.onToolActivity();
+            }
+          },
+          onStep({ step }) {
+            if (turn.signal.aborted) return;
+            if (step.type === 'assistantMessage') {
+              if (!sawTextDelta) appendText(step.message.text);
+              sawTextDelta = false;
+            } else if (step.type === 'thinkingMessage') {
+              if (!sawThoughtDelta) turn.onThought?.(step.message.text);
+              sawThoughtDelta = false;
+            }
+          },
+        }).then(started => {
+          if (turn.signal.aborted) void started.cancel().catch(() => undefined);
+          return started;
+        }), turn.signal);
+        const result = await waitForNative(run.wait(), turn.signal);
+        if (result.status !== 'finished') {
+          const limit = cursorLimit(result.error);
+          if (limit) {
+            turn.onLimit?.(limit);
+            throw new NativeProviderTurnFailure('Cursor limited this request. See Usage → Limits for this account.');
           }
-        },
-      }).then(started => {
-        if (turn.signal.aborted) void started.cancel().catch(() => undefined);
-        return started;
-      }), turn.signal);
-      run = activeRun;
-      if (turn.signal.aborted) abort();
-      for await (const event of activeRun.stream()) {
-        if (event.type === 'assistant' && !sawTextDelta) {
-          const delta = event.message.content.filter(block => block.type === 'text').map(block => block.text).join('');
-          answer += delta;
-          turn.onText(delta);
-        } else if (event.type === 'thinking' && !sawThoughtDelta) turn.onThought?.(event.text);
-        else if (event.type === 'usage') usage = event.usage;
-      }
-      turn.signal.throwIfAborted();
-      const result = await activeRun.wait();
-      if (result.status !== 'finished') {
-        const limit = cursorLimit(result.error);
-        if (limit) {
-          turn.onLimit?.(limit);
-          throw new NativeProviderTurnFailure('Cursor limited this request. See Usage → Limits for this account.');
+          if (isAuthError(result.error)) {
+            throw new NativeProviderSetupError('Sign in to Cursor again in Settings → Subscription.');
+          }
+          throw new NativeProviderTurnFailure('Cursor ended the turn before completing it.');
         }
-        if (isAuthError(result.error)) {
-          throw new NativeProviderSetupError('Sign in to Cursor again in Settings → Subscription.');
-        }
-        throw new NativeProviderTurnFailure('Cursor ended the turn before completing it.');
+        usage = addNativeTokenCounts(usage, tokens(result.usage));
+        if (!await turn.continueIfIncomplete()) return { text: answer, usage };
+        message = CONTINUE_NATIVE_TASK;
       }
-      return { text: answer || result.result || '', usage: tokens(result.usage ?? usage) };
     } finally {
       turn.signal.removeEventListener('abort', abort);
       agent.close();

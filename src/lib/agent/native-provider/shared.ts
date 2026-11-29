@@ -6,6 +6,7 @@ import type { NativeProvider } from '../../native-provider-contract';
 import type { NativeAttachment } from './types';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const CONTINUE_NATIVE_TASK = 'Continue the current request using the conversation and EterX tool results already available. Finish any remaining work, then answer. Avoid repeating completed actions.';
 const levelNames: Partial<Record<string, MainAgentThinkingLevel>> = {
   off: 'off', none: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high',
   xhigh: 'xhigh', 'extra-high': 'xhigh', max: 'max',
@@ -49,9 +50,18 @@ export const isInlineText = (mime: string) => /^(?:text\/|application\/(?:json|x
 export const isInlineImage = (mime: string) => /^image\/(png|jpeg|gif|webp)$/.test(mime);
 
 export function sanitizedCounts(counts: Record<string, unknown>) {
-  const result = Object.fromEntries(Object.entries(counts).filter(([, value]) =>
-    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0));
+  const result: Record<string, number> = {};
+  for (const [key, value] of Object.entries(counts)) {
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) result[key] = value;
+  }
   return Object.keys(result).length ? result : undefined;
+}
+
+export function addNativeTokenCounts(total: ReturnType<typeof sanitizedCounts>, next: ReturnType<typeof sanitizedCounts>) {
+  if (!total || !next) return total ?? next;
+  const result = { ...total };
+  for (const [key, count] of Object.entries(next)) result[key] = (result[key] ?? 0) + count;
+  return result;
 }
 
 export function trustedLoginUrl(raw: string, hosts: readonly string[]) {

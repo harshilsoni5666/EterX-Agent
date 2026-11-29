@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
-import type { NativeSessionProvider } from '../../native-provider-contract';
+import { SUBSCRIPTION_PROVIDER_NAMES, type NativeSessionProvider } from '../../native-provider-contract';
 import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
 import { assertProviderAvailable, providerAvailabilitySignal } from '../../app-presentation/posthog';
@@ -12,6 +13,7 @@ import type { ProjectContext } from '../schemas';
 import { getEterxDataDir } from '../storage-paths';
 import { getRuntimeScratchRoot } from '../workspace/path_resolver';
 import { recordNativeLimit, recordNativeUsage, runWithNativeAccount, withNativeProfile } from './accounts';
+import { waitForNative } from './shared';
 import { openNativeMcp, type NativeMcpTool } from './tools';
 import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAttachment } from './types';
 
@@ -74,14 +76,32 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
     const cwd = claudeCode ? directory : await mkdtemp(path.join(directory, 'turn-'));
     try {
       signal.throwIfAborted();
-      const definitions = turn.agent?.tools?.(signal) ?? [];
-      const tools = onPromptAccepted ? definitions.map(({ execute, ...tool }) => ({
+      let toolActivity = 0;
+      let lastTextActivity: number | undefined;
+      let previousToolCount = 0;
+      let continuedWithoutProgress = false;
+      const completedTools = new Set<string>();
+      const pendingTools = new Set<ReturnType<NativeMcpTool['execute']>>();
+      const hasPendingInput = () => Boolean(context?.askUserInbox?.hasWork || turn.agent?.hasPendingInput?.());
+      const tools = (turn.agent?.tools?.(signal) ?? []).map(({ execute, ...tool }) => ({
         ...tool,
-        execute(args: unknown) {
+        async execute(args: unknown) {
+          signal.throwIfAborted();
           acceptPrompt();
-          return execute(args);
+          toolActivity++;
+          const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(args) ?? '').digest('hex');
+          const pending = execute(args);
+          pendingTools.add(pending);
+          try {
+            const result = await pending;
+            if (typeof result === 'string' || !result.isError) completedTools.add(key);
+            return result;
+          } finally {
+            toolActivity++;
+            pendingTools.delete(pending);
+          }
         },
-      })) : definitions;
+      }));
       const mcp = provider === 'cursor' ? undefined : await openNativeMcp(tools, signal);
       const systemPrompt = [turn.instruction, tools.length
         ? 'Use the EterX tools to work in the selected workspace. The provider working directory is internal. ' + TOOL_DIRECTIONS[provider]
@@ -94,9 +114,25 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
       const { response, usageId } = await meterModelResponse(provider, model.id, () => adapter.run(account, {
         model, cwd, signal, context, tools, mcp, files: turn.attachments ?? [], prompt, systemPrompt, thinking: turn.thinking,
         onPromptAccepted: turn.onPromptAccepted && acceptPrompt,
+        async continueIfIncomplete(stoppedEarly = false) {
+          if (pendingTools.size) await waitForNative(Promise.allSettled(pendingTools), signal);
+          signal.throwIfAborted();
+          if (hasPendingInput() || (!stoppedEarly && lastTextActivity === toolActivity)) return false;
+          // Give an idle prompt one chance to recover. Further prompts need new tool work.
+          const progressed = completedTools.size > previousToolCount;
+          if (!progressed && continuedWithoutProgress) {
+            throw new NativeProviderTurnFailure(SUBSCRIPTION_PROVIDER_NAMES[provider] + ' stopped before finishing the response.');
+          }
+          previousToolCount = completedTools.size;
+          continuedWithoutProgress = !progressed;
+          lastTextActivity = undefined;
+          return true;
+        },
+        onToolActivity() { toolActivity++; },
         onText(text) {
           if (!text || signal.aborted) return;
           acceptPrompt();
+          if (text.trim()) lastTextActivity = toolActivity;
           turn.onText?.(text);
         },
         onThought(text) {
@@ -115,7 +151,7 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
       signal.throwIfAborted();
       recordNativeUsage(provider, account.id, model.id, response.usage, response.limits, !turn.auxiliary);
       const text = response.text.trim();
-      if (!text && !context?.askUserInbox?.hasWork) {
+      if (!text && !hasPendingInput()) {
         throw new NativeProviderTurnFailure('The provider completed the turn without a text response.');
       }
       acceptPrompt();

@@ -26,7 +26,9 @@ export type NativeTurn = {
   context?: ProjectContext;
   tools: NativeMcpTool[];
   mcp?: NativeMcp;
+  continueIfIncomplete: (stoppedEarly?: boolean) => Promise<boolean>;
   onPromptAccepted?: () => void;
+  onToolActivity: () => void;
   onText: (text: string) => void;
   onThought?: (text: string) => void;
   onContext?: (used: number, size: number) => void;

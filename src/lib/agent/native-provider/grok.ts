@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpPromptResult } from '../antigravity/acp';
 import { configOptions, sessionModels } from '../antigravity/session-config';
 import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
-import { effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
+import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
 import { NativeProviderAuthError, NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile, type NativeTurn } from './types';
 import { acpNativeMcp } from './tools';
 
@@ -157,24 +157,25 @@ export const grokBuildAdapter: NativeAdapter = {
   },
   isAuthError: error => isAuthError(error) || error instanceof NativeProviderAuthError,
   async run(profile, turn) {
-    const promptId = randomUUID();
+    let activePromptId: string | undefined;
     let answer = '';
     let contextSize = 0;
-    let prompting = false;
     const { client, info, session } = await openGrok(profile, turn.signal, turn, {
       onUpdate(update, meta) {
-        if (!prompting || turn.signal.aborted || (typeof meta?.promptId === 'string' && meta.promptId !== promptId)) return;
+        if (!activePromptId || turn.signal.aborted || (typeof meta?.promptId === 'string' && meta.promptId !== activePromptId)) return;
         if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
           answer += update.content.text;
           turn.onText(update.content.text);
         } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
           turn.onThought?.(update.content.text);
+        } else if (update.sessionUpdate === 'tool_call') {
+          turn.onToolActivity();
         } else if (update.sessionUpdate === 'usage_update') {
           turn.onContext?.(update.used, update.size);
         }
         if (contextSize && Number.isSafeInteger(meta?.totalTokens)) turn.onContext?.(meta.totalTokens, contextSize);
       },
-      onPromptComplete: (method, params) => grokPromptCompletion(method, params, promptId),
+      onPromptComplete: (method, params) => activePromptId ? grokPromptCompletion(method, params, activePromptId) : undefined,
     });
     try {
       const modelState = session.models ?? info._meta?.modelState;
@@ -208,29 +209,44 @@ export const grokBuildAdapter: NativeAdapter = {
           prompt.push({ type: 'text', text: 'Attached file: ' + JSON.stringify(file.path) });
         } else throw new Error('Grok Build cannot open ' + name + ' in this chat.');
       }
-      prompting = true;
-      let result: AcpPromptResult;
-      try {
-        result = await client.prompt(prompt, 15 * 60_000, {
-          meta: { promptId, requestId: promptId }, onAccepted: turn.onPromptAccepted,
-        });
-      } catch (error) {
-        if (!(error instanceof AntigravityRpcError) || error.code !== -32003) throw error;
-        result = { stopReason: 'rate_limit' };
+      let nextPrompt = prompt;
+      let usage: ReturnType<typeof grokUsage>;
+      for (;;) {
+        turn.signal.throwIfAborted();
+        const promptId = randomUUID();
+        const textBeforePrompt = answer.length;
+        activePromptId = promptId;
+        let result: AcpPromptResult;
+        try {
+          result = await client.prompt(nextPrompt, 15 * 60_000, {
+            meta: { promptId, requestId: promptId }, onAccepted: turn.onPromptAccepted,
+          });
+        } catch (error) {
+          if (!(error instanceof AntigravityRpcError) || error.code !== -32003) throw error;
+          result = { stopReason: 'rate_limit' };
+        } finally {
+          activePromptId = undefined;
+        }
+        turn.signal.throwIfAborted();
+        const reason = result.stopReason;
+        if (reason === 'cancelled') throw new Error('CANCELLED_BY_USER');
+        if (reason === 'rate_limit' || reason === 'usage_limit') {
+          turn.onLimit?.({ kind: reason === 'usage_limit' ? 'plan' : 'request' });
+          throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.');
+        }
+        const stoppedEarly = reason === 'max_tokens' || reason === 'max_turn_requests';
+        if (result.error != null || (!stoppedEarly && reason !== 'end_turn')) {
+          throw new NativeProviderTurnFailure('Grok Build could not complete the turn. Check your Grok usage and try again.');
+        }
+        const finalText = result._meta?.agentResult;
+        if (!stoppedEarly && answer.length === textBeforePrompt && typeof finalText === 'string' && finalText.trim()) {
+          answer += finalText;
+          turn.onText(finalText);
+        }
+        usage = addNativeTokenCounts(usage, grokUsage(result.usage ?? result._meta?.usage));
+        if (!await turn.continueIfIncomplete(stoppedEarly)) return { text: answer, usage };
+        nextPrompt = [{ type: 'text', text: CONTINUE_NATIVE_TASK }];
       }
-      prompting = false;
-      turn.signal.throwIfAborted();
-      const reason = result.stopReason;
-      if (reason === 'cancelled') throw new Error('CANCELLED_BY_USER');
-      if (reason === 'rate_limit' || reason === 'usage_limit') {
-        turn.onLimit?.({ kind: reason === 'usage_limit' ? 'plan' : 'request' });
-        throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.');
-      }
-      if (result.error != null || reason !== 'end_turn') {
-        throw new NativeProviderTurnFailure('Grok Build could not complete the turn. Check your Grok usage and try again.');
-      }
-      const fallback = typeof result._meta?.agentResult === 'string' ? result._meta.agentResult : '';
-      return { text: answer || fallback, usage: grokUsage(result.usage ?? result._meta?.usage) };
     } finally {
       await client.dispose();
     }
