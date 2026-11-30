@@ -5,8 +5,8 @@ import dynamic from 'next/dynamic';
 import { Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, openWorkbenchView, resolveWorkspaceOwner, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
-import { createTerminal, showTerminal, useChatTerminalControls } from '../../lib/chat-terminal-store';
+import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, openWorkbenchView, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
+import { openTerminalDock, useChatTerminalControls } from '../../lib/chat-terminal-store';
 import { ChatTerminalDock } from './chat-terminal-dock';
 import type { SideChatActions, SideChatSession } from './workspace-side-chat';
 import type { ChatHistoryStatus } from './chat-history-notice';
@@ -84,7 +84,6 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const terminal = useChatTerminalControls(owner);
   const [menu, setMenu] = useState(false);
   const [nativeMenu, setNativeMenu] = useState(false);
-  const [terminalRoot, setTerminalRoot] = useState(workspacePath);
   const panel = useRef<HTMLElement>(null);
   const [containerWidth, setContainerWidth] = useState(1000);
   const maxWorkspaceWidth = containerWidth - Math.min(320, containerWidth * .45);
@@ -109,18 +108,13 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     parent.dataset.workspaceExpanded = String(state.expanded);
     return () => { parent.style.removeProperty('--eterx-side-workspace-width'); delete parent.dataset.workspaceExpanded; };
   }, [workspaceWidth, state.expanded]);
-  const candidates = useMemo(() => {
-    return folderState.roots;
+  const resolveTerminalRoot = useCallback(async (): Promise<string | undefined> => {
+    try { return await (window as any).electronAPI?.workspaceFolderRoot?.({ candidates: folderState.roots }); }
+    catch { return undefined; }
   }, [folderState.roots]);
-  const openTerminal = useCallback(async () => {
-    showTerminal(owner, 'right');
-    let cwd = workspacePath;
-    try { cwd = await (window as any).electronAPI?.workspaceFolderRoot({ workspacePath, candidates }) || cwd; } catch {}
-    setTerminalRoot(cwd);
-    if (!terminal.tabCount) {
-      await createTerminal(resolveWorkspaceOwner(owner), cwd);
-    }
-  }, [owner, workspacePath, candidates, terminal.tabCount]);
+  const openTerminal = useCallback(() => {
+    openTerminalDock(owner, 'right', workspacePath || resolveTerminalRoot);
+  }, [owner, workspacePath, resolveTerminalRoot]);
   const choose = useCallback((kind: WorkspaceKind) => {
     setMenu(false);
     if (kind === 'plan') {
@@ -132,7 +126,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       return;
     }
     addWorkspaceTab(owner, kind);
-    if (kind === 'terminal') void openTerminal();
+    if (kind === 'terminal') openTerminal();
   }, [owner, mainChatId, plan, workbenchTab, initialWorkbenchView, workbenchDeviceMode, openTerminal]);
   const toggleMenu = async () => {
     if (menu) { setMenu(false); return; }
@@ -322,7 +316,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
             </button>)}
           </div>
         </div>
-        : active.kind === 'terminal' ? terminal.open && terminal.placement === 'right' ? <ChatTerminalDock chatId={owner} cwd={terminalRoot} embedded /> : <div className="eterx-workspace-empty"><TerminalSquare size={32} /><h3>Your terminal sessions</h3><p>{terminal.open ? 'The terminal is currently docked below the chat.' : 'Open your local shell in this workspace.'}</p><button onClick={() => void openTerminal()}>Open terminal here</button></div>
+        : active.kind === 'terminal' ? terminal.open && terminal.placement === 'right' ? <ChatTerminalDock chatId={owner} cwd={workspacePath} resolveCwd={resolveTerminalRoot} embedded /> : <div className="eterx-workspace-empty"><TerminalSquare size={32} /><h3>Your terminal sessions</h3><p>{terminal.open ? 'The terminal is currently docked below the chat.' : 'Open your local shell in this workspace.'}</p><button onClick={openTerminal}>Open terminal here</button></div>
         : active.kind === 'plan' ? <WorkspacePlan key={active.id} tab={active} owner={owner} ledger={liveChatLedger}
             running={active.planChatId && active.planChatId !== owner ? runningChats.has(active.planChatId)
               : planRunning && Boolean(plan && (!active.plan || planViewKey(active.plan) === planViewKey(plan)))}

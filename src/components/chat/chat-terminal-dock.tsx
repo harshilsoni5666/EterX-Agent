@@ -7,7 +7,7 @@ import { chatTerminalTheme, terminalTitle } from '../../lib/chat-terminal-theme'
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { fitTerminalSurface } from '../../lib/chat-terminal-runtime';
 
-function ChatTerminalDockView({ chatId, cwd, embedded = false }: { chatId: string; cwd?: string | null; embedded?: boolean }) {
+function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { chatId: string; cwd?: string | null; resolveCwd?: () => Promise<string | undefined>; embedded?: boolean }) {
   const state = useChatTerminals(chatId);
   const isSide = state.placement === 'right';
   const dock = useRef<HTMLElement>(null);
@@ -17,6 +17,7 @@ function ChatTerminalDockView({ chatId, cwd, embedded = false }: { chatId: strin
   const keepTabFocus = useRef(false);
   const panelId = useId();
   const tab = state.tabs.find(item => item.id === state.activeId);
+  const newTerminalCwd = cwd || (tab?.managedTaskId ? undefined : tab?.cwd) || resolveCwd;
   const [containerSize, setContainerSize] = useState(0);
   const [desktopAvailable, setDesktopAvailable] = useState(false);
   useEffect(() => { setDesktopAvailable(Boolean((window as any).electronAPI?.terminalCreate)); }, []);
@@ -287,7 +288,7 @@ function ChatTerminalDockView({ chatId, cwd, embedded = false }: { chatId: strin
             </div>
           ))}
         </div>
-        <button ref={newTerminalRef} type="button" className="eterx-terminal-action" disabled={state.creating || !desktopAvailable} aria-label={state.creating ? 'Opening terminal' : 'New terminal'} title={desktopAvailable ? 'New terminal' : 'Local terminals require the EterX desktop app'} onClick={() => void createTerminal(chatId, cwd || tab?.cwd)}>{state.creating ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Plus size={18} aria-hidden="true" />}</button>
+        <button ref={newTerminalRef} type="button" className="eterx-terminal-action" disabled={state.creating || !desktopAvailable} aria-label={state.creating ? 'Opening terminal' : 'New terminal'} title={desktopAvailable ? 'New terminal' : 'Local terminals require the EterX desktop app'} onClick={() => void createTerminal(chatId, newTerminalCwd)}>{state.creating ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Plus size={18} aria-hidden="true" />}</button>
         <button type="button" className="eterx-terminal-action" aria-label="Hide terminal" title="Hide terminal (keep sessions running)" onClick={() => setTerminalOpen(chatId, false)}><X size={17} aria-hidden="true" /></button>
       </div>
       {(tab?.managedError || state.error) && <div className="eterx-terminal-notices">
@@ -299,7 +300,7 @@ function ChatTerminalDockView({ chatId, cwd, embedded = false }: { chatId: strin
         {tab?.managedLoading && <div className="eterx-terminal-connecting" role="status"><Loader2 size={15} className="animate-spin" aria-hidden="true" /><span>Connecting…</span></div>}
         {!tab && <div className="eterx-terminal-empty">
           {state.creating ? <span className="eterx-terminal-opening" role="status"><Loader2 size={18} className="animate-spin" aria-hidden="true" />Opening terminal…</span>
-            : desktopAvailable ? <button type="button" onClick={() => void createTerminal(chatId, cwd)}>Open terminal</button>
+            : desktopAvailable ? <button type="button" onClick={() => void createTerminal(chatId, newTerminalCwd)}>Open terminal</button>
               : <p>Open EterX on your desktop to use a local terminal.</p>}
         </div>}
       </div>

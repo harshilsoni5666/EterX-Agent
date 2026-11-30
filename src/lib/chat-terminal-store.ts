@@ -3,7 +3,7 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
-import { addWorkspaceTab } from './side-workspace-store';
+import { addWorkspaceTab, resolveWorkspaceOwner } from './side-workspace-store';
 import { chatTerminalTheme, terminalTitle } from './chat-terminal-theme';
 import { readManagedTerminal, type ManagedTerminalTask } from './managed-terminal-client';
 import { appStorage } from './client-storage';
@@ -13,13 +13,15 @@ import { createTerminalSurface, loadTerminalRuntime } from './chat-terminal-runt
 
 export type TerminalTab = { id: string; number: number; label: string; cwd: string; terminal: Terminal; fit: FitAddon; element: HTMLDivElement; exitCode?: number; managedTaskId?: string; managedOwnerChatId?: string; managedLoading?: boolean; managedError?: string; initialSnapshot?: Promise<any>; outputOffset?: number; managedStatus?: string; managedSettled?: boolean; managedInitialized?: boolean };
 type ChatTerminals = { open: boolean; placement: 'bottom' | 'right'; width: number; tabs: TerminalTab[]; activeId: string | null; height: number; error: string; creating: boolean };
+type TerminalPlacement = ChatTerminals['placement'];
+type TerminalDirectory = string | null | (() => Promise<string | undefined>);
 const empty: ChatTerminals = { open: false, placement: 'bottom', width: 480, tabs: [], activeId: null, height: 280, error: '', creating: false };
 const chats = new Map<string, ChatTerminals>();
 const tabsById = new Map<string, TerminalTab>();
 const terminalNumbers = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
-type TerminalControls = Pick<ChatTerminals, 'open' | 'placement'> & { tabCount: number };
-const emptyControls: TerminalControls = { open: false, placement: 'bottom', tabCount: 0 };
+type TerminalControls = Pick<ChatTerminals, 'open' | 'placement'>;
+const emptyControls: TerminalControls = { open: false, placement: 'bottom' };
 const controls = new Map<string, TerminalControls>();
 const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingTitles = new Map<string, string>();
@@ -50,24 +52,30 @@ function update(chatId: string, patch: Partial<ChatTerminals>) {
 export function useChatTerminals(chatId: string) {
   return useSyncExternalStore(useCallback((fn: () => void) => subscribe(chatId, fn), [chatId]), () => read(chatId), () => empty);
 }
-// The page header needs only visibility and tab count. Titles, exit messages
-// and dock dimensions must not cause the entire chat page to render again.
+// Keep session updates scoped to the dock while the header tracks visibility.
 export function useChatTerminalControls(chatId: string) {
   return useSyncExternalStore(useCallback((fn: () => void) => subscribe(chatId, fn), [chatId]), () => {
     const state = read(chatId);
     const previous = controls.get(chatId) || emptyControls;
-    if (previous.open === state.open && previous.placement === state.placement && previous.tabCount === state.tabs.length) return previous;
-    const next = { open: state.open, placement: state.placement, tabCount: state.tabs.length };
+    if (previous.open === state.open && previous.placement === state.placement) return previous;
+    const next = { open: state.open, placement: state.placement };
     controls.set(chatId, next);
     return next;
   }, () => emptyControls);
 }
 export function setTerminalOpen(chatId: string, open: boolean) { update(chatId, { open }); }
 export function clearTerminalError(chatId: string) { update(chatId, { error: '' }); }
-export function showTerminal(chatId: string, placement: 'bottom' | 'right') { update(chatId, { open: true, placement }); }
-export function toggleTerminalPlacement(chatId: string, placement: 'bottom' | 'right') {
+export function showTerminal(chatId: string, placement: TerminalPlacement) { update(resolveWorkspaceOwner(chatId), { open: true, placement }); }
+export function openTerminalDock(chatId: string, placement: TerminalPlacement, cwd?: TerminalDirectory) {
+  chatId = resolveWorkspaceOwner(chatId);
+  showTerminal(chatId, placement);
+  if (!read(chatId).tabs.length) void createTerminal(chatId, cwd);
+}
+export function toggleTerminalPlacement(chatId: string, placement: TerminalPlacement, cwd?: TerminalDirectory) {
+  chatId = resolveWorkspaceOwner(chatId);
   const state = read(chatId);
-  update(chatId, { placement, open: !(state.open && state.placement === placement) });
+  if (state.open && state.placement === placement) setTerminalOpen(chatId, false);
+  else openTerminalDock(chatId, placement, cwd);
 }
 export function resizeTerminalWidth(chatId: string, width: number) { update(chatId, { width: Math.max(240, Math.min(1200, width)) }); }
 export function selectTerminal(chatId: string, activeId: string) {
@@ -114,16 +122,19 @@ export async function closeTerminal(chatId: string, id: string) {
   const next = tabs[Math.min(current.tabs.indexOf(tab), tabs.length - 1)];
   update(chatId, { tabs, activeId: current.activeId === id ? next?.id || null : current.activeId });
 }
-export async function createTerminal(chatId: string, cwd?: string | null) {
+export async function createTerminal(chatId: string, cwd?: TerminalDirectory) {
+  chatId = resolveWorkspaceOwner(chatId);
   if (read(chatId).creating) return;
-  update(chatId, { creating: true, error: '' });
   const creation = { owner: chatId, disposed: false };
   pendingCreations.add(creation);
+  update(chatId, { creating: true, error: '' });
   let createdId: string | undefined;
   let createdTerminal: Terminal | undefined;
   try {
     if (!api()?.terminalCreate) throw new Error('Open this project in the EterX desktop app to use the terminal. Restart the app after updating.');
-    const runtime = await loadTerminalRuntime();
+    const [runtime, directory] = await Promise.all([loadTerminalRuntime(), typeof cwd === 'function' ? cwd() : cwd]);
+    chatId = creation.owner;
+    if (creation.disposed) return;
     if (!subscribed) {
       api().onTerminalEvent((event: { id: string; data?: string; exitCode?: number }) => {
         const target = tabsById.get(event.id);
@@ -145,8 +156,6 @@ export async function createTerminal(chatId: string, cwd?: string | null) {
       });
       subscribed = true;
     }
-    chatId = creation.owner;
-    if (creation.disposed) return;
     // Construct the display before spawning a shell so renderer failures never
     // leave an interactive process behind.
     const { terminal, fit, element } = createTerminalSurface(runtime, { cursorBlink: true, cursorStyle: 'bar', cursorWidth: 2, cursorInactiveStyle: 'outline', fontSize: 13, lineHeight: 1.18, fontFamily: '"GeistMono", Consolas, "Liberation Mono", Menlo, monospace', scrollback: 2000, allowProposedApi: false, theme: chatTerminalTheme() });
@@ -154,7 +163,7 @@ export async function createTerminal(chatId: string, cwd?: string | null) {
     let terminalShell = 'auto';
     try { terminalShell = JSON.parse(appStorage.getItem('eterx_settings') || '{}').terminalShell || 'auto'; } catch {}
     const requestedOwner = chatId;
-    const result = await api().terminalCreate({ chatId, cwd, terminalShell });
+    const result = await api().terminalCreate({ chatId, cwd: directory, terminalShell });
     chatId = creation.owner;
     createdId = result.id;
     if (creation.disposed || !chats.has(chatId)) throw new Error('Terminal opening was cancelled.');
