@@ -37,6 +37,7 @@ export type ImageProviderBaseURLMap = Partial<Record<ImageProvider, string>>;
 
 export type ImageSettings = {
   enabled: boolean;
+  useCodexForPlanModels: boolean;
   provider: ImageProvider;
   fallbackProviders: ImageProvider[];
   modelByProvider: ImageProviderModelMap;
@@ -166,6 +167,7 @@ export const IMAGE_PROVIDER_META: Record<ImageProvider, ImageProviderMeta> = {
 
 export const DEFAULT_IMAGE_SETTINGS: ImageSettings = {
   enabled: true,
+  useCodexForPlanModels: true,
   provider: 'freepik',
   fallbackProviders: IMAGE_PROVIDER_IDS.filter(provider => provider !== 'freepik'),
   modelByProvider: Object.fromEntries(
@@ -233,6 +235,7 @@ export const normalizeImageSettings = (value: unknown): ImageSettings => {
   ) as ImageProviderBaseURLMap;
   return {
     enabled: source.enabled !== false,
+    useCodexForPlanModels: source.useCodexForPlanModels !== false,
     provider,
     fallbackProviders,
     modelByProvider,

@@ -1876,7 +1876,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
   const [imageSettings, setImageSettings] = useState<ImageSettings>(DEFAULT_IMAGE_SETTINGS);
-  const [imageProbe, setImageProbe] = useState<{ provider: ImageProvider; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'freepik', status: 'idle', message: '' });
+  const [imageProbe, setImageProbe] = useState<{ provider: ImageProvider | 'codex'; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'freepik', status: 'idle', message: '' });
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(DEFAULT_VIDEO_SETTINGS);
   const [videoProbe, setVideoProbe] = useState<{ provider: VideoProvider; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'google', status: 'idle', message: '' });
   const [liveApiKeys, setLiveApiKeys] = useState<Record<string, string>>({});
@@ -3317,13 +3317,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     });
   }, [updateImageSettings]);
 
-  const testImageConnection = useCallback(async (provider: ImageProvider) => {
+  const testImageConnection = useCallback(async (provider: ImageProvider | 'codex') => {
     setImageProbe({ provider, status: 'testing', message: 'Checking live connectivity...' });
     try {
       const response = await fetch('/api/settings/image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+        body: JSON.stringify(provider === 'codex' ? { provider } : {
           provider,
           key: imageSettingsRef.current.apiKeys[provider]?.[0] || '',
           model: imageSettingsRef.current.modelByProvider[provider] || IMAGE_PROVIDER_META[provider].defaultModel,
@@ -4907,11 +4907,20 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                           </div>
                           {searchProbe.message && searchProbe.provider === searchSettings.provider && <div className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${searchProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : searchProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{searchProbe.message}</div>}
 
-                          <SectionHeader title="Image generation" badge={imageSettings.enabled ? 'Live' : 'Off'} info="Generate real raster images through the selected provider. The agent receives the active provider and model route, rotates keys, and fails over only after a real provider error." />
+                          <SectionHeader title="Image generation" badge={imageSettings.enabled ? 'Live' : 'Off'} info="Generate raster images through the local Codex connection or a configured image provider and save them to your workspace." />
                           <SettingsStack>
-                            <SettingsStackRow title="Enable image generation" description="Allow the image_generator tool to call the selected provider and save returned raster files locally.">
+                            <SettingsStackRow title="Enable image generation" description="Allow agents to create and save raster images.">
                               <Toggle enabled={imageSettings.enabled} onChange={v => updateImageSettings(current => ({ ...current, enabled: v }))} />
                             </SettingsStackRow>
+                            <SettingsStackRow title="Use Codex for ChatGPT plan models" searchTarget="image-codex" description="Images use the ChatGPT account signed in to the local Codex CLI. Run codex login to connect that account.">
+                              <div className="flex flex-wrap items-center justify-end gap-3">
+                                <button type="button" onClick={() => void testImageConnection('codex')} disabled={imageProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{imageProbe.provider === 'codex' && imageProbe.status === 'testing' ? 'Checking sign-in…' : 'Check sign-in'}</button>
+                                <Toggle enabled={imageSettings.useCodexForPlanModels} onChange={v => updateImageSettings(current => ({ ...current, useCodexForPlanModels: v }))} />
+                              </div>
+                            </SettingsStackRow>
+                            {imageProbe.provider === 'codex' && imageProbe.message && (
+                              <p role="status" className={`px-4 py-3 text-[12px] leading-5 ${imageProbe.status === 'failed' ? 'text-red-200' : 'text-[#B8B8B8]'}`}>{imageProbe.message}</p>
+                            )}
                           </SettingsStack>
                           <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-[#858585]">
                             <span>Route: <span className="font-medium text-[#D7D7D7]">{selectedImageMeta.label}</span>{imageSettings.fallbackProviders.length ? ` + ${imageSettings.fallbackProviders.length} fallback${imageSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
@@ -4919,7 +4928,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             <span>Keys: <span className="font-medium text-[#D7D7D7]">{(imageSettings.apiKeys[imageSettings.provider] || []).length}/3</span></span>
                           </div>
                           <SettingsStack>
-                            <SettingsStackRow title="Primary provider" searchTarget="image-provider" description="The first real image request uses this provider and its selected model.">
+                            <SettingsStackRow title="Primary provider" searchTarget="image-provider" description="Use this provider for image requests outside the local Codex route.">
                               <ModernSelect
                                 value={imageSettings.provider}
                                 onChange={value => {
@@ -5002,7 +5011,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             })}
                           </div>
                           <div className="mt-3 flex justify-end">
-                            <button type="button" data-settings-search-target="test-image-connection" onClick={() => void testImageConnection(imageSettings.provider)} disabled={imageProbe.provider === imageSettings.provider && imageProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{imageProbe.provider === imageSettings.provider && imageProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
+                            <button type="button" data-settings-search-target="test-image-connection" onClick={() => void testImageConnection(imageSettings.provider)} disabled={imageProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{imageProbe.provider === imageSettings.provider && imageProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
                           </div>
                           {imageProbe.message && imageProbe.provider === imageSettings.provider && <div className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${imageProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : imageProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{imageProbe.message}</div>}
 

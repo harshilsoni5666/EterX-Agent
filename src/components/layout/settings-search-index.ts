@@ -157,6 +157,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Test connection', section: 'Web search', keywords: 'test provider verify service credentials', target: 'test-search-connection', fallbackTarget: 'search-credentials' },
     { title: 'Automatic failover', section: 'Web search', keywords: 'provider fallback backup priority order rotation' },
     { title: 'Enable image generation', section: 'Image generation', keywords: 'generate picture artwork imagegen raster create images' },
+    { title: 'Use Codex for ChatGPT plan models', section: 'Image generation', keywords: 'subscription imagegen codex cli login chatgpt', target: 'image-codex' },
     { title: 'Primary provider', section: 'Image generation', keywords: 'image vendor primary engine default', target: 'image-provider' },
     { title: 'Model', section: 'Image generation', keywords: 'image model id imagegen generator', target: 'image-model' },
     { title: 'Custom endpoint', section: 'Image generation', keywords: 'base url service host relay image api', target: 'image-endpoint' },

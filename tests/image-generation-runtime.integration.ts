@@ -125,6 +125,28 @@ async function run() {
     assert.equal(krea.success, true);
     assert.equal(krea.provider, 'krea');
 
+    let apiRequestsDuringCodex = 0;
+    globalThis.fetch = (async () => {
+      apiRequestsDuringCodex++;
+      throw new Error('The Codex route must not submit an API-billed request.');
+    }) as typeof fetch;
+    const configuredCli = process.env.ETERX_CODEX_CLI_PATH;
+    process.env.ETERX_CODEX_CLI_PATH = path.join(directory, 'missing-codex');
+    try {
+      const context = { selectedModelProvider: 'codex' };
+      assert.match(getImageGenerationRouteBrief(context), /local Codex CLI/);
+      const codex = await executeImageGeneration({ prompt: 'subscription image', filePath: output }, context);
+      assert.equal(codex.success, false);
+      assert.equal(codex.provider, 'codex');
+      assert.match(codex.message, /codex login/);
+      assert.equal(apiRequestsDuringCodex, 0);
+      applyRuntimeImageSettings({ provider: 'krea', useCodexForPlanModels: false });
+      assert.match(getImageGenerationRouteBrief(context), /Active provider: Krea/);
+    } finally {
+      if (configuredCli === undefined) delete process.env.ETERX_CODEX_CLI_PATH;
+      else process.env.ETERX_CODEX_CLI_PATH = configuredCli;
+    }
+
     applyRuntimeImageSettings({ enabled: false });
     const disabled = await executeImageGeneration({ prompt: 'disabled', filePath: path.join(directory, 'disabled.png') });
     assert.equal(disabled.success, false);

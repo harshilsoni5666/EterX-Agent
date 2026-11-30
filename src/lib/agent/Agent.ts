@@ -399,9 +399,13 @@ async function appendRuntimeProfileContext(
   dynamicContextParts: string[],
   context: ProjectContext,
 ): Promise<void> {
-  // Coding profiles declare a focused surface; the General media/connector
-  // briefing is unrelated and can otherwise advertise unavailable tools.
-  if (isCodingAgentProfile((context as any).agentProfile)) return;
+  // Coding profiles receive the route only when they can use the tool.
+  if (isCodingAgentProfile((context as any).agentProfile)) {
+    if (enforceToolCapability('image_generator', undefined, context).allowed) {
+      dynamicContextParts.push(getImageGenerationRouteBrief(context));
+    }
+    return;
+  }
   try {
     dynamicContextParts.push(await buildMainAgentPromptContext(context));
   } catch (error: any) {

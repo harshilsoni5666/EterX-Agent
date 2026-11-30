@@ -2,7 +2,7 @@
 export const CODE_AGENT_TOOLS = [
   'workspace_edit_file', 'workspace_run_command', 'workspace_workbench', 'scheduled_tasks', 'wait_timer',
   'browser_control', 'computer', 'screen_agent', 'spawn_sub_agent', 'task_decomposer', 'task_checkpoint',
-  'get_skill_guidelines', 'context_memory', 'web_search', 'image_asset_search',
+  'get_skill_guidelines', 'context_memory', 'web_search', 'image_asset_search', 'image_generator',
 ] as const;
 
 export type CodeAgentToolName = typeof CODE_AGENT_TOOLS[number];

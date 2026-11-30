@@ -3,7 +3,7 @@ export const CODING_LITE_TOOLS = ['workspace_run_command', 'workspace_edit_file'
 export const CODING_HEAVY_TOOLS = [
   ...CODING_LITE_TOOLS,
   'workspace_workbench', 'browser_control', 'computer', 'screen_agent', 'web_search', 'ask_user', 'task_decomposer',
-  'task_checkpoint', 'context_memory', 'scheduled_tasks', 'wait_timer', 'get_skill_guidelines',
+  'task_checkpoint', 'context_memory', 'scheduled_tasks', 'wait_timer', 'get_skill_guidelines', 'image_generator',
 ] as const;
 
 export type CodingAgentId = 'coding-lite' | 'coding-heavy';
@@ -34,6 +34,7 @@ export const CODING_TOOL_DETAILS: Record<string, { label: string; description: s
   computer: { label: 'Desktop apps', description: 'Find native app windows and inspect their controls when Computer Use is enabled.' },
   screen_agent: { label: 'Computer actions', description: 'Use native app controls, screenshots, mouse and keyboard when Computer Use is enabled.' },
   web_search: { label: 'Web research', description: 'Find current documentation and technical references.' },
+  image_generator: { label: 'Image generation', description: 'Create raster assets from a text brief and save the generated files.' },
   ask_user: { label: 'Clarification', description: 'Ask focused questions when a missing decision blocks safe progress.' },
   task_decomposer: { label: 'Task planning', description: 'Track dependent steps or propose a full implementation plan.' },
   task_checkpoint: { label: 'Plan updates', description: 'Advance, revise or save an existing plan with actual evidence.' },

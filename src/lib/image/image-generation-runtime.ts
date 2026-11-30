@@ -18,6 +18,10 @@ import {
   type ImageProvider,
   type ImageSettings,
 } from './image-generation-config';
+import { CODEX_IMAGE_MODEL, generateCodexImage } from './codex-image-generation';
+
+type ImageGenerationProvider = ImageProvider | 'codex';
+type ImageGenerationContext = ExternalServiceContext & { selectedModelProvider?: string };
 
 export type ImageGenerationInput = {
   prompt: string;
@@ -32,11 +36,11 @@ export type ImageGenerationInput = {
 export type ImageGenerationResult = {
   success: boolean;
   filePath: string;
-  provider: ImageProvider | '';
+  provider: ImageGenerationProvider | '';
   model: string;
   providerActionMode: 'provider-native' | 'unavailable' | 'failed' | 'pending' | '';
   message: string;
-  attemptedProviders?: ImageProvider[];
+  attemptedProviders?: ImageGenerationProvider[];
   failedProviders?: Array<{ provider: ImageProvider; model: string; error: string }>;
   job?: ExternalServiceJob;
   downloadURL?: string;
@@ -81,6 +85,7 @@ const envBaseURL = (provider: ImageProvider): string => environmentBaseURLs[prov
 
 const readEnvironmentSettings = (): ImageSettings => normalizeImageSettings({
   enabled: process.env.ETERX_IMAGE_ENABLED !== '0',
+  useCodexForPlanModels: process.env.ETERX_IMAGE_USE_CODEX !== '0',
   provider: process.env.ETERX_IMAGE_PROVIDER,
   fallbackProviders: process.env.ETERX_IMAGE_FALLBACK_PROVIDERS === undefined ? undefined
     : process.env.ETERX_IMAGE_FALLBACK_PROVIDERS.split(',').map(value => value.trim()).filter(Boolean),
@@ -101,6 +106,7 @@ export function getRuntimeImageSettings(): ImageSettings {
 export function applyRuntimeImageSettings(raw: unknown): ImageSettings {
   const next = normalizeImageSettings(raw);
   initialSettings.enabled = next.enabled;
+  initialSettings.useCodexForPlanModels = next.useCodexForPlanModels;
   initialSettings.provider = next.provider;
   initialSettings.fallbackProviders = next.fallbackProviders;
   initialSettings.modelByProvider = next.modelByProvider;
@@ -124,9 +130,18 @@ const keysForProvider = (provider: ImageProvider, settings: ImageSettings, conte
 const providerBaseURL = (provider: ImageProvider, settings: ImageSettings, override = '') =>
   (override || settings.baseURLs[provider] || envBaseURL(provider) || IMAGE_PROVIDER_META[provider].defaultBaseURL).replace(/\/+$/, '');
 
+const usesCodexImageRoute = (settings: ImageSettings, context?: ImageGenerationContext) =>
+  settings.useCodexForPlanModels && context?.selectedModelProvider === 'codex';
+
 export function getImageGenerationRouteBrief(context?: any): string {
   const settings = getRuntimeImageSettings();
   if (!settings.enabled) return '[Image generation route]\nDisabled in External service settings. Do not call image_generator.';
+  if (usesCodexImageRoute(settings, context)) return [
+    '[Image generation route]',
+    'Active provider: Codex built-in image generation. This uses the ChatGPT account signed in to the local Codex CLI.',
+    'Call image_generator directly for text-to-image. Leave provider and model unset to use the subscription route. Report setup or plan limits from the tool result.',
+    'Only pass an explicit API provider when the user requests that route. The subscription route does not automatically switch to API billing.',
+  ].join('\n');
   const provider = settings.provider;
   const meta = IMAGE_PROVIDER_META[provider];
   const model = settings.modelByProvider[provider] || meta.defaultModel;
@@ -359,7 +374,7 @@ const executeProvider = async (provider: ImageProvider, model: string, prompt: s
   }
 };
 
-export async function executeImageGeneration(input: ImageGenerationInput, context?: ExternalServiceContext): Promise<ImageGenerationResult> {
+export async function executeImageGeneration(input: ImageGenerationInput, context?: ImageGenerationContext): Promise<ImageGenerationResult> {
   const settings = getRuntimeImageSettings();
   const preferred = input.provider || settings.provider;
   if (input.jobId && (!input.provider || !input.model?.trim())) throw new Error('Resuming an image requires the provider and model returned with the job ID.');
@@ -373,12 +388,43 @@ export async function executeImageGeneration(input: ImageGenerationInput, contex
   }), context?.abortSignal ?? context?.signal);
 }
 
-async function executeImageRoute(input: ImageGenerationInput, settings: ImageSettings, context?: ExternalServiceContext): Promise<ImageGenerationResult> {
+async function saveImageResult(
+  filePath: string, bytes: Buffer, label: string,
+  route: Pick<ImageGenerationResult, 'provider' | 'model' | 'attemptedProviders' | 'failedProviders'>,
+): Promise<ImageGenerationResult> {
+  const outputPath = path.join(path.dirname(filePath), `${path.basename(filePath, path.extname(filePath))}${rasterExtension(bytes)}`);
+  try {
+    throwIfExternalServiceCancelled();
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    await fs.writeFile(outputPath, bytes);
+  } catch (error: any) {
+    throwIfExternalServiceCancelled();
+    return { ...route, success: false, filePath: '', providerActionMode: 'failed', job: externalServiceJob(),
+      message: `Image generation succeeded, but saving ${outputPath} failed: ${error?.message || error}. No additional generation was submitted.` };
+  }
+  return { ...route, success: true, filePath: outputPath, providerActionMode: 'provider-native',
+    message: `Real raster image generated by ${label}. Saved at ${outputPath}.` };
+}
+
+async function executeImageRoute(input: ImageGenerationInput, settings: ImageSettings, context?: ImageGenerationContext): Promise<ImageGenerationResult> {
   throwIfExternalServiceCancelled();
   if (!settings.enabled) return { success: false, filePath: '', provider: '', model: '', providerActionMode: 'failed', message: 'Image generation is disabled in External service settings.' };
   if (!input.prompt?.trim()) throw new Error('Image generation requires a non-empty prompt.');
   const width = Math.min(1920, Math.max(512, Math.round(input.width || 1024)));
   const height = Math.min(1920, Math.max(512, Math.round(input.height || 1024)));
+  if (!input.provider && usesCodexImageRoute(settings, context)) {
+    const route = { provider: 'codex' as const, model: CODEX_IMAGE_MODEL, attemptedProviders: ['codex' as const] };
+    try {
+      await assertProviderAvailable('codex');
+      const bytes = await generateCodexImage(input.prompt, width, height, externalServiceSignal());
+      assertRaster(bytes);
+      return saveImageResult(input.filePath, bytes, 'Codex using the local ChatGPT sign-in', route);
+    } catch (error) {
+      throwIfExternalServiceCancelled();
+      return { ...route, success: false, filePath: '', providerActionMode: 'failed',
+        message: error instanceof Error ? error.message : String(error) };
+    }
+  }
   const attemptedProviders: ImageProvider[] = [];
   const failedProviders: NonNullable<ImageGenerationResult['failedProviders']> = [];
   const preferred = input.provider || settings.provider;
@@ -426,18 +472,7 @@ async function executeImageRoute(input: ImageGenerationInput, settings: ImageSet
         message: `${error.message}. The provider returned an image URL; retry its download instead of generating another image.` };
       continue;
     }
-    const outputPath = path.join(path.dirname(input.filePath), `${path.basename(input.filePath, path.extname(input.filePath))}${rasterExtension(bytes)}`);
-    try {
-      throwIfExternalServiceCancelled();
-      await fs.mkdir(path.dirname(outputPath), { recursive: true });
-      await fs.writeFile(outputPath, bytes);
-    } catch (error: any) {
-      throwIfExternalServiceCancelled();
-      return { success: false, filePath: '', provider, model, providerActionMode: 'failed', attemptedProviders, failedProviders, job: externalServiceJob(),
-        message: `Image generation succeeded, but saving ${outputPath} failed: ${error?.message || error}. No additional generation was submitted.` };
-    }
-    return { success: true, filePath: outputPath, provider, model, providerActionMode: 'provider-native', attemptedProviders, failedProviders,
-      message: `Real raster image generated by ${meta.label} using ${model}. Saved at ${outputPath}.` };
+    return saveImageResult(input.filePath, bytes, `${meta.label} using ${model}`, { provider, model, attemptedProviders, failedProviders });
   }
   const job = externalServiceJob();
   return {

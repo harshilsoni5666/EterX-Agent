@@ -48,12 +48,16 @@ export function requireProviderCli(name: 'grok' | 'claude', configured?: string)
 
 // A new account must not pick up an API key, account token, bridge credential,
 // or alternate model host from the environment that started EterX.
-export function providerEnvironment(name: 'grok' | 'claude', profile: NativeProfile): NodeJS.ProcessEnv {
+export function providerCliEnvironment(): NodeJS.ProcessEnv {
   const allowed = /^(?:path|home|userprofile|appdata|localappdata|systemroot|windir|comspec|pathext|temp|tmp|tmpdir|lang|lc_\w+|username|user|shell|xdg_(?:runtime|config|data|cache)_home|xdg_runtime_dir|display|wayland_display|dbus_session_bus_address|https?_proxy|all_proxy|no_proxy|node_extra_ca_certs|ssl_cert_(?:file|dir)|claude_code_git_bash_path)$/i;
-  const env: NodeJS.ProcessEnv = {
+  return {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key))),
     NODE_ENV: process.env.NODE_ENV,
   };
+}
+
+export function providerEnvironment(name: 'grok' | 'claude', profile: NativeProfile): NodeJS.ProcessEnv {
+  const env = providerCliEnvironment();
   if (name === 'grok') return { ...env, GROK_HOME: profile.directory, NO_COLOR: '1' };
   const configDir = profile.claudeConfigDir === undefined ? profile.directory : profile.claudeConfigDir;
   return { ...env, ...(configDir && { CLAUDE_CONFIG_DIR: configDir }), DISABLE_AUTOUPDATER: '1', NO_COLOR: '1' };

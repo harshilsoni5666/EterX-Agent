@@ -3,6 +3,7 @@ import { rejectCrossOrigin } from '../../agent/_shared';
 import { hydrateServerRuntimeSettings } from '../../../../lib/agent/server-runtime-hydration';
 import { updateStoredRuntimeSettings } from '../../../../lib/agent/runtime-settings-store';
 import { applyRuntimeImageSettings, testImageProvider } from '../../../../lib/image/image-generation-runtime';
+import { testCodexImageConnection } from '../../../../lib/image/codex-image-generation';
 import { IMAGE_PROVIDER_IDS, normalizeImageSettings, type ImageProvider } from '../../../../lib/image/image-generation-config';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +19,10 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     const provider = String(body?.provider || '').trim();
+    if (provider === 'codex') {
+      const result = await testCodexImageConnection(req.signal);
+      return NextResponse.json({ ok: true, provider, model: result.model, result: { message: result.message } });
+    }
     if (!isImageProvider(provider)) {
       return NextResponse.json({ ok: false, error: 'Unknown image generation provider.' }, { status: 400 });
     }

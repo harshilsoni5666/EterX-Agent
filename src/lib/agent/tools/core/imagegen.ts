@@ -43,7 +43,7 @@ Use for creative images: photos, illustrations, product shots, UI mockups, cover
 
 Do NOT return SVG/HTML placeholders when the user requested a generated raster image.
 
-Uses the enabled provider and fallback order in External service settings. You may select any enabled provider for this call. If providerActionMode is pending, resume using the returned job's provider, model, and id as jobId; do not submit another generation. Failures include the attempted providers and reasons.
+Uses the active image route in External service settings. On a ChatGPT plan model with Codex image generation enabled, leave provider and model unset to use the local Codex sign-in. Other routes use the configured provider and fallback order. If providerActionMode is pending, resume using the returned job's provider, model, and id as jobId.
 
 Styles: realistic, illustration, diagram, icon, abstract, photo, 3d, anime, logo, ui, product, landscape.`,
   category: 'core',
