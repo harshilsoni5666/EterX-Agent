@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  AppWindow, Bell, CalendarClock, Camera, ClipboardCheck, Eye, FilePenLine,
+  AppWindow, Bell, BookOpenText, CalendarClock, Camera, ClipboardCheck, Eye, FilePenLine,
   FileText, Images, Keyboard, MessageSquareMore, Monitor, MousePointerClick,
   PanelsTopLeft, PhoneOff, Plug, ScreenShare, SquareTerminal, Timer, Video,
 } from 'lucide-react';
@@ -62,6 +62,8 @@ for (const [toolName, icon] of Object.entries({
   image_asset_search: Images,
   video_generator: Video,
   ask_user: MessageSquareMore,
+  spawn_sub_agent: BookOpenText,
+  select_sub_agent: BookOpenText,
   connector_mcp: Plug,
   agent_builder_run_quality_check: ClipboardCheck,
   end_call: PhoneOff,
@@ -78,6 +80,8 @@ assert.equal(resolveToolTraceIcon({ name: 'computer', args: { action: 'type_into
 assert.equal(resolveToolTraceIcon({ name: 'computer' }), Monitor);
 assert.equal(resolveToolTraceIcon({ type: 'browser', text: 'Right clicked' }), MousePointerClick);
 assert.equal(resolveToolTraceIcon({ text: 'Reading file' }), FileText);
+assert.equal(resolveToolTraceIcon({ text: 'Spawning sub-agents' }), BookOpenText);
+assert.equal(resolveToolTraceIcon({ iconCategory: 'agent' }), BookOpenText);
 assert.equal(resolveToolTraceIcon({ toolName: 'workspace_run_command', text: 'Clicked', toolArgs: { command: 'read skill.md' } }), SquareTerminal);
 assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', text: 'Clicked', iconCategory: 'computer' }), undefined);
 assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', icon: 'filetext', iconCategory: 'file_read' }), FileText);
