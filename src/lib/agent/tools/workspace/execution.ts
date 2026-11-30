@@ -325,7 +325,7 @@ async function executeTerminalCommand(
     const page = outputKind === 'read' && result.taskId
       ? await getTerminalBackgroundTaskStatus(result.taskId, ownerChatId(context), 0, outputLimit) : null;
     const rawStdout = page ? String(page.stdout || '') : typeof result.stdout === 'string' ? result.stdout : String(result.output || '');
-    const rawStderr = page ? String(page.stderr || '') : String(result.stderr || '');
+    const rawStderr = String(page?.outputReadError || (page ? page.stderr : result.stderr) || '');
     const stderrView = keepRecentOutput(rawStderr, Math.min(rawStderr.length,
       Math.max(Math.floor(outputLimit * 0.4), outputLimit - Math.min(rawStdout.length, outputLimit))));
     const bufferNotice = !page && Number(result.droppedOutputChars || 0) > 0
@@ -338,7 +338,7 @@ async function executeTerminalCommand(
       program: result.program,
       args: result.args,
       outputKind,
-      success: Boolean(result.success),
+      success: Boolean(result.success) && !page?.outputReadError,
       stdout: bufferNotice + stdoutView.text,
       stderr: stderrView.text,
       exitCode: result.stillRunning ? null : result.exitCode ?? (result.success ? 0 : 1),
@@ -396,17 +396,30 @@ function terminalTaskResult(task: any, taskId: string, mode: string): any {
   }
   const running = Boolean(task.running || task.status === 'running');
   const status = String(task.status || (running ? 'running' : 'unknown'));
-  const killed = status === 'killed';
+  const managing = mode === 'kill' || mode === 'background';
+  const processExitCode = running || status === 'unknown' ? null : task.exitCode ?? null;
+  let success = !task.outputReadError && (running || task.success === true);
+  let message = task.message;
+  if (mode === 'kill') {
+    success = status === 'killed';
+    message = success ? `Managed terminal task ${taskId} terminated.`
+      : `Managed terminal task ${taskId} was not stopped (status: ${status}).`;
+  } else if (mode === 'background') {
+    success = running && task.background === true;
+    message = success ? `Managed terminal task ${taskId} is running in the background.`
+      : `Managed terminal task ${taskId} cannot be moved to the background (status: ${status}).`;
+  }
   return {
-    success: mode === 'kill' ? killed : running || task.success !== false,
+    success,
     command: task.command,
     program: task.program,
     args: task.args,
     outputKind: task.outputKind ?? resolveTerminalOutputKind(String(task.command || '')),
     // Output is the chronological combined stream; return it only once.
     stdout: String(task.output ?? task.stdout ?? ''),
-    stderr: '',
-    exitCode: running || status === 'unknown' ? null : task.exitCode ?? (task.success === false ? 1 : 0),
+    stderr: managing ? '' : task.outputReadError || '',
+    exitCode: managing ? (success ? 0 : 1) : processExitCode,
+    ...(managing && { processExitCode }),
     timedOut: Boolean(task.timedOut),
     stillRunning: running,
     backgroundTaskId: task.background ? taskId : undefined,
@@ -430,11 +443,7 @@ function terminalTaskResult(task: any, taskId: string, mode: string): any {
     mode,
     status,
     _consoleTraceEmitted: task._consoleTraceEmitted === true,
-    message: mode === 'kill'
-      ? killed
-        ? `Managed terminal task ${taskId} terminated.`
-        : `Managed terminal task ${taskId} was not running (status: ${status}).`
-      : task.message,
+    message,
   };
 }
 
@@ -479,6 +488,7 @@ export const workspaceRunCommandTool: ToolDefinition = {
     stdout: z.string(),
     stderr: z.string(),
     exitCode: z.number().nullable().optional(),
+    processExitCode: z.number().nullable().optional().describe('The managed process exit code during a kill or background operation.'),
     timedOut: z.boolean().optional(),
     timeoutMs: z.number().optional(),
     processId: z.string().optional(),

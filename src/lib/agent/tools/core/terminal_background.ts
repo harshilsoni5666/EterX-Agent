@@ -721,7 +721,7 @@ export async function readTerminalTasks(
     }
   }));
   let results = await snapshot();
-  while (results.length > 0 && results.every(result => result?.running && !result.hasNewOutput)
+  while (results.length > 0 && results.every(result => result?.running && !result.hasNewOutput && !result.outputReadError)
     && !options.signal?.aborted && Date.now() < deadline) {
     await new Promise<void>(resolve => {
       const done = () => { clearTimeout(timer); options.signal?.removeEventListener('abort', done); resolve(); };
@@ -737,7 +737,7 @@ export async function readTerminalTasks(
 export async function waitTerminalTask(taskId: string, ownerChatId: string, timeoutMs: number, sinceOffset?: number, signal?: AbortSignal, maxOutputChars?: number): Promise<any | null> {
   const deadline = Date.now() + Math.max(1000, Math.min(120_000, timeoutMs));
   let result = await getTerminalBackgroundTaskStatus(taskId, ownerChatId, sinceOffset, maxOutputChars);
-  while (result?.running && !result.hasNewOutput && !signal?.aborted && Date.now() < deadline) {
+  while (result?.running && !result.hasNewOutput && !result.outputReadError && !signal?.aborted && Date.now() < deadline) {
     await new Promise<void>(resolve => {
       const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
       const timer = setTimeout(done, Math.min(500, Math.max(0, deadline - Date.now())));
@@ -1172,6 +1172,11 @@ async function withReadOutputPage(
   } catch (error: any) {
     return {
       ...result,
+      success: false,
+      stdout: '', stderr: '', output: '',
+      outputFile,
+      outputStart: start, outputEnd: start, hasNewOutput: false,
+      hasMoreOutput: false, nextOutputOffset: undefined,
       outputLimited: true,
       outputReadError: String(error?.message || error),
       nextActionNote: 'Exact retained output could not be read. This response is incomplete; use a narrow read of the original source for missing evidence. Do not infer that omitted content was inspected.',
