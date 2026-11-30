@@ -355,6 +355,9 @@ WHEN TO USE SPECIALIST: focused security, performance, architecture, QA, or rese
 
       // ═══ SPAWN: Fire-and-forget launch ═══
       case 'spawn': {
+        if (context.abortSignal?.aborted || context.isCancelled?.()) {
+          return rejectAgentAction('spawn', 'This execution was cancelled; no new tasks were admitted.');
+        }
         if (!input.tasks || input.tasks.length === 0) {
           return rejectAgentAction('spawn', 'No workers started. Pass a nonempty tasks array containing {task, name?} objects.', ['tasks']);
         }
@@ -378,11 +381,18 @@ WHEN TO USE SPECIALIST: focused security, performance, architecture, QA, or rese
 
         const parentContext = `${context.agentName || 'Main'} delegated ${taskList.length} outcomes. Integrate your own descendants and report to your parent. Original user request and restrictions:\n${context.rootUserRequest || context.workingContextRequest?.visibleText || context.conversationSummary || ''}`;
 
-        // Fire-and-forget: returns immediately
+        // The tool signal is disposed when the launch returns. Admitted work
+        // follows the lifetime of the run that delegated it.
+        const workerContext = context.runAbortSignal ? {
+          ...context,
+          abortSignal: context.runAbortSignal,
+          signal: context.runAbortSignal,
+          isCancelled: context.runIsCancelled ?? context.isCancelled,
+        } : context;
         let launch: ReturnType<typeof globalSubAgentSpawner.spawnParallelFireAndForget>;
         try { launch = globalSubAgentSpawner.spawnParallelFireAndForget(
           taskList,
-          context,
+          workerContext,
           parentContext,
           onTrace
         ); } catch (error) {

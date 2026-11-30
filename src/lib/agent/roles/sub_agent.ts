@@ -1383,6 +1383,9 @@ export class SubAgentSpawner {
         memoryScopeId: subAgentChatId,
         conversationScopeId: subAgentChatId,
         abortSignal: abortController.signal,
+        signal: abortController.signal,
+        runAbortSignal: abortController.signal,
+        runIsCancelled: () => abortController.signal.aborted || isCancelled(context.projectId, name, agentId),
         // Direct human guidance is intentionally separate from the inter-agent
         // mailbox. It is drained by this exact worker at safe loop boundaries.
         // Admit exactly one human query per safe provider boundary. Draining the
