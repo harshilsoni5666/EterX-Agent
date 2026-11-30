@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   AppWindow, Bell, BookOpenText, CalendarClock, Camera, ClipboardCheck, Eye, FilePenLine,
   FileText, Images, Keyboard, MessageSquareMore, Monitor, MousePointerClick,
-  PanelsTopLeft, PhoneOff, Plug, ScreenShare, SquareTerminal, Timer, Video,
+  PanelsTopLeft, PhoneOff, Plug, ScreenShare, SquareTerminal, Timer, UsersRound, Video,
 } from 'lucide-react';
 import { ConnectorIcon, getConnectorId, isConnectorTrace } from '../src/components/chat/agent-icons';
 import { resolveToolTraceIcon } from '../src/components/chat/tool-trace-icons';
@@ -62,8 +62,11 @@ for (const [toolName, icon] of Object.entries({
   image_asset_search: Images,
   video_generator: Video,
   ask_user: MessageSquareMore,
-  spawn_sub_agent: BookOpenText,
-  select_sub_agent: BookOpenText,
+  get_skill_guidelines: BookOpenText,
+  load_skill: BookOpenText,
+  skill_loader: BookOpenText,
+  spawn_sub_agent: UsersRound,
+  select_sub_agent: UsersRound,
   connector_mcp: Plug,
   agent_builder_run_quality_check: ClipboardCheck,
   end_call: PhoneOff,
@@ -80,8 +83,10 @@ assert.equal(resolveToolTraceIcon({ name: 'computer', args: { action: 'type_into
 assert.equal(resolveToolTraceIcon({ name: 'computer' }), Monitor);
 assert.equal(resolveToolTraceIcon({ type: 'browser', text: 'Right clicked' }), MousePointerClick);
 assert.equal(resolveToolTraceIcon({ text: 'Reading file' }), FileText);
-assert.equal(resolveToolTraceIcon({ text: 'Spawning sub-agents' }), BookOpenText);
-assert.equal(resolveToolTraceIcon({ iconCategory: 'agent' }), BookOpenText);
+assert.equal(resolveToolTraceIcon({ text: 'Spawning sub-agents' }), UsersRound);
+assert.equal(resolveToolTraceIcon({ iconCategory: 'agent' }), UsersRound);
+assert.equal(resolveToolTraceIcon({ text: 'Loading skill' }), BookOpenText);
+assert.equal(resolveToolTraceIcon({ iconCategory: 'skill' }), BookOpenText);
 assert.equal(resolveToolTraceIcon({ toolName: 'workspace_run_command', text: 'Clicked', toolArgs: { command: 'read skill.md' } }), SquareTerminal);
 assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', text: 'Clicked', iconCategory: 'computer' }), undefined);
 assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', icon: 'filetext', iconCategory: 'file_read' }), FileText);
