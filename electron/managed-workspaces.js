@@ -177,7 +177,7 @@ async function create({ chatId, kind, sourcePath, days }) {
       throw new Error('This workspace could not finish preparing. Select the option again to create a fresh workspace.');
     }
     const createdAt = Date.now();
-    const entry = { id, chatId: owner(chatId), kind, path: directoryFor(id), sourcePath: source || sourcePath || null, branch: kind === 'worktree' ? `eterx/workspace-${id.slice(0, 12)}` : null, createdAt, expiresAt: kind === 'sandbox' ? createdAt + normalizeDays(days ?? retentionDays()) * DAY : null, status: 'ready' };
+    const entry = { id, chatId: owner(chatId), kind, path: directoryFor(id), sourcePath: source || sourcePath || null, branch: kind === 'worktree' ? `worktree/task-${id.slice(0, 12)}` : null, createdAt, expiresAt: kind === 'sandbox' ? createdAt + normalizeDays(days ?? retentionDays()) * DAY : null, status: 'ready' };
     write({ ...entry, status: 'creating' });
     try {
     if (kind === 'worktree') {

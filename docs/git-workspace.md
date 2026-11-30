@@ -36,7 +36,7 @@ Git uses the machine's installed executable, credentials, hooks, and signing con
 | Git integration | On | Enables the composer branch controls and Git workspace. |
 | Git workspace tab | On | Includes Git in the workspace launcher and + menu without opening it automatically. |
 | Auto-refresh local status | On | Refreshes visible Git surfaces and on focus; does not fetch from remotes. |
-| Branch prefix | `eterx/` | Prefills new branch names; the complete name remains editable. |
+| Branch prefix | Empty | Enter a prefix to prefill names when creating branches. |
 | Branch merge method | Merge | Chooses regular merging or squash staging. |
 | Confirm before pushing | On | Shows the repository, branch, and remote destination before publishing. |
 

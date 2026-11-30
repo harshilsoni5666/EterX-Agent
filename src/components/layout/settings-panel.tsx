@@ -4987,7 +4987,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <Toggle enabled={settings.gitAutoDetect} onChange={v => updateSetting('gitAutoDetect', v)} />
                             </SettingsStackRow>
                             <SettingsStackRow title="Branch prefix" description="Prefill new branch names. You can edit the full name before creating a branch.">
-                              <input aria-label="Git branch prefix" value={settings.gitBranchPrefix} maxLength={120} onChange={event => updateSetting('gitBranchPrefix', event.target.value)} placeholder="eterx/" className={`${settingsPanelStyles.field} w-36 rounded-lg px-3 py-2 font-mono text-[13px]`} />
+                              <input aria-label="Git branch prefix" value={settings.gitBranchPrefix} maxLength={120} onChange={event => updateSetting('gitBranchPrefix', event.target.value)} placeholder="feature/" className={`${settingsPanelStyles.field} w-36 rounded-lg px-3 py-2 font-mono text-[13px]`} />
                             </SettingsStackRow>
                             <SettingsStackRow title="Branch merge method" description="Merge creates or fast-forwards a commit. Squash stages the combined changes for you to review and commit.">
                               <SegmentedControl
