@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { runTerminalCommandWithCheckIn } from '../src/lib/agent/tools/core/terminal_background';
 import { workspaceRunCommandTool } from '../src/lib/agent/tools/workspace/execution';
+import { getToolResultOutcome } from '../src/lib/agent/tool-semantics';
 
 const shell = process.platform === 'win32' ? 'powershell' : 'bash';
 const cwd = process.cwd();
@@ -66,6 +67,7 @@ async function testHandoffAndKillPreserveLiveLifecycle(): Promise<void> {
   assert.equal(killed.success, true);
   assert.equal(killed.exitCode, 0);
   assert.equal(killed.processExitCode, 143);
+  assert.equal(getToolResultOutcome(killed), 'completed');
   const settledTrace = traces.find(trace => trace.type === 'console_output' && trace.isStreaming === false);
   assert.ok(settledTrace, 'killing a background task must settle its console trace');
   assert.equal(settledTrace.exitCode, 143);

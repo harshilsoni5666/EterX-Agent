@@ -31,6 +31,7 @@ function testSkillSystemWorkRoutesSkillCreator(): void {
   assert.equal(evaluateSkillLoad('Fix skill routing.', 'skill-creator', new Set()).allowed, true);
   assert.equal(evaluateSkillLoad('Fix skill routing.', 'pdf', new Set()).allowed, true);
   assert.equal(evaluateSkillLoad('Fix skill routing.', 'unknown-skill', new Set()).allowed, false);
+  assert.equal(evaluateSkillLoad('Fix skill routing.', 'constructor', new Set()).allowed, false);
 }
 
 function testDedupIsTaskScoped(): void {
