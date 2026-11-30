@@ -7321,6 +7321,7 @@ function DeepWorkUI() {
       filePaths: message?.filePaths || message?.metadata?.filePaths,
       artifactPaths: message?.artifactPaths || message?.metadata?.artifactPaths,
       tags: message?.tags || message?.metadata?.tags,
+      payloadTruncated: message?.payloadTruncated === true || message?.metadata?.payloadTruncated === true,
       senderSubAgentId,
       senderSubAgentChatId,
       recipientAgentId,

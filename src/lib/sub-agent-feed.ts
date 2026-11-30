@@ -1,4 +1,4 @@
-import { agentIdentitiesOverlap, isFeedTurnBoundary, orderFeedTimelineLogs } from './chat-feed-lifecycle';
+import { isFeedTurnBoundary, isSettledAnswerTrace, orderFeedTimelineLogs } from './chat-feed-lifecycle';
 import { selectSubAgentUsageLogs } from './chat-usage-scope';
 import { normalizeStreamTimestamp } from './streaming-lifecycle';
 
@@ -97,12 +97,11 @@ export function projectSubAgentFeed(logs: any[], agent: any, chatId: string | nu
     });
   }
 
-  // Roster "Done" and task summaries are status metadata, never answers.
-  // Prefer the actual provider answer; completion is a lossless fallback for
-  // older histories and reconnects that missed the answer stream.
+  // A complete report can recover a turn whose stream was interrupted or
+  // missing. An excerpt from a handoff cannot supply the full answer.
   const results = new Map<string, { log: any; value: string }>();
   for (const log of projected) {
-    if (!resultTypes.has(log.type)) continue;
+    if (!resultTypes.has(log.type) || log.payloadTruncated === true) continue;
     const result = fullAnswer(log) || (log.type !== 'sub_agent_complete' ? text(log.text) : '');
     if (!result) continue;
     const existing = results.get(log.turnId);
@@ -110,13 +109,12 @@ export function projectSubAgentFeed(logs: any[], agent: any, chatId: string | nu
       results.set(log.turnId, { log, value: result });
     }
   }
-  const answerTurns = new Set(projected.filter(log => log.type === 'answer' && text(log.text)).map(log => log.turnId));
+  const answeredTurns = new Set(projected.filter(isSettledAnswerTrace).map(log => log.turnId));
   const feed = projected.flatMap(log => {
+    const result = answeredTurns.has(log.turnId) ? undefined : results.get(log.turnId);
+    if (log.type === 'answer' && result) return [];
     if (!resultTypes.has(log.type)) return [log];
-    const result = results.get(log.turnId);
-    if (!result || answerTurns.has(log.turnId) || result.log !== log) return [];
-    // Only one completion representation can supply a given turn's answer.
-    answerTurns.add(log.turnId);
+    if (!result || result.log !== log) return [];
     const completedAt = log.endTime || log.timestamp;
     return [{
       ...log,
