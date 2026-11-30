@@ -9,7 +9,7 @@ import {
   throwIfExternalServiceCancelled, waitForExternalService, withExternalServiceContext,
   externalServiceJob, rememberExternalServiceJob, externalServiceJobFailed, externalServiceJobAccessError,
   downloadExternalServiceAsset, readFalModelCatalog,
-  type ExternalServiceContext, type ExternalServiceJob,
+  type ExternalServiceContext, type ExternalServiceJob, type ExternalServiceProbe,
 } from '../external-service-runtime';
 import {
   IMAGE_PROVIDER_IDS,
@@ -127,8 +127,8 @@ const keysForProvider = (provider: ImageProvider, settings: ImageSettings, conte
   context?.runtimeSettings,
 );
 
-const providerBaseURL = (provider: ImageProvider, settings: ImageSettings, override = '') =>
-  (override || settings.baseURLs[provider] || envBaseURL(provider) || IMAGE_PROVIDER_META[provider].defaultBaseURL).replace(/\/+$/, '');
+const providerBaseURL = (provider: ImageProvider, settings: ImageSettings) =>
+  (settings.baseURLs[provider] || envBaseURL(provider) || IMAGE_PROVIDER_META[provider].defaultBaseURL).replace(/\/+$/, '');
 
 const usesCodexImageRoute = (settings: ImageSettings, context?: ImageGenerationContext) =>
   settings.useCodexForPlanModels && context?.selectedModelProvider === 'codex';
@@ -486,29 +486,27 @@ async function executeImageRoute(input: ImageGenerationInput, settings: ImageSet
   };
 }
 
-export async function testImageProvider(provider: ImageProvider, key = '', model = '', endpoint = ''): Promise<{ provider: ImageProvider; model: string; message: string }> {
+export async function testImageProvider(provider: ImageProvider, key?: string, model = '', endpoint?: string): Promise<ExternalServiceProbe & { provider: ImageProvider; model: string }> {
   const meta = IMAGE_PROVIDER_META[provider];
-  const selectedModel = model.trim() || meta.defaultModel;
-  if (!meta.available) throw new Error(meta.unavailableReason || 'Provider is unavailable.');
   const current = getRuntimeImageSettings();
-  key = key.trim() || keysForProvider(provider, current)[0] || '';
+  const selectedModel = model.trim() || current.modelByProvider[provider] || meta.defaultModel;
+  if (!meta.available) throw new Error(meta.unavailableReason || 'Provider is unavailable.');
+  const settings = { ...current, apiKeys: { ...current.apiKeys }, baseURLs: { ...current.baseURLs } };
+  if (key !== undefined) settings.apiKeys[provider] = key.trim() ? [key.trim()] : [];
+  if (endpoint !== undefined) settings.baseURLs[provider] = endpoint.trim();
+  key = keysForProvider(provider, settings)[0] || '';
   if (meta.requiresKey && !key) throw new Error(`${meta.authLabel} is required.`);
-  const settings = normalizeImageSettings({
-    ...current,
-    provider,
-    modelByProvider: { ...current.modelByProvider, [provider]: selectedModel },
-    apiKeys: { ...current.apiKeys, [provider]: key ? [key] : current.apiKeys[provider] },
-  });
-  const baseURL = providerBaseURL(provider, settings, endpoint.trim());
+  const baseURL = providerBaseURL(provider, settings);
+  const officialEndpoint = new URL(baseURL).origin === new URL(meta.defaultBaseURL).origin;
   if (provider === 'fal') {
     await readFalModelCatalog(baseURL, key, selectedModel);
-    return { provider, model: selectedModel, message: `FAL advertised '${selectedModel}' in its public catalog. Credentials and image generation access remain unverified.` };
+    return { provider, model: selectedModel, verification: 'catalog', message: `FAL lists '${selectedModel}' in its public catalog. A generation request checks the key and account access.` };
   }
   if (provider === 'deepinfra') {
     const payload = await jsonRequest(`${baseURL}/models/list`, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } }, 20_000);
     const entries = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
     if (!entries.some((entry: any) => (entry?.model_name || entry?.id) === selectedModel)) throw new Error(`DeepInfra did not advertise '${selectedModel}' in its model catalog; generation access remains unverified.`);
-    return { provider, model: selectedModel, message: `DeepInfra advertised '${selectedModel}' in its public catalog. Credentials and image generation access remain unverified.` };
+    return { provider, model: selectedModel, verification: 'catalog', message: `DeepInfra lists '${selectedModel}' in its public catalog. A generation request checks the key and account access.` };
   }
   if (provider === 'openai' || provider === 'xai') {
     const payload = await jsonRequest(`${baseURL}/models`, { headers: { Authorization: `Bearer ${key.trim()}`, Accept: 'application/json' } }, 20_000);
@@ -517,6 +515,10 @@ export async function testImageProvider(provider: ImageProvider, key = '', model
     if (ids.length === 0) throw new Error(`${meta.label} returned no model catalog.`);
     if (!ids.includes(selectedModel)) throw new Error(`${meta.label} does not advertise the selected model '${selectedModel}'.`);
   } else if (provider === 'openrouter') {
+    if (officialEndpoint) {
+      const account = await jsonRequest(`${baseURL}/key`, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } }, 20_000);
+      if (!account?.data || typeof account.data !== 'object') throw new Error('OpenRouter did not confirm the current API key.');
+    }
     const payload = await jsonRequest(`${baseURL}/images/models`, { headers: { Authorization: `Bearer ${key.trim()}`, Accept: 'application/json' } }, 20_000);
     const ids = Array.isArray(payload?.data) ? payload.data.map((entry: any) => String(entry?.id || '').trim()).filter(Boolean) : [];
     if (ids.length === 0) throw new Error('OpenRouter returned no image model catalog.');
@@ -531,7 +533,9 @@ export async function testImageProvider(provider: ImageProvider, key = '', model
       },
     }, 20_000);
   }
-  return { provider, model: selectedModel, message: ['openai', 'openrouter', 'xai'].includes(provider)
-    ? `${meta.label} advertised '${selectedModel}' in its catalog. This does not establish image generation access.`
-    : `${meta.label} responded to a read-only endpoint request. Model access and image generation have not been verified.` };
+  const foundModel = ['openai', 'openrouter', 'xai'].includes(provider);
+  const verification = officialEndpoint ? 'credentials' : foundModel ? 'catalog' : 'endpoint';
+  return { provider, model: selectedModel, verification, message: foundModel
+    ? `${meta.label} returned '${selectedModel}' in its catalog. Generation access is checked when an image is requested.`
+    : `${meta.label} responded to the connection check. Generation access is checked when an image is requested.` };
 }

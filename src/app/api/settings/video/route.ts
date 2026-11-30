@@ -4,6 +4,7 @@ import { hydrateServerRuntimeSettings } from '../../../../lib/agent/server-runti
 import { updateStoredRuntimeSettings } from '../../../../lib/agent/runtime-settings-store';
 import { applyRuntimeVideoSettings, testVideoProvider } from '../../../../lib/video/video-generation-runtime';
 import { VIDEO_PROVIDER_IDS, normalizeVideoSettings, type VideoProvider } from '../../../../lib/video/video-generation-config';
+import { withExternalServiceContext } from '../../../../lib/external-service-runtime';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -19,8 +20,11 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
     const provider = String(body?.provider || '').trim();
     if (!isVideoProvider(provider)) return NextResponse.json({ ok: false, error: 'Unknown video generation provider.' }, { status: 400 });
-    const result = await testVideoProvider(provider, String(body?.key || ''), String(body?.model || ''), String(body?.baseURL || ''));
-    return NextResponse.json({ ok: true, provider, model: result.model, result: { message: result.message } });
+    const result = await withExternalServiceContext({ signal: req.signal }, () => testVideoProvider(
+      provider, typeof body?.key === 'string' ? body.key : undefined,
+      String(body?.model || ''), typeof body?.baseURL === 'string' ? body.baseURL : undefined,
+    ));
+    return NextResponse.json({ ok: true, provider, model: result.model, result: { message: result.message, verification: result.verification } });
   } catch (error: any) {
     return NextResponse.json({ ok: false, error: error?.message || 'Video provider test failed.' }, { status: 502 });
   }

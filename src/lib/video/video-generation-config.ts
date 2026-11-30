@@ -66,8 +66,8 @@ export const VIDEO_PROVIDER_META: Record<VideoProvider, VideoProviderMeta> = {
     available: true,
   },
   openai: {
-    label: 'OpenAI Sora',
-    description: 'OpenAI Videos API with Sora 2, optional image references, and downloadable MP4 output.',
+    label: 'OpenAI Sora (legacy)',
+    description: 'An existing relay compatible with the retired OpenAI Videos API.',
     requiresKey: true,
     supportsImageInput: true,
     supportsAudioOutput: true,
@@ -75,8 +75,8 @@ export const VIDEO_PROVIDER_META: Record<VideoProvider, VideoProviderMeta> = {
     authLabel: 'OpenAI API key',
     keyPlaceholder: 'Paste OpenAI API key',
     models: [
-      { id: 'sora-2', label: 'Sora 2', description: 'Current Sora video generation with synced audio.' },
-      { id: 'sora-2-pro', label: 'Sora 2 Pro', description: 'Higher-cost Sora quality tier when enabled for the account.' },
+      { id: 'sora-2', label: 'Sora 2', description: 'Legacy model identifier for compatible relays.' },
+      { id: 'sora-2-pro', label: 'Sora 2 Pro', description: 'Legacy Pro identifier for compatible relays.' },
     ],
     defaultModel: 'sora-2',
     defaultBaseURL: 'https://api.openai.com/v1',
@@ -216,6 +216,15 @@ export const VIDEO_PROVIDER_META: Record<VideoProvider, VideoProviderMeta> = {
     available: true,
   },
 };
+
+export const OPENAI_VIDEO_RETIREMENT = 'OpenAI retired its hosted Videos API. Choose another video provider or enter the URL of an existing compatible relay.';
+
+export function isRetiredVideoEndpoint(provider: VideoProvider, baseURL: string): boolean {
+  if (provider !== 'openai') return false;
+  try {
+    return new URL(baseURL || VIDEO_PROVIDER_META.openai.defaultBaseURL).hostname.replace(/\.$/, '') === 'api.openai.com';
+  } catch { return false; }
+}
 
 export const DEFAULT_VIDEO_SETTINGS: VideoSettings = {
   enabled: true,

@@ -142,7 +142,9 @@ import {
   DEFAULT_VIDEO_SETTINGS,
   VIDEO_PROVIDER_IDS,
   VIDEO_PROVIDER_META,
+  isRetiredVideoEndpoint,
   normalizeVideoSettings,
+  OPENAI_VIDEO_RETIREMENT,
   type VideoProvider,
   type VideoSettings,
 } from '../../lib/video/video-generation-config';
@@ -1117,7 +1119,9 @@ const ApiKeyPoolEditor: React.FC<{
   testBaseURL?: string;
   testBody?: (key: string) => Record<string, unknown>;
   testProvider?: string;
-}> = ({ provider, providerLabel, value, sync, onChange, minRows = 1, maxRows, scopeControl, showTest = true, testEndpoint, testBaseURL, testBody, testProvider }) => {
+  testModel?: string;
+  testDisabled?: boolean;
+}> = ({ provider, providerLabel, value, sync, onChange, minRows = 1, maxRows, scopeControl, showTest = true, testEndpoint, testBaseURL, testBody, testProvider, testModel, testDisabled }) => {
   const buildRows = useCallback((rawValue: string) => {
     const parsed = splitApiKeyPool(rawValue).slice(0, maxRows || Number.POSITIVE_INFINITY);
     const rowCount = Math.max(minRows, parsed.length || 1);
@@ -1132,7 +1136,7 @@ const ApiKeyPoolEditor: React.FC<{
   const [visibleRows, setVisibleRows] = useState<Record<number, boolean>>({});
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
-  const [testingStatus, setTestingStatus] = useState<Record<number, 'idle' | 'testing' | 'success' | 'failed'>>({});
+  const [testingStatus, setTestingStatus] = useState<Record<number, 'idle' | 'testing' | 'success' | 'partial' | 'failed'>>({});
   const keyRowsRevision = useRef(0);
   const acknowledgedKeyPool = useRef(serializeApiKeyPool(splitApiKeyPool(value)));
 
@@ -1159,7 +1163,7 @@ const ApiKeyPoolEditor: React.FC<{
     setCopiedIndex(null);
     setDraggedIndex(null);
     setTestingStatus({});
-  }, [provider, testEndpoint, testBaseURL, testProvider]);
+  }, [provider, testEndpoint, testBaseURL, testModel, testProvider]);
 
   const commitRows = useCallback((nextRows: string[]) => {
     const serialized = serializeApiKeyPool(nextRows);
@@ -1177,7 +1181,7 @@ const ApiKeyPoolEditor: React.FC<{
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...(testEndpoint
-            ? (testBody ? testBody(key.trim()) : { provider, key: key.trim(), baseURL: testBaseURL || '' })
+            ? (testBody ? testBody(key.trim()) : { provider, key: key.trim(), baseURL: testBaseURL || '', model: testModel })
             : { apiKeys: { [provider]: key.trim() }, providers: [provider], replaceRuntimeKeys: true, ...(testBaseURL ? { baseURLs: { [provider]: testBaseURL } } : {}) })
         }),
       });
@@ -1186,7 +1190,8 @@ const ApiKeyPoolEditor: React.FC<{
       if (res.ok && data?.ok && (testEndpoint
         ? data?.connected !== false && (data?.provider === provider || data?.provider === testProvider)
         : data?.providers?.[provider]?.connected)) {
-        setTestingStatus(prev => ({ ...prev, [index]: 'success' }));
+        const verification = data?.result?.verification;
+        setTestingStatus(prev => ({ ...prev, [index]: verification === 'catalog' || verification === 'endpoint' ? 'partial' : 'success' }));
       } else {
         setTestingStatus(prev => ({ ...prev, [index]: 'failed' }));
       }
@@ -1389,18 +1394,18 @@ const ApiKeyPoolEditor: React.FC<{
                   placeholder={index === 0 ? 'Paste provider API key' : 'Paste another key'}
                   className={`${settingsPanelStyles.field} h-9 min-w-0 flex-[1_1_8rem] rounded-xl px-3 text-[12px] font-mono transition-colors`}
                 />
-                {showTest && <button
+                <button
                   type="button"
                   onClick={() => setVisibleRows(prev => ({ ...prev, [index]: !prev[index] }))}
                   className="grid h-9 w-9 place-items-center rounded-lg bg-white/[0.045] text-[#A7A7A7] transition-colors hover:bg-white/[0.08] hover:text-[#F1F1F1]"
                   title={isVisible ? 'Hide key' : 'Show key'}
                 >
                   {isVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                </button>}
-                <button
+                </button>
+                {showTest && <button
                   type="button"
                   onClick={() => testKeyConnection(index, row)}
-                  disabled={!keyValue || testingStatus[index] === 'testing'}
+                  disabled={testDisabled || !keyValue || testingStatus[index] === 'testing'}
                   className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                     testingStatus[index] === 'testing'
                       ? 'bg-white/[0.045] text-[#A7A7A7]'
@@ -1410,7 +1415,7 @@ const ApiKeyPoolEditor: React.FC<{
                           ? 'bg-red-500/10 text-red-300 '
                           : 'bg-white/[0.045] text-[#A7A7A7] hover:bg-white/[0.08] hover:text-[#F1F1F1]'
                   }`}
-                  title="Test key connection"
+                  title={testingStatus[index] === 'partial' ? 'The read-only check passed. Key access is checked during generation.' : 'Test key connection'}
                 >
                   {testingStatus[index] === 'testing' ? (
                     <Spinner className="h-3.5 w-3.5" />
@@ -1418,10 +1423,12 @@ const ApiKeyPoolEditor: React.FC<{
                     <Check className="h-3.5 w-3.5" />
                   ) : testingStatus[index] === 'failed' ? (
                     <X className="h-3.5 w-3.5" />
+                  ) : testingStatus[index] === 'partial' ? (
+                    <span>Read-only</span>
                   ) : (
                     <span>Test</span>
                   )}
-                </button>
+                </button>}
                 <button
                   type="button"
                   onClick={() => copyRow(index, row)}
@@ -1470,6 +1477,229 @@ const ProviderMark: React.FC<{ provider: string; className?: string }> = ({ prov
     <ProviderIconAsset provider={provider} className="h-4 w-4" />
   </span>
 );
+
+type RouteSettings<Provider extends string> = {
+  provider: Provider;
+  fallbackProviders: Provider[];
+};
+
+function providerRole<Provider extends string>(provider: Provider, settings: RouteSettings<Provider>) {
+  if (provider === settings.provider) return 'Primary';
+  const fallback = settings.fallbackProviders.indexOf(provider);
+  return fallback < 0 ? 'Off' : `Fallback ${fallback + 1}`;
+}
+
+type MediaRouteSettings<Provider extends string> = RouteSettings<Provider> & {
+  modelByProvider: Partial<Record<Provider, string>>;
+  baseURLs: Partial<Record<Provider, string>>;
+  apiKeys: Partial<Record<Provider, string[]>>;
+};
+
+type MediaProviderDetails = {
+  label: string;
+  description: string;
+  authLabel: string;
+  defaultBaseURL: string;
+  defaultModel: string;
+  models: Array<{ id: string; label: string; description: string }>;
+};
+
+function MediaProviderEditor({ kind, provider, meta, model, baseURL, keys, capabilities, notice, onModel, onEndpoint, onKeys }: {
+  kind: 'image' | 'video';
+  provider: string;
+  meta: MediaProviderDetails;
+  model: string;
+  baseURL: string;
+  keys: string[];
+  capabilities: string[];
+  notice?: string;
+  onModel: (value: string) => void;
+  onEndpoint: (value: string) => void;
+  onKeys: (value: string) => void;
+}) {
+  const [modelDraft, setModelDraft] = useState({ saved: model, value: model });
+  const [endpointDraft, setEndpointDraft] = useState({ saved: baseURL, value: baseURL });
+  const modelText = modelDraft.saved === model ? modelDraft.value : model;
+  const endpointText = endpointDraft.saved === baseURL ? endpointDraft.value : baseURL;
+  const endpoint = endpointText.trim().replace(/\/+$/, '');
+  let parsedEndpoint: URL | undefined;
+  try { if (endpoint) parsedEndpoint = new URL(endpoint); } catch { /* Report the invalid draft below. */ }
+  const invalidEndpoint = Boolean(endpoint && (!parsedEndpoint || !['http:', 'https:'].includes(parsedEndpoint.protocol)
+    || parsedEndpoint.username || parsedEndpoint.password || parsedEndpoint.search || parsedEndpoint.hash));
+  const selectedModel = modelText.trim() || meta.defaultModel;
+  const key = keys[0] || '';
+  const request = useMemo(() => ({ provider, key, model: selectedModel, baseURL: endpoint }), [provider, key, selectedModel, endpoint]);
+  const [probe, setProbe] = useState<{ request: typeof request; status: 'testing' | 'success' | 'partial' | 'failed'; message: string } | null>(null);
+  const currentProbe = probe?.request === request ? probe : null;
+  const probeController = useRef<AbortController | null>(null);
+  useEffect(() => () => probeController.current?.abort(), [request]);
+  const endpointId = React.useId();
+
+  const checkConnection = async () => {
+    const controller = new AbortController();
+    probeController.current?.abort();
+    probeController.current = controller;
+    setProbe({ request, status: 'testing', message: 'Checking provider connection…' });
+    try {
+      const response = await fetch(`/api/settings/${kind}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request), signal: controller.signal,
+      });
+      const data = await response.json();
+      if (controller.signal.aborted) return;
+      if (!response.ok || !data?.ok) throw new Error(data?.error || 'Connection check failed.');
+      const partial = data.result?.verification === 'catalog' || data.result?.verification === 'endpoint';
+      setProbe({ request, status: partial ? 'partial' : 'success', message: data.result?.message || 'Provider responded to the connection check.' });
+    } catch (error) {
+      if (!controller.signal.aborted) setProbe({ request, status: 'failed', message: error instanceof Error ? error.message : 'Connection check failed.' });
+    }
+  };
+
+  return (
+    <>
+      <SettingsStackRow title="Model" searchTarget={`${kind}-model`} description={`Choose a suggested model or enter a model ID for ${meta.label}.`} tall>
+        <div className="flex w-full flex-col gap-2">
+          <ModernSelect value={selectedModel} onChange={value => { setModelDraft({ saved: value, value }); onModel(value); }}
+            className="w-full" options={meta.models.map(item => ({ value: item.id, label: item.label, description: item.description }))} />
+          <input aria-label={`${meta.label} model ID`} value={modelText}
+            onChange={event => setModelDraft({ saved: model, value: event.target.value })}
+            onBlur={() => { if (selectedModel !== model) onModel(selectedModel); setModelDraft({ saved: selectedModel, value: selectedModel }); }}
+            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+            placeholder="Exact model ID" spellCheck={false} maxLength={240}
+            className={`${settingsPanelStyles.field} h-9 w-full rounded-xl px-3 text-[12px] font-mono`} />
+        </div>
+      </SettingsStackRow>
+      <SettingsStackRow title="Custom endpoint" searchTarget={`${kind}-endpoint`} description="Enter the base URL for a private relay or provider deployment." tall>
+        <div className="w-full">
+          <input aria-label={`${meta.label} base URL`} aria-invalid={invalidEndpoint || undefined}
+            aria-describedby={invalidEndpoint ? endpointId : undefined} value={endpointText}
+            onChange={event => setEndpointDraft({ saved: baseURL, value: event.target.value })}
+            onBlur={() => {
+              if (invalidEndpoint) return;
+              if (endpoint !== baseURL) onEndpoint(endpoint);
+              setEndpointDraft({ saved: endpoint, value: endpoint });
+            }}
+            onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+            placeholder={meta.defaultBaseURL} spellCheck={false} maxLength={2048}
+            className={`${settingsPanelStyles.field} h-10 w-full rounded-xl px-3 text-[12px] font-mono`} />
+          {invalidEndpoint && <p id={endpointId} className="mt-2 text-xs text-red-300">Enter an HTTP or HTTPS base URL without credentials, query parameters, or a fragment.</p>}
+        </div>
+      </SettingsStackRow>
+      {!!capabilities.length && (
+        <div className="flex flex-wrap gap-2 px-4 py-3" aria-label="Provider capabilities">
+          {capabilities.map(label => <span key={label} className="rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]">{label}</span>)}
+        </div>
+      )}
+      <SettingsStackRow title="Provider credentials" searchTarget={`${kind}-credentials`}
+        description="Add up to three keys for this provider. An empty pool can use a matching model key or an environment key." tall>
+        <ApiKeyPoolEditor provider={provider} providerLabel={meta.authLabel} value={keys.join('\n')}
+          maxRows={3} testEndpoint={`/api/settings/${kind}`} testBaseURL={endpoint} testModel={selectedModel}
+          testDisabled={invalidEndpoint} onChange={onKeys} />
+      </SettingsStackRow>
+      <SettingsStackRow title="Connection check" searchTarget={`test-${kind}-connection`}
+        description="Checks the provider without starting a generation request.">
+        <button type="button" disabled={invalidEndpoint || currentProbe?.status === 'testing'}
+          onClick={() => void checkConnection()}
+          className="rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 py-2 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-40">
+          {currentProbe?.status === 'testing' ? 'Checking…' : 'Check connection'}
+        </button>
+      </SettingsStackRow>
+      {(currentProbe || notice) && (
+        <p role="status" className={`px-4 py-3 text-[12px] leading-5 ${currentProbe?.status === 'failed' ? 'text-red-300'
+          : currentProbe?.status === 'success' ? 'text-emerald-300' : 'text-[var(--muted-foreground)]'}`}>
+          {currentProbe?.message || notice}
+        </p>
+      )}
+    </>
+  );
+}
+
+function MediaProviderSettings<Provider extends string, Settings extends MediaRouteSettings<Provider>>({
+  kind, settings, providers, catalog, update, description, capabilities, providerNotice,
+}: {
+  kind: 'image' | 'video';
+  settings: Settings;
+  providers: readonly Provider[];
+  catalog: Record<Provider, MediaProviderDetails>;
+  update: (change: (current: Settings) => Settings) => void;
+  description: string;
+  capabilities: (provider: Provider) => string[];
+  providerNotice?: (provider: Provider, baseURL: string) => string | undefined;
+}) {
+  const [selected, setSelected] = useState<Provider | null>(null);
+  const edited = selected || settings.provider;
+  const meta = catalog[edited];
+  const baseURL = settings.baseURLs[edited] || '';
+  const options = providers.map(provider => ({
+    value: provider, label: catalog[provider].label, description: catalog[provider].description,
+  }));
+  const readSelection = (value: string) => providers.find(provider => provider === value);
+  const fallbacks = [...settings.fallbackProviders, ...providers.filter(provider =>
+    provider !== settings.provider && !settings.fallbackProviders.includes(provider))];
+
+  const moveFallback = (provider: Provider, offset: -1 | 1) => update(current => {
+    const order = [...current.fallbackProviders];
+    const index = order.indexOf(provider);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= order.length) return current;
+    [order[index], order[target]] = [order[target], order[index]];
+    return { ...current, fallbackProviders: order };
+  });
+
+  return (
+    <>
+      <SettingsStack>
+        <SettingsStackRow title="Primary provider" searchTarget={`${kind}-provider`} description={description}>
+          <ModernSelect value={settings.provider} options={options} className="w-[270px]" onChange={value => {
+            const provider = readSelection(value);
+            if (!provider || provider === settings.provider) return;
+            setSelected(null);
+            update(current => ({ ...current, provider, fallbackProviders: [current.provider, ...current.fallbackProviders].filter(id => id !== provider) }));
+          }} />
+        </SettingsStackRow>
+        <SettingsStackRow title="Configure provider" searchTarget={`${kind}-configure`}
+          description={`${meta.label} · ${providerRole(edited, settings)}`}>
+          <ModernSelect value={edited} options={options.map(option => ({ ...option, tag: providerRole(option.value, settings) }))}
+            className="w-[270px]" onChange={value => { const provider = readSelection(value); if (provider) setSelected(provider); }} />
+        </SettingsStackRow>
+        <MediaProviderEditor key={edited} kind={kind} provider={edited} meta={meta} model={settings.modelByProvider[edited] || meta.defaultModel}
+          baseURL={baseURL} keys={settings.apiKeys[edited] || []} capabilities={capabilities(edited)} notice={providerNotice?.(edited, baseURL)}
+          onModel={model => update(current => ({ ...current, modelByProvider: { ...current.modelByProvider, [edited]: model } }))}
+          onEndpoint={endpoint => update(current => ({ ...current, baseURLs: { ...current.baseURLs, [edited]: endpoint } }))}
+          onKeys={value => update(current => ({ ...current, apiKeys: { ...current.apiKeys, [edited]: splitApiKeyPool(value).slice(0, 3) } }))} />
+      </SettingsStack>
+      <div data-settings-search-target={`${kind}-fallbacks`} tabIndex={-1} className="eterx-settings-stack mt-3">
+        <SettingsStackRow title="Fallback providers" description="Enabled providers are tried in the order shown when a request needs another route." />
+        {fallbacks.map(provider => {
+          const index = settings.fallbackProviders.indexOf(provider);
+          const enabled = index >= 0;
+          const label = catalog[provider].label;
+          return (
+            <div key={provider} className="eterx-settings-stack-row flex flex-wrap items-center gap-3">
+              <Toggle label={`${label} fallback`} enabled={enabled} onChange={on => update(current => ({
+                ...current, fallbackProviders: on ? [...current.fallbackProviders, provider] : current.fallbackProviders.filter(id => id !== provider),
+              }))} />
+              <ProviderMark provider={provider} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] font-medium text-[var(--foreground)]">{label}</div>
+                <div className="truncate text-[11px] text-[var(--muted-foreground)]">{settings.modelByProvider[provider] || catalog[provider].defaultModel}</div>
+              </div>
+              {enabled && (
+                <div className="flex shrink-0 items-center gap-2">
+                  <span className="text-[11px] tabular-nums text-[var(--muted-foreground)]">{providerRole(provider, settings)}</span>
+                  <button type="button" aria-label={`Move ${label} earlier`} disabled={index === 0}
+                    onClick={() => moveFallback(provider, -1)} className="rounded-md px-2 py-1 hover:bg-[var(--muted)] disabled:opacity-30">↑</button>
+                  <button type="button" aria-label={`Move ${label} later`} disabled={index === settings.fallbackProviders.length - 1}
+                    onClick={() => moveFallback(provider, 1)} className="rounded-md px-2 py-1 hover:bg-[var(--muted)] disabled:opacity-30">↓</button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
 
 function observeSettingsScrollEdges(viewport: HTMLElement | null) {
   const frame = viewport?.parentElement;
@@ -1875,10 +2105,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const [availableTerminalShells, setAvailableTerminalShells] = useState<string[]>([]);
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
+  const [selectedSearchEditor, setSelectedSearchEditor] = useState<SearchProvider | null>(null);
   const [imageSettings, setImageSettings] = useState<ImageSettings>(DEFAULT_IMAGE_SETTINGS);
-  const [imageProbe, setImageProbe] = useState<{ provider: ImageProvider | 'codex'; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'freepik', status: 'idle', message: '' });
+  const [codexImageProbe, setCodexImageProbe] = useState<{ status: 'testing' | 'success' | 'failed'; message: string } | null>(null);
   const [videoSettings, setVideoSettings] = useState<VideoSettings>(DEFAULT_VIDEO_SETTINGS);
-  const [videoProbe, setVideoProbe] = useState<{ provider: VideoProvider; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'google', status: 'idle', message: '' });
   const [liveApiKeys, setLiveApiKeys] = useState<Record<string, string>>({});
   const [apiSyncStatus, setApiSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [apiSyncMessage, setApiSyncMessage] = useState('Runtime keys are local until synced.');
@@ -1964,12 +2194,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   modelApiKeysRef.current = modelApiKeys;
   modelOverridesRef.current = modelOverrides;
   const terminalShellOptions = getTerminalShellOptions(terminalPlatform, availableTerminalShells);
-  const selectedSearchMeta = SEARCH_PROVIDER_META[searchSettings.provider];
-  const selectedImageMeta = IMAGE_PROVIDER_META[imageSettings.provider];
-  const selectedImageModel = imageSettings.modelByProvider[imageSettings.provider] || selectedImageMeta.defaultModel;
-  const selectedVideoMeta = VIDEO_PROVIDER_META[videoSettings.provider];
-  const selectedVideoModel = videoSettings.modelByProvider[videoSettings.provider] || selectedVideoMeta.defaultModel;
-  const selectedSearchServices = searchSettings.enabledServices[searchSettings.provider] || [...SEARCH_SERVICE_IDS];
+  const editedSearchProvider = selectedSearchEditor || searchSettings.provider;
+  const primarySearchMeta = SEARCH_PROVIDER_META[searchSettings.provider];
+  const selectedSearchMeta = SEARCH_PROVIDER_META[editedSearchProvider];
+  const selectedSearchServices = searchSettings.enabledServices[editedSearchProvider] || [...SEARCH_SERVICE_IDS];
 
   const refreshBrowserRuntimeStatus = useCallback(async () => {
     if (browserRuntimeBusyRef.current) return;
@@ -3299,42 +3527,18 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     setHasChanges(true);
   }, [persistDesktopRuntimeSettings]);
 
-  const updateImageKeyPool = useCallback((provider: ImageProvider, value: string) => {
-    updateImageSettings(current => ({
-      ...current,
-      apiKeys: { ...current.apiKeys, [provider]: splitApiKeyPool(value).slice(0, 3) },
-    }));
-  }, [updateImageSettings]);
-
-  const moveImageFallback = useCallback((provider: ImageProvider, direction: -1 | 1) => {
-    updateImageSettings(current => {
-      const index = current.fallbackProviders.indexOf(provider);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.fallbackProviders.length) return current;
-      const fallbackProviders = [...current.fallbackProviders];
-      [fallbackProviders[index], fallbackProviders[target]] = [fallbackProviders[target], fallbackProviders[index]];
-      return { ...current, fallbackProviders };
-    });
-  }, [updateImageSettings]);
-
-  const testImageConnection = useCallback(async (provider: ImageProvider | 'codex') => {
-    setImageProbe({ provider, status: 'testing', message: 'Checking live connectivity...' });
+  const checkCodexImageSignIn = useCallback(async () => {
+    setCodexImageProbe({ status: 'testing', message: 'Checking local Codex sign-in…' });
     try {
       const response = await fetch('/api/settings/image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(provider === 'codex' ? { provider } : {
-          provider,
-          key: imageSettingsRef.current.apiKeys[provider]?.[0] || '',
-          model: imageSettingsRef.current.modelByProvider[provider] || IMAGE_PROVIDER_META[provider].defaultModel,
-          baseURL: imageSettingsRef.current.baseURLs[provider] || '',
-        }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'codex' }),
       });
       const payload = await response.json();
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || 'Connection test failed.');
-      setImageProbe({ provider, status: 'success', message: payload.result?.message || 'Provider connection is ready.' });
-    } catch (error: any) {
-      setImageProbe({ provider, status: 'failed', message: error?.message || 'Connection test failed.' });
+      if (!response.ok || !payload?.ok) throw new Error(payload?.error || 'Could not check Codex sign-in.');
+      setCodexImageProbe({ status: 'success', message: payload.result?.message || 'Local sign-in verified.' });
+    } catch (error) {
+      setCodexImageProbe({ status: 'failed', message: error instanceof Error ? error.message : 'Could not check Codex sign-in.' });
     }
   }, []);
 
@@ -3348,37 +3552,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     broadcastEterxSettingsUpdate({ type: 'video-settings-updated', video: next });
     setHasChanges(true);
   }, [persistDesktopRuntimeSettings]);
-
-  const updateVideoKeyPool = useCallback((provider: VideoProvider, value: string) => {
-    updateVideoSettings(current => ({ ...current, apiKeys: { ...current.apiKeys, [provider]: splitApiKeyPool(value).slice(0, 3) } }));
-  }, [updateVideoSettings]);
-
-  const moveVideoFallback = useCallback((provider: VideoProvider, direction: -1 | 1) => {
-    updateVideoSettings(current => {
-      const index = current.fallbackProviders.indexOf(provider);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.fallbackProviders.length) return current;
-      const fallbackProviders = [...current.fallbackProviders];
-      [fallbackProviders[index], fallbackProviders[target]] = [fallbackProviders[target], fallbackProviders[index]];
-      return { ...current, fallbackProviders };
-    });
-  }, [updateVideoSettings]);
-
-  const testVideoConnection = useCallback(async (provider: VideoProvider) => {
-    setVideoProbe({ provider, status: 'testing', message: 'Checking live connectivity...' });
-    try {
-      const response = await fetch('/api/settings/video', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, key: videoSettingsRef.current.apiKeys[provider]?.[0] || '', model: videoSettingsRef.current.modelByProvider[provider] || VIDEO_PROVIDER_META[provider].defaultModel, baseURL: videoSettingsRef.current.baseURLs[provider] || '' }),
-      });
-      const payload = await response.json();
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || 'Connection test failed.');
-      setVideoProbe({ provider, status: 'success', message: payload.result?.message || 'Provider connection is ready.' });
-    } catch (error: any) {
-      setVideoProbe({ provider, status: 'failed', message: error?.message || 'Connection test failed.' });
-    }
-  }, []);
 
   const updateSearchKeyPool = useCallback((provider: SearchProvider, value: string) => {
     updateSearchSettings(current => ({
@@ -4794,9 +4967,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                           </SettingsStack>
 
                           <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-[#858585]">
-                            <span>Route: <span className="font-medium text-[#D7D7D7]">{selectedSearchMeta.label}</span>{searchSettings.fallbackProviders.length ? ` + ${searchSettings.fallbackProviders.length} fallback${searchSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
-                            <span>Credentials: <span className="font-medium text-[#D7D7D7]">{selectedSearchMeta.requiresKey ? `${(searchSettings.apiKeys[searchSettings.provider] || []).length}/3` : 'Not required'}</span></span>
-                            <span>Research: <span className="font-medium text-[#D7D7D7]">{selectedSearchMeta.deepResearch === 'native' ? 'Provider-native' : 'Agent-led'}</span></span>
+                            <span>Route: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.label}</span>{searchSettings.fallbackProviders.length ? ` + ${searchSettings.fallbackProviders.length} fallback${searchSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
+                            <span>Credentials: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.requiresKey ? `${(searchSettings.apiKeys[searchSettings.provider] || []).length}/3` : 'Not required'}</span></span>
+                            <span>Research: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.deepResearch === 'native' ? 'Provider-native' : 'Agent-led'}</span></span>
                           </div>
 
                           <SettingsStack>
@@ -4806,6 +4979,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 onChange={(value) => {
                                   if (!SEARCH_PROVIDER_IDS.includes(value as SearchProvider)) return;
                                   const provider = value as SearchProvider;
+                                  if (provider === searchSettings.provider) return;
+                                  setSelectedSearchEditor(null);
                                   updateSearchSettings(current => ({
                                     ...current,
                                     provider,
@@ -4820,6 +4995,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 }))}
                               />
                             </SettingsStackRow>
+                            <SettingsStackRow title="Configure provider" searchTarget="search-configure"
+                              description={`${selectedSearchMeta.label} · ${providerRole(editedSearchProvider, searchSettings)}`}>
+                              <ModernSelect value={editedSearchProvider} className="w-[270px]"
+                                options={SEARCH_PROVIDER_IDS.map(provider => ({
+                                  value: provider, label: SEARCH_PROVIDER_META[provider].label, tag: providerRole(provider, searchSettings),
+                                }))}
+                                onChange={value => {
+                                  const provider = SEARCH_PROVIDER_IDS.find(id => id === value);
+                                  if (provider) setSelectedSearchEditor(provider);
+                                }} />
+                            </SettingsStackRow>
                             {(
                               <SettingsStackRow
                                 searchTarget="search-endpoint"
@@ -4828,11 +5014,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 tall
                               >
                                 <input
-                                  value={searchSettings.baseURLs[searchSettings.provider] || ''}
-                                  onChange={event => updateSearchSettings(current => ({
-                                    ...current,
-                                    baseURLs: { ...current.baseURLs, [searchSettings.provider]: event.target.value },
-                                  }))}
+                                  type="url"
+                                  aria-label={`${selectedSearchMeta.label} base URL`}
+                                  key={editedSearchProvider + (searchSettings.baseURLs[editedSearchProvider] || '')}
+                                  defaultValue={searchSettings.baseURLs[editedSearchProvider] || ''}
+                                  onBlur={event => {
+                                    const value = event.currentTarget.value.trim();
+                                    if (!event.currentTarget.reportValidity() || value === (searchSettings.baseURLs[editedSearchProvider] || '')) return;
+                                    updateSearchSettings(current => ({ ...current, baseURLs: { ...current.baseURLs, [editedSearchProvider]: value } }));
+                                  }}
+                                  onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }}
                                   placeholder={selectedSearchMeta.baseURLPlaceholder || selectedSearchMeta.defaultBaseURL || 'Service URL'}
                                   className={`${settingsPanelStyles.field} h-10 w-full rounded-xl px-3 text-[12px] font-mono transition-colors`}
                                 />
@@ -4854,7 +5045,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     : selectedSearchMeta.capabilities.includes(service === 'read' ? 'read' : service as 'search' | 'crawl' | 'map');
                                   return (
                                     <div key={service} className="flex items-center gap-3 px-3.5 py-2.5 ">
-                                      <Toggle enabled={enabled} onChange={() => toggleSearchService(searchSettings.provider, service)} />
+                                      <Toggle label={SEARCH_SERVICE_META[service].label} enabled={enabled} onChange={() => toggleSearchService(editedSearchProvider, service)} />
                                       <div className="min-w-0 flex-1">
                                         <div className="text-[12px] font-medium text-[#E5E5E5]">{SEARCH_SERVICE_META[service].label}</div>
                                         <div className="mt-0.5 text-[10.5px] leading-4 text-[#777]">{SEARCH_SERVICE_META[service].description}</div>
@@ -4866,17 +5057,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               </div>
                             </SettingsStackRow>
                             <SettingsStackRow title="Provider credentials" searchTarget="search-credentials" description={selectedSearchMeta.credentialDescription || (selectedSearchMeta.requiresKey ? `Up to three ${selectedSearchMeta.label} keys. Keys are tried in order and rotate after a successful request.` : 'This provider does not require a credential.')} tall>
-                              {selectedSearchMeta.requiresKey || searchSettings.provider === 'firecrawl_selfhosted' ? (
+                              {selectedSearchMeta.requiresKey || editedSearchProvider === 'firecrawl_selfhosted' ? (
                                 <ApiKeyPoolEditor
-                                  key={`search-${searchSettings.provider}`}
-                                  provider={searchSettings.provider}
+                                  key={`search-${editedSearchProvider}`}
+                                  provider={editedSearchProvider}
                                   providerLabel={selectedSearchMeta.credentialLabel || selectedSearchMeta.label}
-                                  value={(searchSettings.apiKeys[searchSettings.provider] || []).join('\n')}
+                                  value={(searchSettings.apiKeys[editedSearchProvider] || []).join('\n')}
                                   minRows={1}
                                   maxRows={3}
                                   testEndpoint="/api/settings/search"
-                                  testBaseURL={searchSettings.baseURLs[searchSettings.provider] || ''}
-                                  onChange={value => updateSearchKeyPool(searchSettings.provider, value)}
+                                  testBaseURL={searchSettings.baseURLs[editedSearchProvider] || ''}
+                                  onChange={value => updateSearchKeyPool(editedSearchProvider, value)}
                                 />
                               ) : (
                                 <div className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#141414] px-4 py-3">
@@ -4884,7 +5075,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-300/10 text-emerald-300"><Check className="h-4 w-4" /></div>
                                     <div className="min-w-0"><div className="text-[12px] font-medium text-[#E5E5E5]">No API key required</div><div className="mt-0.5 truncate text-[11px] text-[#777]">The endpoint and live response are the connection check.</div></div>
                                   </div>
-                                  <button type="button" data-settings-search-target="test-search-connection" onClick={() => void testSearchConnection(searchSettings.provider)} disabled={searchProbe.provider === searchSettings.provider && searchProbe.status === 'testing'} className="shrink-0 rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{searchProbe.provider === searchSettings.provider && searchProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
+                                  <button type="button" data-settings-search-target="test-search-connection" onClick={() => void testSearchConnection(editedSearchProvider)} disabled={searchProbe.status === 'testing'} className="shrink-0 rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{searchProbe.provider === editedSearchProvider && searchProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
                                 </div>
                               )}
                             </SettingsStackRow>
@@ -4905,205 +5096,46 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               );
                             })}
                           </div>
-                          {searchProbe.message && searchProbe.provider === searchSettings.provider && <div className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${searchProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : searchProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{searchProbe.message}</div>}
+                          {searchProbe.message && searchProbe.provider === editedSearchProvider && <div role="status" className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${searchProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : searchProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{searchProbe.message}</div>}
 
-                          <SectionHeader title="Image generation" badge={imageSettings.enabled ? 'Live' : 'Off'} info="Generate raster images through the local Codex connection or a configured image provider and save them to your workspace." />
+                          <SectionHeader title="Image generation" badge={imageSettings.enabled ? 'On' : 'Off'} info="Generate raster images through the local Codex connection or a configured image provider and save them to your workspace." />
                           <SettingsStack>
                             <SettingsStackRow title="Enable image generation" description="Allow agents to create and save raster images.">
                               <Toggle enabled={imageSettings.enabled} onChange={v => updateImageSettings(current => ({ ...current, enabled: v }))} />
                             </SettingsStackRow>
                             <SettingsStackRow title="Use Codex for ChatGPT plan models" searchTarget="image-codex" description="Images use the ChatGPT account signed in to the local Codex CLI. Run codex login to connect that account.">
                               <div className="flex flex-wrap items-center justify-end gap-3">
-                                <button type="button" onClick={() => void testImageConnection('codex')} disabled={imageProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{imageProbe.provider === 'codex' && imageProbe.status === 'testing' ? 'Checking sign-in…' : 'Check sign-in'}</button>
+                                <button type="button" onClick={() => void checkCodexImageSignIn()} disabled={codexImageProbe?.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{codexImageProbe?.status === 'testing' ? 'Checking sign-in…' : 'Check sign-in'}</button>
                                 <Toggle enabled={imageSettings.useCodexForPlanModels} onChange={v => updateImageSettings(current => ({ ...current, useCodexForPlanModels: v }))} />
                               </div>
                             </SettingsStackRow>
-                            {imageProbe.provider === 'codex' && imageProbe.message && (
-                              <p role="status" className={`px-4 py-3 text-[12px] leading-5 ${imageProbe.status === 'failed' ? 'text-red-200' : 'text-[#B8B8B8]'}`}>{imageProbe.message}</p>
+                            {codexImageProbe?.message && (
+                              <p role="status" className={`px-4 py-3 text-[12px] leading-5 ${codexImageProbe.status === 'failed' ? 'text-red-200' : 'text-[#B8B8B8]'}`}>{codexImageProbe.message}</p>
                             )}
                           </SettingsStack>
-                          <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-[#858585]">
-                            <span>Route: <span className="font-medium text-[#D7D7D7]">{selectedImageMeta.label}</span>{imageSettings.fallbackProviders.length ? ` + ${imageSettings.fallbackProviders.length} fallback${imageSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
-                            <span>Model: <span className="font-medium text-[#D7D7D7]">{selectedImageModel}</span></span>
-                            <span>Keys: <span className="font-medium text-[#D7D7D7]">{(imageSettings.apiKeys[imageSettings.provider] || []).length}/3</span></span>
-                          </div>
-                          <SettingsStack>
-                            <SettingsStackRow title="Primary provider" searchTarget="image-provider" description="Use this provider for image requests outside the local Codex route.">
-                              <ModernSelect
-                                value={imageSettings.provider}
-                                onChange={value => {
-                                  if (!IMAGE_PROVIDER_IDS.includes(value as ImageProvider)) return;
-                                  const provider = value as ImageProvider;
-                                  updateImageSettings(current => ({
-                                    ...current,
-                                    provider,
-                                    fallbackProviders: [current.provider, ...current.fallbackProviders].filter(item => item !== provider),
-                                  }));
-                                }}
-                                className="w-[280px]"
-                                options={IMAGE_PROVIDER_IDS.map(provider => ({
-                                  value: provider,
-                                  label: IMAGE_PROVIDER_META[provider].label,
-                                  description: IMAGE_PROVIDER_META[provider].description,
-                                }))}
-                              />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Model" searchTarget="image-model" description="Choose a suggested model or enter the exact model ID available to your account.">
-                              <div className="flex w-full flex-col gap-2">
-                              <ModernSelect
-                                value={selectedImageModel}
-                                onChange={model => updateImageSettings(current => ({ ...current, modelByProvider: { ...current.modelByProvider, [current.provider]: model } }))}
-                                className="w-[360px]"
-                                options={selectedImageMeta.models.map(model => ({ value: model.id, label: model.label, description: `${model.id} · ${model.description}` }))}
-                              />
-                              <input
-                                aria-label="Image model ID"
-                                value={selectedImageModel}
-                                onChange={event => updateImageSettings(current => ({ ...current, modelByProvider: { ...current.modelByProvider, [current.provider]: event.target.value } }))}
-                                placeholder="Exact model ID"
-                                className={`${settingsPanelStyles.field} h-9 w-full rounded-xl px-3 text-[12px] font-mono`}
-                              />
-                              </div>
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Custom endpoint" searchTarget="image-endpoint" description="Optional base URL for your provider account or private relay." tall>
-                              <input
-                                aria-label="Image service endpoint"
-                                value={imageSettings.baseURLs[imageSettings.provider] || ''}
-                                onChange={event => updateImageSettings(current => ({ ...current, baseURLs: { ...current.baseURLs, [current.provider]: event.target.value } }))}
-                                placeholder={selectedImageMeta.defaultBaseURL}
-                                className={`${settingsPanelStyles.field} h-10 w-full rounded-xl px-3 text-[12px] font-mono`}
-                              />
-                            </SettingsStackRow>
-                            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                              <span className="mr-1 text-[11px] text-[#777]">This route provides</span>
-                              <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">{IMAGE_CAPABILITY_LABELS.text}</span>
-                              {selectedImageMeta.supportsEditing && <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">{IMAGE_CAPABILITY_LABELS.edit}</span>}
-                              {selectedImageMeta.supportsAspectRatio && <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">{IMAGE_CAPABILITY_LABELS.ratio}</span>}
-                              <span className="rounded-full bg-emerald-300/[0.07] px-2.5 py-1 text-[10px] font-medium text-emerald-200">Provider-native</span>
-                            </div>
-                            <SettingsStackRow title="Provider credentials" searchTarget="image-credentials" description={`Up to three ${selectedImageMeta.authLabel} values. An empty pool uses a matching model-provider key when available, then environment credentials. Keys rotate after success.`} tall>
-                              <ApiKeyPoolEditor
-                                key={`image-${imageSettings.provider}`}
-                                provider={imageSettings.provider}
-                                providerLabel={selectedImageMeta.authLabel}
-                                value={(imageSettings.apiKeys[imageSettings.provider] || []).join('\n')}
-                                minRows={1}
-                                maxRows={3}
-                                testEndpoint="/api/settings/image"
-                                testBody={(key) => ({ provider: imageSettings.provider, key, model: selectedImageModel, baseURL: imageSettings.baseURLs[imageSettings.provider] || '' })}
-                                onChange={value => updateImageKeyPool(imageSettings.provider, value)}
-                              />
-                            </SettingsStackRow>
-                          </SettingsStack>
-                          <div data-settings-search-target="image-fallbacks" tabIndex={-1} className="mt-3 overflow-hidden rounded-xl bg-[#202020]">
-                            {IMAGE_PROVIDER_IDS.filter(provider => provider !== imageSettings.provider).map(provider => {
-                              const enabled = imageSettings.fallbackProviders.includes(provider);
-                              const order = imageSettings.fallbackProviders.indexOf(provider);
-                              const meta = IMAGE_PROVIDER_META[provider];
-                              return (
-                                <div key={provider} className="flex items-center gap-3 px-4 py-3 ">
-                                  <button type="button" role="switch" aria-checked={enabled} aria-label={`${enabled ? 'Disable' : 'Enable'} ${meta.label} fallback`} onClick={() => updateImageSettings(current => ({ ...current, fallbackProviders: enabled ? current.fallbackProviders.filter(item => item !== provider) : [...current.fallbackProviders, provider] }))} className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${enabled ? 'bg-sky-400' : 'bg-white/[0.12]'}`}><span className={`absolute left-1 top-1 h-3 w-3 rounded-full bg-white transition-transform ${enabled ? 'translate-x-4' : 'translate-x-0'}`} /></button>
-                                  <ProviderMark provider={provider} />
-                                  <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-medium text-[#E9E9E9]">{meta.label}</div><div className="mt-0.5 truncate text-[11px] text-[#777]">{meta.description}</div><div className="mt-1 text-[10px] text-[#8F8F8F]">Model: {imageSettings.modelByProvider[provider] || meta.defaultModel}</div></div>
-                                  {enabled && <><span className="rounded-full bg-sky-300/10 px-2 py-1 text-[10px] font-semibold text-sky-200">Fallback {order + 1}</span><button type="button" onClick={() => moveImageFallback(provider, -1)} disabled={order === 0} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↑</button><button type="button" onClick={() => moveImageFallback(provider, 1)} disabled={order === imageSettings.fallbackProviders.length - 1} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↓</button></>}
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="mt-3 flex justify-end">
-                            <button type="button" data-settings-search-target="test-image-connection" onClick={() => void testImageConnection(imageSettings.provider)} disabled={imageProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{imageProbe.provider === imageSettings.provider && imageProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
-                          </div>
-                          {imageProbe.message && imageProbe.provider === imageSettings.provider && <div className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${imageProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : imageProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{imageProbe.message}</div>}
+                          <MediaProviderSettings<ImageProvider, ImageSettings>
+                            kind="image" providers={IMAGE_PROVIDER_IDS} catalog={IMAGE_PROVIDER_META} settings={imageSettings} update={updateImageSettings}
+                            description="This provider handles image requests outside the local Codex route."
+                            capabilities={provider => [IMAGE_CAPABILITY_LABELS.text,
+                              ...(IMAGE_PROVIDER_META[provider].supportsEditing ? [IMAGE_CAPABILITY_LABELS.edit] : []),
+                              ...(IMAGE_PROVIDER_META[provider].supportsAspectRatio ? [IMAGE_CAPABILITY_LABELS.ratio] : []),
+                            ]} />
 
-                          <SectionHeader title="Video generation" badge={videoSettings.enabled ? 'Live' : 'Off'} info="Generate real video files through the selected provider. The agent receives the live provider, model, capabilities, key status, and fallback order before it chooses this tool." />
+                          <SectionHeader title="Video generation" badge={videoSettings.enabled ? 'On' : 'Off'} info="Generate real video files through the selected provider. The agent receives the live provider, model, capabilities, key status, and fallback order before it chooses this tool." />
                           <SettingsStack>
                             <SettingsStackRow title="Enable video generation" description="Allow the video_generator tool to call the selected provider and save returned video files locally.">
                               <Toggle enabled={videoSettings.enabled} onChange={v => updateVideoSettings(current => ({ ...current, enabled: v }))} />
                             </SettingsStackRow>
                           </SettingsStack>
-                          <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-[#858585]">
-                            <span>Route: <span className="font-medium text-[#D7D7D7]">{selectedVideoMeta.label}</span>{videoSettings.fallbackProviders.length ? ` + ${videoSettings.fallbackProviders.length} fallback${videoSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
-                            <span>Model: <span className="font-medium text-[#D7D7D7]">{selectedVideoModel}</span></span>
-                            <span>Keys: <span className="font-medium text-[#D7D7D7]">{(videoSettings.apiKeys[videoSettings.provider] || []).length}/3</span></span>
-                          </div>
-                          <SettingsStack>
-                            <SettingsStackRow title="Primary provider" searchTarget="video-provider" description="The first video request uses this provider and its selected model.">
-                              <ModernSelect
-                                value={videoSettings.provider}
-                                onChange={value => {
-                                  if (!VIDEO_PROVIDER_IDS.includes(value as VideoProvider)) return;
-                                  const provider = value as VideoProvider;
-                                  updateVideoSettings(current => ({ ...current, provider, fallbackProviders: [current.provider, ...current.fallbackProviders].filter(item => item !== provider) }));
-                                }}
-                                className="w-[280px]"
-                                options={VIDEO_PROVIDER_IDS.map(provider => ({ value: provider, label: VIDEO_PROVIDER_META[provider].label, description: VIDEO_PROVIDER_META[provider].description }))}
-                              />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Custom endpoint" searchTarget="video-endpoint" description="Optional base URL for your provider account or private relay." tall>
-                              <input
-                                aria-label="Video service endpoint"
-                                value={videoSettings.baseURLs[videoSettings.provider] || ''}
-                                onChange={event => updateVideoSettings(current => ({ ...current, baseURLs: { ...current.baseURLs, [current.provider]: event.target.value } }))}
-                                placeholder={selectedVideoMeta.defaultBaseURL}
-                                className={`${settingsPanelStyles.field} h-10 w-full rounded-xl px-3 text-[12px] font-mono`}
-                              />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Model" searchTarget="video-model" description="Choose a suggested model or enter an exact current model ID for FAL and Replicate catalogs.">
-                              <div className="flex w-full flex-col gap-2">
-                                <ModernSelect
-                                  value={selectedVideoModel}
-                                  onChange={model => updateVideoSettings(current => ({ ...current, modelByProvider: { ...current.modelByProvider, [current.provider]: model } }))}
-                                  className="w-full"
-                                  options={selectedVideoMeta.models.map(model => ({ value: model.id, label: model.label, description: `${model.id} · ${model.description}` }))}
-                                />
-                                <input
-                                  value={selectedVideoModel}
-                                  onChange={event => updateVideoSettings(current => ({ ...current, modelByProvider: { ...current.modelByProvider, [current.provider]: event.target.value } }))}
-                                  placeholder="Exact model ID"
-                                  className={`${settingsPanelStyles.field} h-9 w-full rounded-xl px-3 text-[12px] font-mono transition-colors`}
-                                />
-                              </div>
-                            </SettingsStackRow>
-                            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                              <span className="mr-1 text-[11px] text-[#777]">This route provides</span>
-                              {selectedVideoMeta.supportsTextToVideo && <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">Text to video</span>}
-                              {selectedVideoMeta.supportsImageInput && <span className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">Image to video</span>}
-                              {selectedVideoMeta.supportsAudioOutput && <span className="rounded-full bg-sky-300/[0.07] px-2.5 py-1 text-[10px] font-medium text-sky-200">Synced audio</span>}
-                              <span className="rounded-full bg-emerald-300/[0.07] px-2.5 py-1 text-[10px] font-medium text-emerald-200">Provider-native</span>
-                            </div>
-                            <SettingsStackRow title="Provider credentials" searchTarget="video-credentials" description={`Up to three ${selectedVideoMeta.authLabel} values. An empty pool uses a matching model-provider key when available, then environment credentials. Keys rotate after success.`} tall>
-                              <ApiKeyPoolEditor
-                                key={`video-${videoSettings.provider}`}
-                                provider={videoSettings.provider}
-                                providerLabel={selectedVideoMeta.authLabel}
-                                value={(videoSettings.apiKeys[videoSettings.provider] || []).join('\n')}
-                                minRows={1}
-                                maxRows={3}
-                                testEndpoint="/api/settings/video"
-                                testBody={(key) => ({ provider: videoSettings.provider, key, model: selectedVideoModel, baseURL: videoSettings.baseURLs[videoSettings.provider] || '' })}
-                                onChange={value => updateVideoKeyPool(videoSettings.provider, value)}
-                              />
-                            </SettingsStackRow>
-                          </SettingsStack>
-                          <div data-settings-search-target="video-fallbacks" tabIndex={-1} className="mt-3 overflow-hidden rounded-xl bg-[#202020]">
-                            {VIDEO_PROVIDER_IDS.filter(provider => provider !== videoSettings.provider).map(provider => {
-                              const enabled = videoSettings.fallbackProviders.includes(provider);
-                              const order = videoSettings.fallbackProviders.indexOf(provider);
+                          <MediaProviderSettings<VideoProvider, VideoSettings>
+                            kind="video" providers={VIDEO_PROVIDER_IDS} catalog={VIDEO_PROVIDER_META} settings={videoSettings} update={updateVideoSettings}
+                            description="This provider receives the first video generation request."
+                            capabilities={provider => {
                               const meta = VIDEO_PROVIDER_META[provider];
-                              return (
-                                <div key={provider} className="flex items-center gap-3 px-4 py-3 ">
-                                  <button type="button" role="switch" aria-checked={enabled} aria-label={`${enabled ? 'Disable' : 'Enable'} ${meta.label} fallback`} onClick={() => updateVideoSettings(current => ({ ...current, fallbackProviders: enabled ? current.fallbackProviders.filter(item => item !== provider) : [...current.fallbackProviders, provider] }))} className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${enabled ? 'bg-sky-400' : 'bg-white/[0.12]'}`}><span className={`absolute left-1 top-1 h-3 w-3 rounded-full bg-white transition-transform ${enabled ? 'translate-x-4' : 'translate-x-0'}`} /></button>
-                                  <ProviderMark provider={provider} />
-                                  <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-medium text-[#E9E9E9]">{meta.label}</div><div className="mt-0.5 truncate text-[11px] text-[#777]">{meta.description}</div><div className="mt-1 text-[10px] text-[#8F8F8F]">Model: {videoSettings.modelByProvider[provider] || meta.defaultModel}</div></div>
-                                  {enabled && <><span className="rounded-full bg-sky-300/10 px-2 py-1 text-[10px] font-semibold text-sky-200">Fallback {order + 1}</span><button type="button" onClick={() => moveVideoFallback(provider, -1)} disabled={order === 0} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↑</button><button type="button" onClick={() => moveVideoFallback(provider, 1)} disabled={order === videoSettings.fallbackProviders.length - 1} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↓</button></>}
-                                </div>
-                              );
-                            })}
-                          </div>
-                          <div className="mt-3 flex justify-end">
-                            <button type="button" data-settings-search-target="test-video-connection" onClick={() => void testVideoConnection(videoSettings.provider)} disabled={videoProbe.provider === videoSettings.provider && videoProbe.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{videoProbe.provider === videoSettings.provider && videoProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
-                          </div>
-                          {videoProbe.message && videoProbe.provider === videoSettings.provider && <div className={`mt-3 rounded-xl px-4 py-3 text-[12px] leading-5 ${videoProbe.status === 'success' ? 'bg-emerald-400/[0.06] text-emerald-200' : videoProbe.status === 'failed' ? 'bg-red-400/[0.06] text-red-200' : 'bg-white/[0.03] text-[#B8B8B8]'}`}>{videoProbe.message}</div>}
+                              return [meta.supportsTextToVideo && 'Text to video', meta.supportsImageInput && 'Image to video',
+                                meta.supportsAudioOutput && 'Synced audio'].filter((label): label is string => Boolean(label));
+                            }}
+                            providerNotice={(provider, baseURL) => isRetiredVideoEndpoint(provider, baseURL) ? OPENAI_VIDEO_RETIREMENT : undefined} />
 
                         </div>
                       )}

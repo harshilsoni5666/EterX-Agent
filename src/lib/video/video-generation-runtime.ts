@@ -10,11 +10,13 @@ import {
   throwIfExternalServiceCancelled, waitForExternalService, withExternalServiceContext,
   externalServiceJob, rememberExternalServiceJob, externalServiceJobFailed, externalServiceJobAccessError,
   downloadExternalServiceAsset, readFalModelCatalog,
-  type ExternalServiceContext, type ExternalServiceJob,
+  type ExternalServiceContext, type ExternalServiceJob, type ExternalServiceProbe,
 } from '../external-service-runtime';
 import {
   VIDEO_PROVIDER_IDS,
   VIDEO_PROVIDER_META,
+  isRetiredVideoEndpoint,
+  OPENAI_VIDEO_RETIREMENT,
   normalizeVideoSettings,
   type VideoProvider,
   type VideoSettings,
@@ -142,6 +144,7 @@ export function getVideoGenerationRouteBrief(context?: any): string {
   if (!settings.enabled) return '[Video generation route]\nDisabled in External service settings. Do not call video_generator.';
   const meta = VIDEO_PROVIDER_META[settings.provider];
   const model = settings.modelByProvider[settings.provider] || meta.defaultModel;
+  const retired = isRetiredVideoEndpoint(settings.provider, providerBaseURL(settings.provider, settings));
   const fallbackText = settings.fallbackProviders
     .map(provider => `${VIDEO_PROVIDER_META[provider].label}/${settings.modelByProvider[provider] || VIDEO_PROVIDER_META[provider].defaultModel}`)
     .join(' -> ') || 'None';
@@ -150,7 +153,7 @@ export function getVideoGenerationRouteBrief(context?: any): string {
     .join(', ') || 'none';
   return [
     '[Video generation route]',
-    `Active provider: ${meta.label} (${settings.provider}). Model: ${model}. Adapter: ${meta.available ? 'available' : 'unavailable'}. Credential: ${keysForProvider(settings.provider, settings, context).length ? 'configured' : 'missing'}.`,
+    `Active provider: ${meta.label} (${settings.provider}). Model: ${model}. Adapter: ${retired ? 'hosted endpoint retired' : meta.available ? 'available' : 'unavailable'}. Credential: ${keysForProvider(settings.provider, settings, context).length ? 'configured' : 'missing'}.`,
     `Capabilities: ${meta.supportsTextToVideo ? 'text-to-video' : ''}${meta.supportsImageInput ? ', image-to-video' : ''}${meta.supportsAudioOutput ? ', synced audio where supported' : ''}.`,
     `Fallback order: ${fallbackText}.`,
     `Fallback credentials: ${fallbackCredentials}.`,
@@ -298,7 +301,7 @@ const executeOpenAI = async (model: string, prompt: string, key: string, width: 
 
 const executeRunway = async (model: string, prompt: string, key: string, width: number, height: number, duration: number, imageUrl?: string): Promise<Buffer> => {
   const ratio = runwayRatioFor(width, height);
-  const endpoint = imageUrl || /^gen4\.5$/i.test(model) ? `${providerBaseURL('runway')}/image_to_video` : `${providerBaseURL('runway')}/text_to_video`;
+  const endpoint = `${providerBaseURL('runway')}/${imageUrl ? 'image_to_video' : 'text_to_video'}`;
   const body: Record<string, unknown> = { model, promptText: prompt, ratio, duration: /^gen4\.5$/i.test(model) ? Math.min(10, duration) : duration <= 6 ? 5 : 10 };
   if (imageUrl) body.promptImage = imageUrl;
   const created = externalServiceJob()?.id ? { id: externalServiceJob()!.id } : await jsonRequest(endpoint, {
@@ -534,6 +537,10 @@ async function executeVideoRoute(input: VideoGenerationInput, settings: VideoSet
     throwIfExternalServiceCancelled();
     const meta = VIDEO_PROVIDER_META[provider];
     const model = input.model?.trim() && provider === preferred ? input.model.trim() : (settings.modelByProvider[provider] || meta.defaultModel);
+    if (isRetiredVideoEndpoint(provider, providerBaseURL(provider, settings))) {
+      failedProviders.push({ provider, model, error: OPENAI_VIDEO_RETIREMENT });
+      continue;
+    }
     if (!meta.available || (input.imageUrl ? !meta.supportsImageInput : !meta.supportsTextToVideo)) {
       failedProviders.push({ provider, model, error: 'This route does not support the requested video operation.' }); continue;
     }
@@ -593,16 +600,21 @@ async function executeVideoRoute(input: VideoGenerationInput, settings: VideoSet
     message: `${job ? `Existing video job ${job.id} could not be resumed; keep its provider, model, and jobId for a later retry.` : 'No video provider completed a real generation request.'} ${failedProviders.map(item => `${item.provider}/${item.model}: ${item.error}`).join(' | ')}` };
 }
 
-export async function testVideoProvider(provider: VideoProvider, key = '', model = '', endpoint = ''): Promise<{ provider: VideoProvider; model: string; message: string }> {
+export async function testVideoProvider(provider: VideoProvider, key?: string, model = '', endpoint?: string): Promise<ExternalServiceProbe & { provider: VideoProvider; model: string }> {
   const meta = VIDEO_PROVIDER_META[provider];
-  const selectedModel = model.trim() || meta.defaultModel;
+  const current = getRuntimeVideoSettings();
+  const selectedModel = model.trim() || current.modelByProvider[provider] || meta.defaultModel;
   if (!meta.available) throw new Error('Video provider is unavailable.');
-  key = key.trim() || keysForProvider(provider, getRuntimeVideoSettings())[0] || '';
+  const settings = { ...current, apiKeys: { ...current.apiKeys }, baseURLs: { ...current.baseURLs } };
+  if (key !== undefined) settings.apiKeys[provider] = key.trim() ? [key.trim()] : [];
+  if (endpoint !== undefined) settings.baseURLs[provider] = endpoint.trim();
+  const baseURL = providerBaseURL(provider, settings);
+  if (isRetiredVideoEndpoint(provider, baseURL)) throw new Error(OPENAI_VIDEO_RETIREMENT);
+  key = keysForProvider(provider, settings)[0] || '';
   if (!key) throw new Error(`${meta.authLabel} is required.`);
-  const baseURL = (endpoint.trim() || providerBaseURL(provider)).replace(/\/+$/, '');
   if (provider === 'fal') {
     await readFalModelCatalog(baseURL, key, selectedModel);
-    return { provider, model: selectedModel, message: `FAL advertised '${selectedModel}' in its public catalog. Credentials and video generation access remain unverified.` };
+    return { provider, model: selectedModel, verification: 'catalog', message: `FAL lists '${selectedModel}' in its public catalog. A generation request checks the key and account access.` };
   }
   const headers = { Authorization: `Bearer ${key.trim()}`, Accept: 'application/json' };
   let response: Response;
@@ -631,7 +643,10 @@ export async function testVideoProvider(provider: VideoProvider, key = '', model
       : entries.map((entry: any) => String(entry?.id || entry?.name || '').trim()).filter(Boolean);
     if (!ids.some((id: string) => id === selectedModel || id.endsWith(`/${selectedModel}`))) throw new Error(`${meta.label} did not advertise '${selectedModel}' in this catalog response; generation access is unverified.`);
   }
-  return { provider, model: selectedModel, message: ['openai', 'xai', 'replicate', 'google'].includes(provider)
-    ? `${meta.label} advertised '${selectedModel}' in its catalog. This does not establish video generation access.`
-    : `${meta.label} responded to a read-only endpoint request. Model access and video generation have not been verified.` };
+  const foundModel = ['openai', 'xai', 'replicate', 'google'].includes(provider);
+  const officialEndpoint = new URL(baseURL).origin === new URL(meta.defaultBaseURL).origin;
+  const verification = officialEndpoint ? 'credentials' : foundModel ? 'catalog' : 'endpoint';
+  return { provider, model: selectedModel, verification, message: foundModel
+    ? `${meta.label} returned '${selectedModel}' in its catalog. Generation access is checked when a clip is requested.`
+    : `${meta.label} responded to the connection check. Generation access is checked when a clip is requested.` };
 }

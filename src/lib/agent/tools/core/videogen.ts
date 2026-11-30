@@ -13,7 +13,7 @@ export const videoGenTool: ToolDefinition = {
   name: 'video_generator',
   description: `Generate a real video file from a prompt using the live Video generation route in External service settings.
 
-Use for text-to-video, cinematic clips, animation, product motion, social clips, storyboards, and image-to-video when a public imageUrl is available. The route exposes Google Veo, OpenAI Sora, Runway, Luma, MiniMax Hailuo, direct ByteDance Seedance through Volcengine Ark, FAL open-model routes, Replicate open-source models, and xAI Grok Imagine Video. FAL and Replicate accept exact current model IDs.
+Use for text-to-video, cinematic clips, animation, product motion, social clips, storyboards, and image-to-video when a public imageUrl is available. Choose a configured route such as Google Veo, Runway, Luma, MiniMax Hailuo, ByteDance Seedance, FAL, Replicate, or xAI Grok Imagine Video.
 
 The tool reads the current provider, model, enabled fallbacks, and key pool for every call. It returns success only after downloading real video bytes with an MP4, WebM, or Ogg file signature. If imageUrl is provided, it must be a URL accepted by the selected provider. You may select any enabled provider for this call. If providerActionMode is pending, resume with the returned job's provider, model, and id as jobId; do not submit another generation. Failures include the attempted providers and reasons.`,
   category: 'core',

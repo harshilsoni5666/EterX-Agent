@@ -11,6 +11,7 @@ export type ExternalServiceContext = {
 };
 
 export type ExternalServiceJob = { provider: string; model: string; id: string };
+export type ExternalServiceProbe = { verification: 'credentials' | 'catalog' | 'endpoint'; message: string };
 
 const requestContext = new AsyncLocalStorage<ExternalServiceContext>();
 

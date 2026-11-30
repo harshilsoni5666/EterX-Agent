@@ -141,7 +141,7 @@ generation.
 | Provider ID | Default model | Credential | Input/output notes |
 |---|---|---|---|
 | `google` | `veo-3.1-fast-generate-preview` | Gemini/Google AI key | Text-to-video, image input, audio where supported |
-| `openai` | `sora-2` | OpenAI API key | Sora job polling, image reference, downloadable MP4 |
+| `openai` | `sora-2` | Relay credential | Legacy Videos API format through a compatible relay |
 | `runway` | `gen4.5` | Runway secret | Text/image-to-video task polling |
 | `luma` | `ray-2` | Luma key | Ray generation and image keyframes |
 | `minimax` | `MiniMax-H3` | MiniMax key | H3 v2 flow; Hailuo uses v1 query and file retrieval |
@@ -150,14 +150,12 @@ generation.
 | `replicate` | `minimax/video-01` | Replicate token | Exact `owner/model` prediction IDs |
 | `xai` | `grok-imagine-video` | xAI API key | Asynchronous video generation |
 
-The video adapter polls provider jobs, downloads the returned media, validates
-MP4/WebM/Ogg signatures, and writes only validated bytes. OpenAI's current
-Videos contract is documented in the [OpenAI Videos API reference](https://platform.openai.com/docs/api-reference/videos),
-including `sora-2`, `sora-2-pro`, `input_reference`, and the 4/8/12 second job
-durations. Provider availability and exact model access remain account-scoped;
-route briefs describe configuration, and probes report only the endpoint evidence
-they obtained. The saved video's MIME type and session history use its actual
-output format and path.
+The video adapter polls provider jobs, downloads the media, and validates
+MP4, WebM, or Ogg signatures before saving. Chat displays generation progress,
+keeps a copy of the finished clip, and opens it in the video player.
+OpenAI retired its hosted Videos API on September 24, 2026. The legacy entry
+supports existing compatible relays with a custom endpoint.
+[OpenAI deprecations](https://developers.openai.com/api/docs/deprecations#2026-03-24-sora-2-video-generation-models-and-videos-api)
 Luma creation uses the documented `/dream-machine/v1/generations/video` route;
 MiniMax Hailuo uses `/v1/video_generation`, `/v1/query/video_generation`, and
 `/v1/files/retrieve`, while the H3 adapter retains its v2 task route. FAL image
@@ -166,12 +164,15 @@ configured with an image-to-video model when the selected provider requires it.
 
 ## Settings and failure handling
 
+Choose **Configure provider** to edit the selected provider's credentials, endpoint,
+and model or search services. **Primary provider** and **Fallback providers** control routing.
+
 Connection buttons call the corresponding `/api/settings/search`,
 `/api/settings/image`, or `/api/settings/video` route. Search probes perform
 one live search on the requested provider without mutating shared settings or
 silently succeeding through a different provider. Media probes use read-only
-endpoints and report whether the catalog advertised the selected model or only
-an endpoint responded. No connection probe starts a generation.
+endpoints and identify whether they checked credentials, a model catalog, or
+endpoint reachability. Generation access is checked when a user requests media.
 
 Krea uses the documented [job-list endpoint](https://www.krea.ai/docs/api-reference/general/list-jobs),
 and Runway uses the [organization endpoint](https://github.com/runwayml/sdk-python/blob/main/src/runwayml/resources/organization.py).

@@ -29,7 +29,7 @@ async function run() {
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'eterx-video-test-'));
   try {
-    applyRuntimeVideoSettings({ enabled: true, provider: 'openai', fallbackProviders: [], modelByProvider: { openai: 'sora-2' }, apiKeys: { openai: ['openai-test-key'] } });
+    applyRuntimeVideoSettings({ enabled: true, provider: 'openai', fallbackProviders: [], modelByProvider: { openai: 'sora-2' }, apiKeys: { openai: ['openai-test-key'] }, baseURLs: { openai: 'https://video-relay.test/v1' } });
     const calls: string[] = [];
     globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -45,7 +45,7 @@ async function run() {
     assert.equal(result.provider, 'openai');
     assert.equal(result.model, 'sora-2');
     assert.deepEqual(await fs.readFile(generatedPath), mp4);
-    assert.ok(calls.some(call => call.includes('POST https://api.openai.com/v1/videos')));
+    assert.ok(calls.includes('POST https://video-relay.test/v1/videos'));
     assert.ok(calls.some(call => call.includes('/content')));
 
     applyRuntimeVideoSettings({ enabled: true, provider: 'openai', fallbackProviders: ['xai'], modelByProvider: { openai: 'sora-2', xai: 'grok-imagine-video' }, apiKeys: { xai: ['xai-test-key'] } });
