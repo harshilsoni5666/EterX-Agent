@@ -18,19 +18,20 @@ import { LivePendingIndicator, useLiveFallbackLabel, type TurnPendingMode } from
 import { createPortal } from 'react-dom';
 import { InlineRunNotice } from './inline-run-notice';
 import { useFilePanelActions } from '../../contexts/FilePanelContext';
-// Only the Lucide icons actually rendered in JSX (not icon-map/TOOL_META)
 import {
   ChevronRight, ChevronDown, Monitor, ShieldHalf, Copy, CheckCircle, Maximize2, CornerDownLeft,
   RefreshCw, ExternalLink, Check, Globe, Smartphone, Tablet, Terminal, ArrowRight,
   Search, FileText, Hash, FolderOpen, Folder, AlertTriangle, MessageSquare,
-  Clock, Timer
+  AppWindow, BookOpen, Bot, Clock, FileMinus, FilePenLine, FilePlus, Mouse,
+  MousePointerClick, SquareTerminal, Timer,
 } from 'lucide-react';
 // @ts-ignore
 import ReactMarkdown from 'react-markdown';
 import { ChatMarkdownTable, markdownComponents, MarkdownStreamContext, normalizeMarkdownForRendering, remarkPlugins, rehypePlugins, replyRemarkPlugins, WebsiteLink } from './markdown-renderer';
 import { InlineLocalFileLinksContext, LocalFileIcon, LocalFileLinkChip, decodeLocalFileHref, isLocalFilePath, localAwareUrlTransform } from './local-file-link';
 import { ReplyImage } from './image-gallery';
-import { AGENT_ICONS, resolveAgentIcon, resolveToolTraceIcon, TerminalIcon as ToolTerminalIcon, AgentAssetIcon, SubAgentIdentityIcon, ConnectorIcon, getConnectorId, isConnectorTrace, FileAddIcon, FileEditIcon, FileDeleteIcon, SkillIcon, MonitorPlayIcon, MouseIcon, MousePointerClickIcon, W } from './agent-icons';
+import { SubAgentIdentityIcon, ConnectorIcon, getConnectorId, isConnectorTrace } from './agent-icons';
+import { resolveToolTraceIcon } from './tool-trace-icons';
 import { TaskPlanCard } from './task-plan-card';
 import { Shimmer } from '../ui/shimmer';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
@@ -81,8 +82,7 @@ const PostmanIcon = ({ className }: any) => <svg className={className} viewBox="
 const TrelloIcon = ({ className }: any) => <svg className={className} viewBox="0 0 24 24" fill="currentColor"><path d="M21 0H3C1.343 0 0 1.343 0 3v18c0 1.656 1.343 3 3 3h18c1.656 0 3-1.344 3-3V3c0-1.657-1.344-3-3-3zm-11.5 17c0 .828-.672 1.5-1.5 1.5H5c-.829 0-1.5-.672-1.5-1.5V5c0-.829.671-1.5 1.5-1.5h3c.828 0 1.5.671 1.5 1.5v12zm10 -6c0 .828-.672 1.5-1.5 1.5H15c-.828 0-1.5-.672-1.5-1.5V5c0-.829.672-1.5 1.5-1.5h3c.828 0 1.5.671 1.5 1.5v6z" /></svg>;
 const HubSpotIcon = ({ className }: any) => <svg className={className} viewBox="0 0 24 24" fill="currentColor"><path d="M18.164 7.93V5.084a2.198 2.198 0 0 0 1.266-1.978V3.04a2.199 2.199 0 0 0-2.198-2.198h-.066a2.199 2.199 0 0 0-2.198 2.198v.066a2.199 2.199 0 0 0 1.266 1.978V7.93a6.232 6.232 0 0 0-2.963 1.302L4.3 4.066a2.45 2.45 0 1 0-1.285 1.465l10.765 5.126a6.236 6.236 0 0 0-.838 3.144 6.236 6.236 0 0 0 3.144 5.413l-1.52 2.89a1.98 1.98 0 1 0 1.74.91l1.52-2.89a6.272 6.272 0 0 0 2.41.48A6.272 6.272 0 0 0 26 13.8a6.272 6.272 0 0 0-7.836-6.07zm.977 9.8a3.492 3.492 0 1 1 0-6.984 3.492 3.492 0 0 1 0 6.984z" transform="scale(0.92) translate(-0.2, 0)" /></svg>;
 
-// Verb-only lookup — icon is ALWAYS resolved by resolveAgentIcon (8 premium icons)
-// No Lucide icons stored here — just past-tense display labels
+// Past-tense labels for older traces.
 const VERB_MAP: Record<string, string> = {
   'Running command': 'Ran',
   'Running project command': 'Ran',
@@ -203,7 +203,6 @@ const VERB_MAP: Record<string, string> = {
   'Closing agent': 'Closed agent',
 };
 
-// getToolMeta — verb extraction only; icon is always resolved by resolveAgentIcon
 const getToolMeta = (text: string, type: string, _iconName?: string) => {
   const normalizedText = /\bsync/i.test(text || '') && /\bnetwork\b/i.test(text || '')
     ? 'Network operation'
@@ -2827,7 +2826,7 @@ const TerminalTraceCard = ({
         className={`eterx-terminal-trace-row group grid w-full ${ rowGridClass } items-center gap-1.5 py-0.5 text-left transition-colors outline-hidden focus:outline-hidden focus-visible:outline-hidden focus-visible:ring-0 ${ inCard ? 'min-h-[29px] px-1 hover:bg-white/[0.024]' : 'min-h-[34px] px-2.5 hover:bg-white/[0.024]' }`}
       >
         <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
-          {connectorAction ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <ToolTerminalIcon size={15} color="currentColor" />}
+          {connectorAction ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <SquareTerminal size={15} strokeWidth={1.8} aria-hidden="true" />}
         </span>
         <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {isExpanded ? title : compactTitle}
@@ -3135,12 +3134,7 @@ const FileChangeTraceCard = ({
 
   const canExpand = hasFileOperationResult || canPreview || hasFileTarget;
   const isDeleteAction = resultOperation === 'deleted' || (!resultOperation && /^(?:delet|remov)/i.test(displayVerb));
-  const agentEntry = isDeleteAction
-    ? { Icon: FileDeleteIcon, color: W }
-    : isCreateAction
-      ? { Icon: FileAddIcon, color: W }
-      : { Icon: FileEditIcon, color: W };
-  const { Icon: AI, color: ac } = agentEntry;
+  const ActionIcon = isDeleteAction ? FileMinus : isCreateAction ? FilePlus : FilePenLine;
 
   const activate = (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation();
@@ -3213,7 +3207,7 @@ const FileChangeTraceCard = ({
         className={collapsedRowClass}
       >
         <span className="eterx-action-icon eterx-file-change-icon flex h-5 w-5 shrink-0 items-center justify-center">
-          <AI isLive={effectiveIsLiveChip} size={15} color={effectiveIsLiveChip ? ac : '#DAD6CF'} />
+          <ActionIcon size={15} strokeWidth={1.8} aria-hidden="true" color={effectiveIsLiveChip ? '#E8E6E3' : '#DAD6CF'} />
         </span>
           <Shimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-max whitespace-nowrap text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {title}
@@ -3657,14 +3651,13 @@ const ActionChip = ({
             meta.verbLive === 'Deleting' ||
             /^(?:delet|remov)/i.test(displayVerbLabel)
           );
-          const agentEntry = isDeleteChip
-            ? { Icon: FileDeleteIcon, color: W }
+          const ActionIcon = isDeleteChip
+            ? FileMinus
             : isCreateChip
-              ? { Icon: FileAddIcon, color: W }
+              ? FilePlus
               : isEdit
-                ? { Icon: FileEditIcon, color: W }
+                ? FilePenLine
                 : resolveToolTraceIcon(log);
-          const { Icon: AI, color: ac } = agentEntry;
           return (
             <span
               className={`eterx-action-icon flex h-5 w-5 items-center justify-center shrink-0 ${ connectorAction ? 'rounded-[6px] border border-white/[0.08] bg-white/[0.035] shadow-none' : '' }`}
@@ -3672,7 +3665,7 @@ const ActionChip = ({
             >
               {connectorAction
                 ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
-                : <AI isLive={isLiveChip} size={15} color={isLiveChip ? ac : '#DAD6CF'} />}
+                : <ActionIcon size={15} strokeWidth={1.8} aria-hidden="true" color={isLiveChip ? '#E8E6E3' : '#DAD6CF'} />}
             </span>
           );
         })()}
@@ -3937,7 +3930,7 @@ const AskUserTimelineCard = ({ log, isLive }: { log: any; isLive: boolean }) => 
           {answered ? (
             <Check className="h-4 w-4 text-[#DAD6CF]" />
           ) : (
-            <AgentAssetIcon size={18} color="#DAD6CF" />
+            <Bot size={16} strokeWidth={1.8} aria-hidden="true" color="#DAD6CF" />
           )}
         </span>
         <Shimmer active={!answered && isLive} className="shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
@@ -3997,7 +3990,7 @@ const ControlActivityGroup = ({
   const explicitLiveIndex = actionLogs.findLastIndex(isFeedTraceOpen);
   const fallbackActionIndex = items[lastItemIndex]?.kind === 'control_actions' ? actionLogs.length - 1 : -1;
   const currentActionIndex = isActive ? (explicitLiveIndex >= 0 ? explicitLiveIndex : fallbackActionIndex) : -1;
-  const SurfaceIcon = surface === 'computer' ? MousePointerClickIcon : MonitorPlayIcon;
+  const SurfaceIcon = surface === 'computer' ? MousePointerClick : AppWindow;
   const label = surface === 'computer' ? 'Computer use' : 'Browser use';
   let actionIndex = 0;
 
@@ -4014,7 +4007,7 @@ const ControlActivityGroup = ({
           {isActive ? (
             <span className="eterx-trace-spinner" />
           ) : (
-            <SurfaceIcon size={15} color="currentColor" />
+            <SurfaceIcon size={15} strokeWidth={1.8} />
           )}
         </span>
         <Shimmer
@@ -4217,22 +4210,21 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
 
   // Words inside shell arguments must not turn a terminal into a skill,
   // browser or file-edit icon.
-  const resolvedHeaderEntry = commandHeadingLog
-    ? { Icon: ToolTerminalIcon, color: 'currentColor' }
+  const SummaryIcon = commandHeadingLog
+    ? SquareTerminal
     : isSkillAction
-    ? { Icon: SkillIcon, color: 'currentColor' }
+    ? BookOpen
     : isRightOrLeftClick
-      ? { Icon: MouseIcon, color: 'currentColor' }
+      ? Mouse
       : isClickGroup
-        ? { Icon: MousePointerClickIcon, color: 'currentColor' }
+        ? MousePointerClick
         : isBrowserGroup
-          ? { Icon: MonitorPlayIcon, color: 'currentColor' }
+          ? AppWindow
           : isCreateGroup
-            ? { Icon: FileAddIcon, color: 'currentColor' }
+            ? FilePlus
             : isEditGroup
-              ? { Icon: FileEditIcon, color: 'currentColor' }
+              ? FilePenLine
               : resolveToolTraceIcon(iconLog);
-  const { Icon: SummaryIcon } = resolvedHeaderEntry;
 
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
@@ -4255,7 +4247,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center" data-visible={showIcon ? 'true' : 'false'} aria-hidden="true">
           {showIcon && (!commandHeadingLog && isConnectorTrace(iconLog)
             ? <ConnectorIcon connectorId={getConnectorId(iconLog)} size={15} showTooltip={false} />
-            : <SummaryIcon size={15} color="currentColor" />)}
+            : <SummaryIcon size={15} strokeWidth={1.8} />)}
         </span>
         <span className="eterx-sequence-heading min-w-0 truncate select-none">
           <Shimmer

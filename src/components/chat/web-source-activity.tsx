@@ -3,11 +3,10 @@
 /* eslint-disable @next/next/no-img-element -- Arbitrary source domains require sequential favicon fallbacks. */
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { ChevronRight, Globe2 } from 'lucide-react';
+import { ChevronRight, Globe, Globe2 } from 'lucide-react';
 import { useFilePanelOwner, useFilePanelReveal } from '../../contexts/FilePanelContext';
 import { openWorkspaceBrowser } from '../../lib/side-workspace-store';
 import { WEB_ACTIVITY_LABELS, type WebActivity, type WebSource } from '../../lib/tool-result-presentation';
-import { WebSearchIcon } from './agent-icons';
 import { ActivityDisclosure } from './activity-disclosure';
 import { ToolResultScroll } from './tool-result-scroll';
 import { Shimmer } from '../ui/shimmer';
@@ -74,7 +73,7 @@ export function WebSourceActivity({ activity, sources, live, failed, inCard = fa
   const expandable = sources.length > 0;
   const expanded = expandable && open;
   const contents = <>
-    <span className="eterx-action-icon"><WebSearchIcon size={15} isLive={live} color="currentColor" /></span>
+    <span className="eterx-action-icon"><Globe size={15} strokeWidth={1.8} aria-hidden="true" /></span>
     <Shimmer active={live} className="eterx-action-verb">{label}</Shimmer>
     {expandable && <span className="eterx-source-summary" aria-hidden="true">
       <span className="eterx-source-stack">{sites.slice(0, 3).map(source => <SourceFavicon key={source.hostname} source={source} />)}</span>
