@@ -88,8 +88,16 @@ function testMalformedArgumentsAreNotTreatedAsMissing(): void {
   assert.deepEqual(validateRegistryToolArgs(tool, '{"seconds":2}').args, { seconds: 2 });
 }
 
+function testInvalidWorkspaceEditTargetsRejectTheEntireBatch(): void {
+  const tool = globalToolRegistry.getTool('workspace_edit_file')!;
+  assert.equal(validateRegistryToolArgs(tool, { files: { 'a.txt': 'new text', 'b.txt': 42 } }).success, false);
+  assert.equal(validateRegistryToolArgs(tool, { filename: 'a.txt', delete: true, files: [null] }).success, false);
+  assert.equal(validateRegistryToolArgs(tool, { files: { 'a.txt': 'new text', 'b.txt': 'other text' } }).success, true);
+}
+
 testFullSurfacePreservesEveryRealTool();
 testSettingsRelayIsFreshAndBounded();
 testDeclarationsDescribeAcceptedInput();
 testMalformedArgumentsAreNotTreatedAsMissing();
+testInvalidWorkspaceEditTargetsRejectTheEntireBatch();
 console.log('tool schema registry integration tests passed');
