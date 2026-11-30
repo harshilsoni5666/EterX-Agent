@@ -26,6 +26,7 @@ import {
 const SPECIALIST_ROLES = ['security_auditor', 'performance_analyst', 'architect', 'qa_tester', 'researcher'] as const;
 const MODEL_PROVIDER_ENUM = [...MODEL_PROVIDER_ORDER, 'codex', 'antigravity', ...NATIVE_PROVIDERS] as const satisfies readonly MainAgentProvider[];
 const MODEL_MODE_ENUM = ['think', 'fast', ...MODEL_PROVIDER_ENUM.filter(provider => provider !== 'gemini')] as const satisfies readonly MainAgentMode[];
+const DEFAULT_RESULT_LIMIT = 12_000;
 const SUB_AGENT_TASK_SCHEMA = z.object({
   task: z.string().min(1).max(200_000).describe('Detailed task description for this sub-agent'),
   name: z.string().optional().describe(`Brief task-specific agent name. Use two or three words within about ${PREFERRED_SUB_AGENT_NAME_LENGTH} characters, e.g. API Review. Keep a user-specified name when provided. Omit for automatic naming.`),
@@ -58,7 +59,7 @@ function rejectAgentAction(mode: string, message: string, requiredArguments: str
 }
 
 function buildCollectionPayload(agents: any[], prefix = '', options: { resultOffset?: number; resultLimit?: number } = {}) {
-  const perReportLimit = Math.min(options.resultLimit || 12000, Math.max(1, Math.floor(48000 / Math.max(1, agents.length))));
+  const perReportLimit = Math.min(options.resultLimit || DEFAULT_RESULT_LIMIT, Math.max(1, Math.floor(48000 / Math.max(1, agents.length))));
   const annotatedAgents = agents.map(agent => {
     const delegationEvidence = assessDelegatedAgent(agent, true);
     const fullResult = String(agent.result || '');
@@ -285,14 +286,19 @@ WHEN TO USE SPECIALIST: focused security, performance, architecture, QA, or rese
       thinkingLevel: topic.thinkingLevel, resources: topic.resources,
     } : undefined;
 
-    // Status and collect are observations, not a waiting primitive. Suppress an
-    // immediate second observation in the same Main turn regardless of which
-    // observation mode the model swaps to (collect -> status was a common loop).
+    // Suppress repeated reads of the same snapshot while allowing callers to
+    // resize a page or read a different portion of a retained report.
     if (input.mode === 'status' || input.mode === 'collect') {
       const now = Date.now();
       const observations: Map<string, number> = context._subAgentObservations ||= new Map();
       const revision = swarmCoordinator.snapshot(context, 0, 0).revision;
-      const observationKey = `${input.mode}:${input.agentId || input.agentName || '*'}:${input.offset || 0}:${input.resultOffset || 0}:${revision}`;
+      const reportRange = input.mode === 'collect'
+        ? [input.resultOffset ?? 0, input.resultLimit ?? DEFAULT_RESULT_LIMIT]
+        : [];
+      const observationKey = JSON.stringify([
+        input.mode, input.agentId || input.agentName?.toLowerCase(), input.offset ?? 0,
+        input.limit ?? 20, ...reportRange, revision,
+      ]);
       const previousObservationAt = observations.get(observationKey) || 0;
       if (previousObservationAt > 0 && now - previousObservationAt < 15_000) {
         return {
