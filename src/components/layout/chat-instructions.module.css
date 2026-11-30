@@ -9,13 +9,13 @@
 
 .check {
   display: grid;
+  box-sizing: border-box;
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
   place-items: center;
   border: 1px solid var(--composer-menu-muted);
   border-radius: 50%;
-  color: var(--composer-menu-surface);
 }
 
 .check[data-selected] {
@@ -23,15 +23,35 @@
   background: var(--composer-menu-ink);
 }
 
-.count {
+/* Keep the tick legible when the menu applies hover colors to the SVG. */
+.check > svg > path {
+  stroke: var(--composer-menu-surface);
+}
+
+.triggerIndicators {
   display: grid;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 3px;
+  flex: none;
+  grid-template-columns: 24px auto;
   place-items: center;
-  border-radius: 8px;
-  background: var(--composer-menu-active);
+  gap: 3px;
+}
+
+.triggerIndicators > .count {
+  display: grid;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 2px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--composer-menu-selected, var(--composer-menu-active));
+  font-size: 10px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.count:empty {
+  visibility: hidden;
 }
 
 .scrollRegion {

@@ -183,12 +183,14 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
   }, [open]);
 
   const selectedIds = new Set(selection.map(instruction => instruction.id));
+  const selectedCount = selection.length;
+  const compactCount = selectedCount > 99;
   return (
     <div ref={anchor} className="eterx-new-chat-status-anchor">
       <button
         type="button"
         className={`eterx-new-chat-status-item ${open ? 'is-open' : ''}`}
-        aria-label={selection.length ? `Instructions, ${selection.length} selected` : 'Instructions'}
+        aria-label={selectedCount ? `Instructions, ${selectedCount} selected` : 'Instructions'}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
@@ -196,8 +198,12 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
       >
         <BookText className="eterx-new-chat-status-icon" strokeWidth={1.9} />
         <span>Instructions</span>
-        {selection.length > 0 && <span className={styles.count} aria-hidden="true">{selection.length}</span>}
-        <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
+        <span className={styles.triggerIndicators} aria-hidden="true">
+          <span className={styles.count} title={compactCount ? `${selectedCount} selected` : undefined}>
+            {selectedCount > 0 && (compactCount ? '99+' : selectedCount)}
+          </span>
+          <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
+        </span>
       </button>
       <AnimatePresence>{open && (
         <AdaptiveMenu
@@ -226,7 +232,7 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
                     >
                       <span className={styles.menuTitle}>{instruction.title}</span>
                       <span className={styles.check} data-selected={enabled || undefined} aria-hidden="true">
-                        {enabled && <Check size={11} strokeWidth={2.6} />}
+                        {enabled && <Check size={12} strokeWidth={2.75} />}
                       </span>
                     </button>
                   );
