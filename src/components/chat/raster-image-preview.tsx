@@ -59,7 +59,7 @@ export function RasterImagePreview({ source, alt, label, onError, hint = (_name,
       onPointerMove={event => { if (drag.current) { event.currentTarget.scrollLeft = drag.current.left + drag.current.x - event.clientX; event.currentTarget.scrollTop = drag.current.top + drag.current.y - event.clientY; } }}
       onPointerUp={event => { drag.current = undefined; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => { drag.current = undefined; }} onLostPointerCapture={() => { drag.current = undefined; }}>
       {failed ? <div className="eterx-workspace-empty eterx-raster-error"><p>Could not load this image.</p><button type="button" onClick={() => { setFailed(false); setAttempt(value => value + 1); }}>Try again</button></div> : <div className="eterx-workspace-image-stage" style={{ width: Math.max(available.width, width * scale + 32), height: Math.max(available.height, height * scale + 32) }}>
-        <img key={attempt} src={typeof source === 'string' ? source : source(attempt)} alt={alt} draggable={false}
+        <img key={attempt} src={typeof source === 'string' ? source : source(attempt)} alt={alt} draggable={false} decoding="async"
           style={{ width: natural.width ? natural.width * scale : undefined, height: natural.height ? natural.height * scale : undefined, transform: `translate(-50%, -50%) rotate(${rotation}deg)` }}
           onLoad={event => { setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight }); setFailed(false); }} onError={() => { setFailed(true); onError?.(); }} />
       </div>}

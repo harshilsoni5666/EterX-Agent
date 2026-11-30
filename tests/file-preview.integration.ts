@@ -72,12 +72,14 @@ async function main() {
     assert.equal(metadata.headers.get('accept-ranges'), 'bytes');
     assert.equal(metadata.headers.get('content-type'), 'application/pdf');
     assert.equal(metadata.headers.get('content-length'), String(contents.length));
+    assert.match(metadata.headers.get('etag') || '', /^W\/".+"$/);
     assert.match(metadata.headers.get('content-disposition') || '', /filename\*=UTF-8''R%C3%A9sum%C3%A9%20100%25%20%231\.pdf$/);
 
     const start = await GET(request(pdf, { headers: { Range: 'bytes=0-4' } }));
     assert.equal(start.status, 206);
     assert.equal(start.headers.get('content-range'), `bytes 0-4/${contents.length}`);
     assert.equal(start.headers.get('content-length'), '5');
+    assert.equal(start.headers.get('etag'), metadata.headers.get('etag'));
     assert.equal(await start.text(), contents.slice(0, 5));
 
     const tail = await GET(request(pdf, { headers: { Range: 'bytes=-6' } }));
@@ -96,6 +98,9 @@ async function main() {
     const legacy = await getLegacyPreview(new NextRequest('http://localhost/api/preview/legacy'), { params: Promise.resolve({ path: parts }) });
     assert.equal(legacy.status, 200);
     assert.equal(await legacy.text(), contents);
+    await writeFile(pdf, contents + 'updated');
+    const updated = await HEAD(request(pdf, { method: 'HEAD' }));
+    assert.notEqual(updated.headers.get('etag'), metadata.headers.get('etag'));
 
     const html = path.join(directory, 'preview.html');
     const markup = '<html><head></head><body>Original</body></html>';

@@ -134,6 +134,7 @@ async function serveFile(req: NextRequest, { params }: PreviewContext, head = fa
     if (!htmlPreview) {
       headers.set('Accept-Ranges', 'bytes');
       headers.set('Content-Length', String(stats.size));
+      headers.set('ETag', `W/"${stats.dev}-${stats.ino}-${stats.size}-${stats.mtimeMs}-${stats.ctimeMs}"`);
     }
     if (head) return new NextResponse(null, { headers });
 
