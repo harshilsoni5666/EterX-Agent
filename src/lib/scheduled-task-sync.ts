@@ -17,6 +17,10 @@ export function readScheduledTaskCache() {
   return appStorage.getItem(SCHEDULED_TASKS_STORAGE_KEY) || '';
 }
 
+export function readPublishedScheduledTasks(): readonly ScheduledTaskRecord[] | undefined {
+  return latestSnapshot?.tasks;
+}
+
 export function parseScheduledTaskCache(raw: string): ScheduledTaskRecord[] {
   try {
     const records: unknown = JSON.parse(raw || '[]');
@@ -69,7 +73,7 @@ export function updateScheduledTask(action: ScheduledTaskAction) {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
     });
     publish(snapshot);
-    if (['create', 'edit', 'resume', 'reschedule'].includes(action.action)) {
+    if (['create', 'edit', 'resume', 'reschedule', 'pause', 'cancel-run', 'cancel-schedule', 'delete'].includes(action.action)) {
       window.dispatchEvent(new Event(SCHEDULED_TASKS_WAKE_EVENT));
     }
     return snapshot.tasks.find(task => task.id === action.id);

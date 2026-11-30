@@ -35,7 +35,6 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
 import { ChatInput } from '../components/layout/chat-input';
 import { ChatFeed, type FocusedQuestion } from '../components/chat/chat-feed';
-import { ScheduledWork } from '../components/chat/scheduled-work';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
@@ -166,7 +165,7 @@ import {
   type ScheduledTaskMode,
   type ScheduledTaskRecord,
 } from '../lib/scheduled-tasks';
-import { flushScheduledTaskWrites, parseScheduledTaskCache, readScheduledTaskCache, refreshScheduledTasks, runScheduledTaskNow, ScheduledTaskRequestError, SCHEDULED_TASKS_WAKE_EVENT, subscribeScheduledTasks, updateScheduledTask } from '../lib/scheduled-task-sync';
+import { flushScheduledTaskWrites, parseScheduledTaskCache, readPublishedScheduledTasks, readScheduledTaskCache, refreshScheduledTasks, runScheduledTaskNow, ScheduledTaskRequestError, SCHEDULED_TASKS_WAKE_EVENT, subscribeScheduledTasks, updateScheduledTask } from '../lib/scheduled-task-sync';
 import type { ScheduleInChatRequest } from '../components/projects/projects-view';
 import {
   buildSubAgentPinnedContext,
@@ -14271,28 +14270,33 @@ function DeepWorkUI() {
   const handleSendLatestRef = useRef(handleSend);
   handleSendLatestRef.current = handleSend;
 
-  const openScheduleInChat = useEventCallback(() => {
-    const id = activeChatIdRef.current;
+  const openScheduleInChat = useEventCallback((requestedChatId?: string) => {
+    const id = requestedChatId ?? activeChatIdRef.current;
     const chat = chatsRef.current.find(item => item.id === id);
     if (!chat || chat.id.startsWith('agent_builder_')) return;
-    const composer = composerRuntimeSelectionRef.current;
+    const active = activeChatIdRef.current === chat.id;
+    const saved = readSideChatSettings(chat.id);
+    const composer = active ? composerRuntimeSelectionRef.current : saved;
+    const subagent = active && activeSubAgentTab ? activeSubAgentInfo : undefined;
+    const sources = active ? pinnedItems : composerStatesRef.current[chat.id]?.pinnedItems ?? [];
     setScheduleInChat({
       chatId: chat.id,
       chatTitle: chat.title,
-      workspacePath: activeWorkspacePath,
+      workspacePath: active ? activeWorkspacePath : saved.workspacePath,
       importFolder: chat.importFolder,
-      runLocation: activeRunLocation,
+      runLocation: active ? activeRunLocation : saved.runLocation,
       model: composer.modelSelection || chat.modelSelection || AUTO_MODEL_SELECTION,
       thinkingLevel: composer.thinkingLevel,
       agent: { id: composer.selectedAgent.agentId, name: composer.selectedAgent.chatMode ? 'General' : composer.selectedAgent.agentName },
-      sources: pinnedItems.map(item => ({ id: item.id, path: item.path, type: item.type, name: item.name })),
-      executionMode: activeSubAgentTab ? 'subagent' : readChatSwarmMode(chat.id) ? 'swarm' : 'agent',
-      subagentName: activeSubAgentTab ? activeSubAgentInfo?.name : undefined,
+      sources: sources.map(item => ({ id: item.id, path: item.path, type: item.type, name: item.name })),
+      executionMode: active && activeSubAgentTab ? 'subagent' : readChatSwarmMode(chat.id) ? 'swarm' : 'agent',
+      subagentName: subagent?.name,
     });
     setChatActionMenuOpen(false);
     setFocusTaskRequest(null);
     setSelectedProjectSection('new-tasks');
     setActiveView('projects');
+    if (window.innerWidth < 960) setSidebarOpen(false);
   });
 
   const scheduleWithAgent = useEventCallback(async (request: string, modelSelection: string, level: MainAgentThinkingLevel) => {
@@ -14315,7 +14319,8 @@ function DeepWorkUI() {
       initialTitle: origin ? undefined : buildTemporaryTitle(request, 6) || 'Schedule task',
     });
     if (!accepted) throw new Error('Could not send the scheduling request. Choose an available model and try again.');
-    setActiveView('chat');
+    if (origin && activeChatIdRef.current !== chatId) openTaskChat(chatId);
+    else setActiveView('chat');
   });
   const refreshSideProxyRun = (id: string, retry = false): Promise<void> => {
     const existing = proxyRunConnectionsRef.current.get(id);
@@ -14936,46 +14941,56 @@ function DeepWorkUI() {
     const canDispatch = () => !disposed && chatSnapshotReadyRef.current &&
       (isAppVisible() || appStorage.getItem('eterx_background_scheduled_tasks') === 'true');
 
-    const refresh = async () => {
+    const scan = (tasks: readonly ScheduledTaskRecord[]) => {
+      if (disposed || !chatSnapshotReadyRef.current) return;
+      const now = Date.now();
+      const allowed = canDispatch();
+      const occupiedChats = new Set(tasks.filter(task => task.status === 'running').map(scheduledTaskChatId));
+      for (const task of [...tasks].sort(compareQueuedScheduledTasks)) {
+        if (operations.has(task.id)) continue;
+        const run = task.status === 'running' ? task.history?.at(-1) : undefined;
+        const needsRecovery = run && now - run.startedAt >= 30_000 &&
+          !(runningChatsRef.current.has(run.chatId) && pollRunIdRef.current.get(run.chatId) === run.id);
+        const due = allowed && task.status !== 'running' && (isScheduledTaskDue(task, now) || task.runNowRequestedAt);
+        if (!needsRecovery && !due) continue;
+        const chatId = scheduledTaskChatId(task);
+        if (due && chatId) {
+          if (occupiedChats.has(chatId)) continue;
+          occupiedChats.add(chatId);
+        }
+        operations.add(task.id);
+        const operation = needsRecovery ? reconcileScheduledRun(task) : dispatchScheduledTask(task, canDispatch);
+        void operation.catch(error => {
+          if (error instanceof ScheduledTaskRequestError && [404, 409].includes(error.status)) return;
+          console.warn('[Scheduled tasks] The next refresh will retry reconciliation:', error);
+        }).finally(() => operations.delete(task.id));
+      }
+      window.clearTimeout(nextDueTimer);
+      if (allowed) {
+        const next = tasks.reduce((first, task) => (
+          (task.status === 'scheduled' || task.status === 'queued') && task.scheduledTimestamp > now
+            ? Math.min(first, task.scheduledTimestamp) : first
+        ), Infinity);
+        if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
+      }
+    };
+
+    async function refresh() {
       if (disposed || refreshing) return;
       refreshing = true;
       try {
-        const tasks = await refreshScheduledTasks();
-        if (disposed) return;
-        const now = Date.now();
-        const occupiedChats = new Set(tasks.filter(task => task.status === 'running').map(scheduledTaskChatId));
-        for (const task of [...tasks].sort(compareQueuedScheduledTasks)) {
-          if (operations.has(task.id) || !chatSnapshotReadyRef.current) continue;
-          const run = task.status === 'running' ? task.history?.at(-1) : undefined;
-          const needsRecovery = run && now - run.startedAt >= 30_000 &&
-            !(runningChatsRef.current.has(run.chatId) && pollRunIdRef.current.get(run.chatId) === run.id);
-          const due = canDispatch() && task.status !== 'running' && (isScheduledTaskDue(task, now) || task.runNowRequestedAt);
-          if (!needsRecovery && !due) continue;
-          const chatId = scheduledTaskChatId(task);
-          if (due && chatId) {
-            if (occupiedChats.has(chatId)) continue;
-            occupiedChats.add(chatId);
-          }
-          operations.add(task.id);
-          const operation = needsRecovery ? reconcileScheduledRun(task) : dispatchScheduledTask(task, canDispatch);
-          void operation.catch(error => {
-            if (error instanceof ScheduledTaskRequestError && [404, 409].includes(error.status)) return;
-            console.warn('[Scheduled tasks] The next refresh will retry reconciliation:', error);
-          }).finally(() => operations.delete(task.id));
-        }
-        window.clearTimeout(nextDueTimer);
-        if (canDispatch()) {
-          const next = tasks.reduce((first, task) => (
-            (task.status === 'scheduled' || task.status === 'queued') && task.scheduledTimestamp > now
-              ? Math.min(first, task.scheduledTimestamp) : first
-          ), Infinity);
-          if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
-        }
+        scan(await refreshScheduledTasks());
       } catch {
         // Use only a durable snapshot for dispatch. The next refresh can retry.
       } finally {
         refreshing = false;
       }
+    }
+
+    const wake = () => {
+      const tasks = readPublishedScheduledTasks();
+      if (tasks) scan(tasks);
+      else void refresh();
     };
 
     void (async () => {
@@ -14992,7 +15007,7 @@ function DeepWorkUI() {
     const interval = window.setInterval(refresh, 5000);
     const unsubscribeVisibility = subscribeAppVisibility(refresh);
     window.addEventListener('focus', refresh);
-    window.addEventListener(SCHEDULED_TASKS_WAKE_EVENT, refresh);
+    window.addEventListener(SCHEDULED_TASKS_WAKE_EVENT, wake);
     window.addEventListener('eterx-background-settings-updated', refresh);
     return () => {
       disposed = true;
@@ -15000,10 +15015,14 @@ function DeepWorkUI() {
       window.clearTimeout(nextDueTimer);
       unsubscribeVisibility();
       window.removeEventListener('focus', refresh);
-      window.removeEventListener(SCHEDULED_TASKS_WAKE_EVENT, refresh);
+      window.removeEventListener(SCHEDULED_TASKS_WAKE_EVENT, wake);
       window.removeEventListener('eterx-background-settings-updated', refresh);
     };
   }, [dispatchScheduledTask, reconcileScheduledRun]);
+
+  useEffect(() => {
+    if (hasRestoredChatHistory) window.dispatchEvent(new Event(SCHEDULED_TASKS_WAKE_EVENT));
+  }, [hasRestoredChatHistory, runningChats]);
 
 
   // ═══════════════════════════════════════════════════════════════
@@ -16707,6 +16726,7 @@ function DeepWorkUI() {
             focusedQuestion={focusQuestionTarget}
             onOpenFocusQuestion={openFocusQuestion}
             onOpenFocusTask={openFocusTask}
+            onScheduleInChat={openScheduleInChat}
             historyStatus={chatHistoryStatus}
             retryHistory={retryChatHistory}
             activeChatId={activeChatId}
@@ -16896,7 +16916,7 @@ function DeepWorkUI() {
 
                                   <button
                                     type="button"
-                                    onClick={openScheduleInChat}
+                                    onClick={() => openScheduleInChat()}
                                     className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
                                   >
                                     <Calendar className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
@@ -17743,6 +17763,7 @@ function DeepWorkUI() {
                         context={activeSubAgentTab ? activeSubAgentContextUsage : composerContextUsage}
                         onSelectWorkspace={path => handleWorkspaceChange(path, 'local', path, { owner: terminalChatId, path: activeWorkspacePath, runLocation: activeRunLocation })}
                         onSelectAgent={handleOpenAgentTeam}
+                        onViewScheduledTask={openFocusTask}
                         onClose={closeWorkPanel}
                       />}
                     </AnimatePresence>
@@ -17811,8 +17832,6 @@ function DeepWorkUI() {
                       isSubAgentTab={!!activeSubAgentTab}
                       liveState={isLiveSessionActive ? liveState : 'idle'}
                     />
-
-                    {activeChatId && <ScheduledWork key={activeChatId} chatId={activeChatId} onViewTask={openFocusTask} />}
 
                     <ChatInput
                       inputValue={inputValue}
