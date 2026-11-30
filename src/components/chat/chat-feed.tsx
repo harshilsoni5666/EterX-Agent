@@ -39,7 +39,7 @@ import { FilePanelOwner } from '../../contexts/FilePanelContext';
 import { TurnChangesCard } from './turn-changes';
 import { WorkbenchChatContext } from './workbench-chat-action';
 import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
-import { isImageGenerationTrace } from '../../lib/image/image-generation-activity';
+import { mediaGenerationKind } from '../../lib/media-generation-activity';
 import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-usage';
 import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
@@ -1897,8 +1897,8 @@ const ThoughtSequence = ({
   };
 
   const isOpen = open;
-  const hasCollapsedActivity = turnLogs.some(log => log?.type === 'context_compaction' || isWorkbenchTrace(log) || isImageGenerationTrace(log));
-  const hasRealActions = stepCount > 0 && turnLogs.some(log => !isWorkbenchTrace(log) && !isImageGenerationTrace(log) && isMainStreamActionLog(log));
+  const hasCollapsedActivity = turnLogs.some(log => log?.type === 'context_compaction' || isWorkbenchTrace(log) || mediaGenerationKind(log));
+  const hasRealActions = stepCount > 0 && turnLogs.some(log => !isWorkbenchTrace(log) && !mediaGenerationKind(log) && isMainStreamActionLog(log));
   const showTimeline = isOpen || !hasRealActions;
   const visibleWorkLogs = showThinkingInContainer ? turnLogs : turnLogs.filter(log => log?.type !== 'thought_stream');
   const hasNarrativeWork = hasVisibleNarrative(visibleWorkLogs);

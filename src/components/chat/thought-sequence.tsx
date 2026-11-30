@@ -6,7 +6,8 @@ import { ActivityDisclosure } from './activity-disclosure';
 import { WorkbenchChatAction } from './workbench-chat-action';
 import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { ImageGenerationChatAction } from './image-generation-chat-action';
-import { isImageGenerationTrace } from '../../lib/image/image-generation-activity';
+import { VideoGenerationChatAction } from './video-generation-chat-action';
+import { mediaGenerationKind } from '../../lib/media-generation-activity';
 import { ToolResultScroll } from './tool-result-scroll';
 import { HighlightedDiffCode, isPlaceholderDiffGap, useCodeSyntax, useDiffSyntax } from './diff-syntax';
 import { getActionSummary } from './action-summary';
@@ -4702,7 +4703,7 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, pendingIndicatorMode, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
   const containerRef = useLiveFeedFlow(isThinking && isLast);
   const isFlowLog = (l: any) => {
-    if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !isImageGenerationTrace(l)) return false;
+    if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !mediaGenerationKind(l)) return false;
     if (l?.type === 'progress' && String(l?.text || '').startsWith('This chat history differs from its saved working context.')) return false;
     const agentName = String(l?.agentName || l?.subAgent || '').trim().toLowerCase();
     const explicitlyMain = agentName === 'main';
@@ -4808,20 +4809,21 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
     aBuf.push(log);
   };
   const workbenchActions = timelineLogs.filter(log => isWorkbenchTrace(log) && ACTION_EVENT_TYPES.has(String(log.type)));
-  const imagePreviewsByAction = new Map(timelineLogs.filter(log => isImageGenerationTrace(log) && ACTION_EVENT_TYPES.has(String(log.type)))
+  const mediaPreviewsByAction = new Map(timelineLogs.filter(log => mediaGenerationKind(log) && ACTION_EVENT_TYPES.has(String(log.type)))
     .map(log => [log, getActionPreviewCandidates(log, timelineLogs).filter(preview =>
-      preview.type === 'tool_result_preview' && previewBelongsToAction(preview, log, timelineLogs))]));
-  const ownedImagePreviews = new Set([...imagePreviewsByAction.values()].flat());
+      (preview.type === 'tool_result_preview' || mediaGenerationKind(preview) === 'video') && previewBelongsToAction(preview, log, timelineLogs))]));
+  const ownedMediaPreviews = new Set([...mediaPreviewsByAction.values()].flat());
   timelineLogs.forEach((log, idx) => {
+    if (ownedMediaPreviews.has(log)) return;
+    const mediaKind = mediaGenerationKind(log);
     if (isWorkbenchTrace(log)) {
       if (log.type === 'tool_result_preview' && workbenchActions.some(action => previewBelongsToAction(log, action, timelineLogs))) return;
       flush(idx - 1);
       segs.push({ kind: 'workbench', log, idx });
     }
-    else if (isImageGenerationTrace(log) && (imagePreviewsByAction.has(log) || log.type === 'tool_result_preview')) {
-      if (ownedImagePreviews.has(log)) return;
+    else if (mediaKind && (mediaPreviewsByAction.has(log) || log.type === 'tool_result_preview' || log.type === 'file_preview')) {
       flush(idx - 1);
-      segs.push({ kind: 'image_generation', log, idx });
+      segs.push({ kind: 'media_generation', mediaKind, log, idx });
     }
     else if (log.type === 'thought_stream') {
       if (shouldRenderThoughtSegment(log, timelineLogs, idx)) {
@@ -4961,9 +4963,10 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
           return <WorkbenchChatAction key={'workbench-' + getTimelineRowIdentity(seg.log, seg.idx)}
             log={seg.log} preview={preview} turnActive={isThinking && isLast} />;
         }
-        if (seg.kind === 'image_generation') {
-          return <ImageGenerationChatAction key={'image-' + getTimelineRowIdentity(seg.log, seg.idx)}
-            log={seg.log} previews={imagePreviewsByAction.get(seg.log) || []} turnActive={isThinking && isLast} />;
+        if (seg.kind === 'media_generation') {
+          const MediaAction = seg.mediaKind === 'video' ? VideoGenerationChatAction : ImageGenerationChatAction;
+          return <MediaAction key={seg.mediaKind + '-' + getTimelineRowIdentity(seg.log, seg.idx)}
+            log={seg.log} previews={mediaPreviewsByAction.get(seg.log) || []} turnActive={isThinking && isLast} />;
         }
         if (seg.kind === 'thought') {
           const thoughtIdentity = getStreamRowIdentity(seg.log, seg.idx);

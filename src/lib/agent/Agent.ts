@@ -404,6 +404,9 @@ async function appendRuntimeProfileContext(
     if (enforceToolCapability('image_generator', undefined, context).allowed) {
       dynamicContextParts.push(getImageGenerationRouteBrief(context));
     }
+    if (enforceToolCapability('video_generator', undefined, context).allowed) {
+      dynamicContextParts.push(getVideoGenerationRouteBrief(context));
+    }
     return;
   }
   try {
@@ -8014,7 +8017,7 @@ OUTPUT CONTRACT
         desktop_notification: { text: 'Notifying', type: 'command', iconCategory: 'computer', argKey: 'title' },
         task_decomposer: { text: 'Preparing plan', type: 'task_plan', iconCategory: 'plan', argKey: 'complexTask' },
         image_generator: { text: 'Creating image', type: 'exploration', iconCategory: 'image', argKey: 'prompt' },
-        video_generator: { text: 'Generating video', type: 'file_edit', iconCategory: 'image', argKey: 'prompt' },
+        video_generator: { text: 'Generating video', type: 'exploration', iconCategory: 'image', argKey: 'prompt' },
         gateway_bridge: { text: 'Using Gateway channel', type: 'communication', iconCategory: 'connector', argKey: 'platform' },
         channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKey: 'action' },
         connector_mcp: { text: 'Using connected service', type: 'communication', iconCategory: 'connector', argKey: 'connector_id' },

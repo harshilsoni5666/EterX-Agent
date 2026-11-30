@@ -9,8 +9,10 @@ async function main(): Promise<void> {
 
   const {
     getChatMediaReferencePattern,
+    getChatMediaAttachment,
     removeChatMedia,
     resolveChatMediaForRequest,
+    retainChatMediaOutput,
   } = await import('../src/lib/chat-media-store');
 
   const chatId = 'chat-media-regression';
@@ -65,6 +67,21 @@ async function main(): Promise<void> {
     const referencePattern = getChatMediaReferencePattern();
     assert.equal(referencePattern.test('Can you fix it now?'), false);
     assert.equal(referencePattern.test('Please inspect the earlier screenshot.'), true);
+
+    const videoSource = path.join(testRoot, 'generated.ogv');
+    await fs.writeFile(videoSource, Buffer.from('OggS-test-video'));
+    const previews = await Promise.all([
+      retainChatMediaOutput(chatId, videoSource, 'video'),
+      retainChatMediaOutput(chatId, videoSource, 'video'),
+    ]);
+    assert.ok(previews[0]);
+    assert.equal(previews[0], previews[1], 'one saved clip is shared by concurrent previews');
+    await fs.unlink(videoSource);
+    const id = new URL(previews[0], 'http://localhost').searchParams.get('id')!;
+    const video = await getChatMediaAttachment(chatId, id);
+    assert.equal(video?.mimeType, 'video/ogg');
+    assert.equal(video?.origin, 'output');
+    assert.equal(await fs.readFile(video!.path, 'utf8'), 'OggS-test-video');
   } finally {
     await removeChatMedia([chatId]);
     await fs.remove(testRoot);

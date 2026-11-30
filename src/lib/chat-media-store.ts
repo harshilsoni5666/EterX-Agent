@@ -197,15 +197,20 @@ export async function getChatMediaAttachment(chatId: string, id: string) {
   return (await readManifest(chatId)).find(entry => entry.id === id);
 }
 
-/** Preserve a real generated image without another model/tool invocation. */
-export async function retainChatImageOutput(chatId: string, filePath: string): Promise<string> {
+/** Keep a chat-scoped copy of a generated file for playback after the turn ends. */
+export async function retainChatMediaOutput(chatId: string, filePath: string, kind: 'image' | 'video'): Promise<string> {
   if (!chatId || !filePath) return '';
   const normalizedSource = normalizePathForComparison(filePath);
   const existing = await getChatMediaAttachmentBySource(chatId, normalizedSource);
   if (existing) return chatMediaHref(chatId, existing.id);
-  const id = `image_${randomUUID()}`;
+  const id = `${kind}_${randomUUID()}`;
   const entries = await registerChatMediaAttachments(chatId, [{ id, path: filePath, name: path.basename(filePath), origin: 'output' }]);
-  return entries.some(entry => entry.id === id) ? chatMediaHref(chatId, id) : '';
+  const saved = entries.find(entry => entry.id === id || normalizePathForComparison(entry.originalPath) === normalizedSource);
+  return saved ? chatMediaHref(chatId, saved.id) : '';
+}
+
+export function retainChatImageOutput(chatId: string, filePath: string): Promise<string> {
+  return retainChatMediaOutput(chatId, filePath, 'image');
 }
 
 async function getChatMediaAttachmentBySource(chatId: string, normalizedSource: string) {

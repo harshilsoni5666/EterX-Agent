@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { extractWebSources, getWebActivity, hasDesignedToolPreview, toolResultFailed, webSourceUrl } from '../src/lib/tool-result-presentation';
 import { getActionSummary } from '../src/components/chat/action-summary';
-import { getImageGenerationActivity, isImageGenerationTrace } from '../src/lib/image/image-generation-activity';
+import { getImageGenerationActivity } from '../src/lib/image/image-generation-activity';
+import { getVideoGenerationActivity } from '../src/lib/video/video-generation-activity';
+import { mediaGenerationKind } from '../src/lib/media-generation-activity';
 
 const source = { title: 'A source article', url: 'https://www.example.com/article?q=test#section', favicon: '/icon.png' };
 const results = extractWebSources({
@@ -58,8 +60,8 @@ assert.equal(toolResultFailed({ results: [], failedProviders: [{ error: 'A fallb
 const imageAction = { type: 'exploration', tool: 'image_generator', status: 'running', toolArgs: { count: 3, width: 1536, height: 1024 } };
 const image = { src: '/api/chat/media?chatId=chat-a&id=image-1', localPath: 'C:/images/one.png', name: 'one.png' };
 const imageProgress = { type: 'tool_result_preview', result: { providerActionMode: 'generating', requestedCount: 3, images: [image] } };
-assert.equal(isImageGenerationTrace(imageAction), true);
-assert.equal(isImageGenerationTrace({ tool: 'image_asset_search' }), false);
+assert.equal(mediaGenerationKind(imageAction), 'image');
+assert.equal(mediaGenerationKind({ tool: 'image_asset_search' }), undefined);
 assert.equal(getImageGenerationActivity({ ...imageAction, toolArgs: {} }, [], true).label, 'Creating image');
 const liveImage = getImageGenerationActivity(imageAction, [imageProgress], true);
 assert.equal(liveImage.label, 'Creating 3 images');
@@ -81,5 +83,28 @@ assert.equal(getImageGenerationActivity({ type: 'file_edit', tool: 'image_genera
 assert.equal(getImageGenerationActivity(imageAction, [{
   type: 'tool_result_preview', result: { success: false, providerActionMode: 'pending', message: 'Provider job is pending.' },
 }], true).label, 'Image job pending');
+
+const videoAction = { type: 'exploration', tool: 'video_generator', status: 'running', toolArgs: { width: 720, height: 1280 } };
+const videoProgress = { type: 'tool_result_preview', result: { providerActionMode: 'generating', provider: 'runway', phase: 'saving' } };
+assert.equal(mediaGenerationKind(videoAction), 'video');
+const liveVideo = getVideoGenerationActivity(videoAction, [videoProgress], true);
+assert.equal(liveVideo.label, 'Generating video');
+assert.equal(liveVideo.aspectRatio, 9 / 16);
+assert.equal(liveVideo.providerLabel, 'Runway');
+assert.equal(liveVideo.saving, true);
+const videoResult = { type: 'tool_result_preview', result: {
+  success: true, provider: 'xai', filePath: 'C:/clips/quiet.ogv', displayUrl: '/api/chat/media?chatId=video&id=quiet',
+} };
+const readyVideo = getVideoGenerationActivity(videoAction, [videoProgress, videoResult], false);
+assert.equal(readyVideo.label, 'Created video');
+assert.equal(readyVideo.name, 'quiet.ogv');
+assert.equal(readyVideo.previewUrl, videoResult.result.displayUrl);
+assert.equal(getVideoGenerationActivity(videoAction, [videoProgress], false).label, 'Video generation stopped');
+const oldVideo = { type: 'file_preview', mediaType: 'video', artifactKind: 'media', filepath: 'C:/clips/quiet.ogv' };
+assert.equal(mediaGenerationKind(oldVideo), 'video');
+assert.match(getVideoGenerationActivity(oldVideo, [], false).previewUrl, /^\/api\/preview\?/);
+assert.equal(getVideoGenerationActivity(videoAction, [{
+  type: 'tool_result_preview', result: { success: false, providerActionMode: 'pending', message: 'Provider job is pending.' },
+}], true).label, 'Video job pending');
 
 console.log('Tool result presentation integration tests passed');

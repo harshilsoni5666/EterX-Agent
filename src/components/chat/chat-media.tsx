@@ -28,26 +28,28 @@ type ChatMediaSource = {
   attachments?: Array<{ id?: string; localPath?: string; path?: string }>;
   result?: unknown;
   output?: unknown;
+  toolResult?: unknown;
 };
 
-const imageResult = (log: ChatMediaSource) =>
-  (log.toolName || log.tool || log.name) === 'image_generator' && (log.result || log.output);
+const generatedMediaResult = (log: ChatMediaSource) =>
+  ['image_generator', 'video_generator'].includes(log.toolName || log.tool || log.name || '') &&
+  (log.result || log.output || log.toolResult);
 
 const hasChatMedia = (log: ChatMediaSource) => Boolean(log &&
-  ((Array.isArray(log.attachments) && log.attachments.length) || imageResult(log)));
+  ((Array.isArray(log.attachments) && log.attachments.length) || generatedMediaResult(log)));
 
 function mediaRevisionParts(log: ChatMediaSource): string[] {
   const parts = Array.isArray(log.attachments)
     ? log.attachments.map(item => `${item.id || ''}:${item.localPath || item.path || ''}`)
     : [];
-  const image = imageResult(log);
-  if (image) parts.push(`image:${log.id || log.toolCallId || ''}:${JSON.stringify(image)}`);
+  const generated = generatedMediaResult(log);
+  if (generated) parts.push(`media:${log.id || log.toolCallId || ''}:${JSON.stringify(generated)}`);
   return parts;
 }
 
 export function useChatMediaRevision(logs: ChatMediaSource[], queued?: ChatMediaSource[]): string {
   const mediaLogs = useTraceSelection(logs, hasChatMedia);
-  // Reuse the serialized image results while unrelated text or tool rows stream.
+  // Reuse serialized media results while unrelated text or tool rows stream.
   const savedRevision = useMemo(() => mediaLogs.flatMap(mediaRevisionParts).join('|'), [mediaLogs]);
   return useMemo(() => {
     const queuedRevision = queued?.flatMap(mediaRevisionParts).join('|') || '';

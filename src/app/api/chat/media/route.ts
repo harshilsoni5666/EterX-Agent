@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
       if (!entry) return attachAgentApiSessionCookie(NextResponse.json({ error: 'Attachment unavailable' }, { status: 404 }), session);
       const url = new URL('/api/preview', req.url);
       url.searchParams.set('path', entry.path);
-      const response = await getPreview(new NextRequest(url, { headers: req.headers }));
+      const response = await getPreview(new NextRequest(url, { headers: req.headers, signal: req.signal }));
       return attachAgentApiSessionCookie(response, session);
     }
     const entries = await listChatMedia(chatId);

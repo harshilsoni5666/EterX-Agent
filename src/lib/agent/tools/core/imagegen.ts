@@ -79,7 +79,7 @@ Styles: realistic, illustration, diagram, icon, abstract, photo, 3d, anime, logo
     displayUrl: z.string().optional(),
     requestedCount: z.number().optional(),
     filesCreated: z.array(z.string()).optional(),
-    images: z.array(z.object({ src: z.string(), localPath: z.string(), name: z.string() })).optional(),
+    images: z.array(z.object({ src: z.string(), localPath: z.string(), name: z.string(), provider: z.string().optional() })).optional(),
   }),
   execute: async (input: {
     prompt: string,
@@ -121,7 +121,7 @@ Styles: realistic, illustration, diagram, icon, abstract, photo, 3d, anime, logo
     const signal = (context?.abortSignal ?? context?.signal) as AbortSignal | undefined;
     const ownerTraceId = context?.ownerTraceId;
     const chatId = String(context?.ownerChatId || context?.chatId || context?.projectId || '');
-    const images: Array<{ src: string; localPath: string; name: string }> = [];
+    const images: Array<{ src: string; localPath: string; name: string; provider?: string }> = [];
     const finish = (result: ImageGenerationResult) => ({
       ...result,
       filePath: images[0]?.localPath || '',
@@ -153,7 +153,7 @@ Styles: realistic, illustration, diagram, icon, abstract, photo, 3d, anime, logo
       });
       if (!result.success) return finish(result);
       const displayUrl = await retainChatImageOutput(chatId, result.filePath).catch(() => '');
-      images.push({ src: displayUrl || result.filePath, localPath: result.filePath, name: path.basename(result.filePath) });
+      images.push({ src: displayUrl || result.filePath, localPath: result.filePath, name: path.basename(result.filePath), provider: result.provider || undefined });
       if (images.length === requestedCount) return finish(result);
       if (ownerTraceId && typeof context?._onTrace === 'function') {
         context._onTrace({

@@ -36,6 +36,7 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   '.wav': 'audio/wav',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.ogv': 'video/ogg',
 };
 
 const TEXT_EXTENSIONS = new Set([

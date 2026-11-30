@@ -101,7 +101,7 @@ const getCustomToolUi = (toolName: string): CustomToolUi => {
     browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKeys: ['action', 'url'] },
     workspace_workbench: { text: 'Using workbench', type: 'exploration', iconCategory: 'computer', argKeys: ['action'] },
     image_generator: { text: 'Creating image', type: 'exploration', iconCategory: 'image', argKeys: ['prompt', 'filename'] },
-    video_generator: { text: 'Generating video', type: 'file_edit', iconCategory: 'image', argKeys: ['prompt', 'filename'] },
+    video_generator: { text: 'Generating video', type: 'exploration', iconCategory: 'image', argKeys: ['prompt', 'filename'] },
     screenshot_capture: { text: 'Capturing screen', type: 'exploration', iconCategory: 'computer', argKeys: ['target', 'filename'] },
     gateway_bridge: { text: 'Using Gateway channel', type: 'communication', iconCategory: 'connector', argKeys: ['platform', 'channel', 'action', 'target'] },
     channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKeys: ['profile_id', 'action', 'conversation_id'] },

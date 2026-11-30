@@ -4745,11 +4745,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           onClick={() => setPreviewVideo(null)}
           className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/90 p-5 backdrop-blur-md"
         >
-          <div onClick={event => event.stopPropagation()} className="relative w-full max-w-[980px] overflow-hidden rounded-[18px] border border-white/10 bg-[#0d0d0d] shadow-none">
+          <div role="dialog" aria-modal="true" aria-label={previewVideo.name || 'Video preview'}
+            onClick={event => event.stopPropagation()}
+            onKeyDown={event => { if (event.key === 'Escape') setPreviewVideo(null); }}
+            className="relative w-full max-w-[980px] overflow-hidden rounded-[18px] border border-white/10 bg-[#0d0d0d] shadow-none">
             <video src={previewVideo.url} controls autoPlay playsInline className="max-h-[78vh] w-full bg-black object-contain" />
             <div className="flex items-center justify-between gap-3 border-t border-white/10 px-4 py-3 text-[12px] text-white/65">
               <span className="truncate">{previewVideo.name || 'Video preview'}</span>
-              <button type="button" onClick={() => setPreviewVideo(null)} className="rounded-full border border-white/10 px-3 py-1 text-white/80 transition-colors hover:bg-white/10 hover:text-white">Close</button>
+              <div className="flex shrink-0 items-center gap-2">
+                <a href={previewVideo.url} download={previewVideo.name || 'video.mp4'} className="rounded-md px-2 py-1 text-white/80 hover:bg-white/10">Download</a>
+                <button type="button" autoFocus onClick={() => setPreviewVideo(null)} className="rounded-full border border-white/10 px-3 py-1 text-white/80 transition-colors hover:bg-white/10 hover:text-white">Close</button>
+              </div>
             </div>
           </div>
         </div>,

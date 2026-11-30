@@ -57,9 +57,12 @@ async function run() {
       if (url === 'https://media.example/video.mp4') return media();
       throw new Error(`Unexpected fallback request: ${url} ${init?.method || 'GET'}`);
     };
-    const fallback = await executeVideoGeneration({ prompt: 'A red kite above a quiet field', filePath: path.join(tempDir, 'grok.mp4') });
+    const progress: string[] = [];
+    const fallback = await executeVideoGeneration({ prompt: 'A red kite above a quiet field', filePath: path.join(tempDir, 'grok.mp4') },
+      { onProgress: ({ provider, phase }) => progress.push(`${provider}:${phase}`) });
     assert.equal(fallback.success, true);
     assert.equal(fallback.provider, 'xai');
+    assert.deepEqual(progress, ['xai:generating', 'xai:saving']);
 
     applyRuntimeVideoSettings({ enabled: true, provider: 'minimax', fallbackProviders: [], modelByProvider: { minimax: 'MiniMax-H3' }, apiKeys: { minimax: ['minimax-test-key'] } });
     const minimaxCalls: string[] = [];
