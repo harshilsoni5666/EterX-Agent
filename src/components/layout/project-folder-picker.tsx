@@ -107,7 +107,7 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
         <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
         <input autoFocus aria-label="Search projects by name or path" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search projects or paste path..." className="min-w-0 flex-1 bg-transparent text-[12px] outline-hidden" />
       </label>
-      <div data-menu-scroll-region className="eterx-status-menu-section flex-1 min-h-0 overflow-y-auto eterx-scrollbar">
+      <div data-menu-scroll-region className="eterx-status-menu-section flex-1 min-h-0 overflow-y-auto eterx-scrollbar eterx-composer-scroll-fade">
         {looksLikePath && <button type="button" disabled={locked} className="eterx-status-menu-item" onClick={() => select(pastedPath)}>
           <FolderPlus className="eterx-status-menu-icon" />
           <span className="min-w-0 flex-1"><span className="block">Use pasted path</span><span className="block truncate text-[10px] opacity-65">{pastedPath}</span></span>
@@ -157,6 +157,7 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
 
   return (
     <AdaptiveMenu
+      fade
       className="eterx-composer-popout eterx-status-popout eterx-status-popout-project"
       heightLimit={420}
       portalAnchorRef={portalAnchorRef}

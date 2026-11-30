@@ -2,7 +2,8 @@
 
 import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, type MotionProps } from 'framer-motion';
+import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { updateVerticalScrollFades } from './scroll-fades';
 import { useWorkspacePaneVisible } from './workspace-pane-visibility';
 
 type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | 'onDragStart' | 'onDragEnd' | 'onAnimationStart'> & {
@@ -12,13 +13,18 @@ type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | '
   matchAnchorWidth?: boolean;
   portalAnchorRef?: React.RefObject<HTMLElement | null>;
   menuRef?: React.RefObject<HTMLDivElement | null>;
-  motionProps?: Pick<MotionProps, 'initial' | 'animate' | 'exit' | 'transition'>;
+  fade?: boolean;
 };
+
+const MENU_SCROLL_REGION = '[data-menu-scroll-region]';
+const MIN_PREFERRED_SPACE = 144;
 
 /** Fits menus to their pane by default. An explicit portal anchor lets a menu
  * use the viewport and escape clipping and stacking contexts in either chat. */
-export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false, portalAnchorRef, menuRef, motionProps, ...props }: AdaptiveMenuProps) {
+export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false, portalAnchorRef, menuRef, fade = false, ...props }: AdaptiveMenuProps) {
   const workspaceVisible = useWorkspacePaneVisible();
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
   const ref = useRef<HTMLDivElement>(null);
   const setMenuRef = useCallback((menu: HTMLDivElement | null) => {
     ref.current = menu;
@@ -88,16 +94,14 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
       set('min-width', '0px');
       set('min-height', '0px');
       if (matchAnchorWidth) set('width', `${(portalAnchorRef ? snapToPixel(trigger.width) : trigger.width) / scaleX}px`);
-      // Measure hidden list content without temporarily expanding the menu:
-      // expanding a scroll area can clamp its scrollTop back to zero.
-      const scrollRegions = menu.querySelectorAll<HTMLElement>('[data-menu-scroll-region]');
-      const hiddenListHeight = Math.max(0, ...Array.from(scrollRegions, region => region.scrollHeight - region.clientHeight));
-      const desiredHeight = Math.min(menu.scrollHeight + hiddenListHeight + 2, heightLimit) * scaleY;
       const above = Math.max(0, Math.min(bottomEdge, trigger.top - 8) - topEdge);
       const below = Math.max(0, bottomEdge - Math.max(topEdge, trigger.bottom + 8));
       const preferredSpace = preferredSide === 'bottom' ? below : above;
       const otherSpace = preferredSide === 'bottom' ? above : below;
-      const side = !allowFlip || preferredSpace >= desiredHeight || preferredSpace >= otherSpace
+      // Leave space for the menu header and a few rows. The list can grow
+      // within that space without moving the menu to the opposite edge.
+      const minimumSpace = Math.min(heightLimit, MIN_PREFERRED_SPACE) * (menu.currentCSSZoom || 1);
+      const side = !allowFlip || preferredSpace >= minimumSpace || preferredSpace >= otherSpace
         ? preferredSide : preferredSide === 'bottom' ? 'top' : 'bottom';
       const available = side === 'bottom' ? below : above;
       // Own both edges, not only a compensating translation over the caller's
@@ -124,6 +128,7 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
         set('translate', `${(left - rect.left) / scaleX}px ${(top - rect.top) / scaleY}px`);
       }
       menu.dataset.side = side;
+      menu.querySelectorAll<HTMLElement>(MENU_SCROLL_REGION).forEach(updateVerticalScrollFades);
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -132,7 +137,10 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
     const handleScroll = (event: Event) => {
       // Scrolling choices does not move the anchor. Leave their scroll offset
       // alone; only page/ancestor scrolling requires menu repositioning.
-      if (event.target instanceof Node && menu.contains(event.target)) return;
+      if (event.target instanceof HTMLElement && menu.contains(event.target)) {
+        if (event.target.matches(MENU_SCROLL_REGION)) updateVerticalScrollFades(event.target);
+        return;
+      }
       schedule();
     };
     update();
@@ -170,10 +178,10 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
       window.visualViewport?.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('scroll', schedule);
     };
-  });
+  }, [allowFlip, heightLimit, matchAnchorWidth, portalAnchorRef, preferredSide, workspaceVisible]);
 
   useLayoutEffect(() => {
-    if (!portalAnchorRef || !workspaceVisible) return;
+    if (!portalAnchorRef || !workspaceVisible || !isPresent) return;
     const menu = ref.current;
     const anchor = portalAnchorRef.current;
     if (!menu || !anchor) return;
@@ -187,10 +195,20 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
         anchor.querySelector<HTMLElement>('button, [tabindex="0"]')?.focus({ preventScroll: true });
       }
     };
-  }, [portalAnchorRef, workspaceVisible]);
+  }, [isPresent, portalAnchorRef, workspaceVisible]);
 
-  const menu = motionProps
-    ? <motion.div {...props} {...motionProps} ref={setMenuRef} data-adaptive-menu="true" />
+  const menu = fade
+    ? <motion.div
+        {...props}
+        ref={setMenuRef}
+        data-adaptive-menu="true"
+        inert={!isPresent || props.inert}
+        aria-hidden={!isPresent || props['aria-hidden']}
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: reduceMotion ? 0 : 0.15, ease: 'easeOut' }}
+      />
     : <div {...props} ref={setMenuRef} data-adaptive-menu="true" />;
 
   if (!portalAnchorRef) return menu;

@@ -2,12 +2,14 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+import { AnimatePresence } from 'framer-motion';
 import { BookText, Check, ChevronDown, CircleSlash, Heading2, List, ListOrdered, Plus, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { appStorage, flushAppStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { normalizeChatInstructions, type ChatInstruction } from '../../lib/chat-instructions';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
+import { updateVerticalScrollFades, useVerticalScrollFades } from '../ui/scroll-fades';
 import styles from './chat-instructions.module.css';
 
 const LIBRARY_PREFIX = 'eterx_chat_instruction_v1:';
@@ -20,31 +22,6 @@ function readInstructionLibrary() {
   return normalizeChatInstructions(saved) ?? [];
 }
 
-function updateScrollFades(element: HTMLElement) {
-  element.toggleAttribute('data-fade-top', element.scrollTop > 1);
-  element.toggleAttribute('data-fade-bottom', element.scrollHeight - element.clientHeight - element.scrollTop > 1);
-}
-
-function useScrollFades(
-  ref: RefObject<HTMLElement | null>,
-  contentRef?: RefObject<HTMLElement | null>,
-) {
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const update = () => updateScrollFades(element);
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    if (contentRef?.current) observer.observe(contentRef.current);
-    element.addEventListener('scroll', update, { passive: true });
-    update();
-    return () => {
-      observer.disconnect();
-      element.removeEventListener('scroll', update);
-    };
-  }, [contentRef, ref]);
-}
-
 function InstructionScrollRegion({ children, className, menu }: {
   children: ReactNode;
   className?: string;
@@ -52,7 +29,7 @@ function InstructionScrollRegion({ children, className, menu }: {
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  useScrollFades(viewport, content);
+  useVerticalScrollFades(viewport, content);
   return (
     <div ref={viewport} className={`${styles.scrollRegion} ${className ?? ''}`} data-menu-scroll-region={menu || undefined}>
       <div ref={content}>{children}</div>
@@ -76,9 +53,9 @@ function InstructionEditor({ onClose, onSave, restoreFocus }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const savingRef = useRef(false);
-  useScrollFades(textarea);
+  useVerticalScrollFades(textarea);
   useLayoutEffect(() => {
-    if (textarea.current) updateScrollFades(textarea.current);
+    if (textarea.current) updateVerticalScrollFades(textarea.current);
   }, [text]);
 
   const formatLines = (prefix: (index: number) => string) => {
@@ -222,8 +199,9 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
         {selection.length > 0 && <span className={styles.count} aria-hidden="true">{selection.length}</span>}
         <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
       </button>
-      {open && (
+      <AnimatePresence>{open && (
         <AdaptiveMenu
+          fade
           id={menuId}
           role="dialog"
           aria-label="Instructions"
@@ -267,7 +245,7 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
             restoreFocus={() => createButton.current?.focus({ preventScroll: true })}
           />}
         </AdaptiveMenu>
-      )}
+      )}</AnimatePresence>
     </div>
   );
 }
@@ -289,6 +267,7 @@ export function CancelChatInstructionsMenu({ anchor, instructions, onCancel, onC
 
   return (
     <AdaptiveMenu
+      fade
       className={menuClass}
       preferredSide="top"
       heightLimit={290}

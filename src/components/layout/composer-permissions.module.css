@@ -56,6 +56,7 @@
   max-width: calc(100vw - 24px);
   max-height: var(--radix-dropdown-menu-content-available-height);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 1px solid var(--composer-menu-line);
   border-radius: 16px;
@@ -64,6 +65,14 @@
   box-shadow: 0 10px 30px rgb(0 0 0 / 20%);
   -webkit-app-region: no-drag;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .menu[data-state='open'] { animation: menuFadeIn 150ms ease-out; }
+  .menu[data-state='closed'] { animation: menuFadeOut 120ms ease-in; }
+}
+
+@keyframes menuFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes menuFadeOut { from { opacity: 1; } to { opacity: 0; } }
 
 .menuHeading {
   display: flex;

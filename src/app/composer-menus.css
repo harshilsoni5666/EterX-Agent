@@ -377,18 +377,30 @@
 }
 
 :root .eterx-model-picker-scroll {
-  --scroll-fade-top: #000;
-  --scroll-fade-bottom: #000;
   position: relative;
   min-height: 0;
   overflow: hidden auto;
   overscroll-behavior: contain;
-  scroll-padding-block: 12px;
-  mask-image: linear-gradient(to bottom, var(--scroll-fade-top), #000 12px, #000 calc(100% - 12px), var(--scroll-fade-bottom));
 }
 
-:root .eterx-model-picker-scroll[data-fade-top] { --scroll-fade-top: transparent; }
-:root .eterx-model-picker-scroll[data-fade-bottom] { --scroll-fade-bottom: transparent; }
+.eterx-composer-scroll-fade {
+  --scroll-fade-top: #000;
+  --scroll-fade-bottom: #000;
+  --scroll-fade-depth: min(12px, 25%);
+  scroll-padding-block: 12px;
+}
+
+.eterx-composer-scroll-fade[data-fade-top] { --scroll-fade-top: transparent; }
+.eterx-composer-scroll-fade[data-fade-bottom] { --scroll-fade-bottom: transparent; }
+.eterx-composer-scroll-fade:is([data-fade-top], [data-fade-bottom]) {
+  mask-image: linear-gradient(to bottom, var(--scroll-fade-top), #000 var(--scroll-fade-depth), #000 calc(100% - var(--scroll-fade-depth)), var(--scroll-fade-bottom));
+}
+
+:root .eterx-slash-menu[data-adaptive-menu] > [data-menu-scroll-region],
+:root .eterx-status-popout-run[data-adaptive-menu] > [data-menu-scroll-region] {
+  flex-shrink: 1 !important;
+  min-height: 0;
+}
 
 :root :is(.eterx-model-picker-scroll, .eterx-model-picker-thinking) {
   scrollbar-width: none !important;

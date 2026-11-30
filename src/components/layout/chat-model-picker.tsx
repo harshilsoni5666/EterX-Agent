@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useIsPresent, useReducedMotion } from 'framer-motion';
+import { useIsPresent } from 'framer-motion';
 import { Check, ChevronRight, Search, Zap } from 'lucide-react';
 import { groupModelsByProvider } from '../../lib/agent/model-presentation';
 import type { MainAgentProvider, MainAgentThinkingLevel, ModelThinkingOption } from '../../lib/agent/model-routing';
@@ -51,7 +51,6 @@ function PickerScrollPane({ resetKey, revealSelection, scrollKey, scrollPosition
   children: ReactNode;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
   const isPresent = useIsPresent();
 
   useLayoutEffect(() => {
@@ -79,33 +78,14 @@ function PickerScrollPane({ resetKey, revealSelection, scrollKey, scrollPosition
     return () => cancelAnimationFrame(frame);
   }, [resetKey, revealSelection, scrollKey, scrollPositions]);
 
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    const content = contentRef.current;
-    if (!list || !content) return;
-    const updateEdges = () => {
-      list.toggleAttribute('data-fade-top', list.scrollTop > 1);
-      list.toggleAttribute('data-fade-bottom', list.scrollHeight - list.clientHeight - list.scrollTop > 1);
-    };
-    const observer = new ResizeObserver(updateEdges);
-    observer.observe(list);
-    observer.observe(content);
-    list.addEventListener('scroll', updateEdges, { passive: true });
-    updateEdges();
-    return () => {
-      observer.disconnect();
-      list.removeEventListener('scroll', updateEdges);
-    };
-  }, []);
-
   return (
-    <div ref={listRef} className="eterx-model-picker-scroll" data-menu-scroll-region onScroll={event => {
+    <div ref={listRef} className="eterx-model-picker-scroll eterx-composer-scroll-fade" data-menu-scroll-region onScroll={event => {
       if (isPresent && scrollKey !== undefined) {
         scrollPositions.current.set(scrollKey, event.currentTarget.scrollTop);
       }
       onScroll?.();
     }}>
-      <div ref={contentRef} className="eterx-model-picker-choices">{children}</div>
+      <div className="eterx-model-picker-choices">{children}</div>
     </div>
   );
 }
@@ -124,7 +104,6 @@ export function ChatModelPicker<Model extends PickerModel>({
   const dismissTimer = useRef<number>(undefined);
   const thinkingMenuId = useId();
   const isPresent = useIsPresent();
-  const reduceMotion = useReducedMotion();
 
   const groups = useMemo(() => groupModelsByProvider(models), [models]);
   const query = search.trim().toLowerCase();
@@ -231,7 +210,7 @@ export function ChatModelPicker<Model extends PickerModel>({
   return (
     <>
       <AdaptiveMenu
-        motionProps={{ initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: reduceMotion ? 0 : 0.14 } }}
+        fade
         preferredSide={openBelow ? 'bottom' : 'top'}
         allowFlip={!openBelow}
         heightLimit={menuHeight}
@@ -239,8 +218,6 @@ export function ChatModelPicker<Model extends PickerModel>({
         portalAnchorRef={anchorRef}
         menuRef={menuRef}
         className="eterx-model-menu-popout"
-        inert={!isPresent}
-        aria-hidden={!isPresent || undefined}
         role="dialog"
         aria-label="Model and thinking settings"
       >

@@ -1081,6 +1081,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const textareaWidthRef = useRef(0);
   const textareaResizeFrameRef = useRef<number | null>(null);
   const slashDragFrameRef = useRef<number | null>(null);
+  const slashMenuRef = useRef<HTMLDivElement>(null);
+  const slashMenuId = React.useId();
   const modelSelectorRef = useRef<HTMLDivElement>(null);
   const initialFocusAppliedRef = useRef(false);
   // Attachment preparation may outlive a chat switch. Scope the deferred send
@@ -2494,13 +2496,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     void dispatchPrompt();
   }, [managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
 
+  const slashMenuVisible = Boolean(slashTrigger && !slashPanel && liveState === 'idle');
+  const activeSlashCommand = filteredSlashCommands[slashActiveIndex];
+
+  React.useLayoutEffect(() => {
+    if (!slashMenuVisible || !activeSlashCommand) return;
+    slashMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeSlashCommand, slashMenuVisible]);
+
   const handleTextareaKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter also finalizes IME composition. Do not submit while an input method
     // is still composing a character (keyCode 229 covers missing native
     // composition flags).
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 
-    if (slashTrigger) {
+    if (slashMenuVisible) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSlashActiveIndex(index => filteredSlashCommands.length === 0 ? 0 : (index + 1) % filteredSlashCommands.length);
@@ -2527,7 +2537,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       e.preventDefault();
       submitPrompt();
     }
-  }, [filteredSlashCommands, selectSlashCommand, slashActiveIndex, slashTrigger, submitPrompt]);
+  }, [filteredSlashCommands, selectSlashCommand, slashActiveIndex, slashMenuVisible, submitPrompt]);
 
   const liveAnimateState: any = { boxShadow: 'none' };
   const liveTransition: any = { duration: 0.2, ease: "easeOut" };
@@ -2788,7 +2798,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [getEffectiveThinkingLevel, onThinkingLevelChange, modelSelectionScope, onModeChange, storedModelSettings.modelOverrides, onModelSelectionChange]);
   const controlPopoutVerticalClass = 'bottom-[calc(100%+8px)]';
   const pillPopoutVerticalClass = isEmptyHome ? 'bottom-full mb-2' : 'bottom-[calc(100%+72px)] mb-0';
-  const slashMenuVisible = !!slashTrigger && !slashPanel && liveState === 'idle';
   const contextUsageBreakdown = (contextUsage?.breakdownSource === 'serialized_payload' || contextUsage?.breakdown) && contextUsage?.breakdown
     ? normalizeContextUsageBreakdown(contextUsage.breakdown, contextUsage.usedTokens)
     : null;
@@ -3278,13 +3287,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
-        {slashMenuVisible && (
-          <div
-            className={`eterx-composer-popout eterx-slash-menu absolute bottom-[calc(100%+8px)] left-1/2 z-[85] -translate-x-1/2 w-[calc(100%-32px)] ${ isCompressed ? 'max-w-[488px]' : 'max-w-[752px]' } select-none overflow-hidden rounded-[20px] border border-white/[0.10] bg-[#242424] p-1.5 text-[#F2F0EC] shadow-none`}
+        <AnimatePresence>{slashMenuVisible && (
+          <AdaptiveMenu
+            fade
+            preferredSide="top"
+            heightLimit={284}
+            menuRef={slashMenuRef}
+            id={slashMenuId}
+            style={{ transform: 'translateX(-50%)' }}
+            className={`eterx-composer-popout eterx-slash-menu absolute left-1/2 z-[85] flex w-[calc(100%-32px)] flex-col ${ isCompressed ? 'max-w-[488px]' : 'max-w-[752px]' } select-none p-1.5`}
             role="listbox"
             aria-label="Slash commands"
           >
-            <div className="max-h-[270px] overflow-y-auto eterx-scrollbar">
+            <div data-menu-scroll-region className="max-h-[270px] overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
               {filteredSlashCommands.length > 0 ? (
                 filteredSlashCommands.map((command, index) => {
                   const active = index === slashActiveIndex;
@@ -3294,6 +3309,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   return (
                     <button
                       key={command.id}
+                      id={`${slashMenuId}-${command.id}`}
                       type="button"
                       role="option"
                       aria-selected={active}
@@ -3333,12 +3349,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </div>
               )}
             </div>
-          </div>
-        )}
+          </AdaptiveMenu>
+        )}</AnimatePresence>
 
-        {slashPanel === 'cancel-instruction' && hasCancellableInstructions && (
+        <AnimatePresence>{slashPanel === 'cancel-instruction' && hasCancellableInstructions && (
           <CancelChatInstructionsMenu anchor={composerShellRef} instructions={chatInstructions} onCancel={cancelChatInstruction} onClose={closeInstructionMenu} />
-        )}
+        )}</AnimatePresence>
 
         <motion.div
           animate={liveAnimateState}
@@ -3850,6 +3866,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       placeholder={resolvedComposerPlaceholder}
                       spellCheck={false}
                       aria-label={resolvedComposerPlaceholder}
+                      aria-controls={slashMenuVisible ? slashMenuId : undefined}
+                      aria-activedescendant={slashMenuVisible && activeSlashCommand ? `${slashMenuId}-${activeSlashCommand.id}` : undefined}
                       className={`eterx-composer-textarea w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] max-h-[400px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1 scrollbar-no-buttons ${ isOverflowing ? 'overflow-y-auto eterx-scrollbar pr-2' : 'overflow-hidden' }`}
                       style={{
                         ['--eterx-composer-textarea-max' as any]: `${ textareaMaxHeight }px`,
@@ -3907,8 +3925,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   </button>
                 </Tooltip>
 
-                {showPinMenu && (
-                  <AdaptiveMenu preferredSide="top"
+                <AnimatePresence>{showPinMenu && (
+                  <AdaptiveMenu fade preferredSide="top"
                     style={{ transform: 'translateX(-50%)' }}
                     className={`eterx-composer-popout eterx-pin-popout absolute ${ controlPopoutVerticalClass } left-1/2 z-[120] flex w-[148px] origin-bottom flex-col rounded-[14px] border border-white/[0.105] bg-[#1A1A1A]/95 backdrop-blur-2xl p-[4px] shadow-none`}
                   >
@@ -3931,7 +3949,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       </span>
                     </button>
                   </AdaptiveMenu>
-                )}
+                )}</AnimatePresence>
               </div>
             </div>
 
@@ -4049,12 +4067,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                   <AnimatePresence initial={false}>
                   {showAgentMenu && !executionContextLocked && (
-                    <AdaptiveMenu key="agent-selector-menu" motionProps={{
-                      initial: { opacity: 0, clipPath: 'inset(5px 0px 5px 0px round 16px)' },
-                      animate: { opacity: 1, clipPath: 'inset(0px round 16px)' },
-                      exit: { opacity: 0, clipPath: 'inset(3px 0px 3px 0px round 16px)' },
-                      transition: { duration: 0.16, ease: [0.22, 1, 0.36, 1] },
-                    }} preferredSide={isNewChatHome ? 'bottom' : 'top'} allowFlip={!isNewChatHome} heightLimit={380}
+                    <AdaptiveMenu key="agent-selector-menu" fade preferredSide={isNewChatHome ? 'bottom' : 'top'} allowFlip={!isNewChatHome} heightLimit={380}
                       portalAnchorRef={agentSelectorRef}
                       menuRef={agentMenuRef}
                       style={{ width: codingDetails ? 320 : 224 }}
@@ -4062,7 +4075,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       role="dialog"
                        aria-label="Chat and agent selection"
                     >
-                      <div data-menu-scroll-region className="eterx-agent-menu-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                      <div data-menu-scroll-region className="eterx-agent-menu-scroll eterx-composer-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain">
                       {codingDetails ? <CodingModeDetails modeId={codingDetails} onBack={closeCodingDetails} /> : <>
                       {/* Header */}
                       <div className="eterx-menu-heading px-2.5 pt-1 pb-1.5">
@@ -4381,7 +4394,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   <span>{workspaceName}</span>
                   <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
                 </button>
-                {openStatusMenu === 'project' && (
+                <AnimatePresence>{openStatusMenu === 'project' && (
                   <ProjectFolderPicker
                     workspacePath={activeWorkspacePath}
                     workspaceName={workspaceName}
@@ -4390,7 +4403,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     onBrowse={() => void handleSelectFolderDialog()}
                     onClose={() => setOpenStatusMenu(null)}
                   />
-                )}
+                )}</AnimatePresence>
               </div>
 
               <div className="eterx-new-chat-status-anchor">
@@ -4412,19 +4425,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   <span>{managedWorkspace.busy ? 'Preparing workspace…' : runLocationLabel}</span>
                   <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
                 </button>
-                {openStatusMenu === 'run' && (
+                <AnimatePresence>{openStatusMenu === 'run' && (
                     <AdaptiveMenu
+                      fade
                       className="eterx-composer-popout eterx-status-popout eterx-status-popout-run"
                       preferredSide={isNewChatHome ? 'bottom' : 'top'}
                       role="dialog"
                       aria-label="Run location menu"
                       onClick={(event) => event.stopPropagation()}
                     >
-                      <WorkspaceLocationMenu location={runLocation} workspace={managedWorkspace.workspace}
-                        retentionDays={managedWorkspace.retentionDays} busy={managedWorkspace.busy} error={managedWorkspace.error}
-                        locked={executionContextLocked || isThinking} choose={managedWorkspace.choose} update={managedWorkspace.update} />
+                      <div data-menu-scroll-region className="overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
+                        <WorkspaceLocationMenu location={runLocation} workspace={managedWorkspace.workspace}
+                          retentionDays={managedWorkspace.retentionDays} busy={managedWorkspace.busy} error={managedWorkspace.error}
+                          locked={executionContextLocked || isThinking} choose={managedWorkspace.choose} update={managedWorkspace.update} />
+                      </div>
                     </AdaptiveMenu>
-                )}
+                )}</AnimatePresence>
               </div>
 
               {managedWorkspace.workspace?.kind === 'sandbox' && <span className="eterx-workspace-rail-expiry" title={managedWorkspace.workspace.expiresAt ? new Date(managedWorkspace.workspace.expiresAt).toLocaleString() : 'Automatic deletion is disabled for this workspace'}>
