@@ -112,7 +112,8 @@ export function getToolMedia(result: unknown): Array<{ src: string; label: strin
   const items = Array.isArray(data.assets) ? data.assets : Array.isArray(data.images) ? data.images : [data];
   return items.flatMap(item => {
     const asset = object(item);
-    const src = text(asset.displayUrl || asset.localPath || asset.filePath || asset.filepath || asset.path || asset.publicPath || asset.src || asset.url || item);
+    const retained = text(asset.src).startsWith('/api/chat/media?') ? asset.src : undefined;
+    const src = text(asset.displayUrl || retained || asset.localPath || asset.filePath || asset.filepath || asset.path || asset.publicPath || asset.src || asset.url || item);
     if (!src || !(/^(?:https?:\/\/|data:image\/|\/api\/chat\/media\?)/i.test(src) || /\.(?:png|jpe?g|webp|gif|avif|svg|mp4|webm|mov)(?:[?#]|$)/i.test(src))) return [];
     return [{ src, label: text(asset.filename || asset.title || asset.name || asset.alt) || 'Generated media' }];
   });

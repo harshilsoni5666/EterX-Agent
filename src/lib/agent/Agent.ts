@@ -5457,7 +5457,7 @@ ${ message.text }
       isAgentBuilderRuntimeContext(context) ? buildAgentBuilderRuntimePrompt((context as any).agentId || context.projectId, (context as any).agentName) : '',
       isCustomAgentRuntimeContext(context) && (context as any)._customAgentProfile
         ? buildCustomAgentRuntimePrompt((context as any)._customAgentProfile) : '',
-      'IMAGE PRESENTATION: Show images with ![description](displayUrl) using the exact chat attachment catalogue link. For other images use a real absolute local path or actual HTTPS image URL. Multiple images are supported. No display tool call is needed. Displaying is not visual inspection: use native image input to inspect pixels, and never claim visual inspection from a text-only read. For prior attachments use recalled original media and stable IDs; say when unavailable.',
+      'IMAGE PRESENTATION: New image_generator results appear in the chat gallery. Use the returned paths for file links. When asked to embed or show an earlier image, use ![description](displayUrl) with the exact chat attachment catalogue link, a real absolute local path, or an actual HTTPS image URL. To inspect pixels, use native image input. For prior attachments use recalled original media and stable IDs.',
       runtimeProfileContext,
       buildToolAvailabilityPrompt(this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(context), context).map(tool => tool.name)),
     ].filter(Boolean).join('\n\n');
@@ -8013,7 +8013,7 @@ OUTPUT CONTRACT
         screenshot_capture: { text: 'Capturing screen', type: 'exploration', iconCategory: 'computer', argKey: 'target' },
         desktop_notification: { text: 'Notifying', type: 'command', iconCategory: 'computer', argKey: 'title' },
         task_decomposer: { text: 'Preparing plan', type: 'task_plan', iconCategory: 'plan', argKey: 'complexTask' },
-        image_generator: { text: 'Generating image', type: 'file_edit', iconCategory: 'image', argKey: 'prompt' },
+        image_generator: { text: 'Creating image', type: 'exploration', iconCategory: 'image', argKey: 'prompt' },
         video_generator: { text: 'Generating video', type: 'file_edit', iconCategory: 'image', argKey: 'prompt' },
         gateway_bridge: { text: 'Using Gateway channel', type: 'communication', iconCategory: 'connector', argKey: 'platform' },
         channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKey: 'action' },

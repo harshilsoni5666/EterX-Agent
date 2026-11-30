@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { extractWebSources, getWebActivity, hasDesignedToolPreview, toolResultFailed, webSourceUrl } from '../src/lib/tool-result-presentation';
 import { getActionSummary } from '../src/components/chat/action-summary';
+import { getImageGenerationActivity, isImageGenerationTrace } from '../src/lib/image/image-generation-activity';
 
 const source = { title: 'A source article', url: 'https://www.example.com/article?q=test#section', favicon: '/icon.png' };
 const results = extractWebSources({
@@ -53,4 +54,32 @@ assert.equal(hasDesignedToolPreview('image_generator', { provider: 'test', inter
 assert.equal(hasDesignedToolPreview('get_skill_guidelines', { __eterxContextDigest: true, evidence: 'raw evidence' }), false);
 assert.equal(toolResultFailed(JSON.stringify({ success: false })), true);
 assert.equal(toolResultFailed({ results: [], failedProviders: [{ error: 'A fallback provider failed' }] }), false);
+
+const imageAction = { type: 'exploration', tool: 'image_generator', status: 'running', toolArgs: { count: 3, width: 1536, height: 1024 } };
+const image = { src: '/api/chat/media?chatId=chat-a&id=image-1', localPath: 'C:/images/one.png', name: 'one.png' };
+const imageProgress = { type: 'tool_result_preview', result: { providerActionMode: 'generating', requestedCount: 3, images: [image] } };
+assert.equal(isImageGenerationTrace(imageAction), true);
+assert.equal(isImageGenerationTrace({ tool: 'image_asset_search' }), false);
+assert.equal(getImageGenerationActivity({ ...imageAction, toolArgs: {} }, [], true).label, 'Creating image');
+const liveImage = getImageGenerationActivity(imageAction, [imageProgress], true);
+assert.equal(liveImage.label, 'Creating 3 images');
+assert.equal(liveImage.aspectRatio, 1.5);
+assert.deepEqual(liveImage.images, [{ src: image.src, label: image.name }]);
+const complete = { type: 'tool_result_preview', result: { success: true, requestedCount: 3, images: [
+  image, { filePath: 'C:/images/two.png' }, { filePath: 'C:/images/three.png' },
+] } };
+assert.equal(getImageGenerationActivity(imageAction, [complete, imageProgress], true).label, 'Created 3 images');
+const failedImage = getImageGenerationActivity(imageAction, [imageProgress, {
+  type: 'tool_result_preview', result: { success: false, message: 'Created 1 of 3 images. Image quota reached.' },
+}], true);
+assert.equal(failedImage.state, 'failed');
+assert.equal(failedImage.label, 'Created 1 of 3 images');
+assert.equal(failedImage.detail, 'Image quota reached.');
+assert.equal(failedImage.images.length, 1);
+assert.equal(getImageGenerationActivity(imageAction, [imageProgress], false).state, 'stopped');
+assert.equal(getImageGenerationActivity({ type: 'file_edit', tool: 'image_generator', status: 'completed', toolResult: '{"filePath":"C:/images/legacy.png"}' }, [], false).label, 'Created image');
+assert.equal(getImageGenerationActivity(imageAction, [{
+  type: 'tool_result_preview', result: { success: false, providerActionMode: 'pending', message: 'Provider job is pending.' },
+}], true).label, 'Image job pending');
+
 console.log('Tool result presentation integration tests passed');
