@@ -10,6 +10,7 @@ import {
   getMcpServerRecord,
   listMcpServerRecords,
   redactConnector,
+  type McpServerRecord,
 } from './store';
 
 type JsonRpcResponse = { id?: string | number; result?: any; error?: { message?: string; code?: number } };
@@ -32,6 +33,11 @@ const DEFAULT_CONNECTOR_ENDPOINTS: Record<string, { baseUrl: string; healthPath:
 };
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function connectorRequestSignal(signal?: AbortSignal): AbortSignal {
+  const deadline = AbortSignal.timeout(30_000);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
+}
 
 function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -102,15 +108,21 @@ function parseBody(response: Response, raw: string): unknown {
   return raw;
 }
 
+type ConnectorApiInput = { method?: string; path?: string; query?: Record<string, string | number | boolean>; body?: unknown; headers?: Record<string, string> };
+
 export async function callConnectorApi(
   connectorId: string,
-  input: { method?: string; path?: string; query?: Record<string, string | number | boolean>; body?: unknown; headers?: Record<string, string> },
-  options: { allowUnverified?: boolean } = {},
-): Promise<{ status: number; headers: Record<string, string>; data: unknown }> {
+  input: ConnectorApiInput,
+  options: { allowUnverified?: boolean; signal?: AbortSignal } = {},
+) {
   const record = getConnectorRecord(connectorId);
   if (!record || (!record.connected && !options.allowUnverified)) throw new Error(`Connector ${connectorId} is not connected.`);
+  return requestConnectorApi(record, input, options.signal);
+}
+
+async function requestConnectorApi(record: ConnectorRecord, input: ConnectorApiInput, signal?: AbortSignal) {
   const baseUrl = connectorBaseUrl(record);
-  if (!baseUrl) throw new Error(`Connector ${connectorId} needs an API base URL before the agent can call it.`);
+  if (!baseUrl) throw new Error(`Connector ${record.id} needs an API base URL before the agent can call it.`);
   const url = assertSafeUrl(String(input.path || '/'), baseUrl);
   for (const [key, value] of Object.entries(input.query || {})) url.searchParams.set(key, String(value));
   const method = String(input.method || 'GET').toUpperCase();
@@ -123,7 +135,7 @@ export async function callConnectorApi(
     headers,
     redirect: 'error',
     body: hasBody ? (typeof input.body === 'string' ? input.body : JSON.stringify(input.body)) : undefined,
-    signal: AbortSignal.timeout(30000),
+    signal: connectorRequestSignal(signal),
   });
   const raw = await response.text();
   const data = parseBody(response, raw);
@@ -138,7 +150,7 @@ export async function callConnectorApi(
   };
 }
 
-export async function testConnectorRecord(record: ConnectorRecord): Promise<{ ok: boolean; status: number; message: string }> {
+export async function testConnectorRecord(record: ConnectorRecord, signal?: AbortSignal): Promise<{ ok: boolean; status: number; message: string }> {
   const baseUrl = connectorBaseUrl(record);
   if (!baseUrl) return { ok: false, status: 0, message: 'An API base URL is required for this connector.' };
   const defaults = connectorDefaults(record.id);
@@ -151,13 +163,14 @@ export async function testConnectorRecord(record: ConnectorRecord): Promise<{ ok
     healthPath = `/${record.credentials.phoneNumberId}`;
   }
   try {
-    const result = await callConnectorApi(record.id, { method: 'GET', path: healthPath }, { allowUnverified: true });
+    const result = await requestConnectorApi(record, { method: 'GET', path: healthPath }, signal);
     const type = result.headers['content-type'] || '';
     if (/text\/html/i.test(type) || (typeof result.data === 'string' && /^\s*(?:<!doctype html|<html)/i.test(result.data))) return { ok: false, status: result.status, message: 'The endpoint returned a web page. Use an authenticated API identity endpoint.' };
     const payload = asObject(result.data);
     if (payload.ok === false || payload.success === false || payload.error || (Array.isArray(payload.errors) ? payload.errors.length > 0 : payload.errors)) return { ok: false, status: result.status, message: 'The API rejected the request. Review the credential and identity endpoint.' };
     return { ok: true, status: result.status, message: 'Connection verified.' };
   } catch (error) {
+    signal?.throwIfAborted();
     return {
       ok: false,
       status: 0,
@@ -182,7 +195,12 @@ function findRpcPayload(raw: string, id: string): JsonRpcResponse | null {
   return null;
 }
 
-async function httpMcpRpc(server: ReturnType<typeof getMcpServerRecord>, method: string, params: Record<string, unknown> = {}, sessionId?: string, protocolVersion?: string): Promise<{ result: any; sessionId?: string }> {
+async function httpMcpRpc(
+  server: NonNullable<ReturnType<typeof getMcpServerRecord>>,
+  method: string,
+  params: Record<string, unknown>,
+  { sessionId, protocolVersion, signal }: { sessionId?: string; protocolVersion?: string; signal?: AbortSignal },
+): Promise<{ result: any; sessionId?: string }> {
   if (!server?.endpoint) throw new Error('MCP server endpoint is missing.');
   const id = cryptoRandomId();
   const notification = method === 'notifications/initialized';
@@ -191,7 +209,7 @@ async function httpMcpRpc(server: ReturnType<typeof getMcpServerRecord>, method:
     redirect: 'error',
     headers: { accept: 'application/json, text/event-stream', 'content-type': 'application/json', ...(server.headers || {}), ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}), ...(protocolVersion ? { 'MCP-Protocol-Version': protocolVersion } : {}) },
     body: JSON.stringify({ jsonrpc: '2.0', ...(notification ? {} : { id }), method, params }),
-    signal: AbortSignal.timeout(30000),
+    signal: connectorRequestSignal(signal),
   });
   if (!response.ok) { await response.body?.cancel(); throw new Error(`MCP server returned HTTP ${response.status}.`); }
   if (notification) { await response.body?.cancel(); return { result: null }; }
@@ -243,10 +261,15 @@ function stdioLaunch(server: NonNullable<ReturnType<typeof getMcpServerRecord>>)
   return { command, args };
 }
 
-async function stdioMcpRpc(server: ReturnType<typeof getMcpServerRecord>, requests: Array<{ id: string; method: string; params?: Record<string, unknown> }>): Promise<JsonRpcResponse[]> {
+async function stdioMcpRpc(
+  server: NonNullable<ReturnType<typeof getMcpServerRecord>>,
+  requests: Array<{ id: string; method: string; params?: Record<string, unknown> }>,
+  signal?: AbortSignal,
+): Promise<JsonRpcResponse[]> {
+  signal?.throwIfAborted();
   if (!server?.command) throw new Error('stdio MCP server command is missing.');
   const launch = stdioLaunch(server);
-  const child = spawn(launch.command, launch.args, { shell: false, windowsHide: true, cwd: server.cwd || undefined, env: { ...process.env, ...(server.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(launch.command, launch.args, { shell: false, windowsHide: true, cwd: server.cwd || undefined, env: { ...process.env, ...(server.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'], signal });
   const expected = new Set(requests.map(request => request.id));
   const responses = new Map<string, JsonRpcResponse>();
   let stdout = '';
@@ -257,11 +280,12 @@ async function stdioMcpRpc(server: ReturnType<typeof getMcpServerRecord>, reques
       const fail = (reason: Error) => { clearTimeout(timer); reject(reason); };
       child.stdin.on('error', fail);
       child.on('error', fail);
-      child.on('exit', code => { if (responses.size !== expected.size) fail(new Error(`MCP stdio server exited before responding (${code ?? 'unknown'}).`)); });
+      child.on('close', code => { if (responses.size !== expected.size) fail(new Error(`MCP stdio server exited before responding (${code ?? 'unknown'}).`)); });
       // Drain stderr without persisting arbitrary server output or credentials.
       child.stderr.resume();
+      child.stdout.setEncoding('utf8');
       child.stdout.on('data', chunk => {
-        stdout += String(chunk);
+        stdout += chunk;
         if (stdout.length > 8 * 1024 * 1024) { fail(new Error('MCP response exceeded the supported size.')); return; }
         const lines = stdout.split(/\r?\n/);
         stdout = lines.pop() || '';
@@ -286,9 +310,14 @@ async function stdioMcpRpc(server: ReturnType<typeof getMcpServerRecord>, reques
   } finally { child.stdin.end(); child.kill(); }
 }
 
-async function mcpRpc(serverId: string, method: string, params: Record<string, unknown> = {}, allowDisabled = false): Promise<any> {
+function requireMcpServer(serverId: string, allowDisabled = false): McpServerRecord {
   const server = getMcpServerRecord(serverId);
   if (!server || (!server.enabled && !allowDisabled)) throw new Error(`MCP server ${serverId} is not enabled.`);
+  return server;
+}
+
+async function mcpRpc(server: McpServerRecord, method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  signal?.throwIfAborted();
   try {
     if (server.transport === 'stdio') {
       const initializeId = cryptoRandomId();
@@ -296,19 +325,21 @@ async function mcpRpc(serverId: string, method: string, params: Record<string, u
       const responses = await stdioMcpRpc(server, [
         { id: initializeId, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'eterx-agent', version: ETERX_CLIENT_VERSION } } },
         { id: requestId, method, params },
-      ]);
+      ], signal);
       const response = responses.find(item => String(item.id) === requestId);
       if (!response) throw new Error('MCP stdio server returned no response.');
       if (response.error) jsonRpcError(response);
       return response.result;
     }
-    const initialize = await httpMcpRpc(server, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'eterx-agent', version: ETERX_CLIENT_VERSION } });
+    const initialize = await httpMcpRpc(server, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'eterx-agent', version: ETERX_CLIENT_VERSION } }, { signal });
     const version = String(initialize.result?.protocolVersion || '');
     if (!['2025-06-18', '2025-03-26'].includes(version)) throw new Error('The MCP server selected an unsupported HTTP protocol version.');
-    await httpMcpRpc(server, 'notifications/initialized', {}, initialize.sessionId, version);
-    const response = await httpMcpRpc(server, method, params, initialize.sessionId, version);
+    const session = { sessionId: initialize.sessionId, protocolVersion: version, signal };
+    await httpMcpRpc(server, 'notifications/initialized', {}, session);
+    const response = await httpMcpRpc(server, method, params, session);
     return response.result;
   } catch (reason) {
+    signal?.throwIfAborted();
     let message = reason instanceof Error ? reason.message : String(reason);
     const secrets = [...Object.values(server.headers || {}), ...Object.values(server.env || {})];
     for (const value of secrets) {
@@ -318,14 +349,22 @@ async function mcpRpc(serverId: string, method: string, params: Record<string, u
   }
 }
 
-export async function listConnectedMcpTools(serverId: string, options: { allowDisabled?: boolean } = {}): Promise<any> {
-  const result = await mcpRpc(serverId, 'tools/list', {}, options.allowDisabled === true);
+export async function listMcpServerTools(server: McpServerRecord, signal?: AbortSignal): Promise<any> {
+  const result = await mcpRpc(server, 'tools/list', {}, signal);
   if (!Array.isArray(result?.tools)) throw new Error('The MCP server returned an invalid tools list.');
   return result;
 }
-export async function callConnectedMcpTool(serverId: string, name: string, args: Record<string, unknown>): Promise<any> {
-  return measureMcpInvocation('external_mcp', () => mcpRpc(serverId, 'tools/call', { name, arguments: args }),
-    result => result?.isError === true);
+
+export async function listConnectedMcpTools(serverId: string, options: { allowDisabled?: boolean; signal?: AbortSignal } = {}): Promise<any> {
+  return listMcpServerTools(requireMcpServer(serverId, options.allowDisabled), options.signal);
+}
+
+export async function callConnectedMcpTool(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  return measureMcpInvocation('external_mcp', async () => {
+    const result = await mcpRpc(requireMcpServer(serverId), 'tools/call', { name, arguments: args }, signal);
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('The MCP server returned an invalid tool result.');
+    return result;
+  }, result => result.isError === true);
 }
 
 export function listConnectorRuntimeStatus(): Array<Record<string, unknown>> {
