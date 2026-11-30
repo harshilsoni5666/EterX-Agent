@@ -734,6 +734,11 @@ const lightweightSidebarCss = `
     min-width: 0;
   }
 
+  .eterx-focus-row-end[data-has-input] {
+    display: flex;
+    gap: 4px;
+  }
+
   .eterx-focus-row-result {
     display: inline-flex;
     visibility: var(--focus-row-result-visibility, visible);
@@ -827,24 +832,6 @@ const lightweightSidebarCss = `
     .eterx-focus-row-end[data-has-actions] > :is(.eterx-focus-row-result, .eterx-focus-row-actions) {
       visibility: visible;
     }
-  }
-
-  :root .eterx-sidebar-menu.eterx-focus-run-menu {
-    z-index: 100100;
-    min-width: 120px;
-    padding: 4px;
-    border-radius: 12px !important;
-  }
-
-  .eterx-focus-run-menu .eterx-sidebar-menu-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 9px;
-    color: var(--sidebar-text);
-    font-size: 13px;
-    cursor: pointer;
-    white-space: nowrap;
   }
 
   .eterx-focus-preview-anchor {
@@ -1650,6 +1637,7 @@ interface SidebarProps {
   focusedQuestion?: FocusQuestionTarget | null;
   onOpenFocusQuestion: (target: FocusQuestionTarget, trigger: HTMLButtonElement) => void;
   onOpenFocusTask: (task: ScheduledTaskRecord) => void;
+  onScheduleInChat: (chatId: string) => void;
   historyStatus: ChatHistoryStatus;
   retryHistory: () => void;
   activeChatId: string | null;
@@ -1674,7 +1662,7 @@ interface SidebarProps {
 export const Sidebar = React.memo<SidebarProps>(
   ({
     isOpen, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, activeView, setActiveView, runningChats, unreadChats, onSettingsClick, isThinking,
-    liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask,
+    liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
 }) => {
   const reduceMotion = useReducedMotion();
   const [menuState, setMenuState] = React.useState<{ id: string, x: number, y: number, dropUp: boolean, anchoredToButton?: boolean } | null>(null);
@@ -2878,16 +2866,17 @@ export const Sidebar = React.memo<SidebarProps>(
                     const focusMetadata = focusChat?.nextRunAt
                       ? [task && shortFocusTaskTitle(task.title), formatFocusDate(focusChat.nextRunAt)].filter(Boolean).join(' · ')
                       : task ? shortFocusTaskTitle(task.title) : undefined;
-                    const focusActions = focusChat && !isSelectMode && canSettleFocusItem(focusChat.status) ? (
+                    const canSettle = focusChat && canSettleFocusItem(focusChat.status);
+                    const focusActions = focusChat && !isSelectMode && (task || canSettle) ? (
                       <FocusRowActions
                         task={task}
                         onViewTask={onOpenFocusTask}
                         settled={focusChat.group === 'settled'}
-                        onSettle={async () => {
+                        onSettle={canSettle ? async () => {
                           const settled = focusChat.group !== 'settled';
                           if (task) await updateScheduledTaskFocus(task.id, { action: settled ? 'settle' : 'restore' });
                           onSetChatSettled(chat.id, settled);
-                        }}
+                        } : undefined}
                       />
                     ) : undefined;
                     const questionKey = getAskUserResponseKey(focusChat?.question);
@@ -3265,6 +3254,15 @@ export const Sidebar = React.memo<SidebarProps>(
                   setMenuState(null);
                 }} className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)]">
                   <AlarmClockCheck className="h-4 w-4 shrink-0" aria-hidden="true" />View scheduled task
+                </button>
+              )}
+              {focusMode && (
+                <button type="button" role="menuitem" onClick={event => {
+                  event.stopPropagation();
+                  setMenuState(null);
+                  onScheduleInChat(menuState.id);
+                }} className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)]">
+                  <AlarmClockCheck className="h-4 w-4 shrink-0" aria-hidden="true" />Schedule task…
                 </button>
               )}
               {menuFocusChat && canSettleFocusItem(menuFocusChat.status) && (

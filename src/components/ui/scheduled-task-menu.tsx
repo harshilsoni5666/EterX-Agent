@@ -1,10 +1,10 @@
 'use client';
 
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { AlarmClock, CalendarClock, ExternalLink, Play, XCircle } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import { runScheduledTaskNow, updateScheduledTask, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { hasActiveTaskSchedule, parseScheduledDateTime, scheduledDateFields, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { AdaptiveMenu } from './adaptive-menu';
 import styles from './scheduled-task-menu.module.css';
 
 export function ScheduledTaskMenu({ task, children, className, label, disabled, onOpenChange, onViewTask }: {
@@ -16,46 +16,72 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
   onOpenChange?: (open: boolean) => void;
   onViewTask: (task: ScheduledTaskRecord) => void;
 }) {
+  const id = useId();
   const [open, setOpen] = useState(false);
-  const [editingTime, setEditingTime] = useState(false);
+  const [draft, setDraft] = useState<{ date: string; time: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [date, setDate] = useState('');
-  const [time, setTime] = useState('');
-  const [minimumDate, setMinimumDate] = useState('');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const dateInput = useRef<HTMLInputElement>(null);
   const timer = useRef<number | undefined>(undefined);
-  const explicit = useRef(false);
+  const pinned = useRef(false);
   const saving = useRef(false);
+  const visible = open && !disabled;
+  const editing = draft !== null;
+
+  const close = useCallback((restoreFocus = false) => {
+    window.clearTimeout(timer.current);
+    pinned.current = false;
+    setOpen(false);
+    setDraft(null);
+    setError('');
+    onOpenChange?.(false);
+    if (restoreFocus && trigger.current?.isConnected && !trigger.current.closest('[inert]')) {
+      trigger.current.focus({ preventScroll: true });
+    }
+  }, [onOpenChange]);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  useEffect(() => { if (editingTime) dateInput.current?.focus(); }, [editingTime]);
+  useEffect(() => { if (disabled && open) close(); }, [close, disabled, open]);
+  useEffect(() => { if (editing) dateInput.current?.focus({ preventScroll: true }); }, [editing]);
+  useEffect(() => {
+    if (!visible) return;
+    const dismissOutside = (event: Event) => {
+      if (!(event.target instanceof Node)) return;
+      if (!menu.current?.contains(event.target) && !trigger.current?.contains(event.target)) close();
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside, true);
+    };
+  }, [close, visible]);
 
-  const changeOpen = (next: boolean) => {
+  const show = () => {
     window.clearTimeout(timer.current);
-    setOpen(next);
-    onOpenChange?.(next);
-    if (!next) {
-      setEditingTime(false);
-      setError('');
-    }
+    setOpen(true);
+    onOpenChange?.(true);
   };
 
   const leave = (event: PointerEvent) => {
     if (event.pointerType !== 'mouse') return;
     window.clearTimeout(timer.current);
-    if (!explicit.current && !saving.current) timer.current = window.setTimeout(() => changeOpen(false), 180);
+    if (!pinned.current && !saving.current && !menu.current?.contains(document.activeElement)) {
+      timer.current = window.setTimeout(() => close(), 200);
+    }
   };
 
   const save = async (change: () => Promise<unknown>) => {
     if (saving.current) return;
-    explicit.current = true;
+    pinned.current = true;
     saving.current = true;
     setBusy(true);
     setError('');
     try {
       await change();
-      changeOpen(false);
+      close(Boolean(menu.current));
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Unable to update this task.');
     } finally {
@@ -65,23 +91,21 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
   };
 
   const editTime = () => {
-    explicit.current = true;
+    pinned.current = true;
     const now = Date.now();
-    const next = task.scheduledTimestamp > now ? task.scheduledTimestamp : (Math.floor(now / 60_000) + 1) * 60_000;
-    const fields = scheduledDateFields(next);
-    setDate(fields.customDate);
-    setTime(fields.triggerTime);
-    setMinimumDate(scheduledDateFields(now).customDate);
+    const nextMinute = (Math.floor(now / 60_000) + 1) * 60_000;
+    const { customDate, triggerTime } = scheduledDateFields(Math.max(nextMinute, task.scheduledTimestamp));
     setError('');
-    setEditingTime(true);
+    setDraft({ date: customDate, time: triggerTime });
   };
 
   const submitTime = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
-    const at = parseScheduledDateTime(date, time.trim());
+    if (!draft) return;
+    const at = parseScheduledDateTime(draft.date, draft.time.trim().padStart(5, '0'));
     if (!Number.isFinite(at) || at <= Date.now()) {
-      setError('Choose a future date and enter a time in HH:MM format.');
+      setError('Choose a future date and enter a 24-hour time like 23:00.');
       return;
     }
     void save(() => updateScheduledTaskFocus(task.id, { action: 'reschedule', at }));
@@ -89,82 +113,76 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
 
   const running = task.status === 'running';
   const cancellable = hasActiveTaskSchedule(task) || task.status === 'paused' || Boolean(task.runNowRequestedAt);
-  // Radix forwards this focus hook through Content at runtime.
-  const openFocusProps = {
-    onOpenAutoFocus: (event: Event) => { if (!explicit.current) event.preventDefault(); },
-  };
 
   return (
-    <DropdownMenu.Root modal={false} open={open} onOpenChange={next => {
-      if (next) explicit.current = true;
-      changeOpen(next);
-    }}>
-      <DropdownMenu.Trigger asChild>
-        <button type="button" className={className} disabled={disabled} aria-label={label ?? `Scheduling options for ${task.title}`}
-          onClick={event => event.stopPropagation()}
-          onPointerDown={event => {
-            if (event.button === 0 && open && !explicit.current) {
-              explicit.current = true;
-              event.preventDefault();
-            }
-          }}
-          onPointerEnter={event => {
-            if (event.pointerType !== 'mouse' || disabled) return;
+    <>
+      <button ref={trigger} type="button" className={className} disabled={disabled}
+        aria-label={label ?? `Scheduling options for ${task.title}`} aria-haspopup="dialog"
+        aria-expanded={visible} aria-controls={visible ? id : undefined} data-state={visible ? 'open' : 'closed'}
+        onClick={event => {
+          event.stopPropagation();
+          if (visible && pinned.current) { close(); return; }
+          pinned.current = true;
+          if (visible) {
             window.clearTimeout(timer.current);
-            if (open) return;
-            explicit.current = false;
-            timer.current = window.setTimeout(() => changeOpen(true), 220);
-          }}
-          onPointerLeave={leave}>
-          {children ?? <AlarmClock size={15} aria-hidden="true" />}
-        </button>
-      </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content className={`eterx-sidebar-menu eterx-focus-run-menu ${styles.menu}`} aria-label={`Scheduled work for ${task.title}`}
-          side="bottom" align="end" sideOffset={5} collisionPadding={12}
-          onPointerEnter={() => window.clearTimeout(timer.current)} onPointerLeave={leave}
-          {...openFocusProps}
-          onCloseAutoFocus={event => { if (!explicit.current) event.preventDefault(); }}
-          onClick={event => event.stopPropagation()}>
-          {editingTime ? (
-            <form className={styles.editor} noValidate onSubmit={submitTime} onKeyDown={event => {
-              if (event.key !== 'Escape') event.stopPropagation();
-            }}>
-              <label>Date<input ref={dateInput} type="date" min={minimumDate} value={date} onChange={event => setDate(event.target.value)} /></label>
-              <label>Time<input type="text" placeholder="HH:MM" maxLength={5} value={time} onChange={event => setTime(event.target.value)} /></label>
-              <div className={styles.editorActions}>
-                <button type="button" disabled={busy} onClick={() => { setEditingTime(false); setError(''); }}>Back</button>
-                <button type="submit" disabled={busy}>Save time</button>
-              </div>
-            </form>
-          ) : (
-            <>
-              {!running && !task.runNowRequestedAt && (
-                <DropdownMenu.Item className="eterx-sidebar-menu-item" disabled={busy} onSelect={event => {
-                  event.preventDefault();
-                  void save(() => runScheduledTaskNow(task.id));
-                }}><Play size={14} aria-hidden="true" />Run now</DropdownMenu.Item>
-              )}
-              {!running && (
-                <DropdownMenu.Item className="eterx-sidebar-menu-item" disabled={busy} onSelect={event => {
-                  event.preventDefault();
-                  editTime();
-                }}><CalendarClock size={14} aria-hidden="true" />Change time</DropdownMenu.Item>
-              )}
-              <DropdownMenu.Item className="eterx-sidebar-menu-item" disabled={busy} onSelect={() => onViewTask(task)}>
-                <ExternalLink size={14} aria-hidden="true" />View in Tasks
-              </DropdownMenu.Item>
-              {!running && cancellable && (
-                <DropdownMenu.Item className={`eterx-sidebar-menu-item ${styles.cancel}`} disabled={busy} onSelect={event => {
-                  event.preventDefault();
-                  void save(() => updateScheduledTask({ id: task.id, action: 'cancel-schedule' }));
-                }}><XCircle size={14} aria-hidden="true" />Cancel schedule</DropdownMenu.Item>
-              )}
-            </>
-          )}
-          {error && <p className={styles.error} role="alert">{error}</p>}
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+            menu.current?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)')?.focus({ preventScroll: true });
+          } else show();
+        }}
+        onPointerEnter={event => {
+          if (event.pointerType !== 'mouse' || disabled) return;
+          window.clearTimeout(timer.current);
+          if (!visible) timer.current = window.setTimeout(show, 220);
+        }}
+        onPointerLeave={leave}>
+        {children ?? <AlarmClock size={15} aria-hidden="true" />}
+      </button>
+      {visible && <AdaptiveMenu portalAnchorRef={trigger} menuRef={menu} heightLimit={300}
+        id={id} role="dialog" aria-label={`${editing ? 'Change time for' : 'Scheduled work for'} ${task.title}`}
+        className={`eterx-sidebar-menu ${styles.menu}`} data-schedule-controls
+        onPointerEnter={() => window.clearTimeout(timer.current)} onPointerLeave={leave}
+        onClick={event => event.stopPropagation()}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === 'Escape') { event.preventDefault(); close(true); }
+        }}>
+        {draft ? (
+          <form className={styles.editor} noValidate onSubmit={submitTime}>
+            <label>Date<input ref={dateInput} type="date" min={scheduledDateFields(Date.now()).customDate} value={draft.date}
+              disabled={busy} onChange={event => setDraft({ ...draft, date: event.target.value })} /></label>
+            <label>Time<input type="text" placeholder="HH:MM" maxLength={5} value={draft.time}
+              disabled={busy} onChange={event => setDraft({ ...draft, time: event.target.value })} /></label>
+            <div className={styles.editorActions}>
+              <button type="button" disabled={busy} onClick={() => {
+                setDraft(null);
+                setError('');
+                requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('[data-change-scheduled-time]')?.focus({ preventScroll: true }));
+              }}>Back</button>
+              <button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save time'}</button>
+            </div>
+          </form>
+        ) : (
+          <div className={styles.actions}>
+            {!running && (task.runNowRequestedAt ? (
+              <span className={styles.queued} role="status"><Play size={14} aria-hidden="true" />Run queued</span>
+            ) : (
+              <button type="button" disabled={busy} onClick={() => void save(() => runScheduledTaskNow(task.id))}>
+                <Play size={14} aria-hidden="true" />Run now
+              </button>
+            ))}
+            {!running && <button type="button" disabled={busy} onClick={editTime} data-change-scheduled-time>
+              <CalendarClock size={14} aria-hidden="true" />Change time
+            </button>}
+            <button type="button" disabled={busy} onClick={() => { close(); onViewTask(task); }}>
+              <ExternalLink size={14} aria-hidden="true" />View in Tasks
+            </button>
+            {!running && cancellable && <button type="button" disabled={busy} className={styles.cancel}
+              onClick={() => void save(() => updateScheduledTask({ id: task.id, action: 'cancel-schedule' }))}>
+              <XCircle size={14} aria-hidden="true" />Cancel schedule
+            </button>}
+          </div>
+        )}
+        {error && <p className={styles.error} role="alert">{error}</p>}
+      </AdaptiveMenu>}
+    </>
   );
 }

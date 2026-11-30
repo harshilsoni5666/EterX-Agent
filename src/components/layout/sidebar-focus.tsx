@@ -336,7 +336,8 @@ export function FocusRowContent({
     <span className="eterx-sidebar-focus-card">
       <span className="eterx-sidebar-focus-row-header">
         <FocusWorkspaceLabel workspace={workspace} showCustomIcon />
-        <span className="eterx-focus-row-end" data-has-actions={present && Boolean(actions) || undefined}>
+        <span className="eterx-focus-row-end" data-has-input={present && Boolean(input) || undefined}
+          data-has-actions={present && Boolean(actions) || undefined}>
           {present && input ? input : (
             <span className="eterx-focus-row-result">
               {indicator && Icon ? (
@@ -418,12 +419,12 @@ export function FocusTaskRow({ task, workspace, status, onOpen }: {
           title={<span className="eterx-sidebar-focus-title" title={task.title}>{shortFocusTaskTitle(task.title)}</span>}
           metadata={eventTime}
           model={model}
-          actions={canSettleFocusItem(status) && (
+          actions={(
             <FocusRowActions
               task={task}
               onViewTask={onOpen}
               settled={status === 'settled'}
-              onSettle={() => updateScheduledTaskFocus(task.id, { action: status === 'settled' ? 'restore' : 'settle' })}
+              onSettle={canSettleFocusItem(status) ? () => updateScheduledTaskFocus(task.id, { action: status === 'settled' ? 'restore' : 'settle' }) : undefined}
             />
           )}
         />

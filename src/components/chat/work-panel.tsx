@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Network, Pin, X } from 'lucide-react';
 import type { readChatContextUsage } from '../../lib/chat-context-usage';
+import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
@@ -21,6 +22,7 @@ import type { ChatMediaItem } from './chat-media';
 import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
 import { openLocalFilePath } from './local-file-link';
+import { ScheduledWork } from './scheduled-work';
 import { WorkPanelDevelopment } from './work-panel-development';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
 
@@ -314,13 +316,14 @@ type WorkPanelProps = {
   context: ReturnType<typeof readChatContextUsage>;
   onSelectWorkspace: (path: string | null) => void;
   onSelectAgent: (id: string) => void;
+  onViewScheduledTask: (task: ScheduledTaskRecord) => void;
   onClose: (restoreFocus?: boolean) => void;
 };
 
 export function WorkPanel({
   cardRef, chatRef, triggerRef, widthPreference, attached, panelId, owner, chatId, workspacePath, workspaceName, workspaceLocked,
   traceLogs, media, mediaError, retryMedia, pins,
-  plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onClose,
+  plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onViewScheduledTask, onClose,
 }: WorkPanelProps) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
@@ -669,6 +672,8 @@ export function WorkPanel({
               </button>
             </ActivityDisclosure>
           </section>}
+
+          <ScheduledWork chatId={chatId} disabled={!present} onViewTask={onViewScheduledTask} />
 
           {hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
             <div className="eterx-work-panel-agent-toolbar">

@@ -17,7 +17,7 @@ const COMMIT_BADGE = '[data-focus-commit-badge]';
 function previewKind(target: EventTarget | null): PreviewKind | null {
   if (!(target instanceof Element)) return null;
   if (target.closest(COMMIT_BADGE)) return 'commits';
-  return target.closest('button, input, textarea, [role="menu"]') ? null : 'chat';
+  return target.closest('button, input, textarea, [role="menu"], [data-schedule-controls]') ? null : 'chat';
 }
 
 export function FocusChatHover({ children, preview, commits, disabled: preventPreview }: {

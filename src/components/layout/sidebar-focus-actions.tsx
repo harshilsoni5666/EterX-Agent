@@ -7,7 +7,7 @@ export function FocusRowActions({ settled, task, onViewTask, onSettle }: {
   settled: boolean;
   task?: ScheduledTaskRecord;
   onViewTask?: (task: ScheduledTaskRecord) => void;
-  onSettle: () => void | Promise<void>;
+  onSettle?: () => void | Promise<void>;
 }) {
   const [busy, setBusy] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -35,13 +35,13 @@ export function FocusRowActions({ settled, task, onViewTask, onSettle }: {
         <ScheduledTaskMenu task={task} disabled={busy} onViewTask={onViewTask} onOpenChange={setMenuOpen} />
       )}
 
-      <button type="button" disabled={busy} onClick={event => {
+      {onSettle && <button type="button" disabled={busy} onClick={event => {
         event.stopPropagation();
         void run(onSettle);
       }}>
         <SettleIcon size={14} aria-hidden="true" />
         {settled ? 'Restore' : 'Settle'}
-      </button>
+      </button>}
       {error && <span className="eterx-focus-action-error" role="alert">{error}</span>}
     </span>
   );

@@ -1,13 +1,38 @@
 .menu {
-  max-width: min(260px, calc(100vw - 24px));
-  max-height: var(--radix-dropdown-menu-content-available-height);
-  overflow-y: auto;
+  width: 230px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--sidebar-text, var(--foreground));
 }
 
-.menu [data-disabled] {
-  opacity: .5;
-  pointer-events: none;
+.actions {
+  display: grid;
+  gap: 1px;
 }
+
+.actions button, .queued {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  text-align: start;
+}
+
+.actions button:focus-visible, .editor :is(input, button):focus-visible {
+  outline: 1px solid var(--sidebar-focus-ring, currentColor);
+  outline-offset: -1px;
+}
+
+.actions button:disabled, .editor :is(input, button):disabled {
+  cursor: wait;
+  opacity: .55;
+}
+
+.queued { color: var(--sidebar-muted-text, var(--muted-foreground)); }
 
 .menu .cancel, .error {
   color: var(--sidebar-focus-error, var(--destructive));
@@ -22,12 +47,9 @@
 
 .editor {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px;
+  grid-template-columns: minmax(0, 1fr) minmax(58px, .55fr);
   gap: 8px;
-  width: 234px;
-  max-width: 100%;
   padding: 8px;
-  color: var(--sidebar-text, var(--foreground));
 }
 
 .editor label {
@@ -38,12 +60,14 @@
 
 .editor input, .editorActions button {
   min-width: 0;
-  padding: 5px 7px;
+  padding: 5px 6px;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   border-radius: 7px;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+.editor input { width: 100%; user-select: text; }
 
 .editorActions {
   display: flex;
@@ -52,6 +76,4 @@
   gap: 6px;
 }
 
-.editorActions button:hover, .editorActions button:focus-visible {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-}
+.editorActions button[type='submit'] { background: color-mix(in srgb, currentColor 9%, transparent); }

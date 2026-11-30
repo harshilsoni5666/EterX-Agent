@@ -1,58 +1,8 @@
-.section {
-  width: min(760px, calc(100% - 32px));
-  flex: 0 0 auto;
-  margin-inline: auto;
-  padding: 8px 0 4px;
-  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-  color: var(--foreground);
-}
-
-.heading {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 0 2px 4px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.heading h2 { font-weight: 600; }
-
 .tasks {
-  max-height: min(144px, 23dvh);
-  overflow-y: auto;
+  display: grid;
+  gap: 2px;
 }
 
-.row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 27px;
-  padding-left: 2px;
-  font-size: 12px;
-}
-
-.title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.status { color: var(--muted-foreground); }
-.status[data-status='failed'] { color: var(--destructive); }
-
-.time {
-  flex: 0 0 auto;
-  padding: 3px 6px;
-  border-radius: 5px;
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-
-.time:is(:hover, :focus-visible, [data-state='open']) {
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  color: var(--foreground);
+.tasks .status[data-status='failed'] {
+  color: var(--destructive);
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import { AlarmClock } from 'lucide-react';
-import { useId, useMemo, useSyncExternalStore } from 'react';
+import { memo, useId, useMemo, useSyncExternalStore } from 'react';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks } from '../../lib/scheduled-task-sync';
 import { formatScheduledDateTime, hasActiveTaskSchedule, scheduledTaskChatId, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { ScheduledTaskMenu } from '../ui/scheduled-task-menu';
@@ -12,8 +12,9 @@ const statusLabels = {
   completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled',
 };
 
-export function ScheduledWork({ chatId, onViewTask }: {
+export const ScheduledWork = memo(function ScheduledWork({ chatId, disabled, onViewTask }: {
   chatId: string;
+  disabled: boolean;
   onViewTask: (task: ScheduledTaskRecord) => void;
 }) {
   const headingId = useId();
@@ -25,12 +26,12 @@ export function ScheduledWork({ chatId, onViewTask }: {
   if (!tasks.length) return null;
 
   return (
-    <section className={styles.section} aria-labelledby={headingId}>
-      <div className={styles.heading}>
+    <section className="eterx-work-panel-section" aria-labelledby={headingId}>
+      <div className="eterx-work-panel-heading">
         <AlarmClock size={15} aria-hidden="true" />
-        <h2 id={headingId}>Scheduled work</h2>
+        <h2 id={headingId} className="eterx-work-panel-label">Scheduled work</h2>
       </div>
-      <ul className={`${styles.tasks} eterx-scrollbar`}>
+      <ul className={styles.tasks}>
         {tasks.map(task => {
           const run = task.history?.at(-1);
           const at = task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) || task.status === 'paused'
@@ -39,13 +40,16 @@ export function ScheduledWork({ chatId, onViewTask }: {
           const time = formatScheduledDateTime(at, date.toDateString() !== new Date().toDateString());
           const failed = hasActiveTaskSchedule(task) && run?.status === 'failed';
           const status = task.runNowRequestedAt ? 'Queued' : failed ? 'Last run failed' : statusLabels[task.status];
+          const label = [task.title, status, time, 'Scheduling options'].filter(Boolean).join(', ');
           return (
-            <li key={task.id} className={styles.row}>
-              <span className={styles.title} title={task.lastError || task.title}>{task.title}</span>
-              {status && <span className={styles.status} data-status={failed ? 'failed' : task.status}>{status}</span>}
-              <ScheduledTaskMenu task={task} className={styles.time} onViewTask={onViewTask}
-                label={`Scheduling options for ${task.title}${time ? `, ${time}` : ''}`}>
-                {time ? <time dateTime={date.toISOString()}>{time}</time> : 'Options'}
+            <li key={task.id}>
+              <ScheduledTaskMenu task={task} className="eterx-work-panel-row eterx-work-panel-development-row"
+                disabled={disabled} onViewTask={onViewTask} label={label}>
+                <span className="eterx-work-panel-development-label">
+                  <strong title={task.title}>{task.title}</strong>
+                  {status && <small title={task.lastError} className={styles.status} data-status={failed ? 'failed' : task.status}>{status}</small>}
+                </span>
+                {time && <time className="eterx-work-panel-meta" dateTime={date.toISOString()}>{time}</time>}
               </ScheduledTaskMenu>
             </li>
           );
@@ -53,4 +57,4 @@ export function ScheduledWork({ chatId, onViewTask }: {
       </ul>
     </section>
   );
-}
+});
