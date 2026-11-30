@@ -103,7 +103,7 @@ export function addWorkspaceTab(owner: string, kind: WorkspaceKind, details: Par
   const existing = selectedPlan || (kind === 'files' ? state.tabs.find(tab => tab.id === state.activeId && tab.kind === 'files') : undefined)
     || state.tabs.find(tab => tab.kind === kind && (kind === 'terminal' || kind === 'review' || kind === 'changes' || kind === 'files' || kind === 'subagents' || kind === 'git' || kind === 'workbench'));
   if (existing) {
-    const requestedReview = kind === 'review' && (details.path || details.review) ? { reviewPathRequest: (existing.reviewPathRequest || 0) + 1, ...(details.review ? { review: details.review } : existing.review ? { review: { ...existing.review, selected: details.path!, scope: 'chat' as const } } : {}) } : {};
+    const requestedReview = kind === 'review' && (details.path || details.review) ? { reviewPathRequest: (existing.reviewPathRequest || 0) + 1, ...(details.review ? { review: details.review } : existing.review ? { review: { ...existing.review, selected: details.path!, scope: 'chat' as const, filter: '', hideViewed: false } } : {}) } : {};
     updateWorkspace(owner, { open: true, activeId: existing.id, tabs: state.tabs.map(tab => tab.id === existing.id ? { ...tab, ...details, ...requestedReview, id: tab.id, kind, title: details.title || tab.title } : tab) });
     return existing.id;
   }
@@ -174,7 +174,7 @@ export function openWorkspaceReview(owner: string, patch: Partial<WorkspaceRevie
   const existing = read(owner).tabs.find(tab => tab.kind === 'review');
   const review: WorkspaceReviewState = {
     scope: 'working', selected: '', filter: '', expanded: false, split: false, showTree: true, root: '',
-    ...existing?.review, ...patch,
+    ...existing?.review, ...(patch.selected ? { hideViewed: false } : {}), ...patch,
   };
   return addWorkspaceTab(owner, 'review', { review });
 }

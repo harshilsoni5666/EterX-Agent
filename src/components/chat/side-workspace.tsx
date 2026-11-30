@@ -74,7 +74,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   ), [gitEnabled, planAvailable]);
   const menuChoices = choices.filter(choice => choice.kind !== 'workbench' || workbenchAvailable);
   const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
-  const reviewFiles = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner), [reviewLogs, owner]);
+  const reviewFiles = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath), [reviewLogs, owner, workspacePath]);
   const openedPaths = useMemo(() => state.tabs.filter(tab => tab.kind === 'files' && tab.path).map(tab => tab.path!), [state.tabs]);
   const folderState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, state.folders || emptyFolders);
   const addFolder = useCallback((path: string) => addWorkspaceFolder(owner, path), [owner]);

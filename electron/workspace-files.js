@@ -84,7 +84,7 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
   // These read-only commands run only for a user-opened working-tree/branch
   // review. No stage, commit, reset, or push action is exposed by this panel.
   const git = (root, args) => new Promise((resolve, reject) => {
-    execFile('git', ['-C', root, ...args], { windowsHide: true, timeout: 10000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => error ? reject(new Error(String(stderr || error.message).trim())) : resolve(stdout));
+    execFile('git', ['--literal-pathspecs', '-C', root, ...args], { windowsHide: true, timeout: 10000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => error ? reject(new Error(String(stderr || error.message).trim())) : resolve(stdout));
   });
   const reviewTargets = new Map();
   const addedFileLines = content => {
@@ -92,13 +92,16 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
     if (lines.length && lines[lines.length - 1] === '') lines.pop();
     return { diffLines: lines.slice(0, 10000).map((content, index) => ({ type: 'added', content, newLine: index + 1 })), truncated: lines.length > 10000 };
   };
-  const untrackedLineCount = async (repository, file) => {
+  const readAddedFile = async (repository, file) => {
     const target = path.join(repository, file);
     const stat = await fsp.lstat(target);
-    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return;
+    if (stat.isSymbolicLink()) return { content: Buffer.from(await fsp.readlink(target)) };
+    if (stat.isDirectory()) return { notice: 'New folder. Open Files to explore its contents.' };
+    if (!stat.isFile()) return { notice: 'File is unavailable for an inline diff.' };
+    if (stat.size > 2 * 1024 * 1024) return { notice: 'File is too large for an inline diff.' };
     const real = await fsp.realpath(target);
     const relative = path.relative(repository, real);
-    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return;
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Invalid review path.');
     const handle = await fsp.open(real, 'r');
     try {
       const buffer = Buffer.alloc(stat.size + 1);
@@ -109,13 +112,14 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
         length += bytesRead;
       }
       const after = await handle.stat();
-      if (length !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) return;
+      if (length !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ino !== stat.ino) return { notice: 'The file changed while reading it. Refresh the changes to try again.' };
       const content = buffer.subarray(0, length);
-      if (content.includes(0)) return;
-      let count = length > 0 && content[length - 1] !== 10 ? 1 : 0;
-      for (const byte of content) if (byte === 10) count++;
-      return count;
+      return content.includes(0) ? { notice: 'Binary file added.' } : { content };
     } finally { await handle.close(); }
+  };
+  const addedFileDiff = async (repository, file) => {
+    const { content, notice } = await readAddedFile(repository, file);
+    return content ? addedFileLines(content.toString('utf8')) : { diffLines: [], notice };
   };
   const resolveReviewTarget = async (root, scope, comparisonRef = '') => {
     if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('Choose a project folder to review.');
@@ -153,7 +157,7 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i]; if (!entry) continue;
         const status = entry.slice(0, 2);
-        files.push({ status: status.trim(), relativePath: entry.slice(3) });
+        if (target.hasHead || status !== 'AD') files.push({ status: status.trim(), relativePath: entry.slice(3) });
         if (/[RC]/.test(status)) i++;
       }
     }
@@ -163,49 +167,40 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
       return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
     });
     const stats = new Map();
-    const numstat = String(await git(target.repository, ['diff', '--numstat', '-z', '--no-renames', ...(!target.hasHead && scope === 'working' ? ['--cached'] : []), ...target.base, '--']).catch(() => ''));
+    const numstat = target.hasHead ? await git(target.repository, ['diff', '--numstat', '-z', '--no-renames', ...target.base, '--']).catch(() => '') : '';
     for (const entry of numstat.split('\0')) {
       const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
       if (match && match[1] !== '-') stats.set(match[3], { linesAdded: Number(match[1]), linesRemoved: Number(match[2]) });
     }
     const visibleFiles = files.slice(0, 1000);
-    const untracked = scope === 'working' ? visibleFiles.filter(file => file.status === '??') : [];
+    const added = scope === 'working' ? visibleFiles.filter(file => !target.hasHead || file.status === '??') : [];
     let next = 0;
-    await Promise.all(Array.from({ length: Math.min(4, untracked.length) }, async () => {
-      for (let file = untracked[next++]; file; file = untracked[next++]) {
-        const count = await untrackedLineCount(target.repository, file.relativePath).catch(() => undefined);
-        if (count !== undefined) stats.set(file.relativePath, { linesAdded: count, linesRemoved: 0 });
+    await Promise.all(Array.from({ length: Math.min(4, added.length) }, async () => {
+      for (let file = added[next++]; file; file = added[next++]) {
+        const result = await readAddedFile(target.repository, file.relativePath).catch(() => null);
+        const content = result?.content;
+        if (!content) continue;
+        let count = content.length > 0 && content[content.length - 1] !== 10 ? 1 : 0;
+        for (const byte of content) if (byte === 10) count++;
+        stats.set(file.relativePath, { linesAdded: count, linesRemoved: 0 });
       }
     }));
     return { root: target.repository, branch: target.branch, upstream: target.upstream, baseRef: target.baseRef, references: target.references, gitDirectory: target.gitDirectory, files: visibleFiles.map(file => ({ ...file, ...stats.get(file.relativePath), filepath: path.join(target.repository, file.relativePath), filename: path.basename(file.relativePath), directory: file.relativePath.endsWith('/'), isEdit: true })), truncated: files.length > visibleFiles.length };
   });
   ipcMain.handle('workspace-review-diff', async (event, root, relativePath, scope = 'working', expanded = false, baseRef = '') => {
     authorize(event);
+    if (typeof relativePath !== 'string' || !relativePath || path.isAbsolute(relativePath)) throw new Error('Invalid review path.');
     const target = await reviewTarget(root, scope, baseRef);
     const absolute = path.resolve(target.repository, relativePath);
     const relative = path.relative(target.repository, absolute);
     if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Invalid review path.');
-    let patch = String(await git(target.repository, ['diff', '--no-ext-diff', '--no-color', '--no-renames', expanded ? '--unified=10000' : '--unified=6', ...target.base, '--', relative]));
-    // With no initial commit, the complete current contents of a new file are
-    // additions, including files already added to the index.
-    if (!target.hasHead && scope === 'working') {
-      const stat = await fsp.stat(absolute).catch(() => null);
-      if (stat?.isFile() && stat.size <= 2 * 1024 * 1024) {
-        const content = await fsp.readFile(absolute, 'utf8');
-        if (content.includes('\0')) return { diffLines: [], notice: 'Binary file added.' };
-        return addedFileLines(content);
-      }
-    }
-    if (!patch) {
-      const tracked = await git(target.repository, ['ls-files', '--error-unmatch', '--', relative]).then(() => true, () => false);
-      if (!tracked) {
-        const stat = await fsp.stat(absolute);
-        if (stat.isDirectory()) return { diffLines: [], notice: 'New folder. Open Files to explore its contents.' };
-        if (stat.size > 2 * 1024 * 1024) return { diffLines: [], notice: 'File is too large for an inline diff.' };
-        const content = await fsp.readFile(absolute, 'utf8');
-        if (content.includes('\0')) return { diffLines: [], notice: 'Binary file added.' };
-        return addedFileLines(content);
-      }
+    // Git pathspecs use forward slashes, including in Windows repositories.
+    const gitPath = relative.split(path.sep).join('/');
+    if (!target.hasHead && scope === 'working') return addedFileDiff(target.repository, relative);
+    const patch = await git(target.repository, ['diff', '--no-ext-diff', '--no-color', '--no-renames', expanded ? '--unified=10000' : '--unified=6', ...target.base, '--', gitPath]);
+    if (!patch && scope === 'working') {
+      const untracked = await git(target.repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', gitPath]);
+      if (untracked.split('\0').includes(gitPath)) return addedFileDiff(target.repository, relative);
     }
     let oldLine = 0, newLine = 0;
     const diffLines = [];
@@ -219,6 +214,6 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
       }
       if (diffLines.length >= 10000) break;
     }
-    return { diffLines, truncated: diffLines.length >= 10000, notice: /Binary files/.test(patch) ? 'Binary file changed.' : '' };
+    return { diffLines, truncated: diffLines.length >= 10000, notice: /^Binary files .* differ$/m.test(patch) ? 'Binary file changed.' : '' };
   });
 };

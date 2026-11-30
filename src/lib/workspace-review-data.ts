@@ -47,19 +47,26 @@ export async function readWorkspaceRepositoryReview(
 // Only settled previews and explicit mutation results are evidence of an
 // edit. Reading a file or mentioning it in prose must not create a change row.
 export function isWorkspaceReviewTrace(log: any): boolean {
-  return Boolean(log && !log.isLive && !log.isStreaming && log.streamState !== 'open' &&
+  return Boolean(log && !log.isLive && !log.isStreaming && !log.staged && !log.error && log.streamState !== 'open' &&
     !['running', 'pending', 'error', 'failed', 'cancelled'].includes(log.status) &&
     (log.type === 'file_preview' || log.fileOperationResult || log.toolResult || log.result));
 }
 
-export function collectWorkspaceReviewFiles(logs: any[], owner?: string): ReviewChange[] {
+function recordedDiffLines(value: unknown): Line[] | undefined {
+  if (!Array.isArray(value)) return;
+  return value.filter(line => line && typeof line.content === 'string' &&
+    ['added', 'removed', 'unchanged', 'context'].includes(line.type));
+}
+
+export function collectWorkspaceReviewFiles(logs: any[], owner?: string, workspacePath?: string | null): ReviewChange[] {
   const files = new Map<string, ReviewChange>();
   for (const log of logs) {
     if (!isWorkspaceReviewTrace(log) || (owner && log.ownerChatId && log.ownerChatId !== owner)) continue;
     let result = log.fileOperationResult || log.toolResult || log.result || {};
     if (typeof result === 'string') { try { result = JSON.parse(result); } catch { result = {}; } }
-    if (!result || result.success === false || result.rolledBack || result.operation === 'none') continue;
-    const cwd = result.cwd || log.cwd || log.toolArgs?.cwd || log.workspacePath || '';
+    if (!result || result.success === false || result.error || result.rolledBack || result.operation === 'none') continue;
+    const cwd = [result.cwd, log.cwd, log.toolArgs?.cwd, log.workspacePath, workspacePath]
+      .map(value => resolveTouchPath(value, '')).find(Boolean) || '';
     for (const [field, status] of [['filesCreated', 'A'], ['filesModified', 'M'], ['filesDeleted', 'D']] as const) {
       for (const item of Array.isArray(result[field]) ? result[field] : []) {
         const path = resolveTouchPath(typeof item === 'string' ? item : item?.path || item?.filepath, cwd);
@@ -72,16 +79,17 @@ export function collectWorkspaceReviewFiles(logs: any[], owner?: string): Review
       const filepath = resolveTouchPath(change.path, cwd);
       if (!filepath) continue;
       files.set(workspacePathKey(filepath), { filepath, filename: filepath.split(/[\\/]/).pop() || filepath,
-        diffLines: Array.isArray(change.diffLines) ? change.diffLines : [], content: change.readback,
+        diffLines: recordedDiffLines(change.diffLines), content: change.readback,
         linesAdded: change.additions, linesRemoved: change.deletions, isEdit: true, updatedAt: log.timestamp,
         status: change.action === 'created' ? 'A' : change.action === 'deleted' ? 'D' : 'M' });
     }
     if (log.type !== 'file_preview') continue;
-    const filepath = typeof log.filepath === 'string' ? log.filepath : log.filePath;
-    if (!filepath || typeof filepath !== 'string') continue;
-    const changed = log.isEdit || ['created', 'edited', 'deleted'].includes(log.operation) || log.linesAdded > 0 || log.linesRemoved > 0 || log.diffLines?.some((line: any) => line.type === 'added' || line.type === 'removed');
+    const filepath = resolveTouchPath(log.filepath || log.filePath, cwd);
+    if (!filepath) continue;
+    const diffLines = recordedDiffLines(log.diffLines);
+    const changed = log.isEdit || ['created', 'edited', 'deleted'].includes(log.operation) || log.linesAdded > 0 || log.linesRemoved > 0 || diffLines?.some(line => line.type === 'added' || line.type === 'removed');
     if (!changed) continue;
-    files.set(workspacePathKey(filepath), { filepath, filename: log.filename || filepath.split(/[\\/]/).pop() || filepath, content: log.content, language: log.language, diffLines: log.diffLines, linesAdded: log.linesAdded, linesRemoved: log.linesRemoved, totalLines: log.totalLines || log.lineCount, status: log.operation === 'created' ? 'A' : log.operation === 'deleted' ? 'D' : 'M', isEdit: true, updatedAt: log.timestamp, truncated: Boolean(log.truncated || log._diffLinesStripped) });
+    files.set(workspacePathKey(filepath), { filepath, filename: log.filename || filepath.split(/[\\/]/).pop() || filepath, content: log.content, language: log.language, diffLines, linesAdded: log.linesAdded, linesRemoved: log.linesRemoved, totalLines: log.totalLines || log.lineCount, status: log.operation === 'created' ? 'A' : log.operation === 'deleted' ? 'D' : 'M', isEdit: true, updatedAt: log.timestamp, truncated: Boolean(log.truncated || log._diffLinesStripped) });
   }
   return [...files.values()];
 }

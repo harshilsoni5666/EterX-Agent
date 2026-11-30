@@ -434,7 +434,7 @@ export function WorkPanel({
   const preferences = useGitPreferences();
   const summary = useWorkingTreeSummary(rootState.roots, preferences.ready && preferences.gitIntegration, preferences.gitAutoDetect);
   const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
-  const editorChanges = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner)
+  const editorChanges = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath)
     .filter(file => !workspacePath || isWithinWorkspace(file.filepath, workspacePath)), [reviewLogs, owner, workspacePath]);
   const sources = useMemo(() => {
     const items: Source[] = media.map(item => ({

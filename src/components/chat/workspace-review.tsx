@@ -149,10 +149,10 @@ export function WorkspaceReview({ owner, tab, isActive = true, files, workspaceP
   useEffect(() => {
     if (hideViewed && selected && viewed.includes(workspacePathKey(selected))) setSelected(visibleFiles[0]?.filepath || '');
   }, [hideViewed, viewed, selected, visibleFiles]);
-  const diffKey = JSON.stringify([reviewKey, active?.filepath || '', loadFull]);
+  const diffKey = JSON.stringify([reviewKey, active?.repositoryRoot, active?.baseRef, active?.filepath, loadFull]);
   const watchKey = useMemo(() => JSON.stringify([...new Set([...roots, ...(repository?.projects || []).map(project => project.gitDirectory), ...changed.map(file => workspaceParent(file.filepath))].filter(Boolean))].slice(0, 40)), [rootsKey, repository, changed]);
   useEffect(() => {
-    if (!isActive || scope === 'chat' || !roots.length || error) return;
+    if (!isActive || scope === 'chat' || !roots.length) return;
     let pending: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       if (!isAppVisible() || !document.hasFocus()) return;
@@ -163,7 +163,7 @@ export function WorkspaceReview({ owner, tab, isActive = true, files, workspaceP
     window.addEventListener('focus', refresh); const unsubscribeVisibility = subscribeAppVisibility(refresh);
     window.addEventListener(GIT_CHANGED_EVENT, refresh);
     return () => { stops.forEach(stop => stop()); clearTimeout(pending); clearInterval(reconcile); window.removeEventListener('focus', refresh); window.removeEventListener(GIT_CHANGED_EVENT, refresh); unsubscribeVisibility(); };
-  }, [rootsKey, scope, watchKey, error, isActive]);
+  }, [rootsKey, scope, watchKey, isActive]);
   useEffect(() => { setRowLimit(1500); setUnfolded(new Set()); setCopied(''); scroll.current?.scrollTo(0, 0); }, [diffKey]);
   useEffect(() => {
     if (!isActive) return;
@@ -213,7 +213,7 @@ export function WorkspaceReview({ owner, tab, isActive = true, files, workspaceP
   const copyPath = async (file: ReviewFile) => { const success = await safeCopyTextToClipboard(file.filepath); setCopied(success ? file.filepath : ''); if (!success) setError('Could not copy this path.'); };
   const totals = changed.reduce((total, file) => { const count = counts(file); return { added: total.added + (count.added || 0), removed: total.removed + (count.removed || 0) }; }, { added: 0, removed: 0 });
   const activeCounts = active ? { added: active.linesAdded ?? sourceLines.filter(line => line.type === 'added').length, removed: active.linesRemoved ?? sourceLines.filter(line => line.type === 'removed').length } : null;
-  const imagePreview = active && richPreview && !active.status?.includes('D') && /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i.test(active.filepath) && previewFailed !== active.filepath;
+  const imagePreview = active && scope !== 'branch' && richPreview && !active.status?.includes('D') && /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i.test(active.filepath) && previewFailed !== active.filepath;
   const navigate = (offset: number) => { const file = visibleFiles[activeIndex + offset]; if (file) setSelected(file.filepath); };
 
   return <div className="eterx-workspace-review-view">
