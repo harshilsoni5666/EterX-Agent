@@ -422,7 +422,7 @@ type ComposerTextareaProps = Omit<
   ownerKey: string;
   revision: number | string;
   value: string;
-  onValueChange: (value: string, selectionStart: number | null) => void;
+  onValueChange: (value: string) => void;
 };
 
 function resizeComposerTextarea(textarea: HTMLTextAreaElement) {
@@ -531,7 +531,7 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
         const nextValue = event.currentTarget.value;
         draftRef.current = nextValue;
         setDraft(nextValue);
-        onValueChange(nextValue, event.currentTarget.selectionStart);
+        onValueChange(nextValue);
       }}
     />
   );
@@ -711,12 +711,6 @@ DocumentPreviewIframe.displayName = 'DocumentPreviewIframe';
 
 const inputControlButton = "eterx-control-button w-[38px] h-[38px] shrink-0 flex items-center justify-center rounded-full border border-white/[0.07] bg-[#2D2D2D] text-white shadow-none transition-[background-color,border-color,box-shadow,color] duration-120 ease-out active:bg-[#2F2F2F] active:shadow-none hover:text-white hover:bg-[#333333] hover:border-white/[0.10] hover:shadow-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/15 group relative overflow-hidden";
 const inputControlSheen = "hidden";
-
-type SlashTrigger = {
-  start: number;
-  end: number;
-  query: string;
-};
 
 type SlashPanel = 'agents' | 'goal' | 'usage' | 'workspace' | 'cancel-instruction' | null;
 
@@ -1301,10 +1295,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setIsDragging(false);
   }, [activeComposerChatKey]);
 
+  const [slashStart, setSlashStart] = useState<number | null>(null);
+
   // Buffered callers publish explicit revisions; controlled callers publish
   // the value itself (including clears, dictation, and failed-send restores).
   const composerDraftRevision = onInputValueChange ? inputValueRevision : inputValue;
   React.useLayoutEffect(() => {
+    if (latestInputValueRef.current !== inputValue) setSlashStart(null);
     latestInputValueRef.current = inputValue;
     const nextHasPromptText = Boolean(inputValue.trim());
     setHasPromptText(previous => previous === nextHasPromptText ? previous : nextHasPromptText);
@@ -1384,7 +1381,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
   }, []);
 
-  const [slashTrigger, setSlashTrigger] = useState<SlashTrigger | null>(null);
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [slashPanel, setSlashPanel] = useState<SlashPanel>(null);
 
@@ -1396,7 +1392,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setOpenPillDrop(null);
     setOpenStatusMenu(null);
     setShowContextUsagePanel(false);
-    setSlashTrigger(null);
+    setSlashStart(null);
     setSlashPanel(null);
   }, [workspaceVisible]);
   const [storedAgents, setStoredAgents] = useState<SavedAgentSummary[]>([]);
@@ -1459,7 +1455,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     window.addEventListener(FOLDER_STORAGE_READY_EVENT, restoreModes);
     setOpenStatusMenu(null);
     setSlashPanel(null);
-    setSlashTrigger(null);
+    setSlashStart(null);
     return () => {
       window.removeEventListener(FOLDER_STORAGE_READY_EVENT, restoreModes);
       window.removeEventListener(CHAT_PLAN_MODE_CHANGED, syncPlan);
@@ -1782,46 +1778,26 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     "Awaiting instructions."
   ];
 
-  const syncSlashTrigger = useCallback((value = latestInputValueRef.current, selectionStart?: number | null) => {
-    const cursor = typeof selectionStart === 'number'
-      ? selectionStart
-      : textareaRef.current?.selectionStart ?? value.length;
-    const beforeCursor = value.slice(0, cursor);
-    const lineStart = beforeCursor.lastIndexOf('\n') + 1;
-    const linePrefix = beforeCursor.slice(lineStart);
-    const slashQuery = linePrefix.slice(1);
+  const handleSlashInput = useCallback((event: React.InputEvent<HTMLTextAreaElement>) => {
+    const input = event.nativeEvent;
+    const { value, selectionStart, selectionEnd } = event.currentTarget;
+    const typedSlash = input.isTrusted && input.inputType === 'insertText' && input.data === '/' &&
+      !input.isComposing && selectionStart === selectionEnd && value[selectionStart - 1] === '/';
 
-    if (!linePrefix.startsWith('/') || /\s/.test(slashQuery) || slashQuery.length > 48) {
-      setSlashTrigger(null);
-      return;
-    }
-
-    setSlashTrigger(prev => {
-      const next = { start: lineStart, end: cursor, query: slashQuery.toLowerCase() };
-      if (prev && prev.start === next.start && prev.end === next.end && prev.query === next.query) return prev;
-      return next;
-    });
+    setSlashStart(start => start === null && typedSlash ? selectionStart - 1 : null);
+    if (typedSlash) setSlashActiveIndex(0);
   }, []);
 
-  React.useLayoutEffect(() => {
-    if (slashTrigger) setSlashActiveIndex(0);
-  }, [slashTrigger]);
+  const handleSlashSelection = useCallback((event: React.SyntheticEvent<HTMLTextAreaElement>) => {
+    const { selectionStart, selectionEnd } = event.currentTarget;
+    setSlashStart(start => start !== null && selectionStart === start + 1 && selectionEnd === selectionStart ? start : null);
+  }, []);
 
   const hasCancellableInstructions = Boolean(activeChatId && onCancelChatInstruction && chatInstructions.length);
-  const filteredSlashCommands = useMemo(() => {
-    if (!slashTrigger) return [];
-    const availableCommands = SLASH_COMMANDS.filter(command => {
-      if (command.action === 'cancel-instruction') return hasCancellableInstructions;
-      return !chatMode || !['auto', 'plan', 'swarm'].includes(command.action || '');
-    });
-    const query = slashTrigger.query.trim();
-    if (!query) return availableCommands;
-
-    return availableCommands.filter(command => {
-      const target = `${ command.label } ${ command.description } ${ command.id }`.toLowerCase();
-      return target.includes(query);
-    });
-  }, [chatMode, hasCancellableInstructions, slashTrigger]);
+  const availableSlashCommands = useMemo(() => SLASH_COMMANDS.filter(command => {
+    if (command.action === 'cancel-instruction') return hasCancellableInstructions;
+    return !chatMode || !['auto', 'plan', 'swarm'].includes(command.action || '');
+  }), [chatMode, hasCancellableInstructions]);
 
   const closeSlashPanel = useCallback(() => setSlashPanel(null), []);
   const closeInstructionMenu = useCallback((restoreFocus = false) => {
@@ -1890,23 +1866,35 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [slashPanelOffset]);
 
   const selectSlashCommand = useCallback((command: SlashCommand) => {
-    if (!slashTrigger) return;
+    if (slashStart === null) return;
     const currentInputValue = latestInputValueRef.current;
+    setSlashStart(null);
+    if (currentInputValue[slashStart] !== '/') return;
+
+    const replacement = command.action ? '' : command.prompt;
+    const nextValue = currentInputValue.slice(0, slashStart) + replacement + currentInputValue.slice(slashStart + 1);
+    const nextCaret = slashStart + replacement.length;
+    const textarea = textareaRef.current;
+
+    latestInputValueRef.current = nextValue;
+    setHasPromptText(Boolean(nextValue.trim()));
+    notifyAgentFaceInputChange(currentInputValue, nextValue);
+    setInputValue(nextValue);
+    if (textarea) {
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current === textarea && textarea.value === nextValue) {
+          textarea.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    }
+
     if (command.action) {
-      const nextValue = `${ currentInputValue.slice(0, slashTrigger.start) }${ currentInputValue.slice(slashTrigger.end) }`;
-      latestInputValueRef.current = nextValue;
-      setHasPromptText(Boolean(nextValue.trim()));
-      notifyAgentFaceInputChange(currentInputValue, nextValue);
-      setInputValue(nextValue);
-      setSlashTrigger(null);
       if (command.action === 'swarm') {
         setSwarmModeActive(!swarmModeActive);
-        window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
         return;
       }
       if (command.action === 'plan' || command.action === 'auto') {
         void setPlanModeActive(command.action === 'plan');
-        window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
         return;
       }
       if (command.action === 'pet') {
@@ -1925,25 +1913,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         return;
       }
       openSlashPanel(command.action);
-      return;
     }
-
-    const nextValue = `${ currentInputValue.slice(0, slashTrigger.start) }${ command.prompt }${ currentInputValue.slice(slashTrigger.end) }`;
-    const nextCaret = slashTrigger.start + command.prompt.length;
-
-    latestInputValueRef.current = nextValue;
-    setHasPromptText(Boolean(nextValue.trim()));
-    notifyAgentFaceInputChange(currentInputValue, nextValue);
-    setInputValue(nextValue);
-    setSlashTrigger(null);
-
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus({ preventScroll: true });
-      textarea.setSelectionRange(nextCaret, nextCaret);
-    });
-  }, [cancelChatInstruction, chatInstructions, onOpenPet, openSlashPanel, setInputValue, slashTrigger, onCompact, compacting, planModeActive, setPlanModeActive, swarmModeActive, setSwarmModeActive, showComposerNotice]);
+  }, [cancelChatInstruction, chatInstructions, onOpenPet, openSlashPanel, setInputValue, slashStart, onCompact, compacting, setPlanModeActive, swarmModeActive, setSwarmModeActive, showComposerNotice]);
 
   const openAgentRoomFromPanel = useCallback(() => {
     closeSlashPanel();
@@ -2001,18 +1972,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, []);
 
   useEffect(() => {
-    if (slashActiveIndex >= filteredSlashCommands.length) {
-      setSlashActiveIndex(Math.max(0, filteredSlashCommands.length - 1));
+    if (slashActiveIndex >= availableSlashCommands.length) {
+      setSlashActiveIndex(Math.max(0, availableSlashCommands.length - 1));
     }
-  }, [filteredSlashCommands.length, slashActiveIndex]);
-
-  useEffect(() => {
-    if (!latestInputValueRef.current && slashTrigger) setSlashTrigger(null);
-  }, [activeComposerChatKey, inputValue, slashTrigger]);
+  }, [availableSlashCommands.length, slashActiveIndex]);
 
   useEffect(() => {
     if (liveState !== 'idle') {
-      setSlashTrigger(null);
+      setSlashStart(null);
       setSlashPanel(null);
     }
   }, [liveState]);
@@ -2114,17 +2081,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const handleClickOutside = () => {
       setOpenPillDrop(null);
       setShowPinMenu(false);
-      setSlashTrigger(null);
+      setSlashStart(null);
       setOpenStatusMenu(null);
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       setOpenPillDrop(null);
       setShowPinMenu(false);
-      setSlashTrigger(null);
+      setSlashStart(null);
       setOpenStatusMenu(null);
     };
-    if (openPillDrop || showPinMenu || slashTrigger || openStatusMenu) {
+    if (openPillDrop || showPinMenu || slashStart !== null || openStatusMenu) {
       window.addEventListener('click', handleClickOutside);
       window.addEventListener('keydown', handleEscape);
     }
@@ -2132,9 +2099,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       window.removeEventListener('click', handleClickOutside);
       window.removeEventListener('keydown', handleEscape);
     };
-  }, [openPillDrop, openStatusMenu, showPinMenu, slashTrigger]);
+  }, [openPillDrop, openStatusMenu, showPinMenu, slashStart]);
 
-  const handleComposerValueChange = useCallback((nextValue: string, selectionStart: number | null) => {
+  const handleComposerValueChange = useCallback((nextValue: string) => {
     const previousValue = latestInputValueRef.current;
     latestInputValueRef.current = nextValue;
     const nextHasPromptText = Boolean(nextValue.trim());
@@ -2142,8 +2109,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     notifyAgentFaceInputChange(previousValue, nextValue);
     if (onInputValueChange) onInputValueChange(nextValue);
     else setInputValue(nextValue);
-    syncSlashTrigger(nextValue, selectionStart);
-  }, [onInputValueChange, setInputValue, syncSlashTrigger]);
+  }, [onInputValueChange, setInputValue]);
 
   // Generate a random ID for items
   const genId = () => Math.random().toString(36).substr(2, 9);
@@ -2223,6 +2189,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    setSlashStart(null);
     const pastedFiles = Array.from(e.clipboardData.files || []);
     const itemFiles = Array.from(e.clipboardData.items || [])
       .filter(item => item.kind === 'file')
@@ -2272,7 +2239,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setHasPromptText(Boolean(nextValue.trim()));
     notifyAgentFaceInputChange(previousValue, nextValue);
     setInputValue(nextValue);
-    syncSlashTrigger(nextValue, start + pastedText.length);
     requestAnimationFrame(() => {
       if (!target.isConnected) return;
       target.focus();
@@ -2289,6 +2255,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    setSlashStart(null);
     const directFiles = Array.from(e.dataTransfer.files || []);
     const itemFiles = directFiles.length > 0
       ? []
@@ -2374,7 +2341,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     latestInputValueRef.current = value;
     setInputValue(value);
     setHasPromptText(Boolean(value.trim()));
-    setSlashTrigger(null);
+    setSlashStart(null);
   }, [setInputValue]);
 
   const implementPlan = useCallback(async (draft = '') => {
@@ -2505,14 +2472,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     void dispatchPrompt();
   }, [managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
 
-  const slashMenuVisible = Boolean(slashTrigger && !slashPanel && liveState === 'idle');
+  const slashMenuVisible = slashStart !== null && !slashPanel && liveState === 'idle';
   const isSlashCommandDisabled = useCallback((command: SlashCommand) => {
     if (command.action === 'compact') return compacting || !onCompact;
     const mode = command.action === 'auto' ? 'plan' : command.action;
     return (mode === 'plan' || mode === 'swarm') && pendingModes.has(`${activeChatId || 'new_chat'}:${mode}`);
   }, [activeChatId, compacting, onCompact, pendingModes]);
-  const selectableSlashCommands = useMemo(() => filteredSlashCommands.filter(command => !isSlashCommandDisabled(command)), [filteredSlashCommands, isSlashCommandDisabled]);
-  const selectedSlashCommand = filteredSlashCommands[slashActiveIndex];
+  const selectableSlashCommands = useMemo(() => availableSlashCommands.filter(command => !isSlashCommandDisabled(command)), [availableSlashCommands, isSlashCommandDisabled]);
+  const selectedSlashCommand = availableSlashCommands[slashActiveIndex];
   const activeSlashCommand = selectableSlashCommands.includes(selectedSlashCommand) ? selectedSlashCommand : selectableSlashCommands[0];
 
   React.useLayoutEffect(() => {
@@ -2541,17 +2508,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         const index = selectableSlashCommands.indexOf(activeSlashCommand);
         const direction = key === 'ArrowDown' ? 1 : -1;
         const next = selectableSlashCommands[(index + direction + selectableSlashCommands.length) % selectableSlashCommands.length];
-        setSlashActiveIndex(filteredSlashCommands.indexOf(next));
+        setSlashActiveIndex(availableSlashCommands.indexOf(next));
         return;
       }
-      if ((key === 'Enter' && filteredSlashCommands.length > 0) || (key === 'Tab' && activeSlashCommand)) {
+      if ((key === 'Enter' || key === 'Tab') && activeSlashCommand) {
         event.preventDefault();
-        if (activeSlashCommand && !event.repeat) selectSlashCommand(activeSlashCommand);
+        if (!event.repeat) selectSlashCommand(activeSlashCommand);
         return;
       }
       if (key === 'Escape') {
         event.preventDefault();
-        setSlashTrigger(null);
+        setSlashStart(null);
         return;
       }
     }
@@ -2562,7 +2529,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     if (key === 'Enter' || (key === 'ArrowDown' && !shiftKey)) insertComposerLineBreak(event);
-  }, [activeSlashCommand, attachments.length, filteredSlashCommands, isLiveActive, selectSlashCommand, selectableSlashCommands, slashMenuVisible, submitPrompt]);
+  }, [activeSlashCommand, attachments.length, availableSlashCommands, isLiveActive, selectSlashCommand, selectableSlashCommands, slashMenuVisible, submitPrompt]);
 
   const liveAnimateState: any = { boxShadow: 'none' };
   const liveTransition: any = { duration: 0.2, ease: "easeOut" };
@@ -3329,55 +3296,49 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             aria-label="Slash commands"
           >
             <div data-menu-scroll-region className="relative max-h-[270px] overflow-y-auto overscroll-contain eterx-composer-scroll-fade">
-              {filteredSlashCommands.length > 0 ? (
-                filteredSlashCommands.map((command, index) => {
-                  const active = command === activeSlashCommand;
-                  const disabled = isSlashCommandDisabled(command);
-                  const planningChoice = command.action === 'plan' || command.action === 'auto';
-                  const isModeCommand = planningChoice || command.action === 'swarm';
-                  const modeEnabled = planningChoice ? planModeActive === (command.action === 'plan') : command.action === 'swarm' && swarmModeActive;
-                  return (
-                    <button
-                      key={command.id}
-                      id={`${slashMenuId}-${command.id}`}
-                      type="button"
-                      role="option"
-                      aria-selected={active}
-                      aria-label={isModeCommand ? `${command.label}, ${modeEnabled ? 'enabled' : 'disabled'}` : undefined}
-                      data-mode-enabled={modeEnabled ? 'true' : undefined}
-                      disabled={disabled}
-                      onMouseEnter={() => { if (!disabled) setSlashActiveIndex(index); }}
-                      onMouseDown={event => event.preventDefault()}
-                      onClick={() => selectSlashCommand(command)}
-                      className={`${isModeCommand ? 'eterx-composer-mode-option' : ''} flex min-h-[32px] w-full items-center gap-2 rounded-[9px] px-2.5 py-1 text-left transition-colors duration-75 ${ active ? 'bg-white/[0.07] text-white' : 'text-[#D7D4CE] hover:bg-white/[0.045] hover:text-white' }`}
-                    >
-                      <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                        {command.action === 'compact' ? <BookText className={`h-4 w-4 ${compacting ? 'animate-pulse' : ''}`} />
-                          : command.action === 'plan' ? <Lightbulb className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                          : command.action === 'swarm' ? <Network className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                          : command.action === 'usage' ? <BarChart3 className="h-4 w-4" />
-                          : command.action === 'workspace' ? <FolderCog className="h-4 w-4" />
-                          : command.action === 'cancel-instruction' ? <CircleSlash className="h-4 w-4" aria-hidden="true" /> : <Route className="h-4 w-4" />}
+              {availableSlashCommands.map((command, index) => {
+                const active = command === activeSlashCommand;
+                const disabled = isSlashCommandDisabled(command);
+                const planningChoice = command.action === 'plan' || command.action === 'auto';
+                const isModeCommand = planningChoice || command.action === 'swarm';
+                const modeEnabled = planningChoice ? planModeActive === (command.action === 'plan') : command.action === 'swarm' && swarmModeActive;
+                return (
+                  <button
+                    key={command.id}
+                    id={`${slashMenuId}-${command.id}`}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    aria-label={isModeCommand ? `${command.label}, ${modeEnabled ? 'enabled' : 'disabled'}` : undefined}
+                    data-mode-enabled={modeEnabled ? 'true' : undefined}
+                    disabled={disabled}
+                    onMouseEnter={() => { if (!disabled) setSlashActiveIndex(index); }}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => selectSlashCommand(command)}
+                    className={`${isModeCommand ? 'eterx-composer-mode-option' : ''} flex min-h-[32px] w-full items-center gap-2 rounded-[9px] px-2.5 py-1 text-left transition-colors duration-75 ${ active ? 'bg-white/[0.07] text-white' : 'text-[#D7D4CE] hover:bg-white/[0.045] hover:text-white' }`}
+                  >
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+                      {command.action === 'compact' ? <BookText className={`h-4 w-4 ${compacting ? 'animate-pulse' : ''}`} />
+                        : command.action === 'plan' ? <Lightbulb className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                        : command.action === 'swarm' ? <Network className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                        : command.action === 'usage' ? <BarChart3 className="h-4 w-4" />
+                        : command.action === 'workspace' ? <FolderCog className="h-4 w-4" />
+                        : command.action === 'cancel-instruction' ? <CircleSlash className="h-4 w-4" aria-hidden="true" /> : <Route className="h-4 w-4" />}
+                    </span>
+                    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                      <span className="shrink-0 text-[12px] font-medium tracking-normal">
+                        {command.label}
                       </span>
-                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                        <span className="shrink-0 text-[12px] font-medium tracking-normal">
-                          {command.label}
-                        </span>
-                        <span className="eterx-composer-command-description min-w-0 truncate text-[11.5px] font-normal text-[#8C8984]">
-                          {command.action === 'compact' && compactMainChat ? (compacting ? 'Compacting main chat…' : 'Compact the main chat’s context')
-                            : command.action === 'compact' && compacting ? 'Compacting context…'
-                              : modeEnabled && command.action === 'swarm' ? 'Enabled · click to turn off' : command.description}
-                        </span>
+                      <span className="eterx-composer-command-description min-w-0 truncate text-[11.5px] font-normal text-[#8C8984]">
+                        {command.action === 'compact' && compactMainChat ? (compacting ? 'Compacting main chat…' : 'Compact the main chat’s context')
+                          : command.action === 'compact' && compacting ? 'Compacting context…'
+                            : modeEnabled && command.action === 'swarm' ? 'Enabled · click to turn off' : command.description}
                       </span>
-                      {modeEnabled && <Check className="eterx-composer-mode-check h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
-                    </button>
-                  );
-                })
-              ) : (
-                <div className="flex min-h-[42px] items-center rounded-[12px] px-2.5 text-[13px] font-medium text-[#8C8984]">
-                  No matching commands
-                </div>
-              )}
+                    </span>
+                    {modeEnabled && <Check className="eterx-composer-mode-check h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />}
+                  </button>
+                );
+              })}
             </div>
           </AdaptiveMenu>
         )}</AnimatePresence>
@@ -3879,10 +3840,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     value={inputValue}
                     onValueChange={handleComposerValueChange}
                     onKeyDown={handleTextareaKeyDown}
-                    onSelect={(e) => syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart);
+                    onInput={handleSlashInput}
+                    onSelect={handleSlashSelection}
+                    onBlur={() => setSlashStart(null)}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setSlashStart(null);
                     }}
                     onPaste={handlePaste}
                     data-eterx-paste-handler="controlled"
