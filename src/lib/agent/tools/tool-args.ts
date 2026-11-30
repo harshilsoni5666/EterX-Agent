@@ -51,7 +51,7 @@ function normalizeFilenameArgs(input: any): void {
 
 function normalizeFileSpec(value: any): any {
   if (typeof value === 'string') return { filename: value };
-  if (!value || typeof value !== 'object') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const spec = { ...value };
   normalizeFilenameArgs(spec);
   normalizeEditArgs(spec);
@@ -124,14 +124,14 @@ function normalizeEditArgs(spec: any): void {
   if (hasInlineEdit) spec.edits = [normalizeEditChunk(spec)];
 }
 
-function normalizeFileSpecArray(value: any): any[] {
+function normalizeFileSpecs(value: any): unknown {
   if (Array.isArray(value)) return value.map(normalizeFileSpec);
   if (typeof value === 'string' && value.trim()) {
     const trimmed = value.trim();
     if (/^[\[{]/.test(trimmed)) {
       try {
-        return normalizeFileSpecArray(JSON.parse(trimmed));
-      } catch { /* fall through to a comma-delimited path list */ }
+        return normalizeFileSpecs(JSON.parse(trimmed));
+      } catch { return value; }
     }
     return value
       .split(/\s*,\s*/)
@@ -140,31 +140,25 @@ function normalizeFileSpecArray(value: any): any[] {
   }
   if (value && typeof value === 'object') {
     const record = value as Record<string, any>;
-    if (Object.keys(record).length === 0) return [];
+    if (Object.keys(record).length === 0) return value;
     const hasNamedTarget = ['filename', 'path', 'file', 'fileName', 'file_path', 'filePath'].some(key => record[key]);
     if (!hasNamedTarget) {
-      const mappedTargets = Object.entries(record)
-        .filter(([filename, content]) => Boolean(String(filename).trim()) && (
-          typeof content === 'string' || Array.isArray(content) || Boolean(content && typeof content === 'object')
-        ))
-        .map(([filename, content]) => {
-          if (typeof content === 'string') return { filename, edits: [{ replace: content }] };
-          if (Array.isArray(content)) return { filename, edits: content.map(normalizeEditChunk) };
-          const normalized = normalizeFileSpec(content);
-          return {
-            ...normalized,
-            filename: String(normalized?.filename || '').trim() || filename,
-          };
-        });
-      if (mappedTargets.length > 0) return mappedTargets;
+      return Object.entries(record).map(([filename, content]) => {
+        if (typeof content === 'string') return { filename, edits: [{ replace: content }] };
+        if (Array.isArray(content)) return { filename, edits: content.map(normalizeEditChunk) };
+        if (!content || typeof content !== 'object') return { filename, edits: content };
+        const normalized = normalizeFileSpec(content);
+        return { ...normalized, filename: normalized.filename || filename };
+      });
     }
     return [normalizeFileSpec(value)];
   }
-  return [];
+  return value;
 }
 
 function reconcileMixedWorkspaceEditModes(input: any): void {
   if (!Array.isArray(input?.files) || input.files.length === 0) return;
+  if (input.files.some((target: unknown) => !target || typeof target !== 'object' || Array.isArray(target))) return;
   const filename = String(input.filename || '').trim();
   const hasSingleMutation = (Array.isArray(input.edits) && input.edits.length > 0) || input.delete !== undefined;
   if (!filename && hasSingleMutation && input.files.length !== 1) return;
@@ -227,28 +221,33 @@ function reconcileMixedWorkspaceEditModes(input: any): void {
 export function normalizeRegistryToolArgs(toolName: string, args: any): any {
   const name = normalizeRegistryToolName(toolName);
   let parsedArgs = args;
-  if (typeof args === 'string' && args.trim()) {
-    try { parsedArgs = JSON.parse(args); } catch { parsedArgs = {}; }
+  if (typeof args === 'string') {
+    if (!args.trim()) return {};
+    try { parsedArgs = JSON.parse(args); } catch { return args; }
   }
-  const input = parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs) ? { ...parsedArgs } : {};
+  if (parsedArgs == null) return {};
+  if (typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) return parsedArgs;
+  const input = { ...parsedArgs };
 
   if (name === 'workspace_edit_file') {
-    if (!input.files && input.file && typeof input.file === 'object' && !Array.isArray(input.file)) {
+    if (input.files == null && input.file && typeof input.file === 'object' && !Array.isArray(input.file)) {
       input.files = [input.file];
     }
-    if (!input.files && input.target && typeof input.target === 'object' && !Array.isArray(input.target)) {
+    if (input.files == null && input.target && typeof input.target === 'object' && !Array.isArray(input.target)) {
       input.files = [input.target];
     }
-    if (!input.files) input.files = input.targets ?? input.fileChanges ?? input.file_changes;
+    if (input.files == null) input.files = input.targets ?? input.fileChanges ?? input.file_changes;
     if (Array.isArray(input.files) && input.files.length === 0) delete input.files;
     if (typeof input.files === 'string' && !input.files.trim()) delete input.files;
     normalizeFilenameArgs(input);
     normalizeEditArgs(input);
   }
-  if (name === 'workspace_edit_file' && input.files) {
-    input.files = normalizeFileSpecArray(input.files);
-    if (input.files.length > 0) reconcileMixedWorkspaceEditModes(input);
-    else delete input.files;
+  if (name === 'workspace_edit_file' && input.files !== undefined) {
+    input.files = normalizeFileSpecs(input.files);
+    if (Array.isArray(input.files)) {
+      if (input.files.length > 0) reconcileMixedWorkspaceEditModes(input);
+      else delete input.files;
+    }
   }
   if (name === 'workspace_run_command') {
     if (input.cmd && !input.command) input.command = input.cmd;

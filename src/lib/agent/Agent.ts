@@ -1256,13 +1256,13 @@ export class GeminiAgentClient {
   }
 
   private parseMistralToolArguments(raw: unknown): any {
-    if (!raw) return {};
-    if (typeof raw === 'object') return raw;
-    if (typeof raw !== 'string') return {};
+    if (raw == null) return {};
+    if (typeof raw !== 'string') return raw;
+    if (!raw.trim()) return {};
     try {
       return JSON.parse(raw);
     } catch {
-      return { input: raw };
+      return raw;
     }
   }
 
@@ -2316,6 +2316,9 @@ ${ message.text }
     const args = this.parseMistralToolArguments(toolCall?.function?.arguments ?? toolCall?.arguments);
     const normalizedSig = this.normalizeCallSignature(name, args);
     if (!name) return { error: 'Provider returned a tool call without a function name.' };
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      return { success: false, executed: false, error: `Tool ${canonicalName} requires a JSON object for its arguments.` };
+    }
 
     if (canonicalName === 'get_skill_guidelines') {
       const decision = evaluateSkillLoad(currentRequest, args?.skill_name, loadedSkills);
@@ -2637,11 +2640,16 @@ ${ message.text }
       let output = await execute(effectiveArgs, toolExec.context);
       toolExec.throwIfCancelled();
       const rawOutput = output;
+      const outcome = getToolResultOutcome(rawOutput);
+      if (canonicalToolName === 'get_skill_guidelines' && outcome !== 'completed') {
+        loadedSkills.delete(String(effectiveArgs?.skill_name || ''));
+        callHistory.delete(normalizedSig);
+      }
       // Keep every provider on the same bounded tool-result path. Returning a
       // raw directory, search, or command payload here makes each following
       // model request progressively larger and slower.
       output = toolResultCompactor.compact(canonicalToolName, effectiveArgs, output);
-      performanceAnalytics.recordToolCall(canonicalToolName, Date.now() - startedAt, true);
+      performanceAnalytics.recordToolCall(canonicalToolName, Date.now() - startedAt, outcome !== 'failed');
       this.emitMediaPreview(canonicalToolName, rawOutput, trace, onTrace, actionTraceId);
 
       // --- Emit tool_result_preview event for all other tools ---
@@ -5961,14 +5969,19 @@ OUTPUT CONTRACT
     const skillTools = ['get_skill_guidelines'];
 
     if (name === 'web_search') {
-      const action = String(args?.action || 'search').toLowerCase();
+      const searchOptions = encodeURIComponent(JSON.stringify([
+        args?.action ?? 'search', args?.route ?? 'auto', args?.provider ?? '',
+        args?.topic ?? 'general', args?.searchDepth ?? 'basic', args?.numResults ?? 5,
+        args?.includeAnswer ?? true, args?.includeImages ?? false,
+        args?.includeImageDescriptions ?? true, args?.includeRawContent ?? false,
+      ]));
       const target = Array.isArray(args?.urls) && args.urls.length > 0
         ? args.urls.join(' ')
         : String(args?.query || args?.url || args?.pattern || '');
       const query = target.toLowerCase().trim().replace(/\s+/g, ' ');
       // Remove common filler words for fuzzy matching
       const normalized = query.replace(/\b(the|a|an|and|or|of|for|in|on|with|to|from|by)\b/g, '').replace(/\s+/g, ' ').trim();
-      return `${ name }:${ action }:${ normalized }`;
+      return `${ name }:${ searchOptions }:${ normalized }`;
     }
 
     if (skillTools.includes(name)) {
@@ -6037,7 +6050,7 @@ OUTPUT CONTRACT
 
     // For search-type calls, check word overlap
     const [toolName, ...queryParts] = normalizedSig.split(':');
-    const currentSearchAction = toolName === 'web_search' ? queryParts[0] || 'search' : '';
+    const searchOptions = toolName === 'web_search' ? queryParts[0] : '';
     const query = toolName === 'web_search' ? queryParts.slice(1).join(':') : queryParts.join(':');
 
     if (!query || query === '*') return false;
@@ -6049,8 +6062,7 @@ OUTPUT CONTRACT
       if (!existing.startsWith(toolName + ':')) continue;
       const existingParts = existing.substring(toolName.length + 1).split(':');
       if (toolName === 'web_search') {
-        const existingAction = existingParts[0] || 'search';
-        if (existingAction !== currentSearchAction) continue;
+        if (existingParts[0] !== searchOptions) continue;
       }
       const existingQuery = toolName === 'web_search'
         ? existingParts.slice(1).join(':')
@@ -8481,25 +8493,30 @@ OUTPUT CONTRACT
               toolOutput = await executeTool(effectiveArgs as any, toolExec.context);
               toolExec.throwIfCancelled();
               rawToolOutput = toolOutput;
+              const outcome = getToolResultOutcome(rawToolOutput);
+              if (canonicalToolName === 'get_skill_guidelines' && outcome !== 'completed') {
+                loadedSkills.delete(String(effectiveArgs?.skill_name || ''));
+                callHistory.delete(normalizedSig);
+              }
               toolOutput = toolResultCompactor.compact(canonicalToolName, effectiveArgs || {}, toolOutput);
               const execDuration = Date.now() - execStart;
 
-              // Track performance
-              performanceAnalytics.recordToolCall(canonicalToolName, execDuration, true);
+              performanceAnalytics.recordToolCall(canonicalToolName, execDuration, outcome !== 'failed');
 
-              // META-COGNITIVE: Record success, reset failure counter
-              metaCognition.consecutiveFailures = 0;
-              if (canonicalToolName === 'workspace_edit_file') {
-                const changedFiles = [
-                  ...(Array.isArray(toolOutput?.filesCreated) ? toolOutput.filesCreated : []),
-                  ...(Array.isArray(toolOutput?.filesModified) ? toolOutput.filesModified : []),
-                  ...(Array.isArray(toolOutput?.filesDeleted) ? toolOutput.filesDeleted : []),
-                ];
-                if (changedFiles.length > 0) metaCognition.progressMilestones.push(`Updated: ${ String(changedFiles[0]).split(/[\\/]/).pop() }`);
-              } else if (call.name === 'web_search') {
-                metaCognition.progressMilestones.push(`Researched: ${ String(args?.query || args?.topic || '').substring(0, 30) }`);
-              } else if (canonicalToolName === 'workspace_run_command') {
-                metaCognition.progressMilestones.push(`Executed: ${ String(args?.command || '').substring(0, 30) }`);
+              if (outcome === 'completed') {
+                metaCognition.consecutiveFailures = 0;
+                if (canonicalToolName === 'workspace_edit_file') {
+                  const changedFiles = [
+                    ...(Array.isArray(toolOutput?.filesCreated) ? toolOutput.filesCreated : []),
+                    ...(Array.isArray(toolOutput?.filesModified) ? toolOutput.filesModified : []),
+                    ...(Array.isArray(toolOutput?.filesDeleted) ? toolOutput.filesDeleted : []),
+                  ];
+                  if (changedFiles.length > 0) metaCognition.progressMilestones.push(`Updated: ${ String(changedFiles[0]).split(/[\\/]/).pop() }`);
+                } else if (canonicalToolName === 'web_search') {
+                  metaCognition.progressMilestones.push(`Researched: ${ String(args?.query || args?.topic || '').substring(0, 30) }`);
+                } else if (canonicalToolName === 'workspace_run_command' && args?.command) {
+                  metaCognition.progressMilestones.push(`Executed: ${ String(args.command).substring(0, 30) }`);
+                }
               }
 
               // Admit the result to cache only after Context Fabric attaches

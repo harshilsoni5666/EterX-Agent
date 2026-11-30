@@ -66,6 +66,10 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (body.method === 'tools/call') {
+    if (body.params.name === 'get_failure') {
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { isError: true, content: [{ type: 'text', text: 'Read failed' }] } }));
+      return;
+    }
     response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(body.params.arguments) }] } }));
     return;
   }
@@ -98,6 +102,9 @@ assert.equal(agentMcpResult.success, true);
 assert.equal(agentMcpResult.results.tools[0].name, 'get_echo');
 const readOnlyMcpResult = await connectorMcpTool.execute({ action: 'call_tool', server_id: 'test-mcp', tool_name: 'get_echo', arguments: { value: 'autonomous' } }, {});
 assert.equal(readOnlyMcpResult.success, true);
+const failedMcpResult = await connectorMcpTool.execute({ action: 'call_tool', server_id: 'test-mcp', tool_name: 'get_failure' }, {});
+assert.equal(failedMcpResult.success, false);
+assert.equal(failedMcpResult.results.content[0].text, 'Read failed');
 assert.equal(await requireOutboundApproval('EterX Gateway', 'messages_send', {}, { userInitiatedCommunication: true }), null);
 const unrequestedSend = await requireOutboundApproval('EterX Gateway', 'messages_send', {}, {});
 assert.equal(unrequestedSend?.approvalRequired, true);

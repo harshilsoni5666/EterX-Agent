@@ -90,6 +90,7 @@ export function getToolInputJsonSchema(tool: Pick<ToolDefinition, 'name' | 'inpu
   if (cached) return cached;
   try {
     const schema = z.toJSONSchema(tool.inputSchema as any, {
+      io: 'input',
       cycles: 'throw',
       reused: 'inline',
       target: 'draft-7',

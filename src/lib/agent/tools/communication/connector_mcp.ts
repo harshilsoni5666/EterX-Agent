@@ -7,6 +7,7 @@ import {
   callConnectorApi,
   listConnectedMcpTools,
   listConnectorRuntimeStatus,
+  listMcpServerTools,
   testConnectorRecord,
   WRITE_METHODS,
 } from '../../../connectors/runtime';
@@ -61,11 +62,13 @@ export const connectorMcpTool: ToolDefinition = {
     headers: z.record(z.string(), z.string()).optional(),
     confirm: z.boolean().optional().describe('Required true for connector writes or unknown MCP actions.'),
   }),
-  outputSchema: z.object({ success: z.boolean(), status: z.string(), results: z.any().optional() }),
+  outputSchema: z.object({ success: z.boolean(), status: z.string(), results: z.any().optional(), cancelled: z.boolean().optional() }),
   execute: async (input: any, context?: any) => {
     const decision = enforceToolCapability('connector_mcp', input, context);
     if (!decision.allowed) return { success: false, status: decision.reason || 'Connector access is not allowed.' };
+    const signal: AbortSignal | undefined = context?.abortSignal ?? context?.signal;
     try {
+      signal?.throwIfAborted();
       if (input.action === 'guide') {
         return {
           success: true,
@@ -122,8 +125,8 @@ export const connectorMcpTool: ToolDefinition = {
           tokenPrefix: input.token_prefix,
           credentials,
         };
-        saveConnectorRecord(record);
-        const verification = await testConnectorRecord(record);
+        const verification = await testConnectorRecord(record, signal);
+        signal?.throwIfAborted();
         const saved = saveConnectorRecord({ ...record, connected: verification.ok, connectedAt: verification.ok ? Date.now() : undefined, lastCheckedAt: Date.now(), lastError: verification.ok ? undefined : verification.message });
         if (!verification.ok) return { success: false, status: `Connector ${input.connector_id} was not connected: ${verification.message}`, results: { connector_id: saved.id, connected: false } };
         return { success: true, status: `Connector ${input.connector_id} verified and registered.`, results: { connector_id: saved.id, connected: true } };
@@ -136,12 +139,13 @@ export const connectorMcpTool: ToolDefinition = {
         const serverId = String(input.server_id || input.name || '').trim().toLowerCase().replace(/[^a-z0-9_.-]+/g, '-');
         if (!serverId || !input.name) return { success: false, status: 'name and server_id (or a name) are required.' };
         const server: McpServerRecord = { id: serverId, name: input.name, transport: input.transport || 'streamable-http', endpoint: input.endpoint, command: input.command, args: input.args, headers: input.headers, env: input.env, enabled: true, connectedAt: Date.now() };
-        saveMcpServerRecord(server);
         try {
-          const tools = await listConnectedMcpTools(serverId);
+          const tools = await listMcpServerTools(server, signal);
+          signal?.throwIfAborted();
           saveMcpServerRecord({ ...server, lastCheckedAt: Date.now(), lastError: undefined });
           return { success: true, status: `MCP server ${server.name} verified and registered.`, results: { server_id: serverId, tools } };
         } catch (error) {
+          signal?.throwIfAborted();
           const message = error instanceof Error ? error.message : String(error);
           saveMcpServerRecord({ ...server, enabled: false, lastCheckedAt: Date.now(), lastError: message });
           return { success: false, status: `MCP server ${server.name} was not connected: ${message}`, results: { server_id: serverId, connected: false } };
@@ -156,7 +160,7 @@ export const connectorMcpTool: ToolDefinition = {
       }
       if (input.action === 'list_tools') {
         if (!input.server_id) return { success: false, status: 'server_id is required.' };
-        const results = await listConnectedMcpTools(input.server_id);
+        const results = await listConnectedMcpTools(input.server_id, { signal });
         return { success: true, status: `Live tools loaded from ${input.server_id}.`, results };
       }
       if (input.action === 'call_tool') {
@@ -165,8 +169,9 @@ export const connectorMcpTool: ToolDefinition = {
           const approval = await requireOutboundApproval('MCP connector', input.tool_name, input, context, input.server_id, JSON.stringify(input.arguments || {}));
           if (approval) return approval;
         }
-        const results = await callConnectedMcpTool(input.server_id, input.tool_name, input.arguments || {});
-        return { success: true, status: `MCP tool ${input.tool_name} completed.`, results };
+        const results = await callConnectedMcpTool(input.server_id, input.tool_name, input.arguments || {}, signal);
+        const success = results.isError !== true;
+        return { success, status: `MCP tool ${input.tool_name} ${success ? 'completed' : 'failed'}.`, results };
       }
       if (!input.connector_id || !input.path) return { success: false, status: 'connector_id and path are required.' };
       const method = input.method || 'GET';
@@ -180,9 +185,10 @@ export const connectorMcpTool: ToolDefinition = {
         query: input.query,
         body: input.body,
         headers: input.headers,
-      });
+      }, { signal });
       return { success: true, status: `${method} ${input.path} completed.`, results };
     } catch (error) {
+      if (signal?.aborted) return { success: false, cancelled: true, status: 'Connector request cancelled.' };
       return { success: false, status: error instanceof Error ? error.message : String(error) };
     }
   },

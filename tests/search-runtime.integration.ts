@@ -77,6 +77,13 @@ try {
   assert.equal(failedOver.failedProviders?.some(item => item.provider === 'brave'), true);
 
   providerCalls.length = 0;
+  await assert.rejects(
+    () => executeSearchWithFailover({ query: 'pinned search', provider: 'brave' }, { runtimeSettings: { apiRetries: 0 } }),
+    /No configured search route completed/,
+  );
+  assert.deepEqual(providerCalls, ['api.search.brave.com']);
+
+  providerCalls.length = 0;
   globalThis.fetch = async input => {
     const host = new URL(String(input)).hostname;
     providerCalls.push(host);

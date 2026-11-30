@@ -157,7 +157,7 @@ export function getSearchRouteBrief(context?: any): string {
         && (!candidate.requiresEndpoint || Boolean(providerBaseURL(id, settings)));
       return `External option ${id}: ${ready ? 'configured' : 'missing credentials or endpoint'}; enabled services: ${(settings.enabledServices[id] || []).join(', ') || 'none'}; native capabilities: ${candidate.capabilities.join(', ')}; research: ${candidate.deepResearch}.`;
     }),
-    'Use route="auto" by default: enabled model search first, then the primary external provider and enabled fallbacks in order. route="external" uses the external chain directly; provider selects an enabled external option for this call. route="model" retries model search first without bypassing settings or losing external fallbacks.',
+    'Use route="auto" for configured automatic routing. Use route="model" for built-in search only. Use route="external" to start with external services. Naming a provider pins the request to that enabled external service.',
     'The runtime reads these settings again for every web_search call, so provider, model, service switches, keys, and fallback order take effect without restarting the agent.',
   ].join('\n');
 }
@@ -984,6 +984,7 @@ async function trySearchRoutes(routes: SearchRouteAttempt[], retries: number, co
       throwIfExternalServiceCancelled();
       try {
         const response = await trySearchRoute(route, context);
+        throwIfExternalServiceCancelled();
         if (response) return response;
       } catch (error) {
         throwIfExternalServiceCancelled();
@@ -1009,7 +1010,10 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
   throwIfExternalServiceCancelled();
   if (!settings.enabled) throw new Error('External web search is disabled in External service settings.');
   const action = input.action || 'search';
+  const route = input.route || 'auto';
   if (!['search', 'extract', 'crawl', 'map', 'research'].includes(action)) throw new Error('Unknown web-search action.');
+  if (!['auto', 'model', 'external'].includes(route)) throw new Error('Unknown web-search route.');
+  if (route === 'model' && input.provider) throw new Error('A named external provider cannot be used with the model search route.');
   if (action === 'search' || action === 'research') {
     if (!input.query?.trim()) throw new Error(`${action} requires a non-empty query.`);
   } else if (!input.urls?.length) {
@@ -1017,7 +1021,7 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
   }
   const order = providerOrder(settings);
   if (input.provider && !order.includes(input.provider)) throw new Error('The requested search provider is not enabled in the primary or fallback order.');
-  const externalOrder = input.provider ? [input.provider, ...order.filter(provider => provider !== input.provider)] : order;
+  const externalOrder = route === 'model' ? [] : input.provider ? [input.provider] : order;
   const service = actionService(action);
   const externalRoutes = externalOrder.map(provider => {
     const meta = SEARCH_PROVIDER_META[provider];
@@ -1036,6 +1040,13 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
   const attemptedProviders = new Set<SearchProvider>();
   const failedProviders: Array<{ provider: SearchProvider; error: string }> = [];
   const modelSearch: NonNullable<NormalizedSearchResult['modelSearch']> = { ...getNativeModelSearchCapability(context), enabled: settings.preferModelSearch, attempted: false };
+  const nativeAction = !input.includeImages && !input.includeRawContent && (action === 'search' || action === 'research');
+  const nativeAvailable = modelSearch.status !== 'unsupported' && NATIVE_SEARCH_PROVIDERS.includes(modelSearch.provider) && !!modelSearch.model;
+  if (route === 'model') {
+    if (!modelSearch.enabled) throw new Error('Built-in web search is disabled in External service settings.');
+    if (!nativeAction) throw new Error('Built-in web search supports search and research without images or full page content.');
+    if (!nativeAvailable) throw new Error(`Built-in web search is unavailable. ${modelSearch.reason}`);
+  }
   const routes: SearchRouteAttempt[] = [];
   // Give each configured search route one key round before waiting to retry
   // any provider. Long-running actions retain their original retry behavior.
@@ -1045,29 +1056,26 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
   const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
   // Native search cannot supply image assets or full readable page content.
-  if (settings.preferModelSearch && input.route !== 'external' && !input.includeImages && !input.includeRawContent && (action === 'search' || action === 'research')) {
-    const capability = modelSearch;
-    if (capability.status !== 'unsupported' && NATIVE_SEARCH_PROVIDERS.includes(capability.provider) && capability.model) {
-      routes.push({
-        hasFastFallback: allowFastFallback && lastAvailableProvider !== undefined,
-        attempt: async () => {
-          modelSearch.attempted = true;
-          const nativeResult = await executeNativeModelSearch({ ...input, action }, context, capability, retrySettings);
-          delete modelSearch.error;
-          return {
-            ...nativeResult,
-            providerCapabilities: ['search'],
-            deepResearchMode: 'native',
-            providerAction: action,
-            providerActionMode: 'model-native',
-          };
-        },
-        recordFailure: error => {
-          modelSearch.error = errorMessage(error);
-          console.warn(`[Search] Native search unavailable for ${capability.provider}/${capability.model}:`, modelSearch.error);
-        },
-      });
-    }
+  if (route !== 'external' && !input.provider && modelSearch.enabled && nativeAction && nativeAvailable) {
+    routes.push({
+      hasFastFallback: allowFastFallback && lastAvailableProvider !== undefined,
+      attempt: async () => {
+        modelSearch.attempted = true;
+        const nativeResult = await executeNativeModelSearch({ ...input, action }, context, modelSearch, retrySettings);
+        delete modelSearch.error;
+        return {
+          ...nativeResult,
+          providerCapabilities: ['search'],
+          deepResearchMode: 'native',
+          providerAction: action,
+          providerActionMode: 'model-native',
+        };
+      },
+      recordFailure: error => {
+        modelSearch.error = errorMessage(error);
+        console.warn(`[Search] Native search unavailable for ${modelSearch.provider}/${modelSearch.model}:`, modelSearch.error);
+      },
+    });
   }
 
   for (const { provider, keys: configuredKeys, unavailableReason } of externalRoutes) {

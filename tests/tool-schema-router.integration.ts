@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { globalToolRegistry } from '../src/lib/agent/tools/registry';
+import { normalizeRegistryToolArgs, validateRegistryToolArgs } from '../src/lib/agent/tools/tool-args';
 import '../src/lib/agent/tools';
 import {
   buildSubAgentPinnedContext,
@@ -63,6 +64,40 @@ function testSettingsRelayIsFreshAndBounded(): void {
   });
 }
 
+function testDeclarationsDescribeAcceptedInput(): void {
+  const search = globalToolRegistry.getFunctionDeclaration('web_search')!;
+  assert.ok(!search.parameters.required?.includes('action'), 'tools with a default accept an omitted argument');
+  assert.equal(search.parameters.properties.action.default, 'search');
+
+  const connector = globalToolRegistry.getFunctionDeclaration('connector_mcp')!;
+  assert.ok(connector.parameters.required.includes('action'), 'fields without a default stay required');
+
+  const result = validateRegistryToolArgs(globalToolRegistry.getTool('web_search')!, { query: 'documentation', action: null });
+  assert.equal(result.success, true);
+  assert.equal(result.args.action, 'search');
+}
+
+function testMalformedArgumentsAreNotTreatedAsMissing(): void {
+  const tool = globalToolRegistry.getTool('wait_timer')!;
+  for (const args of ['{"seconds":', '[]', 42, false]) {
+    const normalized = normalizeRegistryToolArgs(tool.name, args);
+    assert.equal(validateRegistryToolArgs(tool, normalized).success, false);
+  }
+
+  assert.equal(validateRegistryToolArgs(tool, undefined).success, true);
+  assert.deepEqual(validateRegistryToolArgs(tool, '{"seconds":2}').args, { seconds: 2 });
+}
+
+function testInvalidWorkspaceEditTargetsRejectTheEntireBatch(): void {
+  const tool = globalToolRegistry.getTool('workspace_edit_file')!;
+  assert.equal(validateRegistryToolArgs(tool, { files: { 'a.txt': 'new text', 'b.txt': 42 } }).success, false);
+  assert.equal(validateRegistryToolArgs(tool, { filename: 'a.txt', delete: true, files: [null] }).success, false);
+  assert.equal(validateRegistryToolArgs(tool, { files: { 'a.txt': 'new text', 'b.txt': 'other text' } }).success, true);
+}
+
 testFullSurfacePreservesEveryRealTool();
 testSettingsRelayIsFreshAndBounded();
+testDeclarationsDescribeAcceptedInput();
+testMalformedArgumentsAreNotTreatedAsMissing();
+testInvalidWorkspaceEditTargetsRejectTheEntireBatch();
 console.log('tool schema registry integration tests passed');

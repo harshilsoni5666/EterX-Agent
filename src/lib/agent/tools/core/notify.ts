@@ -2,19 +2,11 @@ import { z } from 'zod';
 import { ToolDefinition } from '../../schemas';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import appPackage from '../../../../../package.json';
 import { enforceToolCapability } from '../security/tool_policy';
 import { buildTerminalShellInvocation } from './shell_resolver';
 
 const execFileAsync = promisify(execFile);
-
-async function runPowerShell(script: string): Promise<{ stdout: string; stderr: string }> {
-  const invocation = buildTerminalShellInvocation(script, 'powershell');
-  return execFileAsync(invocation.file, invocation.args, { windowsHide: true, timeout: 15_000 });
-}
-
-function psQuote(value: unknown): string {
-  return `'${String(value ?? '').replace(/'/g, "''")}'`;
-}
 
 function escapeXml(value: unknown): string {
   return String(value ?? '')
@@ -39,68 +31,42 @@ export const desktopNotifyTool: ToolDefinition = {
     message: z.string()
   }),
   execute: async (input: { title: string, message: string, urgency?: string }, context?: any) => {
-    console.log(`[Tool: desktop_notification] Sending: "${input.title}" - ${input.message}`);
-
+    const decision = enforceToolCapability('desktop_notification', input, context);
+    if (!decision.allowed) return { success: false, message: decision.reason || 'Desktop notifications are not allowed' };
+    const signal: AbortSignal | undefined = context?.abortSignal ?? context?.signal;
+    const options = { windowsHide: true, timeout: 15_000, signal };
+    const title = Array.from(input.title).slice(0, 120).join('');
+    const message = Array.from(input.message).slice(0, 500).join('');
     try {
-      const decision = enforceToolCapability('desktop_notification', input, context);
-      if (!decision.allowed) {
-        return { success: false, message: decision.reason || 'Desktop notifications are not allowed' };
-      }
-
+      signal?.throwIfAborted();
       if (process.platform === 'darwin') {
         const script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv)\nend run';
-        await execFileAsync('osascript', ['-e', script, input.title.slice(0, 120), input.message.slice(0, 500)]);
-        return { success: true, message: `Notification sent: "${input.title}"` };
-      }
-      if (process.platform !== 'win32') {
+        await execFileAsync('osascript', ['-e', script, title, message], options);
+      } else if (process.platform !== 'win32') {
         const urgency = input.urgency === 'critical' ? 'critical' : input.urgency === 'low' ? 'low' : 'normal';
-        await execFileAsync('notify-send', ['--urgency', urgency, input.title.slice(0, 120), input.message.slice(0, 500)]);
-        return { success: true, message: `Notification sent: "${input.title}"` };
+        await execFileAsync('notify-send', ['--urgency', urgency, '--', title, message], options);
+      } else {
+        const appId = process.env.ETERX_DESKTOP_DEV === '1' ? `${appPackage.build.appId}.dev` : appPackage.build.appId;
+        const template = `<toast><visual><binding template="ToastGeneric"><text>🤖 ${escapeXml(title)}</text><text>${escapeXml(message)}</text></binding></visual></toast>`;
+        const encodedTemplate = Buffer.from(template, 'utf8').toString('base64');
+        const script = `
+          $ErrorActionPreference = 'Stop'
+          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+          [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+          $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+          $xml.LoadXml([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTemplate}')))
+          $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+          $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('${appId}')
+          if ($notifier.Setting -ne 'Enabled') { throw "Windows notifications are unavailable ($($notifier.Setting))." }
+          $notifier.Show($toast)
+        `;
+        const invocation = buildTerminalShellInvocation(script, 'powershell');
+        await execFileAsync(invocation.file, invocation.args, options);
       }
-
-      // Use PowerShell to create a Windows Toast notification
-      const escapedTitle = escapeXml(input.title).slice(0, 120);
-      const escapedMsg = escapeXml(input.message).slice(0, 500);
-      
-      const psScript = `
-        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;
-        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;
-        
-        $template = @"
-        <toast>
-          <visual>
-            <binding template='ToastGeneric'>
-              <text>🤖 ${escapedTitle}</text>
-              <text>${escapedMsg}</text>
-            </binding>
-          </visual>
-        </toast>
-"@;
-        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument;
-        $xml.LoadXml($template);
-        $toast = [Windows.UI.Notifications.ToastNotification]::new($xml);
-        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('EterX Agent').Show($toast);
-      `.trim();
-
-      await runPowerShell(psScript);
-      return { success: true, message: `Notification sent: "${input.title}"` };
-    } catch (error: any) {
-      // Fallback to simpler BurntToast or basic notification
-      try {
-        const fallbackScript = `
-          Add-Type -AssemblyName System.Windows.Forms;
-          $notify = New-Object System.Windows.Forms.NotifyIcon;
-          $notify.Icon = [System.Drawing.SystemIcons]::Information;
-          $notify.Visible = $true;
-          $notify.ShowBalloonTip(5000, ${psQuote(String(input.title).slice(0, 120))}, ${psQuote(String(input.message).slice(0, 500))}, 'Info');
-          Start-Sleep -Seconds 6;
-          $notify.Dispose();
-        `.trim();
-        await runPowerShell(fallbackScript);
-        return { success: true, message: `Notification sent (fallback): "${input.title}"` };
-      } catch (fallbackError: any) {
-        return { success: false, message: `Failed to send notification: ${fallbackError.message}` };
-      }
+      return { success: true, message: `Notification sent for "${title}".` };
+    } catch (error) {
+      if (signal?.aborted) return { success: false, message: 'Desktop notification cancelled.' };
+      return { success: false, message: error instanceof Error ? error.message : String(error) };
     }
   }
 };

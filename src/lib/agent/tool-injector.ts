@@ -17,7 +17,7 @@ import * as vm from 'vm';
 
 
 import { z } from 'zod';
-import { normalizeRegistryToolArgs, validateRegistryToolArgs } from './tools/tool-args';
+import { validateRegistryToolArgs } from './tools/tool-args';
 import { enforceToolCapability } from './tools/security/tool_policy';
 import { createToolExecutionContext, isToolCancellationError } from './cancellation';
 
@@ -168,8 +168,7 @@ export function resolveCustomTool(custom: AgentBuilderCustomTool): ResolvedTool 
           }
           const stepArgs = step.argsTemplate ? { ...step.argsTemplate, ...args } : args;
           try {
-            const normalizedArgs = normalizeRegistryToolArgs(stepToolName, stepArgs);
-            const validation = validateRegistryToolArgs(realTool, normalizedArgs);
+            const validation = validateRegistryToolArgs(realTool, stepArgs);
             if (!validation.success) {
               results.push({ tool: step.tool, error: validation.error });
               return { success: false, chainResults: results, failedTool: step.tool };
@@ -240,8 +239,7 @@ export function resolveCustomTool(custom: AgentBuilderCustomTool): ResolvedTool 
           throw new Error(`Tool "${name}" not found in registry.`);
         }
 
-        const normalizedArgs = normalizeRegistryToolArgs(name, toolArgs || {});
-        const validation = validateRegistryToolArgs(realTool, normalizedArgs);
+        const validation = validateRegistryToolArgs(realTool, toolArgs);
         if (!validation.success) {
           throw new Error(`Invalid arguments for tool "${name}": ${validation.error}`);
         }

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { killTerminalBackgroundTask, runTerminalCommandWithCheckIn } from '../src/lib/agent/tools/core/terminal_background';
+import { runTerminalCommandWithCheckIn } from '../src/lib/agent/tools/core/terminal_background';
+import { workspaceRunCommandTool } from '../src/lib/agent/tools/workspace/execution';
+import { getToolResultOutcome } from '../src/lib/agent/tool-semantics';
 
 const shell = process.platform === 'win32' ? 'powershell' : 'bash';
 const cwd = process.cwd();
@@ -60,8 +62,12 @@ async function testHandoffAndKillPreserveLiveLifecycle(): Promise<void> {
   assert.equal(handoffTrace.isStreaming, true, 'handoff console output must remain streaming');
   assert.equal(handoffTrace.exitCode, undefined, 'handoff must not report a successful exit code');
 
-  const killed = await killTerminalBackgroundTask(result.taskId, 'terminal-live-kill-chat');
-  assert.equal(killed?.status, 'killed');
+  const killed = await workspaceRunCommandTool.execute({ mode: 'kill', taskId: result.taskId }, { chatId: 'terminal-live-kill-chat' });
+  assert.equal(killed.status, 'killed');
+  assert.equal(killed.success, true);
+  assert.equal(killed.exitCode, 0);
+  assert.equal(killed.processExitCode, 143);
+  assert.equal(getToolResultOutcome(killed), 'completed');
   const settledTrace = traces.find(trace => trace.type === 'console_output' && trace.isStreaming === false);
   assert.ok(settledTrace, 'killing a background task must settle its console trace');
   assert.equal(settledTrace.exitCode, 143);

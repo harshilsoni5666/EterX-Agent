@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ToolDefinition } from '../../schemas';
 import { SKILL_CATALOG, SKILL_REGISTRY, refreshSkillRegistry } from '../../skills-new';
+import { normalizeSkillId } from '../../skills-new/routing';
 import { matchesImportWorkspace } from '../../../imports/context';
 
 export const skillLoaderTool: ToolDefinition = {
@@ -11,19 +12,25 @@ export const skillLoaderTool: ToolDefinition = {
     skill_name: z.string().describe('The exact skill ID from the current workspace’s SKILL PATHWAYS catalog.')
   }),
   outputSchema: z.object({
-    guidelines: z.string()
+    success: z.boolean(),
+    guidelines: z.string().optional(),
+    error: z.string().optional(),
+    availableSkills: z.array(z.string()).optional(),
   }),
   execute: async (input: { skill_name: string }, context: any) => {
     refreshSkillRegistry();
-    const skillId = String(input.skill_name || '').trim().toLowerCase().replace(/-/g, '_');
-    console.log(`[Tool: get_skill_guidelines] Reading cached guidelines for: ${ skillId }`);
+    const skillId = normalizeSkillId(input.skill_name);
+    const workspace = context?.workspacePath || context?.workspaceRoot;
     const skill = SKILL_REGISTRY[skillId];
-    if (skill && !matchesImportWorkspace(String(skill.metadata?.workspace || '') || undefined, context?.workspacePath || context?.workspaceRoot)) {
-      return { guidelines: 'This imported skill belongs to another workspace. Select its project before loading it.' };
+    if (skill && !matchesImportWorkspace(String(skill.metadata?.workspace || '') || undefined, workspace)) {
+      return { success: false, error: 'This imported skill belongs to another workspace. Select its project before loading it.' };
     }
     if (skill) {
-      return { guidelines: skill.systemPromptAddendum };
+      return { success: true, guidelines: skill.systemPromptAddendum };
     }
-    return { guidelines: 'Skill is unavailable or disabled. Use an exact catalog ID: ' + SKILL_CATALOG.filter(item => matchesImportWorkspace(String(SKILL_REGISTRY[item.id]?.metadata?.workspace || '') || undefined, context?.workspacePath || context?.workspaceRoot)).map(item => item.id).join(', ') };
+    const availableSkills = SKILL_CATALOG
+      .filter(item => matchesImportWorkspace(String(SKILL_REGISTRY[item.id]?.metadata?.workspace || '') || undefined, workspace))
+      .map(item => item.id);
+    return { success: false, error: 'Skill is unavailable. Use an exact ID from the current skill catalog.', availableSkills };
   }
 };

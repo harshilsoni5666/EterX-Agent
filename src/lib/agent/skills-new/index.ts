@@ -8,9 +8,8 @@ let loadedSkills = loadMarkdownSkills();
 let lastRefresh = 0;
 let lastImportRevision = '';
 
-export const SKILL_REGISTRY: Record<string, AgentSkill> = Object.fromEntries(
-  loadedSkills.map(skill => [skill.id, skill]),
-);
+export const SKILL_REGISTRY: Record<string, AgentSkill> = Object.create(null);
+for (const skill of loadedSkills) SKILL_REGISTRY[skill.id] = skill;
 
 export let SKILL_CATALOG = Object.freeze(
   loadedSkills

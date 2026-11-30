@@ -165,14 +165,16 @@ export function getToolResultOutcome(result: any, depth = 0): ToolResultOutcome 
   }
   if (typeof result !== 'object') return 'completed';
   if (result.error || result.CRITICAL_ERROR || result.isError === true || result.cancelled || result.timedOut) return 'failed';
+  if (result.outputReadError && result.mode !== 'kill' && result.mode !== 'background') return 'failed';
   if (result.passed === false || result.verified === false || result.ok === false) return 'failed';
   if (Array.isArray(result.errors) && result.errors.length > 0) return 'failed';
   const status = String(result.status || '').trim().toLowerCase();
-  if (/^(?:failed|error|denied|cancelled|canceled|killed|timed_out)$/.test(status)) return 'failed';
+  const stoppedByRequest = result.mode === 'kill' && result.success === true;
+  if (/^(?:failed|error|denied|cancelled|canceled|timed_out)$/.test(status) || (status === 'killed' && !stoppedByRequest)) return 'failed';
   const exitCode = result.exitCode ?? result.exit_code ?? result.code;
   if (typeof exitCode === 'number' && exitCode !== 0) return 'failed';
   // Running terminal observations explicitly report success=false until exit.
-  if (result.running === true || result.stillRunning === true || /^(?:pending|queued|running|in_progress|accepted)$/.test(status)) return 'pending';
+  if (result.pending === true || result.running === true || result.stillRunning === true || /^(?:pending|queued|running|in_progress|accepted)$/.test(status)) return 'pending';
   if (result.success === false) return 'failed';
   if (result.needsArguments || result.skipped === true || result.skippedDuplicate === true || result.operation === 'none') return 'noop';
   // Inspect only known result envelopes, never arbitrary source/page content.
