@@ -182,6 +182,11 @@
 }
 
 /* These surfaces deliberately scroll without a visible rail. */
+:root :is(.eterx-composer-scroll-fade, .eterx-composer-scroll-fade-x) {
+  scrollbar-width: none !important;
+}
+
+:root :is(.eterx-composer-scroll-fade, .eterx-composer-scroll-fade-x)::-webkit-scrollbar,
 .scrollbar-hide::-webkit-scrollbar,
 .hide-scrollbar::-webkit-scrollbar,
 .eterx-tab-strip-scroll::-webkit-scrollbar,

@@ -396,8 +396,12 @@
   mask-image: linear-gradient(to bottom, var(--scroll-fade-top), #000 var(--scroll-fade-depth), #000 calc(100% - var(--scroll-fade-depth)), var(--scroll-fade-bottom));
 }
 
-:root .eterx-slash-menu[data-adaptive-menu] > [data-menu-scroll-region],
-:root .eterx-status-popout-run[data-adaptive-menu] > [data-menu-scroll-region] {
+/* Fit the frame to the available space and scroll the fading list inside it. */
+:root .eterx-composer-shell :is(.eterx-slash-menu, .eterx-status-popout-run)[data-adaptive-menu] {
+  overflow: hidden !important;
+}
+
+:root .eterx-composer-shell :is(.eterx-slash-menu, .eterx-status-popout-run)[data-adaptive-menu] > [data-menu-scroll-region] {
   flex-shrink: 1 !important;
   min-height: 0;
 }

@@ -133,7 +133,6 @@
 .eterx-composer-editor {
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-composer-textarea {

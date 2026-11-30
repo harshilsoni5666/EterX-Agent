@@ -1054,7 +1054,7 @@ const TaskTrackerDock = React.memo(({
                 {onImplement && <button type="button" className="eterx-implement-plan shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold" onClick={onImplement}>Implement plan</button>}
               </div>
               <ComposerScrollArea
-                className="eterx-task-tracker-list relative max-h-[min(176px,24dvh)] overflow-y-auto pr-1 eterx-scrollbar"
+                className="eterx-task-tracker-list relative max-h-[min(176px,24dvh)] overflow-y-auto pr-1"
                 contentClassName="space-y-0.5"
               >
                     {steps.map((step) => {
@@ -3328,7 +3328,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             role="listbox"
             aria-label="Slash commands"
           >
-            <div data-menu-scroll-region className="relative max-h-[270px] overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
+            <div data-menu-scroll-region className="relative max-h-[270px] overflow-y-auto overscroll-contain eterx-composer-scroll-fade">
               {filteredSlashCommands.length > 0 ? (
                 filteredSlashCommands.map((command, index) => {
                   const active = command === activeSlashCommand;
@@ -3447,7 +3447,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   onValueChange={handleComposerValueChange}
                   onKeyDown={handleTextareaKeyDown}
                   placeholder="Type..."
-                  className="eterx-composer-editor eterx-composer-scroll-fade min-w-0 flex-1 bg-transparent border-0 outline-hidden ring-0 text-[14.5px] text-[#F0F0F0] placeholder:text-[#6B6964] font-normal pr-3 resize-none min-h-[42px] max-h-[min(150px,28dvh)] leading-[1.45] py-2 eterx-scrollbar scrollbar-no-buttons"
+                  className="eterx-composer-editor eterx-composer-scroll-fade min-w-0 flex-1 bg-transparent border-0 outline-hidden ring-0 text-[14.5px] text-[#F0F0F0] placeholder:text-[#6B6964] font-normal pr-3 resize-none min-h-[42px] max-h-[min(150px,28dvh)] leading-[1.45] py-2"
                   style={{ caretColor: '#F0F0F0' }}
                 />
               )}
@@ -3646,7 +3646,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   <AnimatePresence>{(pinnedItems.length > 0 || attachments.length > 0) && (
                     <ComposerFade collapse>
                     <ComposerScrollArea horizontal
-                      className="eterx-pinned-items w-full min-w-0 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      className="eterx-pinned-items w-full min-w-0 overflow-x-auto overscroll-x-contain"
                       contentClassName="eterx-composer-attachment-list flex w-max min-w-full items-start gap-3 pt-0.5 pb-3"
                     >
                       {/* Pinned Folders and Files */}
@@ -3893,7 +3893,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={resolvedComposerPlaceholder}
                     aria-controls={slashMenuVisible ? slashMenuId : undefined}
                     aria-activedescendant={slashMenuVisible && activeSlashCommand ? `${slashMenuId}-${activeSlashCommand.id}` : undefined}
-                    className="eterx-composer-textarea eterx-composer-editor eterx-composer-scroll-fade w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1 eterx-scrollbar scrollbar-no-buttons"
+                    className="eterx-composer-textarea eterx-composer-editor eterx-composer-scroll-fade w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1"
                   />
                 </div>
               )}
@@ -4446,7 +4446,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       aria-label="Run location menu"
                       onClick={(event) => event.stopPropagation()}
                     >
-                      <div data-menu-scroll-region className="overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
+                      <div data-menu-scroll-region className="overflow-y-auto overscroll-contain eterx-composer-scroll-fade">
                         <WorkspaceLocationMenu location={runLocation} workspace={managedWorkspace.workspace}
                           retentionDays={managedWorkspace.retentionDays} busy={managedWorkspace.busy} error={managedWorkspace.error}
                           locked={executionContextLocked || isThinking} choose={managedWorkspace.choose} update={managedWorkspace.update} />
