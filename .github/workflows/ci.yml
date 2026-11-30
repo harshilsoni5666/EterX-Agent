@@ -28,6 +28,8 @@ jobs:
       - name: Validate release configuration
         run: npm run check:release-config
 
+      - name: Check file previews
+        run: npm run test:file-preview
       - name: Run CI checks
         run: npm run test:ci
 
@@ -55,6 +57,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
+      - name: Check file previews
+        run: npm run test:file-preview
       - name: Check chat storage and recovery
         run: |
           npm run test:chat-store-recovery

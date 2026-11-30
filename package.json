@@ -122,6 +122,7 @@
     "test:reference-evals": "tsx scripts/run-reference-evals.ts",
     "test:markdown-renderer": "tsx tests/markdown-renderer.integration.tsx",
     "test:path-utils": "tsx tests/path-utils.integration.ts",
+    "test:file-preview": "tsx tests/file-preview.integration.ts",
     "test:platform-shortcuts": "tsx tests/platform-shortcuts.integration.ts",
     "test:file-icon-utils": "tsx tests/file-icon-utils.integration.ts",
     "test:model-selector": "tsx tests/model-selector-store.integration.ts",

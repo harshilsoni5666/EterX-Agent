@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { NextRequest } from 'next/server';
+import { GET, HEAD } from '../src/app/api/preview/route';
+import { GET as getLegacyPreview } from '../src/app/api/preview/[...path]/route';
+import { buildFilePreviewUrl } from '../src/lib/path-utils';
+
+function request(filename: string, init?: RequestInit, download = false) {
+  return new NextRequest(new URL(buildFilePreviewUrl(filename, { download }), 'http://localhost'), init);
+}
+
+async function main() {
+  const directory = await mkdtemp(path.join(tmpdir(), 'eterx-file-preview-test-'));
+  try {
+    const pdf = path.join(directory, 'Résumé 100% #1.pdf');
+    const contents = '%PDF-1.7\npreview bytes\n';
+    await writeFile(pdf, contents);
+
+    const metadata = await HEAD(request(pdf, { method: 'HEAD', headers: { Range: 'bytes=0-4' } }));
+    assert.equal(metadata.status, 200);
+    assert.equal(metadata.body, null);
+    assert.equal(metadata.headers.get('accept-ranges'), 'bytes');
+    assert.equal(metadata.headers.get('content-type'), 'application/pdf');
+    assert.equal(metadata.headers.get('content-length'), String(contents.length));
+    assert.match(metadata.headers.get('content-disposition') || '', /filename\*=UTF-8''R%C3%A9sum%C3%A9%20100%25%20%231\.pdf$/);
+
+    const start = await GET(request(pdf, { headers: { Range: 'bytes=0-4' } }));
+    assert.equal(start.status, 206);
+    assert.equal(start.headers.get('content-range'), `bytes 0-4/${contents.length}`);
+    assert.equal(start.headers.get('content-length'), '5');
+    assert.equal(await start.text(), contents.slice(0, 5));
+
+    const tail = await GET(request(pdf, { headers: { Range: 'bytes=-6' } }));
+    assert.equal(tail.status, 206);
+    assert.equal(await tail.text(), contents.slice(-6));
+
+    const invalid = await GET(request(pdf, { headers: { Range: 'bytes=500-' } }));
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get('content-range'), `bytes */${contents.length}`);
+    assert.equal(invalid.headers.get('content-length'), '0');
+    assert.equal(invalid.body, null);
+
+    const root = path.parse(pdf).root;
+    const parts = pdf.slice(root.length).split(path.sep);
+    if (process.platform === 'win32') parts.unshift(root.slice(0, -1));
+    const legacy = await getLegacyPreview(new NextRequest('http://localhost/api/preview/legacy'), { params: Promise.resolve({ path: parts }) });
+    assert.equal(legacy.status, 200);
+    assert.equal(await legacy.text(), contents);
+
+    const html = path.join(directory, 'preview.html');
+    const markup = '<html><head></head><body>Original</body></html>';
+    await writeFile(html, markup);
+    const inline = await GET(request(html));
+    assert.equal(inline.headers.get('accept-ranges'), null);
+    const rendered = await inline.text();
+    assert.match(rendered, /<base href="\/api\/preview\//);
+    assert.match(rendered, /preview-console/);
+
+    const download = await GET(request(html, undefined, true));
+    assert.match(download.headers.get('content-disposition') || '', /^attachment;/);
+    assert.equal(await download.text(), markup);
+
+    const missing = await HEAD(request(path.join(directory, 'missing.pdf'), { method: 'HEAD' }));
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body, null);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+main().then(() => console.log('file preview integration tests passed')).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});
