@@ -4,24 +4,33 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { createWorkspaceAppFinder, launchWorkspaceApp } = require('./workspace-open-apps');
 
-exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
+exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
   const { shell, dialog } = require('electron');
   const watches = new Map();
   const subscriptions = new Map();
+  const observedOwners = new WeakSet();
   const applications = createWorkspaceAppFinder(app);
-  const send = payload => { const window = getWindow(); if (window && !window.isDestroyed()) window.webContents.send('workspace-files-event', payload); };
-  const unwatch = id => {
-    const directory = subscriptions.get(id); subscriptions.delete(id);
+  const send = payload => {
+    const owner = subscriptions.get(payload.id)?.owner;
+    if (owner && !owner.isDestroyed()) owner.send('workspace-files-event', payload);
+  };
+  const unwatch = (id, owner) => {
+    const subscription = subscriptions.get(id);
+    if (!subscription || (owner && subscription.owner !== owner)) return;
+    subscriptions.delete(id);
+    const { directory } = subscription;
     const record = watches.get(directory);
     if (!record) return;
     record.ids.delete(id);
     if (!record.ids.size) { clearTimeout(record.timer); record.watcher.close(); watches.delete(directory); }
   };
-  const cleanup = () => { for (const id of subscriptions.keys()) unwatch(id); };
+  const cleanup = owner => { for (const id of subscriptions.keys()) unwatch(id, owner); };
   ipcMain.handle('workspace-files-watch', (event, id, directory) => {
-    const window = authorize(event);
+    const owner = authorize(event).webContents;
     if (typeof id !== 'string' || typeof directory !== 'string' || !path.isAbsolute(directory)) return false;
-    unwatch(id);
+    const existing = subscriptions.get(id);
+    if (existing && existing.owner !== owner) return false;
+    unwatch(id, owner);
     if (!watches.has(directory)) {
       if (watches.size >= 64) return false;
       const record = { ids: new Set(), timer: null, watcher: null };
@@ -36,23 +45,26 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
         watches.set(directory, record);
       } catch { return false; }
     }
-    watches.get(directory).ids.add(id); subscriptions.set(id, directory);
-    if (!window.__eterxWorkspaceWatches) {
-      window.__eterxWorkspaceWatches = true;
-      window.webContents.once('destroyed', cleanup);
-      window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) cleanup(); });
+    watches.get(directory).ids.add(id);
+    subscriptions.set(id, { directory, owner });
+    if (!observedOwners.has(owner)) {
+      observedOwners.add(owner);
+      const release = () => cleanup(owner);
+      owner.once('destroyed', release);
+      owner.on('render-process-gone', release);
+      owner.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) release(); });
     }
     return true;
   });
-  ipcMain.on('workspace-files-unwatch', (event, id) => { try { authorize(event); unwatch(id); } catch {} });
-  app.on('will-quit', cleanup);
+  ipcMain.on('workspace-files-unwatch', (event, id) => { try { unwatch(id, authorize(event).webContents); } catch {} });
+  app.on('will-quit', () => cleanup());
 
   ipcMain.handle('workspace-open-apps', async (event, refresh = false) => {
     authorize(event);
     return (await applications.find(refresh === true)).map(({ id, name, icon, folders }) => ({ id, name, icon, folders }));
   });
   ipcMain.handle('workspace-open-file', async (event, filePath, application = 'default') => {
-    authorize(event);
+    const window = authorize(event);
     if (typeof filePath !== 'string' || filePath.includes('\0') || !path.isAbsolute(filePath)) throw new Error('Select a local file first.');
     if (typeof application !== 'string') throw new Error('Choose an application to open this path.');
     filePath = path.normalize(filePath);
@@ -61,7 +73,7 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, getWindow, authorize }) => {
     if (application === 'save-as') {
       const sourceStat = await fsp.stat(filePath);
       if (!sourceStat.isFile()) throw new Error('Choose a file to save a copy.');
-      const result = await dialog.showSaveDialog(getWindow(), { defaultPath: path.basename(filePath) });
+      const result = await dialog.showSaveDialog(window, { defaultPath: path.basename(filePath) });
       if (result.canceled || !result.filePath) return;
       const source = await fsp.realpath(filePath);
       const destination = await fsp.realpath(result.filePath).catch(() => path.resolve(result.filePath));

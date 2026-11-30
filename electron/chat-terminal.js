@@ -27,7 +27,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
   const sessions = new Map();
   const owners = new Set();
   const authorize = (event) => {
-    const win = getWindow();
+    const win = getWindow(event);
     if (!win || event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Terminal access denied');
   };
   const get = (event, id) => {

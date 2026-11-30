@@ -328,9 +328,14 @@ const desktopTelemetry = require('./telemetry-events').createDesktopTelemetry({
   enabled: desktopTelemetryAllowed,
   deliver: events => requestDesktopSubscription('/api/telemetry/desktop', events, 5_000, 'Telemetry storage is unavailable.'),
 });
-require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: () => mainWindow, onTelemetry: desktopTelemetry.record });
+function getWorkspaceWindow(event) {
+  if (event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender)) return null;
+  const window = BrowserWindow.fromWebContents(event.sender);
+  return window && (window === mainWindow || chatWindows.has(window)) ? window : null;
+}
+require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: getWorkspaceWindow, onTelemetry: desktopTelemetry.record });
 require('./managed-workspaces').startWorkspaceCleanup();
-require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: () => mainWindow });
+require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: getWorkspaceWindow });
 let petWindow;
 let petWindowReadyPromise = null;
 let backgroundTray;
@@ -3831,8 +3836,12 @@ function createWindow() {
 }
 
 // IPC: Native folder dialog for Code view
-ipcMain.handle('select-folder', async () => {
-  const result = await dialog.showOpenDialog(mainWindow, {
+ipcMain.handle('select-folder', async event => {
+  const target = BrowserWindow.fromWebContents(event.sender);
+  if (!target || event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender)) {
+    throw new Error('Folder selection is unavailable in this window.');
+  }
+  const result = await dialog.showOpenDialog(target, {
     properties: ['openDirectory'],
     title: 'Select Project Folder'
   });
@@ -3851,11 +3860,8 @@ ipcMain.handle('select-files', async () => {
 });
 
 ipcMain.handle('workbench-choose-file', async (event, kind) => {
-  const target = BrowserWindow.fromWebContents(event.sender);
-  if (!target || (target !== mainWindow && !chatWindows.has(target)) ||
-      event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender)) {
-    throw new Error('File selection is unavailable in this window.');
-  }
+  const target = getWorkspaceWindow(event);
+  if (!target) throw new Error('File selection is unavailable in this window.');
   const options = kind === 'ssh-key'
     ? { title: 'Choose an SSH identity file', properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'] }
     : kind === 'app' && process.platform === 'darwin'

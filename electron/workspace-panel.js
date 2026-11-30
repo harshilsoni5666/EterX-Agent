@@ -27,10 +27,10 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   const { BrowserWindow, WebContentsView, session, Menu, nativeTheme, clipboard, net, desktopCapturer, systemPreferences } = require('electron');
   const browsers = new Map();
   const suggestionRequests = new Map();
+  const observedWindows = new WeakSet();
   let browserSession;
-  let observedWindow;
   const authorize = event => {
-    const window = getWindow();
+    const window = getWindow(event);
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Workspace access is unavailable.');
     return window;
   };
@@ -63,19 +63,24 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   };
   const hide = entry => {
     if (!entry?.attached) return;
-    const window = getWindow();
-    if (window && !window.isDestroyed()) window.contentView.removeChildView(entry.view);
+    if (!entry.window.isDestroyed()) entry.window.contentView.removeChildView(entry.view);
     entry.attached = false;
   };
-  const close = id => {
-    suggestionRequests.get(id)?.abort(); suggestionRequests.delete(id);
+  const ownedBrowser = (window, id) => {
     const entry = browsers.get(id);
+    return entry?.window === window ? entry : undefined;
+  };
+  const close = entry => {
     if (!entry) return;
+    suggestionRequests.get(entry.id)?.abort();
+    suggestionRequests.delete(entry.id);
     hide(entry);
-    browsers.delete(id);
+    browsers.delete(entry.id);
     if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
   };
-  const cleanup = () => { for (const id of browsers.keys()) close(id); };
+  const cleanup = window => {
+    for (const entry of browsers.values()) if (!window || entry.window === window) close(entry);
+  };
   // Electron 30 exposes navigationHistory for inspecting entries only. The
   // navigation methods moved from webContents onto that object in later versions.
   const navigation = wc => typeof wc.navigationHistory?.canGoBack === 'function' ? wc.navigationHistory : wc;
@@ -85,8 +90,8 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     return { id: entry.id, url: wc.getURL(), title: wc.getTitle(), favicon: entry.favicon || '', loading: wc.isLoading(), canGoBack: history.canGoBack(), canGoForward: history.canGoForward(), error: entry.error || '' };
   };
   const emit = entry => {
-    const window = getWindow();
-    if (!window || window.isDestroyed() || entry.view.webContents.isDestroyed()) return;
+    const { window } = entry;
+    if (window.isDestroyed() || window.webContents.isDestroyed() || entry.view.webContents.isDestroyed()) return;
     window.webContents.send('workspace-browser-event', snapshot(entry));
   };
   function prepare(window, development, id) {
@@ -98,10 +103,12 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       if (!development) browserSession = browsing;
       // Chromium/Electron owns the native Save dialog for downloads.
     }
-    if (observedWindow !== window) {
-      observedWindow = window;
-      window.webContents.once('destroyed', cleanup);
-      window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) cleanup(); });
+    if (!observedWindows.has(window)) {
+      observedWindows.add(window);
+      const release = () => cleanup(window);
+      window.webContents.once('destroyed', release);
+      window.webContents.on('render-process-gone', release);
+      window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) release(); });
     }
     return browsing;
   }
@@ -123,12 +130,16 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   ipcMain.handle('workspace-browser-create', (event, id, theme = 'dark', developmentPreview = false) => {
     const window = authorize(event);
     if (typeof id !== 'string' || id.length > 160) throw new Error('Invalid browser tab.');
-    if (browsers.has(id)) return snapshot(browsers.get(id));
+    const existing = browsers.get(id);
+    if (existing) {
+      if (existing.window !== window) throw new Error('This browser tab belongs to a different window.');
+      return snapshot(existing);
+    }
     if (browsers.size >= 12) throw new Error('Close a browser tab before opening another (12 tabs maximum).');
     const browsing = prepare(window, developmentPreview === true, id);
     nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';
     const view = new WebContentsView({ webPreferences: { session: browsing, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: true, navigateOnDragDrop: false } });
-    const entry = { id, view, attached: false, error: '', developmentPreview: developmentPreview === true };
+    const entry = { id, view, window, attached: false, error: '', developmentPreview: developmentPreview === true };
     view.setBackgroundColor(theme === 'light' ? '#ffffff' : '#111111');
     browsers.set(id, entry);
     const wc = view.webContents;
@@ -179,8 +190,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     return snapshot(entry);
   });
   ipcMain.handle('workspace-browser-command', (event, id, command, value) => {
-    authorize(event);
-    const entry = browsers.get(id);
+    const entry = ownedBrowser(authorize(event), id);
     if (!entry || entry.view.webContents.isDestroyed()) throw new Error('This browser tab is closed.');
     const wc = entry.view.webContents;
     const history = navigation(wc);
@@ -210,7 +220,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   };
   ipcMain.handle('workbench-preview-action', async (event, id, action) => {
     const window = authorize(event);
-    const entry = browsers.get(id);
+    const entry = ownedBrowser(window, id);
     if (!entry || entry.view.webContents.isDestroyed()) return { success: false, error: 'The preview is starting.' };
     if (!entry.developmentPreview || !action || typeof action !== 'object') return { success: false, error: 'Select a development preview first.' };
     const wc = entry.view.webContents;
@@ -284,7 +294,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   ipcMain.on('workspace-browser-bounds', (event, id, rect) => {
     let window;
     try { window = authorize(event); } catch { return; }
-    const entry = browsers.get(id);
+    const entry = ownedBrowser(window, id);
     if (!entry) return;
     if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) { hide(entry); return; }
     const zoom = window.webContents.getZoomFactor();
@@ -297,15 +307,15 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const bottom = Math.min(height, Math.floor((rect.y + rect.height) * zoom));
     const bounds = { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
     if (bounds.width < 1 || bounds.height < 1) { hide(entry); return; }
-    for (const other of browsers.values()) if (other !== entry) hide(other);
+    for (const other of browsers.values()) if (other !== entry && other.window === window) hide(other);
     entry.view.setBounds(bounds);
     if (entry.developmentPreview) { entry.previewBounds = bounds; applyEmulation(entry); }
     if (!entry.attached) { window.contentView.addChildView(entry.view); entry.attached = true; }
   });
-  ipcMain.handle('workspace-browser-close', (event, id) => { authorize(event); close(id); });
+  ipcMain.handle('workspace-browser-close', (event, id) => close(ownedBrowser(authorize(event), id)));
   ipcMain.handle('workspace-browser-menu', (event, id, anchor) => {
     const window = authorize(event);
-    if (!browsers.has(id) || !anchor || ![anchor.x, anchor.y].every(Number.isFinite)) return null;
+    if (!ownedBrowser(window, id) || !anchor || ![anchor.x, anchor.y].every(Number.isFinite)) return null;
     // Native menus are composited above WebContentsView; the live page can
     // remain attached and continue drawing while the menu is open.
     return new Promise(resolve => {
@@ -337,15 +347,13 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     }
   });
   ipcMain.handle('workspace-browser-preview', async (event, id) => {
-    authorize(event);
-    const entry = browsers.get(id);
+    const entry = ownedBrowser(authorize(event), id);
     if (!entry || entry.view.webContents.isDestroyed()) return null;
     const screenshot = await entry.view.webContents.capturePage();
     return screenshot.isEmpty() ? null : screenshot.toDataURL();
   });
   ipcMain.handle('workspace-browser-capture', async (event, id) => {
-    authorize(event);
-    const entry = browsers.get(id);
+    const entry = ownedBrowser(authorize(event), id);
     if (!entry || entry.view.webContents.isDestroyed() || !entry.view.webContents.getURL()) throw new Error('Open a page before taking a screenshot.');
     const screenshot = await entry.view.webContents.capturePage();
     if (screenshot.isEmpty()) throw new Error('The page has not finished drawing. Try again.');
@@ -359,8 +367,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   });
   const suggestionCache = new Map();
   ipcMain.handle('workspace-browser-suggest', async (event, id, query) => {
-    authorize(event);
-    if (!browsers.has(id)) return [];
+    if (!ownedBrowser(authorize(event), id)) return [];
     suggestionRequests.get(id)?.abort();
     const input = String(query || '').trim().slice(0, 160);
     if (input.length < 2 || /[/:\\]/.test(input)) return [];
@@ -378,8 +385,8 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     } catch { return []; }
     finally { clearTimeout(timer); if (suggestionRequests.get(id) === abort) suggestionRequests.delete(id); }
   });
-  app.on('will-quit', cleanup);
-  require('./workspace-files').registerWorkspaceFiles({ ipcMain, app, getWindow, authorize });
+  app.on('will-quit', () => cleanup());
+  require('./workspace-files').registerWorkspaceFiles({ ipcMain, app, authorize });
 
   ipcMain.handle('workspace-folder-root', async (event, options = {}) => {
     authorize(event);
