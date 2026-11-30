@@ -16,6 +16,12 @@ assert.equal(
   `/api/preview?path=${encodeURIComponent(windowsPath)}`,
 );
 
+const posixPath = '/Users/alice/Report 100% #1.pdf ';
+assert.equal(
+  buildFilePreviewUrl(posixPath, { download: true, revision: '2:3' }),
+  `/api/preview?path=${encodeURIComponent(posixPath)}&download=1&v=2%3A3`,
+);
+
 assert.equal(
   normalizePathForComparison('C:\\Users\\alice\\folder\\'),
   'c:/users/alice/folder',

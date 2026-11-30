@@ -13,12 +13,14 @@ import {
 } from 'lucide-react';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { buildFilePreviewUrl, isAbsolutePathLike, normalizePathForComparison } from '../../lib/path-utils';
+import { isOfficeFile } from '../../lib/document-preview-types';
 import { getPrimaryModifierLabel } from '../../lib/platform';
 import { decodeLocalFileHref, openLocalFilePath } from './local-file-link';
 import { isAppVisible } from '../../lib/app-visibility';
 import { createMonacoCodeTheme } from '../../lib/code-theme';
 import { DEFAULT_APPEARANCE, DIFF_PALETTE_OPTIONS, normalizeDiffPalette, type DiffPalette } from '../../lib/appearance-preferences';
 import { diffLineCounts, diffLineNumber, numberDiffLines } from '../../lib/diff-line-numbers';
+import { WorkspaceDocumentPreview } from './workspace-document-preview';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
 const MonacoDiffEditor = dynamic(
@@ -126,7 +128,7 @@ function getPreviewKind(fn: string): PreviewKind {
   if (['md', 'mdx'].includes(ext)) return 'markdown';
   if (['json', 'csv', 'xml', 'yaml', 'yml', 'toml', 'ini'].includes(ext)) return 'data';
   if (['txt', 'log', 'env'].includes(ext)) return 'text';
-  if (['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'].includes(ext)) return 'office';
+  if (isOfficeFile(fn)) return 'office';
   if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return 'archive';
   if (['js', 'jsx', 'ts', 'tsx', 'css', 'scss', 'less', 'vue', 'svelte'].includes(ext)) return 'code';
   return 'unknown';
@@ -1033,6 +1035,7 @@ export const IdePanel = () => {
   // Real-time URL State for Full Project Previews
   const [urlInput, setUrlInput] = useState('http://localhost:3000');
   const [previewUrl, setPreviewUrl] = useState('http://localhost:3000');
+  const localDocumentPreview = (previewKind === 'pdf' || previewKind === 'office') && previewUrl === previewFileUrl;
 
   const handlePreviewAddressSubmit = () => {
     setPreviewUrl(resolvePreviewAddress(urlInput));
@@ -1063,10 +1066,10 @@ export const IdePanel = () => {
 
   useEffect(() => {
     if (activeTabMode !== 'preview') return;
-    if (['text', 'markdown', 'data', 'code', 'office', 'archive', 'unknown'].includes(previewKind)) {
+    if (localDocumentPreview || ['text', 'markdown', 'data', 'code', 'office', 'archive', 'unknown'].includes(previewKind)) {
       setIsPreviewLoading(false);
     }
-  }, [activeTabMode, previewKind, previewTarget?.filepath, previewContent]);
+  }, [activeTabMode, localDocumentPreview, previewKind, previewTarget?.filepath, previewContent]);
 
   const openFilePaths = useMemo(
     () => new Set(openFiles.map(f => normalizePathForComparison(f.filepath))),
@@ -1300,6 +1303,11 @@ export const IdePanel = () => {
           </div>
         </div>
       );
+    }
+
+    if (localDocumentPreview && previewTarget?.filepath) {
+      return <WorkspaceDocumentPreview key={previewTarget.filepath} path={previewTarget.filepath}
+        revision={previewReloadKey} onOpen={handleOpenPreviewFile} />;
     }
 
     if (previewKind === 'html' || previewKind === 'pdf') {

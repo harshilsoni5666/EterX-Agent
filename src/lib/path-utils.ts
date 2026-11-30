@@ -30,9 +30,10 @@ export function getNativeFilePath(file?: File | null): string | undefined {
  * route segments. This preserves POSIX roots, Windows drive letters, UNC
  * prefixes, and filenames containing URL-significant characters.
  */
-export function buildFilePreviewUrl(filePath: string | undefined | null): string {
-  const value = String(filePath || '').trim();
-  return value ? `/api/preview?path=${encodeURIComponent(value)}` : '';
+export function buildFilePreviewUrl(filePath: string | undefined | null, options?: { download?: boolean; revision?: string | number }): string {
+  if (!filePath?.trim()) return '';
+  const revision = options?.revision === undefined ? '' : `&v=${encodeURIComponent(options.revision)}`;
+  return `/api/preview?path=${encodeURIComponent(filePath)}${options?.download ? '&download=1' : ''}${revision}`;
 }
 
 export function normalizePathForComparison(value: string | undefined | null): string {

@@ -58,12 +58,12 @@ function getMimeType(filename: string) {
   return mimes[ext] || 'application/octet-stream';
 }
 
-function inlineFileNameHeader(filename: string) {
+function fileNameHeader(filename: string, download: boolean) {
   const name = path.basename(filename);
   const safeName = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
   const encoded = encodeURIComponent(name).replace(/['()*]/g, character => '%' + character.charCodeAt(0).toString(16).toUpperCase());
   // HTTP header values must be byte strings. Preserve Unicode through RFC 5987.
-  return `inline; filename="${safeName}"; filename*=UTF-8''${encoded}`;
+  return `${download ? 'attachment' : 'inline'}; filename="${safeName}"; filename*=UTF-8''${encoded}`;
 }
 
 function streamFile(filename: string, req: NextRequest, start?: number, end?: number) {
@@ -76,7 +76,19 @@ function streamFile(filename: string, req: NextRequest, start?: number, end?: nu
   return body;
 }
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
+async function statFile(filename: string) {
+  try {
+    return await fs.promises.stat(filename);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+type PreviewContext = { params: Promise<{ path: string[] }> };
+
+async function serveFile(req: NextRequest, { params }: PreviewContext, head = false) {
   try {
     const originError = rejectCrossOrigin(req);
     if (originError) return originError;
@@ -86,12 +98,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
     // Keep the catch-all route as a backwards-compatible fallback for older
     // renderer bundles and previously stored links.
     const queryPath = req.nextUrl.searchParams.get('path');
+    const download = req.nextUrl.searchParams.get('download') === '1';
     // Next.js has already decoded route parameters. Decoding again changes
     // literal filenames such as report%20final.html into different paths.
     const parts = (await params).path;
     let absolutePath = queryPath || '';
-    if (absolutePath.includes('\0')) return new NextResponse('Invalid path', { status: 400 });
-
     if (!absolutePath) {
       const driveIndex = parts.findIndex(p => p.endsWith(':'));
       if (driveIndex !== -1) {
@@ -100,36 +111,35 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
         absolutePath = path.join(...parts);
       }
     }
+    if (absolutePath.includes('\0')) return new NextResponse(head ? null : 'Invalid path', { status: 400 });
 
     absolutePath = path.normalize(absolutePath);
-
-    if (!fs.existsSync(absolutePath) && !path.isAbsolute(absolutePath)) {
+    let stats = await statFile(absolutePath);
+    if (!stats && !path.isAbsolute(absolutePath)) {
       // Older POSIX links dropped the leading slash while building route
       // segments. Preserve those links without affecting native paths.
-      const altPath = path.resolve(path.sep, absolutePath);
-      if (fs.existsSync(altPath)) absolutePath = altPath;
+      absolutePath = path.resolve(path.sep, absolutePath);
+      stats = await statFile(absolutePath);
     }
-    
-    if (!fs.existsSync(absolutePath)) {
-       return new NextResponse('Not found', { status: 404 });
-    }
-    
-    const stats = fs.statSync(absolutePath);
-    if (!stats.isFile()) {
-      return new NextResponse('Not found', { status: 404 });
-    }
+    if (!stats?.isFile()) return new NextResponse(head ? null : 'Not found', { status: 404 });
 
     const mimeType = getMimeType(absolutePath);
-    const sharedHeaders = {
-      'Content-Type': mimeType,
-      'Cache-Control': 'no-store, must-revalidate',
-      'Content-Disposition': inlineFileNameHeader(absolutePath),
+    const htmlPreview = mimeType === 'text/html' && !download;
+    const headers = new Headers({
+      'Content-Type': htmlPreview ? 'text/html; charset=utf-8' : mimeType,
+      'Cache-Control': 'no-store, no-transform',
+      'Content-Disposition': fileNameHeader(absolutePath, download),
       'X-Content-Type-Options': 'nosniff',
-      'Accept-Ranges': 'bytes',
-    };
+    });
+    if (!htmlPreview) {
+      headers.set('Accept-Ranges', 'bytes');
+      headers.set('Content-Length', String(stats.size));
+      headers.set('ETag', `W/"${stats.dev}-${stats.ino}-${stats.size}-${stats.mtimeMs}-${stats.ctimeMs}"`);
+    }
+    if (head) return new NextResponse(null, { headers });
 
     const range = req.headers.get('range');
-    if (range && mimeType !== 'text/html') {
+    if (range && !htmlPreview) {
       const match = range.match(/^bytes=(\d*)-(\d*)$/);
       if (match && (match[1] || match[2]) && Number.isSafeInteger(Number(match[1] || match[2]))) {
         const suffix = !match[1];
@@ -139,33 +149,26 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
         const end = Math.min(stats.size - 1, requestedEnd);
 
         if (start >= 0 && start <= end && Number.isSafeInteger(start) && Number.isSafeInteger(requestedEnd)) {
-          const chunkSize = end - start + 1;
+          headers.set('Content-Length', String(end - start + 1));
+          headers.set('Content-Range', `bytes ${start}-${end}/${stats.size}`);
           return new NextResponse(streamFile(absolutePath, req, start, end), {
             status: 206,
-            headers: {
-              ...sharedHeaders,
-              'Content-Length': String(chunkSize),
-              'Content-Range': `bytes ${start}-${end}/${stats.size}`,
-            },
+            headers,
           });
         }
       }
 
-      return new NextResponse(null, {
-        status: 416,
-        headers: {
-          ...sharedHeaders,
-          'Content-Range': `bytes */${stats.size}`,
-        },
-      });
+      headers.set('Content-Length', '0');
+      headers.set('Content-Range', `bytes */${stats.size}`);
+      return new NextResponse(null, { status: 416, headers });
     }
 
-    if (mimeType === 'text/html') {
+    if (htmlPreview) {
       let html = await fs.promises.readFile(absolutePath, 'utf8');
       
       const baseParts = queryPath
         ? [path.parse(absolutePath).root, ...path.dirname(absolutePath).slice(path.parse(absolutePath).root.length).split(path.sep)].filter(Boolean)
-        : (await params).path.slice(0, -1);
+        : parts.slice(0, -1);
       const basePath = `/api/preview/${baseParts.map(p => encodeURIComponent(p)).join('/')}/`;
       
       if (!html.includes('<base ')) {
@@ -217,23 +220,20 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
          html = script + html;
       }
       
-      return new NextResponse(html, {
-        headers: {
-          ...sharedHeaders,
-          'Content-Type': 'text/html; charset=utf-8',
-        }
-      });
+      return new NextResponse(html, { headers });
     }
-    
-    return new NextResponse(streamFile(absolutePath, req), {
-      headers: {
-        ...sharedHeaders,
-        'Content-Length': String(stats.size),
-      }
-    });
-    
+
+    return new NextResponse(streamFile(absolutePath, req), { headers });
   } catch (error) {
     console.error('[API Preview Error]', error);
-    return new NextResponse('Internal Server Error', { status: 500 });
+    return new NextResponse(head ? null : 'Internal Server Error', { status: 500 });
   }
+}
+
+export async function GET(req: NextRequest, context: PreviewContext) {
+  return serveFile(req, context);
+}
+
+export async function HEAD(req: NextRequest, context: PreviewContext) {
+  return serveFile(req, context, true);
 }

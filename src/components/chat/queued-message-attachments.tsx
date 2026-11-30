@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
+import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { PASTED_TEXT_MIME } from '../../lib/pasted-text';
 import { ChatMediaItem, findChatMedia } from './chat-media';
 import { dispatchChatPreview } from './chat-preview';
@@ -31,7 +32,7 @@ function Attachment({ attachment, media }: { attachment: QueuedMessageAttachment
   const path = saved?.path || attachment.localPath || attachment.path;
   const preview = saved?.previewUrl || attachment.previewUrl || buildFilePreviewUrl(path) || attachment.preview || '';
   const text = mime === PASTED_TEXT_MIME || ['txt', 'md', 'csv', 'tsv', 'json', 'log'].includes(extension);
-  const document = text || ['pdf', 'docx'].includes(extension);
+  const document = isDocumentPreviewFile(name);
   const hasThumbnail = (isImage || isVideo) && preview && failedSource !== preview;
 
   return (
@@ -39,7 +40,7 @@ function Attachment({ attachment, media }: { attachment: QueuedMessageAttachment
       type="button"
       aria-label={`Preview ${name}`}
       title={name}
-      disabled={!(isImage || isVideo ? preview : path || (document && attachment.file))}
+      disabled={!(isImage || isVideo ? preview : path || (text && attachment.file))}
       onClick={event => {
         event.stopPropagation();
         if (isImage) openChatImage(event.currentTarget, preview);

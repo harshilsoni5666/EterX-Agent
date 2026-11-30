@@ -30,6 +30,7 @@ import { shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { isLiveUserVisibleTrace } from '../../lib/agent/trace-visibility';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
+import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { normalizeLifecycleTimestamp, useLifecycleElapsedMs } from './lifecycle-clock';
 import { projectSteeringDelivery, sameUserAdmission, userAdmissionKey } from '../../lib/steering-delivery';
 import { visibleUserRequest } from '../../lib/chat-user-payload';
@@ -2161,7 +2162,7 @@ const ChatFeedMessageGroup = React.memo(({
                     : att.preview || '');
                   const isPdf = extension === 'PDF';
                   const isTextPreviewable = mimeType === PASTED_TEXT_MIME || ['TXT', 'MD', 'CSV', 'TSV', 'JSON', 'LOG'].includes(extension);
-                  const isDocPreviewable = extension === 'PDF' || extension === 'DOCX' || isTextPreviewable;
+                  const isDocPreviewable = isDocumentPreviewFile(fileName) || isTextPreviewable;
 
                   if ((isImage || isVideo) && previewUrl) {
                     return (

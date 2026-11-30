@@ -14,6 +14,7 @@ import { CHAT_PLAN_MODE_CHANGED, readChatPlanMode, writeChatPlanMode, readChatSw
 import { formatModelName } from '../../lib/agent/model-presentation';
 import { PASTED_TEXT_MIME, shouldAttachPaste } from '../../lib/pasted-text';
 import { AttachmentTextPreviewHost } from '../chat/attachment-text-preview';
+import { AttachmentDocumentPreviewHost } from '../chat/attachment-document-preview';
 import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/queued-message-attachments';
 import type { ChatMediaItem } from '../chat/chat-media';
 import { dispatchChatPreview, subscribeChatPreview } from '../chat/chat-preview';
@@ -77,6 +78,7 @@ import type { ChatInstruction } from '../../lib/chat-instructions';
 import type { RunLocation } from '../../lib/managed-workspaces';
 import { formatExactContextTokens } from '../../lib/context-window-policy';
 import { buildFilePreviewUrl, getNativeFilePath } from '../../lib/path-utils';
+import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { getFileIconPath } from '../../lib/utils/file-icon-utils';
 import {
   CONTEXT_USAGE_CATEGORIES,
@@ -696,19 +698,6 @@ const revokeObjectPreview = (preview?: string) => {
   }
 };
 
-const DocumentPreviewIframe = React.memo(({ src }: { src: string }) => {
-  return (
-    <iframe
-      src={src}
-      className="w-full h-full border-none bg-white rounded-b-[16px]"
-      title="Document Preview"
-      loading="lazy"
-      referrerPolicy="no-referrer"
-    />
-  );
-});
-DocumentPreviewIframe.displayName = 'DocumentPreviewIframe';
-
 const inputControlButton = "eterx-control-button w-[38px] h-[38px] shrink-0 flex items-center justify-center rounded-full border border-white/[0.07] bg-[#2D2D2D] text-white shadow-none transition-[background-color,border-color,box-shadow,color] duration-120 ease-out active:bg-[#2F2F2F] active:shadow-none hover:text-white hover:bg-[#333333] hover:border-white/[0.10] hover:shadow-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/15 group relative overflow-hidden";
 const inputControlSheen = "hidden";
 
@@ -1307,10 +1296,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setHasPromptText(previous => previous === nextHasPromptText ? previous : nextHasPromptText);
   }, [activeComposerChatKey, composerDraftRevision]);
 
-  const [previewDocPath, setPreviewDocPath] = useState<string | null>(null);
-  const [isConvertingDoc, setIsConvertingDoc] = useState(false);
-  const [convertedPdfPath, setConvertedPdfPath] = useState<string | null>(null);
-  const [conversionError, setConversionError] = useState(false);
   const [composerNotice, setComposerNotice] = useState<{ title: string; message: string } | null>(null);
   const [composerNoticeTarget, setComposerNoticeTarget] = useState<Element | null>(null);
   const composerNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1334,32 +1319,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const composer = composerDockRef.current;
     if (!composer) return;
 
-    const stopDocumentPreview = subscribeChatPreview(composer, 'eterx-preview-document', async detail => {
-      if (!detail?.filePath) return;
-      const filePath = detail.filePath;
-      setPreviewDocPath(filePath);
-      setConvertedPdfPath(null);
-      setConversionError(false);
-
-      const ext = filePath.split('.').pop()?.toLowerCase();
-      if (ext === 'docx') {
-        setIsConvertingDoc(true);
-        try {
-          const pdfPath = await (window as any).electronAPI.convertDocxToPdf(filePath);
-          if (pdfPath) {
-            setConvertedPdfPath(pdfPath);
-          } else {
-            setConversionError(true);
-          }
-        } catch (err) {
-          console.error('Failed to convert docx:', err);
-          setConversionError(true);
-        } finally {
-          setIsConvertingDoc(false);
-        }
-      }
-    });
-
     const stopImagePreview = subscribeChatPreview(composer, 'eterx-preview-image', detail => {
       if (!detail?.previewUrl) return;
       setPreviewImages(detail.images);
@@ -1375,7 +1334,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
 
     return () => {
-      stopDocumentPreview();
       stopImagePreview();
       stopMediaPreview();
     };
@@ -3648,16 +3606,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         };
 
                         const displayType = getDisplayType();
-                        const ext = item.path.split('.').pop()?.toLowerCase();
-                        const isPreviewable = !isFolder && (ext === 'pdf' || ext === 'docx');
+                        const isPreviewable = !isFolder && isDocumentPreviewFile(item.path);
 
                         return (
                           <div
                             key={item.id}
+                            role={isPreviewable ? 'button' : undefined}
+                            tabIndex={isPreviewable ? 0 : undefined}
+                            aria-label={isPreviewable ? `Preview ${item.name}` : undefined}
                             onClick={event => {
                               if (isPreviewable) {
                                 dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                               }
+                            }}
+                            onKeyDown={event => {
+                              if (!isPreviewable || event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return;
+                              event.preventDefault();
+                              dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                             }}
                             className={`relative flex items-center bg-[#1E1E1E]/92 border border-white/[0.08] rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[200px] shadow-none select-none h-[42px] shrink-0 ${ isPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
                           >
@@ -3765,7 +3730,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         // For non-image files, render the card layout
                         const iconSrc = getFileIconPath(displayName);
                         const isTextPreviewable = att.mimeType === PASTED_TEXT_MIME || ['TXT', 'MD', 'CSV', 'TSV', 'JSON', 'LOG'].includes(extension);
-                        const isDocPreviewable = (extension === 'PDF' || extension === 'DOCX' || isTextPreviewable) && !isPreparing && !isErrored;
+                        const isDocPreviewable = (isDocumentPreviewFile(displayName) || isTextPreviewable) && !isPreparing && !isErrored;
 
                         return (
                           <div
@@ -4444,6 +4409,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       </div>
 
       {workspaceVisible && <AttachmentTextPreviewHost composerRef={composerDockRef} />}
+      {workspaceVisible && <AttachmentDocumentPreviewHost composerRef={composerDockRef} />}
       {workspaceVisible && <ConnectorsModal
         open={connectors.open}
         onClose={() => connectors.setOpen(false)}
@@ -4755,70 +4721,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         document.body,
       )}
 
-      {/* Global Document Preview Modal */}
-      {workspaceVisible && previewDocPath && typeof window !== 'undefined' && createPortal(
-        <div
-          onClick={() => {
-            setPreviewDocPath(null);
-            setConvertedPdfPath(null);
-            setIsConvertingDoc(false);
-          }}
-          className="fixed inset-0 z-[10000] bg-black/85 backdrop-blur-md flex items-center justify-center p-8 select-none"
-        >
-
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-[85vw] h-[90vh] bg-[#1E1E1E] border border-white/[0.08] rounded-[16px] shadow-none flex flex-col overflow-hidden"
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08] bg-[#161616]">
-              <div className="flex flex-col min-w-0">
-                <span className="text-[14px] font-bold text-white truncate max-w-[65vw]">
-                  {previewDocPath.split(/[\\/]/).pop()}
-                </span>
-                <span className="text-[10px] text-neutral-400 font-semibold tracking-wide mt-0.5">
-                  Document Preview
-                </span>
-              </div>
-            </div>
-
-            {/* Modal Body */}
-            <div className="flex-1 w-full h-full bg-[#181818] relative flex flex-col">
-              {isConvertingDoc ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-white gap-3.5">
-                  <svg className="animate-spin h-8 w-8 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="3"></circle>
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg>
-                  <span className="text-[13.5px] font-medium tracking-normal text-white/70 animate-pulse">Converting Word Document to PDF...</span>
-                </div>
-              ) : conversionError ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-white/80 gap-4 p-6">
-                  <span className="text-[13px] text-[#F0B6A7] font-semibold">Failed to convert Word document to PDF preview.</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setPreviewDocPath(null);
-                      if ((window as any).electronAPI?.openExternal) {
-                        (window as any).electronAPI.openExternal(previewDocPath);
-                      }
-                    }}
-                    className="px-4 py-2 bg-white/10 hover:bg-white/25 rounded-lg text-[12px] font-semibold text-white transition-colors cursor-pointer"
-                  >
-                    Open in default application
-                  </button>
-                </div>
-              ) : (
-                <DocumentPreviewIframe
-                src={buildFilePreviewUrl(convertedPdfPath || previewDocPath)}
-                />
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
     </div>
   );
 };
