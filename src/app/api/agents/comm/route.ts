@@ -154,6 +154,7 @@ function formatMessage(message: any) {
     filePaths: message.metadata?.filePaths,
     artifactPaths: message.metadata?.artifactPaths,
     tags: message.metadata?.tags,
+    payloadTruncated: message.metadata?.payloadTruncated === true,
     replyTo: message.metadata?.replyTo,
     deliverAfter: message.metadata?.deliverAfter,
     scheduled: typeof message.metadata?.deliverAfter === 'number' ? message.metadata.deliverAfter > Date.now() : false,
