@@ -227,10 +227,13 @@ function reconcileMixedWorkspaceEditModes(input: any): void {
 export function normalizeRegistryToolArgs(toolName: string, args: any): any {
   const name = normalizeRegistryToolName(toolName);
   let parsedArgs = args;
-  if (typeof args === 'string' && args.trim()) {
-    try { parsedArgs = JSON.parse(args); } catch { parsedArgs = {}; }
+  if (typeof args === 'string') {
+    if (!args.trim()) return {};
+    try { parsedArgs = JSON.parse(args); } catch { return args; }
   }
-  const input = parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs) ? { ...parsedArgs } : {};
+  if (parsedArgs == null) return {};
+  if (typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) return parsedArgs;
+  const input = { ...parsedArgs };
 
   if (name === 'workspace_edit_file') {
     if (!input.files && input.file && typeof input.file === 'object' && !Array.isArray(input.file)) {
