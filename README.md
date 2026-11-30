@@ -17,7 +17,7 @@
 
 EterX brings conversations, tools, files, terminals, browsers, and collaborating agents into one desktop application. Choose a model and an agent, describe the outcome you want, and follow the work as it happens. You can steer an active task, inspect each delegated agent in its own tab, review file changes, or enable a proxy agent to supervise longer workflows.
 
-You can also bring your ChatGPT, Claude, Cursor, Antigravity, and Grok work into EterX.
+You can also bring your ChatGPT, Claude, Cursor, Antigravity, and Grok subsciption into EterX.
 
 <p align="center">
   <a href="https://youtu.be/hg3WTv2qFnE?si=Dg7uS76cZ5l-Ethj">Watch demo</a> ·
