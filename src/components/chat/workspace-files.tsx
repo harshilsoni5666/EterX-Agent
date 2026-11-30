@@ -11,7 +11,7 @@ import { listWorkspaceFolderChildren, type WorkspaceFolderEntry as Entry } from 
 import { WorkspaceFileIcon } from './workspace-file-icon';
 import { Tooltip } from '../ui/tooltip';
 import { highlightWorkspaceCode, workspaceLanguage, type WorkspaceTokens } from '../../lib/workspace-syntax';
-import { isWithinWorkspace, workspaceRootForFile } from '../../lib/workspace-paths';
+import { isWithinWorkspace, workspacePathKey, workspaceRootForFile } from '../../lib/workspace-paths';
 import { WorkspaceTreePane } from './workspace-tree-pane';
 import { PierreChevron } from './workspace-review-tree';
 import { FileSearchCorner } from './workspace-icons';
@@ -43,51 +43,34 @@ const api = () => typeof window === 'undefined' ? undefined : (window as any).el
 const FileActivity = createContext(true);
 const Empty = ({ children }: { children: React.ReactNode }) => <div className="eterx-workspace-empty">{children}</div>;
 
-async function resolveFlattenedChains(
-  rawEntries: Entry[],
-  showHidden: boolean,
-  compact: boolean
-): Promise<FlattenedEntry[]> {
-  if (!compact) return rawEntries;
-  return Promise.all(
-    rawEntries.map(async entry => {
-      if (entry.type !== 'directory') return entry;
-      const segments = [{ name: entry.name, path: entry.path }];
-      let currentPath = entry.path;
-      for (let depth = 0; depth < 8; depth++) {
-        try {
-          const children = await listWorkspaceFolderChildren(currentPath, showHidden);
-          if (children.length === 1 && children[0].type === 'directory') {
-            const onlyChild = children[0];
-            segments.push({ name: onlyChild.name, path: onlyChild.path });
-            currentPath = onlyChild.path;
-          } else {
-            break;
-          }
-        } catch {
-          break;
-        }
-      }
-      if (segments.length > 1) {
-        return {
-          ...entry,
-          terminalPath: currentPath,
-          segments
-        };
-      }
-      return entry;
-    })
-  );
+async function flattenFolder(entry: Entry, showHidden: boolean, signal: AbortSignal): Promise<FlattenedEntry> {
+  if (entry.type !== 'directory') return entry;
+  const segments = [{ name: entry.name, path: entry.path }];
+  let currentPath = entry.path;
+  for (let depth = 0; depth < 8 && !signal.aborted; depth++) {
+    try {
+      const children = await listWorkspaceFolderChildren(currentPath, showHidden, signal);
+      if (children.length !== 1 || children[0].type !== 'directory') break;
+      const child = children[0];
+      segments.push({ name: child.name, path: child.path });
+      currentPath = child.path;
+    } catch {
+      break;
+    }
+  }
+  return segments.length > 1 ? { ...entry, terminalPath: currentPath, segments } : entry;
 }
 
-function useFolderRevision(path: string, enabled = true) {
+function useFolderRevision(paths: string[], enabled = true) {
+  const key = JSON.stringify([...new Set(paths.filter(Boolean))]);
   const visible = useContext(FileActivity) && enabled;
   const active = useRef(visible); active.current = visible;
   const dirty = useRef(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => { if (visible && dirty.current) { dirty.current = false; setRevision(value => value + 1); } }, [visible]);
   useEffect(() => {
-    if (!path) return;
+    const directories = JSON.parse(key) as string[];
+    if (!directories.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
       dirty.current = true;
@@ -96,12 +79,12 @@ function useFolderRevision(path: string, enabled = true) {
       timer = setTimeout(() => { if (!active.current || !isAppVisible()) return; dirty.current = false; setRevision(value => value + 1); }, 200);
     };
     const visible = () => { if (isAppVisible() && dirty.current) refresh(); };
-    const stop = watchWorkspaceFolder(path, refresh);
+    const stops = directories.map(path => watchWorkspaceFolder(path, refresh));
     window.addEventListener('focus', refresh);
     const unsubscribeVisibility = subscribeAppVisibility(visible);
-    return () => { stop(); clearTimeout(timer); window.removeEventListener('focus', refresh); unsubscribeVisibility(); };
-  }, [path]);
-  return revision;
+    return () => { stops.forEach(stop => stop()); clearTimeout(timer); window.removeEventListener('focus', refresh); unsubscribeVisibility(); };
+  }, [key]);
+  return { revision, key };
 }
 
 function FolderEntries({ path, selected, filter, showHidden, compact = true, onSelect, depth = 0 }: { path: string; selected?: string; filter: string; showHidden: boolean; compact?: boolean; onSelect: (path: string) => void; depth?: number }) {
@@ -111,7 +94,10 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
   const [error, setError] = useState('');
   const [more, setMore] = useState(false);
   const [pages, setPages] = useState(1);
-  const revision = useFolderRevision(path);
+  // Watch the compacted parents as well as the end of an expanded chain.
+  const compactedParents = entries.flatMap(entry => expanded.has(entry.path) && entry.segments
+    ? entry.segments.slice(0, -1).map(segment => segment.path) : []);
+  const { revision, key: watchedDirectories } = useFolderRevision([path, ...compactedParents]);
   useEffect(() => {
     let disposed = false;
     const abort = new AbortController();
@@ -134,7 +120,7 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
         if (!response.ok) throw new Error(result.error || 'Could not open this folder.');
         raw = result.tree || [];
       }
-      const flattened = await resolveFlattenedChains(raw, showHidden, compact);
+      const flattened = compact ? await Promise.all(raw.map(entry => flattenFolder(entry, showHidden, abort.signal))) : raw;
       return { entries: flattened, more };
     };
     void load().then(result => {
@@ -145,21 +131,13 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
       }
     }).catch(error => { if (!disposed) setError(String(error.message || error)); }).finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; abort.abort(); };
-  }, [path, pages, revision, showHidden, compact]);
+  }, [path, pages, revision, watchedDirectories, showHidden, compact]);
   useEffect(() => {
     if (!selected) return;
-    const ancestors = entries.filter(entry => {
-      const activePath = entry.terminalPath || entry.path;
-      return entry.type === 'directory' && (
-        isWithinWorkspace(selected, activePath) ||
-        (entry.segments && entry.segments.some(s => isWithinWorkspace(selected, s.path)))
-      );
-    });
-    if (ancestors.length) {
-      const pathsToExpand = ancestors.map(a => a.terminalPath || a.path);
-      setExpanded(previous => pathsToExpand.every(p => previous.has(p)) ? previous : new Set([...previous, ...pathsToExpand]));
-    }
+    const ancestors = entries.filter(entry => entry.type === 'directory' && isWithinWorkspace(selected, entry.path)).map(entry => entry.path);
+    setExpanded(previous => ancestors.every(path => previous.has(path)) ? previous : new Set([...previous, ...ancestors]));
   }, [selected, entries]);
+  const selectedKey = selected && workspacePathKey(selected);
   const visible = entries.filter(entry => {
     if (entry.type === 'directory') return true;
     if (!filter) return true;
@@ -171,11 +149,13 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
     {visible.map(entry => {
       const activePath = entry.terminalPath || entry.path;
       const isDir = entry.type === 'directory';
-      const isExpanded = isDir && expanded.has(activePath);
+      const isExpanded = isDir && expanded.has(entry.path);
+      const isSelected = selectedKey === workspacePathKey(entry.path) ||
+        (entry.segments?.some(segment => selectedKey === workspacePathKey(segment.path)) ?? false);
       return <div key={entry.path}>
-        <button data-file-tree-item className={'eterx-workspace-file-row ' + (selected === entry.path || selected === activePath ? 'is-selected' : '')} style={{ paddingLeft: 8 + depth * 14 }} aria-label={activePath} aria-expanded={isDir ? isExpanded : undefined} aria-current={selected === entry.path ? 'page' : undefined} onClick={() => {
+        <button data-file-tree-item className={'eterx-workspace-file-row ' + (isSelected ? 'is-selected' : '')} style={{ paddingLeft: 8 + depth * 14 }} aria-label={activePath} aria-expanded={isDir ? isExpanded : undefined} aria-current={isSelected ? 'page' : undefined} onClick={() => {
           if (!isDir) onSelect(entry.path);
-          else setExpanded(previous => { const next = new Set(previous); next.has(activePath) ? next.delete(activePath) : next.add(activePath); return next; });
+          else setExpanded(previous => { const next = new Set(previous); next.has(entry.path) ? next.delete(entry.path) : next.add(entry.path); return next; });
         }}>
           {isDir ? <PierreChevron open={isExpanded} size={12} /> : <span className="eterx-workspace-tree-spacer" />}
           <WorkspaceFileIcon path={activePath} folder={isDir} />
@@ -192,7 +172,7 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
             <span>{entry.name}</span>
           )}
         </button>
-        {isDir && isExpanded && depth < 24 && <FolderEntries {...{ selected, filter, showHidden, compact, onSelect }} path={activePath} depth={depth + 1} />}
+        {isDir && isExpanded && depth < 24 && <FolderEntries key={activePath} {...{ selected, filter, showHidden, compact, onSelect }} path={activePath} depth={depth + 1} />}
       </div>;
     })}
     {error && <p className="eterx-workspace-inline-error" role="alert">{error}</p>}
@@ -344,65 +324,46 @@ function FilesRootFolder({ directory, rootsLength, filter, showHidden, compact =
   onOpenFile: (path: string, root: string) => void;
 }) {
   const [open, setOpen] = useState(true);
-  const [chain, setChain] = useState<{ terminalPath: string; segments: { name: string; path: string }[] }>({
-    terminalPath: directory,
-    segments: [{ name: fileName(directory), path: directory }]
-  });
+  const [flattened, setFlattened] = useState<FlattenedEntry>();
+  const chain = compact ? flattened : undefined;
+  const terminalPath = chain?.terminalPath || directory;
+  const segments = chain?.segments || [{ name: fileName(directory), path: directory }];
+  const { revision } = useFolderRevision([directory, ...segments.slice(1, -1).map(segment => segment.path)], compact);
 
   useEffect(() => {
-    let active = true;
-    if (!compact) {
-      setChain({ terminalPath: directory, segments: [{ name: fileName(directory), path: directory }] });
-      return;
-    }
-    void (async () => {
-      const segments = [{ name: fileName(directory), path: directory }];
-      let currentPath = directory;
-      for (let depth = 0; depth < 8; depth++) {
-        try {
-          const children = await listWorkspaceFolderChildren(currentPath, showHidden);
-          if (children.length === 1 && children[0].type === 'directory') {
-            const onlyChild = children[0];
-            segments.push({ name: onlyChild.name, path: onlyChild.path });
-            currentPath = onlyChild.path;
-          } else {
-            break;
-          }
-        } catch {
-          break;
-        }
-      }
-      if (active) {
-        setChain({ terminalPath: currentPath, segments });
-      }
-    })();
-    return () => { active = false; };
-  }, [directory, showHidden, compact]);
+    if (!compact) return;
+    const controller = new AbortController();
+    void flattenFolder({ name: fileName(directory), path: directory, type: 'directory' }, showHidden, controller.signal)
+      .then(next => { if (!controller.signal.aborted) setFlattened(next); });
+    return () => controller.abort();
+  }, [directory, showHidden, compact, revision]);
 
   return (
     <details className="eterx-workspace-root" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
       <summary data-file-tree-item aria-label={directory}>
         <PierreChevron open={open} size={12} />
-        <WorkspaceFileIcon path={chain.terminalPath} folder />
+        <WorkspaceFileIcon path={terminalPath} folder />
         <span>
           <strong className="eterx-workspace-flattened-segments">
-            {chain.segments.map((seg, idx) => (
+            {segments.map((seg, idx) => (
               <span key={seg.path} className="eterx-workspace-flattened-segment">
                 <span>{seg.name}</span>
-                {idx < chain.segments.length - 1 && <span className="eterx-workspace-flatten-slash"> / </span>}
+                {idx < segments.length - 1 && <span className="eterx-workspace-flatten-slash"> / </span>}
               </span>
             ))}
           </strong>
           {rootsLength > 1 && <small>{directory}</small>}
         </span>
       </summary>
-      <FolderEntries filter={filter} showHidden={showHidden} compact={compact} selected={selected} path={chain.terminalPath} depth={1} onSelect={path => onOpenFile(path, directory)} />
+      <FolderEntries key={terminalPath} filter={filter} showHidden={showHidden} compact={compact} selected={selected} path={terminalPath} depth={1} onSelect={path => onOpenFile(path, directory)} />
     </details>
   );
 }
 
 export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile }: { owner: string; tab: WorkspaceTab; isActive?: boolean; workspacePath?: string | null; roots: string[]; rootsLoading: boolean; rootError: string; onAddFolder: (path: string) => void; onOpenFile: (path: string, root: string) => void }) {
-  const root = workspacePath || workspaceRootForFile(roots, tab.path);
+  const requestedFolder = !tab.path ? tab.root : undefined;
+  const root = requestedFolder && roots.some(candidate => isWithinWorkspace(requestedFolder, candidate))
+    ? requestedFolder : workspacePath || workspaceRootForFile(roots, tab.path);
   const [filter, setFilter] = useState('');
   const [compactFolders, setCompactFolders] = useState(true);
   const [query, setQuery] = useState('');
@@ -446,7 +407,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const sourceWrap = markdown ? markdownWrap : wrap;
   const media = /\.(png|jpg|jpeg|webp|gif|svg|avif|ico|mp4|webm|mov|mp3|wav|ogg|pdf)$/i.test(selected);
   const office = /\.(xlsx?|docx?|pptx?|od[stp]|rtf|numbers|pages|key|zip|7z|exe|dll)$/i.test(selected);
-  const revision = useFolderRevision(selected ? parentPath(selected) : '', isActive);
+  const { revision } = useFolderRevision(selected ? [parentPath(selected)] : [], isActive);
   const request = useRef<AbortController>(undefined);
   const documents = useRef(new Map<string, { doc: Document | null; binary: boolean }>());
   const docRef = useRef(doc); docRef.current = doc;
@@ -663,7 +624,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
         </div>
         {doc && <div className="eterx-workspace-file-status"><span>{markdownPreview ? 'Markdown preview' : doc.language || 'Plain text'}</span><span>{doc.totalLines.toLocaleString()} lines · {(doc.size / 1024).toFixed(1)} KB</span><span>{loading ? 'Updating…' : 'Read only'}</span></div>}
       </div>
-      {treeMounted && <FileActivity.Provider value={isActive && showTree}><WorkspaceTreePane owner={owner} tabId={tab.id} width={tab.treeWidth} hidden={!showTree} full={!selected && roots.length > 0}><div className="eterx-workspace-search"><FileSearchCorner size={14} /><input aria-label="Filter files in expanded folders" placeholder="Filter files…" value={filter} onChange={event => setFilter(event.target.value)} /></div><div ref={treeScroll} className="eterx-workspace-tree-scroll eterx-scrollbar" tabIndex={0} role="region" aria-label="Workspace files" onScroll={event => { if (isActive && showTree) treePosition.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; }}>{roots.map(directory => <FilesRootFolder key={directory} directory={directory} rootsLength={roots.length} filter={filter} showHidden={showHidden} compact={compactFolders} selected={selected} onOpenFile={openFile} />)}{!roots.length && <p className="eterx-workspace-tree-status">{rootError || (rootsLoading ? 'Finding chat folders…' : 'No folders used in this chat yet.')}</p>}</div></WorkspaceTreePane></FileActivity.Provider>}
+      {treeMounted && <FileActivity.Provider value={isActive && showTree}><WorkspaceTreePane owner={owner} tabId={tab.id} width={tab.treeWidth} hidden={!showTree} full={!selected && roots.length > 0}><div className="eterx-workspace-search"><FileSearchCorner size={14} /><input aria-label="Filter files in expanded folders" placeholder="Filter files…" value={filter} onChange={event => setFilter(event.target.value)} /></div><div ref={treeScroll} className="eterx-workspace-tree-scroll eterx-scrollbar" tabIndex={0} role="region" aria-label="Workspace files" onScroll={event => { if (isActive && showTree) treePosition.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; }}>{roots.map(directory => <FilesRootFolder key={directory} directory={directory} rootsLength={roots.length} filter={filter} showHidden={showHidden} compact={compactFolders} selected={selected || requestedFolder} onOpenFile={openFile} />)}{!roots.length && <p className="eterx-workspace-tree-status">{rootError || (rootsLoading ? 'Finding chat folders…' : 'No folders used in this chat yet.')}</p>}</div></WorkspaceTreePane></FileActivity.Provider>}
     </div>
   </div></FileActivity.Provider>;
 }
