@@ -79,6 +79,7 @@ import { sanitizeGeminiHistory } from './context-hot-path';
 import { executeParallelToolCalls } from './parallel-tool-calls';
 import {
   getContextFabricForChat,
+  TOOL_CONTEXT_FABRIC,
   type ContextFabric,
   type ContextFabricSnapshot,
 } from './context-fabric';
@@ -2625,6 +2626,7 @@ ${ message.text }
     const startedAt = Date.now();
     const toolExec = createToolExecutionContext(context, canonicalToolName === 'workspace_edit_file'
       ? event => this.emitTracePreview(trace, onTrace, event) : onTrace);
+    toolExec.context[TOOL_CONTEXT_FABRIC] = contextFabric;
     (toolExec.context as any).ownerTraceId = actionTraceId;
     (toolExec.context as any).workspaceEditInvocationId = String(toolCall?.id || actionTraceId);
     try {
@@ -8466,6 +8468,7 @@ OUTPUT CONTRACT
             const execStart = Date.now();
             const toolExec = createToolExecutionContext(context, canonicalToolName === 'workspace_edit_file'
               ? event => this.emitTracePreview(trace, onTrace, event) : onTrace);
+            toolExec.context[TOOL_CONTEXT_FABRIC] = contextFabric;
             (toolExec.context as any).ownerTraceId = actionTraceId;
             (toolExec.context as any).workspaceEditInvocationId = String(call.id || actionTraceId);
             // === MONITOR: broadcast tool_start ===
