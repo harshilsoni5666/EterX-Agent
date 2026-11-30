@@ -33,11 +33,15 @@ export const PremiumMic = ({ className, strokeWidth = 2 }: any) => (
   </svg>
 );
 
-// A modern send arrow, sleek and forward-leaning
-export const PremiumSend = ({ className, strokeWidth = 2.5 }: any) => (
-  <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
-    <path d="M12 21V3" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
-    <path d="M5 10L12 3L19 10" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" />
+export const PremiumSend = ({ className, strokeWidth = 2.25 }: { className?: string; strokeWidth?: number }) => (
+  <svg viewBox="1 1 22 22" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M12 21.25V4.2M4.5 11.25l6.6-6.6q.9-.9 1.8 0l6.6 6.6"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 );
 

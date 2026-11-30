@@ -5,6 +5,7 @@ import { desktopAntigravity } from '../../lib/antigravity-client';
 import { desktopNativeProvider } from '../../lib/native-provider-client';
 import { SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionProvider } from '../../lib/native-provider-contract';
 import { getModelFastMode, setModelFastMode } from '../../lib/model-fast-preferences';
+import { readPromptEnterBehavior } from '../../lib/chat-composer-preferences';
 
 import { planStepLabels, planTitle, type PlanImplementation, type TaskTrackerState } from '../../lib/task-plan-trace';
 import { openPlanInWorkspace, PlanPanelOwner } from '../chat/task-plan-card';
@@ -430,6 +431,41 @@ function resizeComposerTextarea(textarea: HTMLTextAreaElement) {
   textarea.style.height = `${textarea.scrollHeight}px`;
   textarea.scrollTop = scrollTop;
   updateVerticalScrollFades(textarea);
+}
+
+function insertComposerLineBreak(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+  const textarea = event.currentTarget;
+  const { value, selectionStart: caret, selectionEnd } = textarea;
+  const downArrow = event.key === 'ArrowDown';
+  if (caret !== selectionEnd || (caret < value.length && value[caret] !== '\n')) return;
+
+  const lineStart = value.slice(0, caret).lastIndexOf('\n') + 1;
+  const line = value.slice(lineStart, caret);
+  if (downArrow && (event.repeat || caret !== value.length || !line.trim())) return;
+
+  const listItem = /^([ \t]*)([-*+•]|\d{1,9}[.)])([ \t]+)(.*)$/.exec(line);
+  if (!listItem && !downArrow) return; // Let the textarea insert ordinary Enter line breaks.
+
+  let start = caret;
+  let replacement = '\n';
+  if (listItem) {
+    const [, indent, marker, gap, text] = listItem;
+    if (text.trim()) {
+      const nextMarker = marker.length === 1 ? marker : `${Number.parseInt(marker, 10) + 1}${marker.slice(-1)}`;
+      replacement += indent + nextMarker + gap;
+    } else {
+      start = lineStart;
+      replacement = '';
+    }
+  }
+
+  event.preventDefault();
+  textarea.setSelectionRange(start, caret);
+  // Use the native editing command so the insertion is part of textarea undo.
+  if (!textarea.ownerDocument.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) {
+    textarea.setRangeText(replacement, start, caret, 'end');
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
 }
 
 // Keep the keystroke-owned state next to the native textarea. The surrounding
@@ -2470,47 +2506,63 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
 
   const slashMenuVisible = Boolean(slashTrigger && !slashPanel && liveState === 'idle');
-  const activeSlashCommand = filteredSlashCommands[slashActiveIndex];
+  const isSlashCommandDisabled = useCallback((command: SlashCommand) => {
+    if (command.action === 'compact') return compacting || !onCompact;
+    const mode = command.action === 'auto' ? 'plan' : command.action;
+    return (mode === 'plan' || mode === 'swarm') && pendingModes.has(`${activeChatId || 'new_chat'}:${mode}`);
+  }, [activeChatId, compacting, onCompact, pendingModes]);
+  const selectableSlashCommands = useMemo(() => filteredSlashCommands.filter(command => !isSlashCommandDisabled(command)), [filteredSlashCommands, isSlashCommandDisabled]);
+  const selectedSlashCommand = filteredSlashCommands[slashActiveIndex];
+  const activeSlashCommand = selectableSlashCommands.includes(selectedSlashCommand) ? selectedSlashCommand : selectableSlashCommands[0];
 
   React.useLayoutEffect(() => {
     if (!slashMenuVisible || !activeSlashCommand) return;
-    slashMenuRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const list = slashMenuRef.current?.querySelector<HTMLElement>('[data-menu-scroll-region]');
+    const row = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !row) return;
+    const padding = Math.min(12, list.clientHeight / 4);
+    const rowTop = row.offsetTop;
+    const rowBottom = rowTop + row.offsetHeight;
+    if (rowTop < list.scrollTop + padding) list.scrollTop = rowTop - padding;
+    else if (rowBottom > list.scrollTop + list.clientHeight - padding) list.scrollTop = rowBottom - list.clientHeight + padding;
   }, [activeSlashCommand, slashMenuVisible]);
 
-  const handleTextareaKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleTextareaKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter also finalizes IME composition. Do not submit while an input method
     // is still composing a character (keyCode 229 covers missing native
     // composition flags).
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const { key, shiftKey } = event;
 
-    if (slashMenuVisible) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashActiveIndex(index => filteredSlashCommands.length === 0 ? 0 : (index + 1) % filteredSlashCommands.length);
+    if (slashMenuVisible && !shiftKey) {
+      if ((key === 'ArrowDown' || key === 'ArrowUp') && activeSlashCommand) {
+        event.preventDefault();
+        const index = selectableSlashCommands.indexOf(activeSlashCommand);
+        const direction = key === 'ArrowDown' ? 1 : -1;
+        const next = selectableSlashCommands[(index + direction + selectableSlashCommands.length) % selectableSlashCommands.length];
+        setSlashActiveIndex(filteredSlashCommands.indexOf(next));
         return;
       }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashActiveIndex(index => filteredSlashCommands.length === 0 ? 0 : (index - 1 + filteredSlashCommands.length) % filteredSlashCommands.length);
+      if ((key === 'Enter' && filteredSlashCommands.length > 0) || (key === 'Tab' && activeSlashCommand)) {
+        event.preventDefault();
+        if (activeSlashCommand && !event.repeat) selectSlashCommand(activeSlashCommand);
         return;
       }
-      if ((e.key === 'Enter' || e.key === 'Tab') && filteredSlashCommands.length > 0) {
-        e.preventDefault();
-        selectSlashCommand(filteredSlashCommands[slashActiveIndex] || filteredSlashCommands[0]);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
+      if (key === 'Escape') {
+        event.preventDefault();
         setSlashTrigger(null);
         return;
       }
     }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      submitPrompt();
+    if (key === 'Enter' && !shiftKey && readPromptEnterBehavior() === 'send') {
+      event.preventDefault();
+      if (!event.repeat && (event.currentTarget.value.trim() || (!isLiveActive && attachments.length > 0))) submitPrompt();
+      return;
     }
-  }, [filteredSlashCommands, selectSlashCommand, slashActiveIndex, slashMenuVisible, submitPrompt]);
+    if (key === 'Enter' || (key === 'ArrowDown' && !shiftKey)) insertComposerLineBreak(event);
+  }, [activeSlashCommand, attachments.length, filteredSlashCommands, isLiveActive, selectSlashCommand, selectableSlashCommands, slashMenuVisible, submitPrompt]);
 
   const liveAnimateState: any = { boxShadow: 'none' };
   const liveTransition: any = { duration: 0.2, ease: "easeOut" };
@@ -3276,10 +3328,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             role="listbox"
             aria-label="Slash commands"
           >
-            <div data-menu-scroll-region className="max-h-[270px] overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
+            <div data-menu-scroll-region className="relative max-h-[270px] overflow-y-auto overscroll-contain eterx-scrollbar eterx-composer-scroll-fade">
               {filteredSlashCommands.length > 0 ? (
                 filteredSlashCommands.map((command, index) => {
-                  const active = index === slashActiveIndex;
+                  const active = command === activeSlashCommand;
+                  const disabled = isSlashCommandDisabled(command);
                   const planningChoice = command.action === 'plan' || command.action === 'auto';
                   const isModeCommand = planningChoice || command.action === 'swarm';
                   const modeEnabled = planningChoice ? planModeActive === (command.action === 'plan') : command.action === 'swarm' && swarmModeActive;
@@ -3292,8 +3345,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       aria-selected={active}
                       aria-label={isModeCommand ? `${command.label}, ${modeEnabled ? 'enabled' : 'disabled'}` : undefined}
                       data-mode-enabled={modeEnabled ? 'true' : undefined}
-                      disabled={(command.action === 'compact' && compacting) || (isModeCommand && pendingModes.has(`${activeChatId || 'new_chat'}:${planningChoice ? 'plan' : 'swarm'}`))}
-                      onMouseEnter={() => setSlashActiveIndex(index)}
+                      disabled={disabled}
+                      onMouseEnter={() => { if (!disabled) setSlashActiveIndex(index); }}
                       onMouseDown={event => event.preventDefault()}
                       onClick={() => selectSlashCommand(command)}
                       className={`${isModeCommand ? 'eterx-composer-mode-option' : ''} flex min-h-[32px] w-full items-center gap-2 rounded-[9px] px-2.5 py-1 text-left transition-colors duration-75 ${ active ? 'bg-white/[0.07] text-white' : 'text-[#D7D4CE] hover:bg-white/[0.045] hover:text-white' }`}
@@ -3392,15 +3445,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   revision={composerDraftRevision}
                   value={inputValue}
                   onValueChange={handleComposerValueChange}
-                  onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      if (latestInputValueRef.current.trim()) {
-                        submitPrompt();
-                      }
-                    }
-                  }}
+                  onKeyDown={handleTextareaKeyDown}
                   placeholder="Type..."
                   className="eterx-composer-editor eterx-composer-scroll-fade min-w-0 flex-1 bg-transparent border-0 outline-hidden ring-0 text-[14.5px] text-[#F0F0F0] placeholder:text-[#6B6964] font-normal pr-3 resize-none min-h-[42px] max-h-[min(150px,28dvh)] leading-[1.45] py-2 eterx-scrollbar scrollbar-no-buttons"
                   style={{ caretColor: '#F0F0F0' }}
@@ -3417,7 +3462,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     : 'bg-[#2D2D2D] text-[#8C8984] hover:bg-[#333333] hover:text-white cursor-pointer opacity-70'
                 }`}
               >
-                <PremiumSend className="w-[16px] h-[16px]" strokeWidth={2.1} />
+                <PremiumSend className="h-[18px] w-[18px]" />
               </button>
             </div>
           )}
@@ -4330,7 +4375,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     ) : composerAction === 'live' ? (
                       <PremiumAudioLines className={`eterx-composer-control-icon eterx-composer-live-icon relative z-[1] w-[20px] h-[20px] transition-all duration-200 ease-out group-hover:scale-[1.04] ${hasAnyLiveSession ? '!text-[#10B981] scale-[1.05]' : '!text-white'}`} strokeWidth={1.85} />
                     ) : (
-                      <PremiumSend className="eterx-composer-control-icon w-[20px] h-[20px] text-white" strokeWidth={2.05} />
+                      <PremiumSend className="eterx-composer-control-icon h-[20px] w-[20px]" />
                     )}
                   </button>
                 </Tooltip>

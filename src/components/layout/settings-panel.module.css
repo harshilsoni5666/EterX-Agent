@@ -22,6 +22,7 @@
   --settings-text: #f1f0ed;
   --settings-muted: #aaa9a4;
   --settings-accent: #bcb9af;
+  --settings-radio-accent: #63aaff;
   --settings-primary: #dedcd6;
   --settings-on-primary: #262624;
   --settings-toggle-on: var(--settings-primary);
@@ -61,6 +62,7 @@
   --settings-text: #262522;
   --settings-muted: #65635c;
   --settings-accent: #68645a;
+  --settings-radio-accent: #176dcc;
   --settings-primary: #44423d;
   --settings-on-primary: #fff;
   --settings-toggle-off: #dedcd6;
@@ -635,6 +637,41 @@
   border-radius: 50%;
   background-color: var(--settings-on-primary);
   content: '';
+}
+
+.promptSendOption:has(.promptSendRadio:checked) {
+  background-color: var(--settings-selected);
+}
+
+.promptSendOption:has(.promptSendRadio:focus-visible) {
+  outline: 2px solid var(--settings-radio-accent);
+  outline-offset: -2px;
+}
+
+.promptSendRadio {
+  appearance: auto;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--settings-radio-accent);
+  cursor: pointer;
+}
+
+.promptSendIcon {
+  display: inline-grid;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--composer-send-surface, var(--settings-primary));
+  color: var(--composer-send-ink, var(--settings-on-primary));
+  vertical-align: -4px;
+}
+
+.promptSendIcon svg {
+  width: 11px;
+  height: 11px;
 }
 
 .segmentedControl {

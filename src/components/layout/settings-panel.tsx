@@ -7,7 +7,9 @@ import { DEFAULT_GIT_PREFERENCES, normalizeGitPreferences } from '../../lib/git/
 import { DEFAULT_SCRATCH_RETENTION_DAYS, normalizeScratchRetention } from '../../lib/managed-workspaces';
 import { DEFAULT_APPEARANCE, normalizeAppearancePreferences, type AppearancePreferences } from '../../lib/appearance-preferences';
 import type { ChatScope } from '../../lib/chat-scope';
+import { DEFAULT_PROMPT_ENTER_BEHAVIOR, normalizePromptEnterBehavior, type PromptEnterBehavior } from '../../lib/chat-composer-preferences';
 import type { WorkspaceSource } from '../ui/workspace-avatar';
+import { PremiumSend } from '../ui/premium-icons';
 import { ScratchRetentionControl } from './scratch-retention-control';
 import { WorkspaceFolderSettings } from './workspace-folder-settings';
 import { ContrastControl, DiffPalettePicker } from './diff-appearance-controls';
@@ -325,7 +327,7 @@ export interface AppSettings extends AppearancePreferences {
   scratchRetentionDays: number;
   terminalShell: 'auto' | 'powershell' | 'cmd' | 'git-bash' | 'wsl' | 'zsh' | 'bash' | 'fish' | 'sh';
   selfImprovementEnabled: boolean;
-  requireCtrlEnter: boolean;
+  promptEnterBehavior: PromptEnterBehavior;
   followUpBehavior: 'queue' | 'steer';
   showThinkingInContainer: boolean;
   codeReviewMode: 'inline' | 'detached';
@@ -408,7 +410,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   scratchRetentionDays: DEFAULT_SCRATCH_RETENTION_DAYS,
   terminalShell: 'auto',
   selfImprovementEnabled: true,
-  requireCtrlEnter: false,
+  promptEnterBehavior: DEFAULT_PROMPT_ENTER_BEHAVIOR,
   followUpBehavior: 'steer',
   showThinkingInContainer: true,
   codeReviewMode: 'inline',
@@ -486,6 +488,7 @@ const normalizeAppSettings = (value: unknown): AppSettings => {
     ? value as Partial<AppSettings>
     : {};
   const next = { ...DEFAULT_SETTINGS, ...stored, ...normalizeAppearancePreferences(stored) } as AppSettings;
+  next.promptEnterBehavior = normalizePromptEnterBehavior(stored);
   next.telemetry = resolveTelemetryEnabled(stored.telemetry, DEFAULT_SETTINGS.telemetry);
   Object.assign(next, normalizeGitPreferences(stored));
   next.dictationModel = typeof stored.dictationModel === 'string' && stored.dictationModel.trim()
@@ -936,6 +939,53 @@ const SectionHeader: React.FC<{ title: string; badge?: string; info?: string }> 
     )}
   </div>
 );
+
+function SendPromptSettings({ value, onChange }: {
+  value: PromptEnterBehavior;
+  onChange: (value: PromptEnterBehavior) => void;
+}) {
+  const name = React.useId();
+  const hintId = `${name}-hint`;
+  const options = [
+    { value: 'send', label: 'Enter sends the prompt' },
+    { value: 'newline', label: 'Enter adds a new line' },
+  ] as const;
+
+  return (
+    <>
+      <SectionHeader title="Send a prompt" />
+      <p id={hintId} className={settingsPanelStyles.sectionIntro}>Press the Down Arrow at the end of a draft to add a line.</p>
+      <div role="radiogroup" aria-label="Send a prompt" aria-describedby={hintId} className={`eterx-settings-stack ${settingsPanelStyles.workModes}`}>
+        {options.map(option => {
+          const labelId = `${name}-${option.value}-label`;
+          const descriptionId = `${name}-${option.value}-description`;
+          return (
+            <label key={option.value} className={`${settingsPanelStyles.modeOption} ${settingsPanelStyles.promptSendOption}`}>
+              <span className="min-w-0 flex-1">
+                <span id={labelId} className="eterx-setting-label block">{option.label}</span>
+                <span id={descriptionId} className="eterx-setting-description block">
+                  {option.value === 'send' ? 'Press Shift + Enter to add a new line.' : (
+                    <>Use the <span aria-hidden="true" className={settingsPanelStyles.promptSendIcon}><PremiumSend /></span> Send button when your prompt is ready.</>
+                  )}
+                </span>
+              </span>
+              <input
+                type="radio"
+                name={name}
+                value={option.value}
+                checked={value === option.value}
+                onChange={() => onChange(option.value)}
+                aria-labelledby={labelId}
+                aria-describedby={descriptionId}
+                className={settingsPanelStyles.promptSendRadio}
+              />
+            </label>
+          );
+        })}
+      </div>
+    </>
+  );
+}
 
 // ─── API Key Row ───────────────────────────────────────
 const SettingsStack: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -4060,6 +4110,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <Toggle label="Default to full access" enabled={settings.alwaysFullAccess} onChange={value => updateSetting('alwaysFullAccess', value)} />
                             </SettingsStackRow>
                           </SettingsStack>
+
+                          <SendPromptSettings
+                            value={settings.promptEnterBehavior}
+                            onChange={value => updateSetting('promptEnterBehavior', value)}
+                          />
 
                           <SectionHeader title="General" />
                           <SettingsStack>
