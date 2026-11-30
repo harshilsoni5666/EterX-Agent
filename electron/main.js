@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const crypto = require('crypto');
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const { fileURLToPath, pathToFileURL } = require('url');
 
 function logToFile(msg) {
@@ -46,7 +46,12 @@ setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
 const { WhisperDictation } = require('./whisper-dictation');
-const { launchWindowsUpdateInstaller, prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate } = require('./update-installers');
+const {
+  launchWindowsUpdateInstaller,
+  macBundleHasDeveloperSignature, prepareSignedMacUpdate,
+  prepareUnsignedMacUpdate, launchUnsignedMacUpdate, discardMacBundleUpdate,
+  prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate,
+} = require('./update-installers');
 const { readUpdateInstallAttempt, writeUpdateInstallAttempt } = require('./update-install-state');
 const { normalizeReleaseNotes } = require('./release-notes');
 const { attachMacTitlebarControls } = require('./macos-titlebar');
@@ -364,7 +369,6 @@ let desktopUpdateDownloadPromise = null;
 let desktopUpdateInstallPromise = null;
 let desktopUpdateInstallWatchdog = null;
 let desktopUpdateRecoveryPromise = null;
-let desktopUpdateNativeInstallCleanup = null;
 let desktopUpdateRevision = 0;
 let desktopUpdateCheckTimer = null;
 let desktopUpdateViewedVersion = null;
@@ -737,12 +741,15 @@ async function finishDesktopUpdateInstallAttempt() {
       });
       logToFile(`[update] Restart outcome: ${status}; requested ${attempt.targetVersion}, running ${currentVersion}.`);
     }
-    if (succeeded && process.platform === 'linux' && attempt.appImage?.targetPath === attempt.installLocation) {
-      // The server and main window have now loaded from the replacement. Keep
-      // the previous image until this point, including across a failed launch.
-      await discardAppImageUpdate(attempt.appImage);
+    const stagingKey = process.platform === 'darwin' ? 'macBundle' : 'appImage';
+    const staging = attempt[stagingKey];
+    const discardStaging = process.platform === 'darwin' ? discardMacBundleUpdate
+      : process.platform === 'linux' ? discardAppImageUpdate : null;
+    if (succeeded && discardStaging && staging?.targetPath === attempt.installLocation) {
+      // The server and window have loaded from the replacement.
+      await discardStaging(staging);
       if (readUpdateInstallAttempt(receiptPath)?.id === attempt.id) {
-        writeUpdateInstallAttempt(receiptPath, { ...completed, appImage: null });
+        writeUpdateInstallAttempt(receiptPath, { ...completed, [stagingKey]: null });
       }
     }
   } catch (error) {
@@ -889,30 +896,47 @@ function clearDesktopUpdateDownloadWatchdog() {
   desktopUpdateDownloadWatchdog = null;
 }
 
-function quitForDesktopUpdate() {
+function quitForDesktopUpdate(quit = () => app.quit()) {
   desktopUpdateInstallWatchdog = setTimeout(() => {
     void restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX did not close in time. Close any pending dialogs and try again.'));
   }, 45_000);
-  setImmediate(() => app.quit());
+  setImmediate(() => {
+    try {
+      quit();
+    } catch (error) {
+      void restoreDesktopRuntimeAfterInstallerFailure(error);
+    }
+  });
 }
 
 function restoreDesktopRuntimeAfterInstallerFailure(error) {
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;
-  desktopUpdateNativeInstallCleanup?.();
-  desktopUpdateNativeInstallCleanup = null;
   if (desktopUpdateRecoveryPromise) return desktopUpdateRecoveryPromise;
+  const restartRuntime = isQuitting;
   isQuitting = false;
+  if (restartRuntime && process.platform === 'darwin' && desktopAutoUpdater.nativeUpdater) {
+    desktopAutoUpdater.squirrelDownloadedUpdate = false;
+  }
+  const downloadedPath = desktopAutoUpdater.downloadedUpdateHelper?.file || desktopAutoUpdater.installerPath;
+  const downloadReady = Boolean(downloadedPath && fs.existsSync(downloadedPath));
+  logToFile(`[update] Installation failed: ${error?.message || error}`);
   publishDesktopUpdateState({
     status: 'error',
-    percent: 100,
+    percent: downloadReady ? 100 : 0,
     bytesPerSecond: 0,
-    downloadReady: true,
-    message: `The update is still downloaded, but the native installer could not start: ${error?.message || 'unknown error'}`,
+    downloadReady,
+    message: downloadReady
+      ? describeDesktopUpdateError(error, 'Update installation')
+      : 'The downloaded update is no longer on this device. Download it again to continue.',
   });
-  desktopUpdateRecoveryPromise = startPackagedServer()
-    .then(() => bootApp({ retryOnFailure: true }))
-    .then(() => notifyDesktopResume())
+  desktopUpdateRecoveryPromise = Promise.resolve().then(async () => {
+    if (restartRuntime) {
+      await startPackagedServer();
+      await bootApp({ retryOnFailure: true });
+    }
+    await notifyDesktopResume();
+  })
     .catch(recoveryError => logToFile(`[update] Could not restore the app runtime after installer failure: ${recoveryError?.message || recoveryError}`))
     .finally(() => { desktopUpdateRecoveryPromise = null; });
   return desktopUpdateRecoveryPromise;
@@ -1098,155 +1122,6 @@ function getRunningMacApplicationBundle() {
   const executable = app.getPath('exe');
   const bundle = path.resolve(path.dirname(executable), '..', '..');
   return bundle.endsWith('.app') ? bundle : null;
-}
-
-function macBundleHasDeveloperSignature(bundlePath) {
-  if (!bundlePath) return false;
-  try {
-    const result = spawnSync('/usr/bin/codesign', ['-dvv', bundlePath], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 10_000,
-    });
-    const detail = `${result.stdout || ''}\n${result.stderr || ''}`;
-    return result.status === 0 && /(?:^|\n)Authority=(?:Developer ID Application|Apple Distribution|Mac App Distribution)/m.test(detail);
-  } catch {
-    return false;
-  }
-}
-
-function prepareUnsignedMacUpdateInstaller() {
-  const archivePath = desktopAutoUpdater?.downloadedUpdateHelper?.file
-    || desktopAutoUpdater?.installerPath
-    || null;
-  const targetBundle = getRunningMacApplicationBundle();
-  if (!archivePath || !fs.existsSync(archivePath)) {
-    throw new Error('The verified macOS update archive is no longer available. Download the update again.');
-  }
-  if (!targetBundle || !fs.existsSync(targetBundle)) {
-    throw new Error('The running EterX application bundle could not be located.');
-  }
-  try {
-    fs.accessSync(path.dirname(targetBundle), fs.constants.W_OK);
-  } catch {
-    throw new Error(`EterX cannot replace ${targetBundle} without administrator access. Install EterX in your user Applications folder first.`);
-  }
-
-  const updateRoot = path.join(app.getPath('userData'), 'updates');
-  const helperPath = path.join(updateRoot, `install-macos-${process.pid}-${crypto.randomBytes(6).toString('hex')}.sh`);
-  const installLog = path.join(app.getPath('userData'), 'update-install.log');
-  const executablePattern = `^${path.join(targetBundle, 'Contents', 'MacOS', 'EterX').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([[:space:]]|$)`;
-  fs.mkdirSync(updateRoot, { recursive: true });
-  fs.writeFileSync(helperPath, `#!/bin/sh
-set -eu
-ARCHIVE="$1"
-TARGET="$2"
-APP_PID="$3"
-LOG_FILE="$4"
-EXECUTABLE_PATTERN="$5"
-exec >>"$LOG_FILE" 2>&1
-printf '[%s] Installing verified EterX update from %s\\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$ARCHIVE"
-
-EXTRACT_ROOT=""
-TRANSACTION_ROOT=""
-PREVIOUS=""
-parent_exited=0
-previous_moved=0
-replacement_installed=0
-install_complete=0
-cleanup() {
-  exit_code=$?
-  trap - EXIT INT TERM HUP
-  if [ "$install_complete" -ne 1 ] && [ "$previous_moved" -eq 1 ]; then
-    if [ "$replacement_installed" -eq 1 ]; then rm -rf "$TARGET"; fi
-    if mv "$PREVIOUS" "$TARGET"; then
-      previous_moved=0
-      printf '[%s] Update failed; restored the previous application bundle.\\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    else
-      printf 'Could not restore the previous bundle; recover it from %s\\n' "$PREVIOUS"
-    fi
-  fi
-  [ -z "$EXTRACT_ROOT" ] || rm -rf "$EXTRACT_ROOT"
-  if [ -n "$TRANSACTION_ROOT" ] && { [ "$install_complete" -eq 1 ] || [ "$previous_moved" -eq 0 ]; }; then
-    rm -rf "$TRANSACTION_ROOT"
-  fi
-  if [ "$install_complete" -ne 1 ] && [ "$parent_exited" -eq 1 ] && [ -d "$TARGET" ]; then
-    /usr/bin/open "$TARGET" >/dev/null 2>&1 || true
-  fi
-  rm -f "$0"
-  exit "$exit_code"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap 'exit 129' HUP
-
-wait_count=0
-while kill -0 "$APP_PID" 2>/dev/null && [ "$wait_count" -lt 120 ]; do
-  sleep 0.25
-  wait_count=$((wait_count + 1))
-done
-if kill -0 "$APP_PID" 2>/dev/null; then
-  printf 'EterX did not exit; leaving the installed application untouched.\\n'
-  exit 1
-fi
-parent_exited=1
-
-TEMP_BASE="\${TMPDIR:-/tmp}"
-EXTRACT_ROOT="$(mktemp -d "$TEMP_BASE/eterx-update.XXXXXX")"
-TRANSACTION_ROOT="$(mktemp -d "$TARGET.update.XXXXXX")"
-STAGING="$TRANSACTION_ROOT/EterX.app"
-PREVIOUS="$TRANSACTION_ROOT/previous.app"
-
-/usr/bin/ditto -x -k "$ARCHIVE" "$EXTRACT_ROOT"
-APP_SOURCE="$(find "$EXTRACT_ROOT" -type d -name 'EterX.app' -print | head -n 1)"
-[ -n "$APP_SOURCE" ] || { printf 'EterX.app is missing from the verified update archive.\\n'; exit 1; }
-/usr/bin/ditto "$APP_SOURCE" "$STAGING"
-[ -f "$STAGING/Contents/MacOS/EterX" ] || { printf 'The updated EterX executable is missing.\\n'; exit 1; }
-chmod 755 "$STAGING/Contents/MacOS/EterX"
-/usr/bin/xattr -dr com.apple.quarantine "$STAGING" 2>/dev/null || true
-[ ! -x /usr/bin/codesign ] || /usr/bin/codesign --force --deep --sign - "$STAGING" >/dev/null 2>&1 || true
-
-mv "$TARGET" "$PREVIOUS"
-previous_moved=1
-if ! mv "$STAGING" "$TARGET"; then
-  printf 'Could not replace the EterX application bundle; restoring the previous version.\\n'
-  exit 1
-fi
-replacement_installed=1
-printf '[%s] Update installed; opening %s\\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$TARGET"
-/usr/bin/open "$TARGET"
-sleep 6
-if ! /usr/bin/pgrep -f "$EXECUTABLE_PATTERN" >/dev/null 2>&1; then
-  printf '[%s] The replacement application exited during startup; rolling back.\\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-  exit 1
-fi
-install_complete=1
-`, { encoding: 'utf8', mode: 0o700 });
-  fs.chmodSync(helperPath, 0o700);
-  return { helperPath, archivePath, targetBundle, installLog, executablePattern };
-}
-
-function launchUnsignedMacUpdateInstaller(prepared) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('/bin/sh', [
-      prepared.helperPath,
-      prepared.archivePath,
-      prepared.targetBundle,
-      String(process.pid),
-      prepared.installLog,
-      prepared.executablePattern,
-    ], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
-    });
-  });
 }
 
 // Electron does not provide Chromium's browser context menu automatically.
@@ -1566,7 +1441,7 @@ function initializeDesktopUpdates() {
       message: `Download cancelled. EterX ${info.version} is still available.`,
     }));
     desktopAutoUpdater.on('error', (error) => {
-      if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise) {
+      if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise || (desktopUpdateInstallPromise && !isQuitting)) {
         // The owning operation publishes one actionable error and arms retries.
         logToFile(`[update] ${error?.message || error}`);
         return;
@@ -4558,8 +4433,7 @@ ipcMain.handle('desktop-update-install', async () => {
   if (isQuitting || desktopUpdateRecoveryPromise || !app.isPackaged || !desktopAutoUpdater || !DESKTOP_UPDATES_SUPPORTED || !packageReady) return desktopUpdateState;
 
   let preparedAppImage = null;
-  let unsignedMacInstaller = null;
-  let unsignedMacInstallerStarted = false;
+  let preparedMacBundle = null;
   desktopUpdateInstallPromise = Promise.resolve().then(async () => {
     const targetVersion = desktopAutoUpdater.downloadedUpdateHelper?.versionInfo?.version;
     // A stale cache or a repeated action must never reinstall the running
@@ -4584,31 +4458,25 @@ ipcMain.handle('desktop-update-install', async () => {
       });
       return desktopUpdateState;
     }
-    if (process.platform === 'darwin') {
-      const runningBundle = getRunningMacApplicationBundle();
-      if (!macBundleHasDeveloperSignature(runningBundle)) {
-        try {
-          unsignedMacInstaller = prepareUnsignedMacUpdateInstaller();
-          logToFile('[update] The public macOS bundle is unsigned; using the verified atomic bundle-replacement installer.');
-        } catch (error) {
-          publishDesktopUpdateState({
-            status: 'error',
-            percent: 100,
-            bytesPerSecond: 0,
-            downloadReady: true,
-            message: describeDesktopUpdateError(error, 'Update installation'),
-          });
-          return desktopUpdateState;
-        }
-      }
-    }
-
     publishDesktopUpdateState({
       status: 'installing',
       percent: 100,
       bytesPerSecond: 0,
       message: 'Preparing EterX to restart and apply the update...',
     });
+    if (process.platform === 'darwin') {
+      const runningBundle = getRunningMacApplicationBundle();
+      if (await macBundleHasDeveloperSignature(runningBundle)) {
+        await prepareSignedMacUpdate(desktopAutoUpdater);
+      } else {
+        try {
+          preparedMacBundle = await prepareUnsignedMacUpdate(downloadedPath, runningBundle);
+        } catch (error) {
+          if (!['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
+          throw new Error('EterX cannot replace this application bundle. Move it to a writable Applications folder, reopen it, and retry the update.');
+        }
+      }
+    }
     if (process.platform === 'linux') {
       try {
         preparedAppImage = await prepareAppImageUpdate(downloadedPath, process.env.APPIMAGE);
@@ -4642,6 +4510,7 @@ ipcMain.handle('desktop-update-install', async () => {
       installLocation: desktopUpdateInstallLocation(),
       attemptedAt: new Date().toISOString(),
       appImage: preparedAppImage,
+      macBundle: preparedMacBundle,
     });
     isQuitting = true;
     publishDesktopUpdateState({
@@ -4670,57 +4539,14 @@ ipcMain.handle('desktop-update-install', async () => {
       quitForDesktopUpdate();
       return desktopUpdateState;
     }
-    if (unsignedMacInstaller) {
-      try {
-        await launchUnsignedMacUpdateInstaller(unsignedMacInstaller);
-        unsignedMacInstallerStarted = true;
-        logToFile(`[update] macOS update helper started; log: ${unsignedMacInstaller.installLog}`);
-        quitForDesktopUpdate();
-        return desktopUpdateState;
-      } catch (error) {
-        restoreDesktopRuntimeAfterInstallerFailure(error);
-        return desktopUpdateState;
-      }
+    if (preparedMacBundle) {
+      await launchUnsignedMacUpdate(preparedMacBundle, installLog);
+      preparedMacBundle = null;
+      quitForDesktopUpdate();
+      return desktopUpdateState;
     }
 
-    setImmediate(() => {
-      try {
-        // Native updaters normally terminate Electron immediately. If a
-        // platform helper silently declines to launch, restore the runtime and
-        // retain the verified package so Restart to update remains retryable.
-        desktopUpdateInstallWatchdog = setTimeout(() => {
-          desktopUpdateInstallWatchdog = null;
-          if (!mainWindow || mainWindow.isDestroyed()) return;
-          restoreDesktopRuntimeAfterInstallerFailure(new Error('The native installer did not take control of the application.'));
-        }, process.platform === 'darwin' ? 5 * 60_000 : 30_000);
-        const nativeUpdater = desktopAutoUpdater.nativeUpdater;
-        if (process.platform === 'darwin' && nativeUpdater && typeof desktopAutoUpdater.handleUpdateDownloaded === 'function') {
-          if (desktopAutoUpdater.squirrelDownloadedUpdate) {
-            desktopAutoUpdater.handleUpdateDownloaded();
-          } else {
-            // A failed/timed-out Squirrel handoff may finish later. Remove our
-            // listener on recovery so it cannot quit an app the user resumed.
-            const onReady = () => {
-              desktopUpdateNativeInstallCleanup?.();
-              desktopUpdateNativeInstallCleanup = null;
-              if (!isQuitting || desktopUpdateState.status !== 'installing') return;
-              try {
-                desktopAutoUpdater.handleUpdateDownloaded();
-              } catch (error) {
-                restoreDesktopRuntimeAfterInstallerFailure(error);
-              }
-            };
-            desktopUpdateNativeInstallCleanup = () => nativeUpdater.removeListener('update-downloaded', onReady);
-            nativeUpdater.once('update-downloaded', onReady);
-            nativeUpdater.checkForUpdates();
-          }
-        } else {
-          desktopAutoUpdater.quitAndInstall(true, true);
-        }
-      } catch (error) {
-        restoreDesktopRuntimeAfterInstallerFailure(error);
-      }
-    });
+    quitForDesktopUpdate(() => desktopAutoUpdater.nativeUpdater.quitAndInstall());
     return desktopUpdateState;
   }).catch(async error => {
     await restoreDesktopRuntimeAfterInstallerFailure(error);
@@ -4729,10 +4555,11 @@ ipcMain.handle('desktop-update-install', async () => {
     if (preparedAppImage) {
       await discardAppImageUpdate(preparedAppImage).catch(error => logToFile(`[update] Could not remove AppImage staging files: ${error?.message || error}`));
     }
-    if (unsignedMacInstaller && !unsignedMacInstallerStarted) {
-      await fs.promises.rm(unsignedMacInstaller.helperPath, { force: true }).catch(error => logToFile(`[update] Could not remove unused macOS helper: ${error?.message || error}`));
+    if (preparedMacBundle) {
+      await discardMacBundleUpdate(preparedMacBundle).catch(error => logToFile(`[update] Could not remove macOS staging files: ${error?.message || error}`));
     }
     desktopUpdateInstallPromise = null;
+    scheduleAutomaticDesktopUpdateCheck();
   });
   return desktopUpdateInstallPromise;
 });
@@ -5026,8 +4853,6 @@ app.on('will-quit', () => {
   if (app.isPackaged) void disposeCodexBridgeEnvironment(codexBridgeEnvironment);
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;
-  desktopUpdateNativeInstallCleanup?.();
-  desktopUpdateNativeInstallCleanup = null;
 });
 
 app.on('activate', function () {

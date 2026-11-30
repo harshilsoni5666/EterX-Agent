@@ -1,6 +1,20 @@
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
+const { promisify } = require('util');
+
+const run = promisify(execFile);
+
+const WAIT_FOR_APP_EXIT_COMMAND = `
+wait_for_app_exit() {
+  wait_count=0
+  while kill -0 "$1" 2>/dev/null && [ "$wait_count" -lt 120 ]; do
+    sleep 0.25
+    wait_count=$((wait_count + 1))
+  done
+  ! kill -0 "$1" 2>/dev/null
+}
+`;
 
 async function spawnInstaller(executable, args, { cwd, env, installLog }) {
   const log = await fs.promises.open(installLog, 'a', 0o600);
@@ -89,6 +103,155 @@ async function launchWindowsUpdateInstaller(updater, { appPath, installLog }) {
   });
 }
 
+async function macBundleHasDeveloperSignature(bundlePath) {
+  if (!bundlePath) throw new Error('The running EterX application bundle could not be located.');
+  try {
+    const { stderr } = await run('/usr/bin/codesign', ['-dvv', bundlePath], {
+      env: { ...process.env, LC_ALL: 'C' },
+      timeout: 10_000,
+    });
+    return /^Authority=(?:Developer ID Application|Apple Distribution|Mac App Distribution)/m.test(stderr);
+  } catch (error) {
+    if (/code object is not signed at all/i.test(error.stderr || '')) return false;
+    throw error;
+  }
+}
+
+async function prepareSignedMacUpdate(updater) {
+  const nativeUpdater = updater.nativeUpdater;
+  if (!nativeUpdater) throw new Error('The native macOS updater is unavailable.');
+  if (updater.squirrelDownloadedUpdate) return;
+
+  await new Promise((resolve, reject) => {
+    const finish = (error) => {
+      clearTimeout(timer);
+      nativeUpdater.removeListener('update-downloaded', ready);
+      nativeUpdater.removeListener('update-not-available', unavailable);
+      nativeUpdater.removeListener('error', finish);
+      if (error) reject(error);
+      else resolve();
+    };
+    const ready = () => finish();
+    const unavailable = () => finish(new Error('macOS could not stage the downloaded update. Try restarting to update again.'));
+    const timer = setTimeout(() => finish(new Error('macOS is taking too long to prepare the downloaded update. Try again.')), 5 * 60_000);
+    nativeUpdater.once('update-downloaded', ready);
+    nativeUpdater.once('update-not-available', unavailable);
+    nativeUpdater.once('error', finish);
+    try {
+      nativeUpdater.checkForUpdates();
+    } catch (error) {
+      finish(error);
+    }
+  });
+}
+
+async function prepareUnsignedMacUpdate(archivePath, bundlePath) {
+  const targetPath = await fs.promises.realpath(bundlePath);
+  const parent = path.dirname(targetPath);
+  const transactionRoot = await fs.promises.mkdtemp(path.join(parent, '.eterx-update-'));
+  const prepared = {
+    targetPath,
+    transactionRoot,
+    stagingPath: path.join(transactionRoot, 'next.app'),
+    previousPath: path.join(transactionRoot, 'previous.app'),
+  };
+  try {
+    const extractRoot = path.join(transactionRoot, 'archive');
+    await run('/usr/bin/ditto', ['-x', '-k', archivePath, extractRoot], { timeout: 10 * 60_000 });
+    const { stdout } = await run('/usr/bin/find', [extractRoot, '-type', 'd', '-name', 'EterX.app', '-prune', '-print0']);
+    const bundles = stdout.split('\0').filter(Boolean);
+    if (bundles.length !== 1) throw new Error('The verified update archive must contain one EterX.app bundle.');
+    await fs.promises.rename(bundles[0], prepared.stagingPath);
+    const executable = path.join(prepared.stagingPath, 'Contents', 'MacOS', 'EterX');
+    const executableStat = await fs.promises.lstat(executable);
+    if (!executableStat.isFile()) throw new Error('The verified macOS update is missing the EterX executable.');
+    await fs.promises.chmod(executable, executableStat.mode | 0o700);
+    await run('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', prepared.stagingPath]).catch(() => {});
+    try {
+      await run('/usr/bin/codesign', ['--verify', '--deep', prepared.stagingPath]);
+    } catch {
+      await run('/usr/bin/codesign', [
+        '--force', '--deep', '--sign', '-', '--preserve-metadata=entitlements,flags,runtime', prepared.stagingPath,
+      ]);
+    }
+    return prepared;
+  } catch (error) {
+    await discardMacBundleUpdate(prepared).catch(() => {});
+    throw error;
+  }
+}
+
+const MACOS_UPDATE_COMMAND = WAIT_FOR_APP_EXIT_COMMAND + String.raw`
+set -eu
+app_pid="$1"
+target="$2"
+staging="$3"
+previous="$4"
+transaction="$5"
+executable_pattern="$6"
+parent_exited=0
+previous_moved=0
+replacement_installed=0
+
+cleanup() {
+  exit_code=$?
+  trap - EXIT INT TERM HUP
+  if [ "$previous_moved" -eq 1 ] && [ -d "$previous" ]; then
+    if [ "$replacement_installed" -eq 1 ]; then
+      if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then exit "$exit_code"; fi
+      if ! mv "$target" "$staging"; then
+        printf 'Could not move the replacement. The previous bundle is at %s\n' "$previous"
+        exit 1
+      fi
+    fi
+    if ! mv "$previous" "$target"; then
+      if [ "$replacement_installed" -eq 1 ]; then mv "$staging" "$target" || true; fi
+      printf 'Could not restore the previous bundle from %s\n' "$previous"
+      exit 1
+    fi
+    printf '%s\n' 'The updated app could not open. Restored the previous bundle.'
+    previous_moved=0
+  fi
+  rm -rf "$transaction"
+  if [ "$previous_moved" -eq 0 ] && [ "$parent_exited" -eq 1 ]; then
+    /usr/bin/open "$target" || true
+  fi
+  exit "$exit_code"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+if ! wait_for_app_exit "$app_pid"; then
+  printf '%s\n' 'EterX did not exit. The installed bundle was left in place.'
+  exit 1
+fi
+parent_exited=1
+
+mv "$target" "$previous"
+previous_moved=1
+mv "$staging" "$target"
+replacement_installed=1
+printf 'Opening the updated bundle at %s\n' "$target"
+# The replacement retires its backup when its app window loads.
+/usr/bin/open -n -W "$target"
+`;
+
+async function launchUnsignedMacUpdate(prepared, installLog) {
+  const executable = path.join(prepared.targetPath, 'Contents', 'MacOS', 'EterX');
+  const escapedExecutable = executable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  await spawnInstaller('/bin/sh', [
+    '-c', MACOS_UPDATE_COMMAND, 'eterx-macos-update',
+    String(process.pid), prepared.targetPath, prepared.stagingPath, prepared.previousPath,
+    prepared.transactionRoot, `^${escapedExecutable}([[:space:]]|$)`,
+  ], { cwd: path.dirname(prepared.targetPath), installLog });
+}
+
+function discardMacBundleUpdate(prepared) {
+  return discardUpdateStaging(prepared, 'next.app', 'previous.app');
+}
+
 async function prepareAppImageUpdate(archivePath, appImagePath) {
   if (typeof appImagePath !== 'string' || !path.isAbsolute(appImagePath)) {
     throw new Error('The installed AppImage path is unavailable. Reopen the official AppImage and try again.');
@@ -124,7 +287,7 @@ async function prepareAppImageUpdate(archivePath, appImagePath) {
   }
 }
 
-const APPIMAGE_UPDATE_COMMAND = String.raw`
+const APPIMAGE_UPDATE_COMMAND = WAIT_FOR_APP_EXIT_COMMAND + String.raw`
 app_pid="$1"
 target="$2"
 staging="$3"
@@ -138,12 +301,7 @@ discard_staging() {
   rmdir -- "$transaction"
 }
 
-wait_count=0
-while kill -0 "$app_pid" 2>/dev/null && [ "$wait_count" -lt 120 ]; do
-  sleep 0.25
-  wait_count=$((wait_count + 1))
-done
-if kill -0 "$app_pid" 2>/dev/null; then
+if ! wait_for_app_exit "$app_pid"; then
   printf '%s\n' 'EterX did not exit. The installed AppImage was left in place.'
   discard_staging
   exit 1
@@ -187,7 +345,11 @@ async function launchAppImageUpdate(prepared, { appImagePath, args, installLog }
   ], { cwd: path.dirname(prepared.targetPath), env, installLog });
 }
 
-async function discardAppImageUpdate(prepared) {
+function discardAppImageUpdate(prepared) {
+  return discardUpdateStaging(prepared, 'next.AppImage', 'previous.AppImage');
+}
+
+async function discardUpdateStaging(prepared, stagingName, previousName) {
   if (!prepared) return;
   // This can also be called from a receipt read after restarting. Only remove
   // our own transaction directory beside this exact AppImage, never a launcher
@@ -196,20 +358,36 @@ async function discardAppImageUpdate(prepared) {
   if (![targetPath, transactionRoot, stagingPath, previousPath].every(value => typeof value === 'string' && path.isAbsolute(value)) ||
     path.dirname(transactionRoot) !== path.dirname(targetPath) ||
     !path.basename(transactionRoot).startsWith('.eterx-update-') ||
-    stagingPath !== path.join(transactionRoot, 'next.AppImage') ||
-    previousPath !== path.join(transactionRoot, 'previous.AppImage')) {
-    throw new Error('The AppImage update recovery paths are invalid.');
+    stagingPath !== path.join(transactionRoot, stagingName) ||
+    previousPath !== path.join(transactionRoot, previousName)) {
+    throw new Error('The update recovery paths are invalid.');
   }
   try {
     const transactionStat = await fs.promises.lstat(transactionRoot);
     if (!transactionStat.isDirectory() || transactionStat.isSymbolicLink()) {
-      throw new Error('The AppImage update recovery directory is invalid.');
+      throw new Error('The update recovery directory is invalid.');
     }
   } catch (error) {
     if (error.code === 'ENOENT') return;
     throw error;
   }
+  // Retire the rollback path atomically before deleting files in the backup.
+  try {
+    await fs.promises.rename(previousPath, path.join(transactionRoot, 'retired'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
   await fs.promises.rm(prepared.transactionRoot, { recursive: true, force: true });
 }
 
-module.exports = { launchWindowsUpdateInstaller, prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate };
+module.exports = {
+  launchWindowsUpdateInstaller,
+  macBundleHasDeveloperSignature,
+  prepareSignedMacUpdate,
+  prepareUnsignedMacUpdate,
+  launchUnsignedMacUpdate,
+  discardMacBundleUpdate,
+  prepareAppImageUpdate,
+  launchAppImageUpdate,
+  discardAppImageUpdate,
+};
