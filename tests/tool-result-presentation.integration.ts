@@ -1,4 +1,13 @@
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  AppWindow, Bell, CalendarClock, Camera, ClipboardCheck, Eye, FilePenLine,
+  FileText, Images, Keyboard, MessageSquareMore, Monitor, MousePointerClick,
+  PanelsTopLeft, PhoneOff, Plug, ScreenShare, SquareTerminal, Timer, Video,
+} from 'lucide-react';
+import { ConnectorIcon, getConnectorId, isConnectorTrace } from '../src/components/chat/agent-icons';
+import { resolveToolTraceIcon } from '../src/components/chat/tool-trace-icons';
 import { extractWebSources, getWebActivity, hasDesignedToolPreview, toolResultFailed, webSourceUrl } from '../src/lib/tool-result-presentation';
 import { getActionSummary } from '../src/components/chat/action-summary';
 import { getImageGenerationActivity } from '../src/lib/image/image-generation-activity';
@@ -42,6 +51,47 @@ assert.equal(getWebActivity({ toolName: 'image_asset_search' }), null);
 assert.equal(getWebActivity({ toolName: 'search_codebase', iconCategory: 'search' }), null);
 assert.equal(getActionSummary({ toolName: 'web_search', toolArgs: { action: 'research' } }).singular, 'Researched the web');
 assert.equal(getActionSummary({ toolName: 'imported_action_results' }).singular, 'Tool sequence results');
+
+for (const [toolName, icon] of Object.entries({
+  workspace_edit_file: FilePenLine,
+  workspace_workbench: PanelsTopLeft,
+  screenshot_capture: Camera,
+  desktop_notification: Bell,
+  scheduled_tasks: CalendarClock,
+  wait_timer: Timer,
+  image_asset_search: Images,
+  video_generator: Video,
+  ask_user: MessageSquareMore,
+  connector_mcp: Plug,
+  agent_builder_run_quality_check: ClipboardCheck,
+  end_call: PhoneOff,
+  screen_share_control: ScreenShare,
+  manage_scheduled_tasks: CalendarClock,
+  run_terminal_command: SquareTerminal,
+})) {
+  assert.equal(resolveToolTraceIcon({ toolName, iconCategory: 'computer' }), icon, toolName);
+}
+assert.equal(resolveToolTraceIcon({ tool: 'functions.browserControl' }), AppWindow);
+assert.equal(resolveToolTraceIcon({ tool: 'mcp__eterx__browser_control', toolArgs: { action: 'dblclick' } }), MousePointerClick);
+assert.equal(resolveToolTraceIcon({ tool: 'screen_agent', toolArgs: { action: 'see_region' } }), Eye);
+assert.equal(resolveToolTraceIcon({ name: 'computer', args: { action: 'type_into' } }), Keyboard);
+assert.equal(resolveToolTraceIcon({ name: 'computer' }), Monitor);
+assert.equal(resolveToolTraceIcon({ type: 'browser', text: 'Right clicked' }), MousePointerClick);
+assert.equal(resolveToolTraceIcon({ text: 'Reading file' }), FileText);
+assert.equal(resolveToolTraceIcon({ toolName: 'workspace_run_command', text: 'Clicked', toolArgs: { command: 'read skill.md' } }), SquareTerminal);
+assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', text: 'Clicked', iconCategory: 'computer' }), undefined);
+assert.equal(resolveToolTraceIcon({ toolName: 'custom_capability', icon: 'filetext', iconCategory: 'file_read' }), FileText);
+assert.equal(resolveToolTraceIcon({ toolName: 'mcp__unlisted__read' }), undefined);
+assert.equal(resolveToolTraceIcon({ toolName: 'constructor' }), undefined);
+
+const githubCall = { toolName: 'mcp__github__search_repositories' };
+assert.equal(isConnectorTrace(githubCall), true);
+assert.equal(getConnectorId(githubCall), 'github');
+assert.equal(isConnectorTrace({ toolName: 'connector_mcp' }), true);
+assert.equal(isConnectorTrace({ toolName: 'workspace_run_command', toolArgs: { command: 'echo github' } }), false);
+assert.match(renderToStaticMarkup(createElement(ConnectorIcon, { connectorId: 'github' })), /\/icons\/connectors\/github\.svg/);
+assert.match(renderToStaticMarkup(createElement(ConnectorIcon, { connectorId: 'bluebubbles' })), /lucide-messages-square/);
+assert.equal(renderToStaticMarkup(createElement(ConnectorIcon, { connectorId: 'unknown_service' })), '');
 
 for (const result of ['raw transcript', { secret: { nested: 'raw JSON' } }, { results: [source] }, { success: true, output: 'raw output' }]) {
   assert.equal(hasDesignedToolPreview('unknown_tool', result), false);

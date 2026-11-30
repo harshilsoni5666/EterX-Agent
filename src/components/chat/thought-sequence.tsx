@@ -22,8 +22,7 @@ import {
   ChevronRight, ChevronDown, Monitor, ShieldHalf, Copy, CheckCircle, Maximize2, CornerDownLeft,
   RefreshCw, ExternalLink, Check, Globe, Smartphone, Tablet, Terminal, ArrowRight,
   Search, FileText, Hash, FolderOpen, Folder, AlertTriangle, MessageSquare,
-  AppWindow, BookOpen, Bot, Clock, FileMinus, FilePenLine, FilePlus, Mouse,
-  MousePointerClick, SquareTerminal, Timer,
+  AppWindow, FileMinus, FilePenLine, FilePlus, MessageSquareMore, SquareTerminal, Timer,
 } from 'lucide-react';
 // @ts-ignore
 import ReactMarkdown from 'react-markdown';
@@ -218,23 +217,17 @@ const stripTrailingFileName = (value: string, fileName: string) => {
   return stripped || value;
 };
 
-const shouldUseTerminalIcon = (log: any, _subtitle = '', preview?: any) => {
-  const text = String(log?.text || '');
-  const iconCategory = String(log?.iconCategory || '').toLowerCase();
+const shellInvocationTools = new Set(['workspace_run_command', 'terminal_access', 'exec_command', 'write_stdin']);
 
-  // Connector traces can contain words such as "run", "server", or
-  // "request" in their action/arguments. They are external-service activity,
-  // not shell activity, and must stay on the connector visual path.
+const isTerminalTrace = (log: any, preview?: any) => {
   if (isConnectorTrace(log)) return false;
   if (log?.type === 'file_edit' || preview?.type === 'file_preview') return false;
-  if (iconCategory === 'terminal') return true;
-  if (preview?.type === 'console_output') return true;
-  if (log?.type === 'console_output') return true;
+  if (preview?.type === 'console_output' || log?.type === 'console_output') return true;
   const toolName = normalizeToolTraceName(log?.toolName || log?.tool || log?.name).toLowerCase();
-  if (['workspace_run_command', 'terminal_access', 'exec_command', 'write_stdin'].includes(toolName)) return true;
-  // Legacy labels are exact; arbitrary arguments and filenames never decide
-  // whether a trace represents a shell invocation.
-  return ['Running command', 'Running project command', 'Ran command', 'Ran commands'].includes(text);
+  if (shellInvocationTools.has(toolName)) return true;
+  const icon = resolveToolTraceIcon(log);
+  const terminalCategory = String(log?.iconCategory || '').toLowerCase() === 'terminal';
+  return icon !== Timer && (terminalCategory || (!toolName && icon === SquareTerminal));
 };
 
 const displayedTextRegistry = new Map<string, number>();
@@ -2566,9 +2559,8 @@ const getTerminalCommandText = (log: any, preview?: any, fallback = '') => {
 };
 
 const isTerminalActionLike = (log: any, preview?: any) => {
-  const subtitle = String(log?.secondary || log?.command || log?.cmd || '');
   if (log?.type === 'console_output') return true;
-  return log?.type === 'command' && shouldUseTerminalIcon(log, subtitle, preview);
+  return log?.type === 'command' && (isTerminalTrace(log, preview) || resolveToolTraceIcon(log) === Timer);
 };
 
 const ACTION_CONTEXT_TYPES = new Set([
@@ -2602,22 +2594,6 @@ const shouldRenderThoughtSegment = (log: any, flowLogs: any[], idx: number) => {
   // Keep the same visibility contract as the primary chat feed. In
   // particular, a closed empty direct-chat shell is not a thought card.
   return shouldRenderThoughtStream(log);
-};
-
-const isTimerAction = (log: any, command: string = '') => {
-  const toolName = String(log?.toolName || log?.tool || log?.name || '').toLowerCase();
-  if (toolName === 'scheduled_tasks') return false;
-  if (['wait_timer', 'sleep', 'timer', 'wait'].includes(toolName)) return true;
-  if (toolName) return false;
-  const text = String(log?.text || '').toLowerCase();
-  const cmd = String(command || log?.secondary || '').toLowerCase();
-  return (
-    ['schedule', 'wait_timer', 'sleep', 'timer', 'wait'].includes(toolName) ||
-    /^(?:schedule|wait_timer|sleep|timer|wait)\b/i.test(text) ||
-    /^(?:schedule|wait_timer|sleep|timer|wait)\b/i.test(cmd) ||
-    /\b(?:wait_timer|schedule)\b/i.test(text) ||
-    /\b(?:wait_timer|schedule)\b/i.test(cmd)
-  );
 };
 
 const extractTimerDurationLabel = (log: any, durationMs?: number) => {
@@ -2697,8 +2673,7 @@ const TerminalTraceCard = ({
   subtitle?: string;
   inCard?: boolean;
 }) => {
-  const connectorId = getConnectorId(log);
-  const connectorAction = isConnectorTrace(log);
+  const connectorId = isConnectorTrace(log) ? getConnectorId(log) : null;
   const command = getTerminalCommandText(log, preview, subtitle) || 'terminal command';
   const collapsedCommand = getCollapsedTerminalCode(log, preview, command);
   const rawResult = preview?.result ?? log?.toolResult;
@@ -2765,7 +2740,7 @@ const TerminalTraceCard = ({
   const isFailed = !isStreaming && exitCode !== undefined && exitCode !== 0;
   const durationLabel = formatTerminalMetaDuration(durationMs, isStreaming);
   
-  const isTimer = isTimerAction(log, command);
+  const isTimer = resolveToolTraceIcon(log) === Timer;
   // Terminal output is always opt-in. Streaming output must never expand the
   // inline console or steal attention from the live action sequence.
   const [isExpanded, setIsExpanded] = useState(false);
@@ -2783,7 +2758,7 @@ const TerminalTraceCard = ({
       <div className={`eterx-terminal-trace w-full ${ inCard ? '' : ACTION_CARD_CLASS }`}>
         <div className={`eterx-terminal-trace-row flex w-full items-center gap-1.5 py-0.5 text-left ${ inCard ? 'min-h-[29px] px-1' : 'min-h-[34px] px-2.5' }`}>
           <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
-            {connectorAction ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <Clock className={`h-[15px] w-[15px] ${ isStreaming ? 'text-[#67C58A]' : 'text-[#A39B91]' }`} strokeWidth={2} />}
+            <Timer size={15} strokeWidth={1.8} aria-hidden="true" color={isStreaming ? '#67C58A' : 'currentColor'} />
           </span>
           <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
             {headerLabel}
@@ -2826,7 +2801,7 @@ const TerminalTraceCard = ({
         className={`eterx-terminal-trace-row group grid w-full ${ rowGridClass } items-center gap-1.5 py-0.5 text-left transition-colors outline-hidden focus:outline-hidden focus-visible:outline-hidden focus-visible:ring-0 ${ inCard ? 'min-h-[29px] px-1 hover:bg-white/[0.024]' : 'min-h-[34px] px-2.5 hover:bg-white/[0.024]' }`}
       >
         <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
-          {connectorAction ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <SquareTerminal size={15} strokeWidth={1.8} aria-hidden="true" />}
+          {connectorId ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <SquareTerminal size={15} strokeWidth={1.8} aria-hidden="true" />}
         </span>
         <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {isExpanded ? title : compactTitle}
@@ -3134,7 +3109,7 @@ const FileChangeTraceCard = ({
 
   const canExpand = hasFileOperationResult || canPreview || hasFileTarget;
   const isDeleteAction = resultOperation === 'deleted' || (!resultOperation && /^(?:delet|remov)/i.test(displayVerb));
-  const ActionIcon = isDeleteAction ? FileMinus : isCreateAction ? FilePlus : FilePenLine;
+  const ActionIcon = iconCategory === 'file_read' ? FileText : isDeleteAction ? FileMinus : isCreateAction ? FilePlus : FilePenLine;
 
   const activate = (event: React.MouseEvent | React.KeyboardEvent) => {
     event.stopPropagation();
@@ -3258,8 +3233,8 @@ const ActionChip = ({
     /\b(?:read(?:ing)?|view(?:ing)?)\s+files?\b/i.test(String(log.text || ''))
   );
   const { openPanel } = useFilePanelActions();
-  const connectorId = useMemo(() => getConnectorId(log), [log]);
   const connectorAction = useMemo(() => isConnectorTrace(log), [log]);
+  const connectorId = useMemo(() => connectorAction ? getConnectorId(log) : null, [connectorAction, log]);
   const logFileTargets = useMemo(() => collectFileTargets(log), [log]);
   // Subtitle: the secondary arg (command string, URL, query, etc.)
   const subtitle = (isEdit || isRead)
@@ -3604,6 +3579,7 @@ const ActionChip = ({
 
   // Think chips: no icon, just label
   const isThinkChip = log.text === 'Think' || log.type === 'think';
+  const ActionIcon = resolveToolTraceIcon(log);
   const handleTogglePreview = (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
     if (preview) setIsExpanded(open => !open);
@@ -3639,37 +3615,15 @@ const ActionChip = ({
         }}
         className={`eterx-action-chip grid w-full grid-cols-[20px_auto_minmax(0,1fr)_auto] items-center gap-1.5 py-0.5 transition-colors group ${ inCard ? 'min-h-[29px] rounded-none border-0 bg-transparent px-1 hover:bg-white/[0.026]' : preview ? `min-h-[34px] px-2.5 ${ ACTION_CARD_CLASS } cursor-pointer hover:border-white/[0.12] hover:bg-[#181817]/70` : `min-h-[34px] px-2.5 ${ ACTION_CARD_CLASS } cursor-default hover:bg-[#171716]/60` } ${ preview ? 'cursor-pointer' : 'cursor-default' }`}
       >
-        {!isThinkChip && (() => {
-          // Terminal-style traces can arrive with custom text and older computer categories.
-          const isCreateChip = isEdit && (
-            meta.verbDone === 'Created' ||
-            meta.verbLive === 'Creating' ||
-            /^(?:creat|generat|scaffold|writ)/i.test(displayVerbLabel)
-          );
-          const isDeleteChip = isEdit && (
-            meta.verbDone === 'Deleted' ||
-            meta.verbLive === 'Deleting' ||
-            /^(?:delet|remov)/i.test(displayVerbLabel)
-          );
-          const ActionIcon = isDeleteChip
-            ? FileMinus
-            : isCreateChip
-              ? FilePlus
-              : isEdit
-                ? FilePenLine
-                : resolveToolTraceIcon(log);
-          return (
-            <span
-              className={`eterx-action-icon flex h-5 w-5 items-center justify-center shrink-0 ${ connectorAction ? 'rounded-[6px] border border-white/[0.08] bg-white/[0.035] shadow-none' : '' }`}
-              data-connector={connectorId || (connectorAction ? 'connected-service' : undefined)}
-            >
-              {connectorAction
-                ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
-                : <ActionIcon size={15} strokeWidth={1.8} aria-hidden="true" color={isLiveChip ? '#E8E6E3' : '#DAD6CF'} />}
-            </span>
-          );
-        })()}
-        {isThinkChip && <span className="h-5 w-5 shrink-0" />}
+        <span
+          className={`eterx-action-icon flex h-5 w-5 items-center justify-center shrink-0 ${ connectorAction && (connectorId || ActionIcon) ? 'rounded-[6px] border border-white/[0.08] bg-white/[0.035] shadow-none' : '' }`}
+          data-connector={connectorId || (connectorAction && ActionIcon ? 'connected-service' : undefined)}
+          aria-hidden="true"
+        >
+          {!isThinkChip && (connectorId
+            ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
+            : ActionIcon && <ActionIcon size={15} strokeWidth={1.8} color={isLiveChip ? '#E8E6E3' : '#DAD6CF'} />)}
+        </span>
         <Shimmer active={isLiveChip} className="eterx-action-verb shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">{displayVerbLabel}</Shimmer>
         {hasFile && (
           <span className="flex min-w-0 items-center gap-2">
@@ -3930,7 +3884,7 @@ const AskUserTimelineCard = ({ log, isLive }: { log: any; isLive: boolean }) => 
           {answered ? (
             <Check className="h-4 w-4 text-[#DAD6CF]" />
           ) : (
-            <Bot size={16} strokeWidth={1.8} aria-hidden="true" color="#DAD6CF" />
+            <MessageSquareMore size={16} strokeWidth={1.8} aria-hidden="true" color="#DAD6CF" />
           )}
         </span>
         <Shimmer active={!answered && isLive} className="shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
@@ -3990,7 +3944,7 @@ const ControlActivityGroup = ({
   const explicitLiveIndex = actionLogs.findLastIndex(isFeedTraceOpen);
   const fallbackActionIndex = items[lastItemIndex]?.kind === 'control_actions' ? actionLogs.length - 1 : -1;
   const currentActionIndex = isActive ? (explicitLiveIndex >= 0 ? explicitLiveIndex : fallbackActionIndex) : -1;
-  const SurfaceIcon = surface === 'computer' ? MousePointerClick : AppWindow;
+  const SurfaceIcon = surface === 'computer' ? Monitor : AppWindow;
   const label = surface === 'computer' ? 'Computer use' : 'Browser use';
   let actionIndex = 0;
 
@@ -4105,7 +4059,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   for (const log of logs) {
     if (log.type === 'thought_stream') continue;
     const fileEdit = log.type === 'file_edit';
-    const command = !fileEdit && shouldUseTerminalIcon(log);
+    const command = !fileEdit && isTerminalTrace(log);
     const actionText = String(log.text || '');
     const summary = !fileEdit && !command ? getActionSummary(log) : undefined;
     const category = fileEdit ? 'edit' : command ? 'command' : summary!.key;
@@ -4155,7 +4109,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     .map(value => String(value || '').trim())
     .find(value => value && value.length <= 96);
   const thinking = currentAction?.type === 'thought_stream';
-  const runningCommand = Boolean(currentAction && shouldUseTerminalIcon(currentAction));
+  const runningCommand = Boolean(currentAction && isTerminalTrace(currentAction));
   // Show an invocation only while that command is actually running. Settled
   // groups keep their normal summary, including "Ran commands".
   const commandHeadingLog = runningCommand ? currentAction : undefined;
@@ -4200,31 +4154,9 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   // Command names and paths are case-sensitive; do not title-case them.
   const heading = commandHeading ? displayHeading : displayHeading.charAt(0).toUpperCase() + displayHeading.slice(1);
   const iconLog = commandHeadingLog || (isActive ? currentAction : logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream'));
-  const showIcon = Boolean(commandHeadingLog || (iconLog && iconLog.type !== 'thought_stream' && !/^(?:working|thinking)(?:\s|$)/i.test(heading)));
-  const isSkillAction = liveSummary?.key === 'skill' || /skill/i.test(heading) || iconLog?.toolName === 'get_skill_guidelines';
-  const isCreateGroup = (creationOnly && iconLog?.type === 'file_edit') || /^(?:created|creating)\b/i.test(heading);
-  const isEditGroup = iconLog?.type === 'file_edit' && !isCreateGroup;
-  const isBrowserGroup = /browser|opened chrome|opening chrome|started browser|chrome/i.test(heading);
-  const isRightOrLeftClick = /right[\s_-]*click|left[\s_-]*click/i.test(heading);
-  const isClickGroup = /\b(?:click|clicked|clicking|double[\s_-]*click)\b/i.test(heading);
-
-  // Words inside shell arguments must not turn a terminal into a skill,
-  // browser or file-edit icon.
-  const SummaryIcon = commandHeadingLog
-    ? SquareTerminal
-    : isSkillAction
-    ? BookOpen
-    : isRightOrLeftClick
-      ? Mouse
-      : isClickGroup
-        ? MousePointerClick
-        : isBrowserGroup
-          ? AppWindow
-          : isCreateGroup
-            ? FilePlus
-            : isEditGroup
-              ? FilePenLine
-              : resolveToolTraceIcon(iconLog);
+  const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog);
+  const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
+  const showIcon = Boolean(iconLog?.type !== 'thought_stream' && (SummaryIcon || connectorId));
 
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
@@ -4245,9 +4177,9 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         className="eterx-action-sequence-header flex min-h-[34px] w-full items-center gap-2 rounded-md px-1 py-1 text-left text-[13px] font-medium text-[#96938E] transition-colors hover:text-[#D5CFC7] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/25"
       >
         <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center" data-visible={showIcon ? 'true' : 'false'} aria-hidden="true">
-          {showIcon && (!commandHeadingLog && isConnectorTrace(iconLog)
-            ? <ConnectorIcon connectorId={getConnectorId(iconLog)} size={15} showTooltip={false} />
-            : <SummaryIcon size={15} strokeWidth={1.8} />)}
+          {showIcon && (connectorId
+            ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
+            : SummaryIcon && <SummaryIcon size={15} strokeWidth={1.8} />)}
         </span>
         <span className="eterx-sequence-heading min-w-0 truncate select-none">
           <Shimmer
