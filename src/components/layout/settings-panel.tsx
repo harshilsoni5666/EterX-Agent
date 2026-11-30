@@ -4106,7 +4106,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                           <SectionHeader title="Permissions" />
                           <SettingsStack>
-                            <SettingsStackRow title="Default to full access" description="Use Full access for chats without a saved permission selection. Saved chat choices are not changed.">
+                            <SettingsStackRow title="Default to full access" description="Hide the permissions button in all chats. Chats use their saved permission mode when available and Full access otherwise.">
                               <Toggle label="Default to full access" enabled={settings.alwaysFullAccess} onChange={value => updateSetting('alwaysFullAccess', value)} />
                             </SettingsStackRow>
                           </SettingsStack>

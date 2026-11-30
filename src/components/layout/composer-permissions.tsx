@@ -3,7 +3,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Check, Hand, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { readChatPermissionPreference, subscribeChatPermissionPreference, writeChatPermissionMode } from '../../lib/chat-permission-preferences';
+import {
+  readChatPermissionPreference,
+  readDefaultToFullAccess,
+  subscribeChatPermissionPreference,
+  writeChatPermissionMode,
+} from '../../lib/chat-permission-preferences';
 import { isChatPermissionMode, type ChatPermissionMode, type PendingToolApproval, type ToolApprovalDecision } from '../../lib/chat-permissions';
 import { requestJson } from '../../lib/request-json';
 import styles from './composer-permissions.module.css';
@@ -21,15 +26,23 @@ export function ComposerPermissionSelector({ chatId }: {
   chatId?: string | null;
 }) {
   const workspaceVisible = useWorkspacePaneVisible();
+  const defaultToFullAccess = useSyncExternalStore(
+    subscribeChatPermissionPreference,
+    readDefaultToFullAccess,
+    () => false,
+  );
   const [open, setOpen] = useState(false);
   useLayoutEffect(() => {
-    if (!workspaceVisible) setOpen(false);
-  }, [workspaceVisible]);
+    if (!workspaceVisible || defaultToFullAccess) setOpen(false);
+  }, [workspaceVisible, defaultToFullAccess]);
 
   const mode = useSyncExternalStore(subscribeChatPermissionPreference, () => readChatPermissionPreference(chatId), () => 'full' as const);
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
+
+  if (defaultToFullAccess) return null;
+
   const { Icon, label } = MODES[mode];
 
   const selectMode = async (nextMode: ChatPermissionMode) => {

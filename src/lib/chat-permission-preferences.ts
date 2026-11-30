@@ -6,13 +6,19 @@ const SETTINGS_KEY = 'eterx_settings';
 const STORAGE_UPDATE = 'eterx-folder-storage-updated';
 const modeKey = (chatId?: string | null) => `${MODE_KEY}:${chatId ? `chat:${chatId}` : 'draft'}`;
 
+export function readDefaultToFullAccess(): boolean {
+  try {
+    const settings = JSON.parse(appStorage.getItem(SETTINGS_KEY) || '{}');
+    return settings?.alwaysFullAccess === true;
+  } catch {
+    return false;
+  }
+}
+
 export function readChatPermissionPreference(chatId?: string | null): ChatPermissionMode {
   const saved = appStorage.getItem(modeKey(chatId));
   if (isChatPermissionMode(saved)) return saved;
-  try {
-    const settings = JSON.parse(appStorage.getItem(SETTINGS_KEY) || '{}');
-    if (settings?.alwaysFullAccess === true) return 'full';
-  } catch { /* Fall back to the legacy default. */ }
+  if (readDefaultToFullAccess()) return 'full';
   return normalizeChatPermissionMode(appStorage.getItem(MODE_KEY));
 }
 

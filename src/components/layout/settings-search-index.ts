@@ -14,7 +14,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   general: [
     { title: 'Work mode', keywords: 'general everyday specialist autonomous proxy agent workflow', target: 'work-mode' },
     { title: 'Permissions', keywords: 'sandbox file access allow workspace network commands approvals' },
-    { title: 'Always full access', section: 'Permissions', keywords: 'hide permission selector unrestricted file access network commands approvals' },
+    { title: 'Default to full access', section: 'Permissions', keywords: 'always full access hide permission selector unrestricted file access network commands approvals' },
     { title: 'Send a prompt', keywords: 'chat composer enter return shift newline multiline send button keyboard down arrow shortcut' },
     { title: 'Continue active chats in background', keywords: 'keep running closed hidden minimized window tasks gateway' },
     { title: 'Run scheduled chats in background', keywords: 'automation scheduled tasks recurring due wake gateway' },
