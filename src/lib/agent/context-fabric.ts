@@ -1096,6 +1096,9 @@ export function repairContinuityCapsule(
   return { capsule: repaired, audit: auditContinuityCapsule(repaired, manifest) };
 }
 
+// The tool context carries the fabric already acquired for the active turn.
+export const TOOL_CONTEXT_FABRIC = Symbol('tool context fabric');
+
 export class ContextFabric {
   private facts = new Map<string, ContextFact>();
   private activeFactIdByIdentity = new Map<string, string>();
@@ -1121,6 +1124,7 @@ export class ContextFabric {
   }>();
   private latestCompactionCheckpoint: ContextCompactionCheckpoint | null = null;
   private ephemeralPages = new Map<string, string>();
+  private pendingPages = new Map<string, Buffer>();
   private memoryPolicy: MemoryPolicyState = {
     weights: { ...DEFAULT_MEMORY_WEIGHTS },
     successfulOutcomes: 0,
@@ -2368,6 +2372,9 @@ export class ContextFabric {
     if (!this.durable) {
       this.ephemeralPages.set(pageRef, serialized);
     } else {
+      // Reuse the buffer already owned by the write queue. The active turn can
+      // open this exact page while earlier, unrelated writes are still pending.
+      this.pendingPages.set(pageRef, serializedBuffer);
       this.enqueuePersistence(async () => {
         const pagesDir = path.join(this.scopeDir, 'pages');
         await fs.ensureDir(pagesDir);
@@ -2378,6 +2385,7 @@ export class ContextFabric {
             compressed,
             async existing => (await gunzipContextPage(existing)).equals(serializedBuffer),
           );
+          this.pendingPages.delete(pageRef);
           return;
         }
         const chunkRefs: string[] = [];
@@ -2410,6 +2418,7 @@ export class ContextFabric {
             }
           },
         );
+        this.pendingPages.delete(pageRef);
       });
     }
     this.emit('episode', { episode });
@@ -2417,7 +2426,6 @@ export class ContextFabric {
   }
 
   async openPage(pageRef: string): Promise<unknown> {
-    await this.flushPersistenceOperations();
     const normalized = String(pageRef || '').replace(/\\/g, '/').replace(/^\/+/, '');
     if (!normalized.startsWith('pages/') || normalized.includes('..')) {
       throw new Error('Invalid context page reference.');
@@ -2429,14 +2437,15 @@ export class ContextFabric {
     const episodeId = this.episodeIdByPageRef.get(normalized);
     const episode = episodeId ? this.episodes.get(episodeId) : undefined;
     if (!episode) throw new Error(`Unknown context page: ${normalized}`);
-    if (!this.durable) {
-      const serialized = this.ephemeralPages.get(normalized);
-      if (serialized === undefined) throw new Error(`Unknown ephemeral context page: ${normalized}`);
-      if (sha256(serialized) !== episode.contentHash) throw new Error('Context page integrity check failed.');
-      try { return JSON.parse(serialized); } catch { return serialized; }
-    }
-    let serialized = '';
-    if (normalized.endsWith('.manifest.json')) {
+    const pending = this.pendingPages.get(normalized);
+    let serialized: string;
+    if (pending) {
+      serialized = pending.toString('utf8');
+    } else if (!this.durable) {
+      const page = this.ephemeralPages.get(normalized);
+      if (page === undefined) throw new Error(`Unknown ephemeral context page: ${normalized}`);
+      serialized = page;
+    } else if (normalized.endsWith('.manifest.json')) {
       const manifestStat = await fs.stat(absolute);
       if (!manifestStat.isFile() || manifestStat.size > MAX_PAGE_MANIFEST_BYTES) {
         throw new Error('Context page manifest exceeds its bounded size.');

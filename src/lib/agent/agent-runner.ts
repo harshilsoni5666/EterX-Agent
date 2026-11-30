@@ -84,7 +84,7 @@ import { getImageGenerationRouteBrief } from '../image/image-generation-runtime'
 import { getVideoGenerationRouteBrief } from '../video/video-generation-runtime';
 import { getApiRetries, isInterruptedProviderStream, isProviderContextLimitError, isProviderFailoverError, waitForApiRetry } from './api-retry';
 import { assertSuccessfulCompatibleFinish } from './provider-capabilities';
-import { getContextFabricForChat } from './context-fabric';
+import { getContextFabricForChat, TOOL_CONTEXT_FABRIC, type ContextFabric } from './context-fabric';
 import { hydratePersistedConversationContext } from './conversation-context';
 import { detectChatBoundaryFromHistory } from './chat-boundary';
 import { CONTEXT_CONTINUITY_OPERATING_POLICY } from './context-operating-policy';
@@ -1515,6 +1515,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
                     call.name,
                     call.args,
                     config,
+                    contextFabric,
                     pushSideEvent,
                     toolAbortController.signal,
                     call.uiToolCallId,
@@ -1894,6 +1895,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
     toolName: string,
     args: any,
     config: AgentRunnerConfig,
+    contextFabric: ContextFabric,
     onTrace?: (trace: any) => void,
     abortSignal?: AbortSignal,
     ownerTraceId?: string,
@@ -1931,7 +1933,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       agentRunner: this,
       projectId: chatId,
       chatId,
-      conversationScopeId: chatId,
+      conversationScopeId: contextFabric.scopeId,
       agentSessionId: config.agentSessionId || '',
       telegramBot: config.pinnedContext?.telegramBot,
       ownerChatId: config.pinnedContext?.ownerChatId || chatId,
@@ -2013,6 +2015,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
     if (blockedTool) return blockedTool;
 
     const toolExec = createToolExecutionContext(context, onTrace);
+    toolExec.context[TOOL_CONTEXT_FABRIC] = contextFabric;
     // Priority 1: Resolved tool from agent profile
     try {
       toolExec.throwIfCancelled();

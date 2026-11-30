@@ -4,9 +4,13 @@ import path from 'node:path';
 import fs from 'fs-extra';
 import {
   ContextFabric,
+  TOOL_CONTEXT_FABRIC,
   auditContinuityCapsule,
+  getContextFabricForChat,
   repairContinuityCapsule,
 } from '../src/lib/agent/context-fabric';
+import { stableScopeSegment } from '../src/lib/agent/context-scope';
+import { contextMemoryTool } from '../src/lib/agent/tools/core/context_memory';
 
 async function withTemporaryRoot(run: (root: string) => Promise<void>): Promise<void> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eterx-context-fabric-'));
@@ -47,6 +51,41 @@ async function testRawToolResultSurvivesPromptCompaction(): Promise<void> {
     const recovered = await fabric.openPage(episode.pageRef) as any;
     assert.match(recovered.result.stdout, new RegExp(sentinel));
     assert.equal(recovered.result._compacted, undefined);
+  });
+}
+
+async function testRecallDoesNotWaitForPendingWrites(): Promise<void> {
+  await withTemporaryRoot(async root => {
+    const chatId = 'active-recall';
+    const fabric = await getContextFabricForChat(chatId, { storageRoot: root });
+    fabric.observeUserRequest('The earlier report used basalt checksums.');
+    await fabric.flushLedger();
+    const earlierPage = fabric.listEpisodes()[0].pageRef;
+
+    const lock = path.join(root, stableScopeSegment(chatId), 'events.jsonl.lock');
+    await fs.writeFile(lock, 'test writer lease', { flag: 'wx' });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const latest = fabric.remember({ kind: 'decision', text: 'Use granite checksums for the final report.' });
+      fabric.observeUserRequest('Find the granite checksum in the new report.');
+      const latestPage = fabric.listEpisodes().at(-1)!.pageRef;
+      const context = { projectId: chatId, [TOOL_CONTEXT_FABRIC]: fabric };
+      const reads = Promise.all([
+        contextMemoryTool.execute({ action: 'search', query: 'granite checksums' }, context),
+        contextMemoryTool.execute({ action: 'open', pageRef: earlierPage }, context),
+        contextMemoryTool.execute({ action: 'open', pageRef: latestPage }, context),
+      ]);
+      const [search, earlier, pending] = await Promise.race([reads, new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('Recall waited for the ledger writer.')), 2_000);
+      })]);
+      assert.ok(search.facts.some((fact: { id: string }) => fact.id === latest.id));
+      assert.match(earlier.content, /basalt checksums/);
+      assert.match(pending.content, /granite checksum/);
+    } finally {
+      clearTimeout(timeout);
+      await fs.remove(lock);
+      await fabric.flushLedger();
+    }
   });
 }
 
@@ -265,6 +304,7 @@ async function testTranscriptImportAndTaskBoundaryAreNonDestructive(): Promise<v
 async function main(): Promise<void> {
   await testLosslessPageRoundTrip();
   await testRawToolResultSurvivesPromptCompaction();
+  await testRecallDoesNotWaitForPendingWrites();
   testBitemporalContradictionsPreserveHistory();
   await testEphemeralSnapshotKeepsExactPages();
   testGraphRetrievalBridgesVocabularyMismatch();
