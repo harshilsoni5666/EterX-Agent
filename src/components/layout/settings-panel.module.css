@@ -658,20 +658,40 @@
   cursor: pointer;
 }
 
+.promptInlineHint {
+  white-space: nowrap;
+}
+
+.promptKey {
+  display: inline-block;
+  min-inline-size: 1.5em;
+  padding-inline: 0.35em;
+  border: 1px solid color-mix(in srgb, var(--settings-text) 16%, transparent);
+  border-radius: 4px;
+  background: var(--settings-control);
+  color: var(--settings-text);
+  font: inherit;
+  font-size: 0.88em;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+}
+
 .promptSendIcon {
   display: inline-grid;
-  width: 17px;
-  height: 17px;
+  inline-size: 1.3em;
+  block-size: 1.3em;
+  margin-inline-end: 0.3em;
   place-items: center;
   border-radius: 50%;
   background: var(--composer-send-surface, var(--settings-primary));
   color: var(--composer-send-ink, var(--settings-on-primary));
-  vertical-align: -4px;
+  vertical-align: middle;
 }
 
 .promptSendIcon svg {
-  width: 11px;
-  height: 11px;
+  inline-size: 0.85em;
+  block-size: 0.85em;
 }
 
 .segmentedControl {

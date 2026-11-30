@@ -954,7 +954,12 @@ function SendPromptSettings({ value, onChange }: {
   return (
     <>
       <SectionHeader title="Send a prompt" />
-      <p id={hintId} className={settingsPanelStyles.sectionIntro}>Press the Down Arrow at the end of a draft to add a line.</p>
+      <p id={hintId} className={settingsPanelStyles.sectionIntro}>
+        Press <kbd className={settingsPanelStyles.promptKey}>
+          <span aria-hidden="true">↓</span>
+          <span className="sr-only">Down Arrow</span>
+        </kbd> at the end of your draft to add a line in either mode.
+      </p>
       <div role="radiogroup" aria-label="Send a prompt" aria-describedby={hintId} className={`eterx-settings-stack ${settingsPanelStyles.workModes}`}>
         {options.map(option => {
           const labelId = `${name}-${option.value}-label`;
@@ -964,8 +969,14 @@ function SendPromptSettings({ value, onChange }: {
               <span className="min-w-0 flex-1">
                 <span id={labelId} className="eterx-setting-label block">{option.label}</span>
                 <span id={descriptionId} className="eterx-setting-description block">
-                  {option.value === 'send' ? 'Press Shift + Enter to add a new line.' : (
-                    <>Use the <span aria-hidden="true" className={settingsPanelStyles.promptSendIcon}><PremiumSend /></span> Send button when your prompt is ready.</>
+                  {option.value === 'send' ? (
+                    <>Press <span className={settingsPanelStyles.promptInlineHint}>
+                      <kbd className={settingsPanelStyles.promptKey}>Shift</kbd> + <kbd className={settingsPanelStyles.promptKey}>Enter</kbd>
+                    </span> to add a new line.</>
+                  ) : (
+                    <>Click <span className={settingsPanelStyles.promptInlineHint}>
+                      <span aria-hidden="true" className={settingsPanelStyles.promptSendIcon}><PremiumSend /></span>Send
+                    </span> when your prompt is ready.</>
                   )}
                 </span>
               </span>
