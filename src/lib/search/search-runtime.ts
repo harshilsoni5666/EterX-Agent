@@ -10,10 +10,11 @@ import {
   getScopedRuntimeApiKeyValues,
   type RuntimeApiKeyProvider,
 } from '../agent/runtime-api-keys';
-import { withApiKeyRounds } from '../agent/api-retry';
+import { getApiRetries, isProviderFailoverError, resolveApiRetryDelayMs, withApiKeyRounds } from '../agent/api-retry';
 import { getProviderBaseURL } from '../agent/provider-runtime';
 import { safeAxiosRequest } from '../agent/tools/shared/url_safety';
 import {
+  externalServiceError,
   externalServiceJson,
   externalServiceRequest,
   externalServiceSignal,
@@ -21,6 +22,7 @@ import {
   throwIfExternalServiceCancelled,
   waitForExternalService,
   withExternalServiceContext,
+  type ExternalServiceContext,
 } from '../external-service-runtime';
 import {
   normalizeSearchSettings,
@@ -520,12 +522,17 @@ const executeNativeProviderSearch = async (input: SearchExecutionInput, capabili
   return { provider: 'model', source: 'model', nativeSearch: true, modelProvider: provider, model: capability.model, ai_summary: responseText(payload) || null, results: normalizeItems(responseURLCitations(payload)) };
 };
 
-async function executeNativeModelSearch(input: SearchExecutionInput, context: any, capability: NativeModelSearchCapability): Promise<NormalizedSearchResult> {
+async function executeNativeModelSearch(
+  input: SearchExecutionInput,
+  context: any,
+  capability: NativeModelSearchCapability,
+  retrySettings: { apiRetries?: unknown } | undefined,
+): Promise<NormalizedSearchResult> {
   const keyProvider = capability.provider === 'grok' ? 'grok' : capability.provider;
   const keys = getScopedRuntimeApiKeyValues(context?.runtimeSettings, keyProvider as RuntimeApiKeyProvider);
   if (!keys[0]) throw new Error(`No ${capability.provider} API key is available for native model search.`);
 
-  return withApiKeyRounds(keys, context?.runtimeSettings, async apiKey => {
+  return withApiKeyRounds(keys, retrySettings, async apiKey => {
     let response: NormalizedSearchResult;
     switch (capability.provider) {
       case 'gemini': response = await executeNativeGeminiSearch(input, context, capability, apiKey); break;
@@ -941,6 +948,56 @@ const annotateProviderResponse = (response: NormalizedSearchResult, provider: Se
   };
 };
 
+const SEARCH_FALLBACK_TIMEOUT_MS = 12_000;
+
+type SearchRouteAttempt = {
+  attempt: () => Promise<NormalizedSearchResult | undefined>;
+  recordFailure: (error: unknown) => void;
+  hasFastFallback?: boolean;
+};
+
+async function trySearchRoute(route: SearchRouteAttempt, context?: ExternalServiceContext) {
+  if (!route.hasFastFallback) return route.attempt();
+  const deadline = AbortSignal.timeout(SEARCH_FALLBACK_TIMEOUT_MS);
+  const upstream = externalServiceSignal();
+  const abortSignal = upstream ? AbortSignal.any([upstream, deadline]) : deadline;
+  try {
+    const result = await withExternalServiceContext({ ...context, abortSignal }, route.attempt);
+    abortSignal.throwIfAborted();
+    return result;
+  } catch (error) {
+    throwIfExternalServiceCancelled();
+    if (deadline.aborted) {
+      throw externalServiceError(`Search route timed out after ${SEARCH_FALLBACK_TIMEOUT_MS / 1_000}s.`, 408);
+    }
+    throw error;
+  }
+}
+
+async function trySearchRoutes(routes: SearchRouteAttempt[], retries: number, context?: ExternalServiceContext) {
+  let pending = routes.map(route => ({ route, readyAt: 0 }));
+  for (let round = 0; pending.length > 0; round += 1) {
+    const next: typeof pending = [];
+    for (const { route, readyAt } of pending) {
+      const delay = readyAt - Date.now();
+      if (delay > 0) await waitForExternalService(delay);
+      throwIfExternalServiceCancelled();
+      try {
+        const response = await trySearchRoute(route, context);
+        if (response) return response;
+      } catch (error) {
+        throwIfExternalServiceCancelled();
+        route.recordFailure(error);
+        if (round < retries && isProviderFailoverError(error)) {
+          next.push({ route, readyAt: Date.now() + resolveApiRetryDelayMs(round + 1, error) });
+        }
+      }
+    }
+    const now = Date.now();
+    pending = next.sort((left, right) => Math.max(left.readyAt, now) - Math.max(right.readyAt, now));
+  }
+}
+
 export async function executeSearchWithFailover(input: SearchExecutionInput, context?: any): Promise<NormalizedSearchResult> {
   return measureFeature('search',
     () => withExternalServiceContext(context, () => executeSearchRoute(input, getRuntimeSearchSettings(), context)),
@@ -961,67 +1018,75 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
   const order = providerOrder(settings);
   if (input.provider && !order.includes(input.provider)) throw new Error('The requested search provider is not enabled in the primary or fallback order.');
   const externalOrder = input.provider ? [input.provider, ...order.filter(provider => provider !== input.provider)] : order;
-  const attemptedProviders: SearchProvider[] = [];
+  const service = actionService(action);
+  const externalRoutes = externalOrder.map(provider => {
+    const meta = SEARCH_PROVIDER_META[provider];
+    const keys = providerKeys(provider, settings, context);
+    let unavailableReason: string | undefined;
+    if (!(settings.enabledServices[provider] || []).includes(service)) {
+      unavailableReason = `${meta.label} ${service} service is disabled in External service settings.`;
+    } else if (meta.requiresKey && keys.length === 0) {
+      unavailableReason = 'No API key configured.';
+    } else if (meta.requiresEndpoint && !providerBaseURL(provider, settings)) {
+      unavailableReason = `${meta.label} needs an endpoint URL.`;
+    }
+    return { provider, keys, unavailableReason };
+  });
+  const lastAvailableProvider = externalRoutes.findLast(route => !route.unavailableReason)?.provider;
+  const attemptedProviders = new Set<SearchProvider>();
   const failedProviders: Array<{ provider: SearchProvider; error: string }> = [];
   const modelSearch: NonNullable<NormalizedSearchResult['modelSearch']> = { ...getNativeModelSearchCapability(context), enabled: settings.preferModelSearch, attempted: false };
+  const routes: SearchRouteAttempt[] = [];
+  // Give each configured search route one key round before waiting to retry
+  // any provider. Long-running actions retain their original retry behavior.
+  const retrySettings = action === 'search' ? { apiRetries: 0 } : context?.runtimeSettings;
+  const retries = action === 'search' ? getApiRetries(context?.runtimeSettings) : 0;
+  const allowFastFallback = action === 'search' && input.searchDepth !== 'advanced' && !input.includeRawContent;
+  const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 
   // Native search cannot supply image assets or full readable page content.
   if (settings.preferModelSearch && input.route !== 'external' && !input.includeImages && !input.includeRawContent && (action === 'search' || action === 'research')) {
     const capability = modelSearch;
     if (capability.status !== 'unsupported' && NATIVE_SEARCH_PROVIDERS.includes(capability.provider) && capability.model) {
-      modelSearch.attempted = true;
-      try {
-        const nativeResult = await executeNativeModelSearch({ ...input, action }, context, capability);
-        // A native response without citations is not sufficient evidence for a
-        // live-search tool call. Let the configured External service provide a
-        // source-backed answer instead.
-        if (nativeResult.results.length > 0) {
+      routes.push({
+        hasFastFallback: allowFastFallback && lastAvailableProvider !== undefined,
+        attempt: async () => {
+          modelSearch.attempted = true;
+          const nativeResult = await executeNativeModelSearch({ ...input, action }, context, capability, retrySettings);
+          delete modelSearch.error;
           return {
             ...nativeResult,
             providerCapabilities: ['search'],
             deepResearchMode: 'native',
             providerAction: action,
             providerActionMode: 'model-native',
-            attemptedProviders,
-            failedProviders,
-            modelSearch,
           };
-        }
-        console.info(`[Search] Native search returned no usable content for ${capability.provider}/${capability.model}; using External service fallback.`);
-      } catch (error: any) {
-        throwIfExternalServiceCancelled();
-        modelSearch.error = error?.message || String(error);
-        console.warn(`[Search] Native search unavailable for ${capability.provider}/${capability.model}; using External service fallback:`, error?.message || error);
-      }
+        },
+        recordFailure: error => {
+          modelSearch.error = errorMessage(error);
+          console.warn(`[Search] Native search unavailable for ${capability.provider}/${capability.model}:`, modelSearch.error);
+        },
+      });
     }
   }
 
-  for (const provider of externalOrder) {
-    throwIfExternalServiceCancelled();
-    const meta = SEARCH_PROVIDER_META[provider];
-    const service = actionService(action);
-    if (!(settings.enabledServices[provider] || []).includes(service)) {
-      failedProviders.push({ provider, error: `${meta.label} ${service} service is disabled in External service settings.` });
-      continue;
-    }
-    if (meta.requiresKey && providerKeys(provider, settings).length === 0) {
-      failedProviders.push({ provider, error: 'No API key configured.' });
-      continue;
-    }
-    if (meta.requiresEndpoint && !providerBaseURL(provider, settings)) {
-      failedProviders.push({ provider, error: `${meta.label} needs an endpoint URL.` });
-      continue;
-    }
-    attemptedProviders.push(provider);
-    const configuredKeys = providerKeys(provider, settings);
-    const keys = configuredKeys.length ? configuredKeys : ['__external_service_no_key__'];
-    const start = runtimeKeyCursor[provider] || 0;
-    const orderedKeys = keys.map((_, offset) => keys[(start + offset) % keys.length]);
-    try {
-      const response = await withApiKeyRounds(
-        orderedKeys,
-        context?.runtimeSettings,
-        async (roundKey, attempt) => {
+  for (const { provider, keys: configuredKeys, unavailableReason } of externalRoutes) {
+    const recordFailure = (error: unknown) => {
+      failedProviders.push({ provider, error: errorMessage(error) });
+    };
+    routes.push({
+      hasFastFallback: allowFastFallback && !unavailableReason && provider !== lastAvailableProvider,
+      recordFailure,
+      attempt: async () => {
+        if (unavailableReason) {
+          recordFailure(unavailableReason);
+          return;
+        }
+        attemptedProviders.add(provider);
+        const keys = configuredKeys.length ? configuredKeys : ['__external_service_no_key__'];
+        const start = runtimeKeyCursor[provider] || 0;
+        const orderedKeys = keys.map((_, offset) => keys[(start + offset) % keys.length]);
+        return withApiKeyRounds(orderedKeys, retrySettings, async (roundKey, attempt) => {
           const keyIndex = (start + attempt) % keys.length;
           const key = roundKey === '__external_service_no_key__' ? '' : roundKey;
           const scopedSettings: SearchSettings = {
@@ -1045,25 +1110,19 @@ async function executeSearchRoute(input: SearchExecutionInput, settings: SearchS
             if (!response.results.some(item => item.rawContent)) throw new Error('No requested page content could be retrieved.');
           }
           runtimeKeyCursor[provider] = (keyIndex + 1) % keys.length;
-          return { ...annotateProviderResponse(response, provider, action), attemptedProviders: [...attemptedProviders], failedProviders: [...failedProviders], modelSearch };
-        },
-        externalServiceSignal(),
-        (_attempt, _totalAttempts, error) => {
-          failedProviders.push({ provider, error: error instanceof Error ? error.message : String(error) });
-        },
-      );
-      return response;
-    } catch (error: any) {
-      throwIfExternalServiceCancelled();
-      failedProviders.push({ provider, error: error?.message || String(error) });
-    }
+          return annotateProviderResponse(response, provider, action);
+        }, externalServiceSignal(), (_attempt, _totalAttempts, error) => recordFailure(error));
+      },
+    });
   }
 
+  const response = await trySearchRoutes(routes, retries, context);
+  if (response) return { ...response, attemptedProviders: [...attemptedProviders], failedProviders, modelSearch };
   const details = [
     ...(modelSearch.error ? [`Model search (${modelSearch.provider}/${modelSearch.model}): ${modelSearch.error}`] : []),
     ...failedProviders.map(item => `${SEARCH_PROVIDER_META[item.provider].label}: ${item.error}`),
   ].join(' | ');
-  throw Object.assign(new Error(`No configured search route completed the request${details ? ` (${details})` : ''}`), { attemptedProviders, failedProviders, modelSearch });
+  throw Object.assign(new Error(`No configured search route completed the request${details ? ` (${details})` : ''}`), { attemptedProviders: [...attemptedProviders], failedProviders, modelSearch });
 }
 
 export async function testSearchProvider(provider: SearchProvider, key = '', baseURL = ''): Promise<{ provider: SearchProvider; result: NormalizedSearchResult }> {

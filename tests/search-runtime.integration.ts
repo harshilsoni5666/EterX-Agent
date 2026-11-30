@@ -52,10 +52,11 @@ try {
   assert.equal(braveCalls, 2, 'the second key should be tried after the first key fails');
   assert.deepEqual(braveHeaders, ['first-key', 'second-key'], 'the entered provider key pool must be sent to the provider adapter');
 
-  let providerCalls = 0;
+  const providerCalls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    providerCalls += 1;
-    if (String(input).includes('brave')) return new Response('primary unavailable', { status: 503, statusText: 'Unavailable' });
+    const host = new URL(String(input)).hostname;
+    providerCalls.push(host);
+    if (host === 'api.search.brave.com') return new Response('primary rate limited', { status: 429, headers: { 'Retry-After': '3' } });
     return new Response(JSON.stringify({ results: [{ title: 'Fallback result', url: 'https://example.com/fallback' }] }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
@@ -68,11 +69,26 @@ try {
     apiKeys: { brave: ['primary-key'] },
     baseURLs: { brave: 'https://api.search.brave.com/res/v1', searxng: 'https://search.example.com' },
   });
-  const failedOver = await executeSearchWithFailover({ action: 'search', query: 'provider failover test', numResults: 1 });
+  const retryContext = { runtimeSettings: { apiRetries: 1 } };
+  const failedOver = await executeSearchWithFailover({ action: 'search', query: 'provider failover test', numResults: 1 }, retryContext);
   assert.equal(failedOver.provider, 'searxng');
   assert.equal(failedOver.results[0]?.url, 'https://example.com/fallback');
-  assert.ok(providerCalls >= 2, 'the fallback provider should be called after the primary fails');
+  assert.deepEqual(providerCalls, ['api.search.brave.com', 'search.example.com'], 'fallback should run before retrying the primary');
   assert.equal(failedOver.failedProviders?.some(item => item.provider === 'brave'), true);
+
+  providerCalls.length = 0;
+  globalThis.fetch = async input => {
+    const host = new URL(String(input)).hostname;
+    providerCalls.push(host);
+    if (providerCalls.length === 1) return new Response('temporarily unavailable', { status: 503 });
+    if (host === 'search.example.com') return new Response('invalid request', { status: 400 });
+    return Response.json({ web: { results: [{ title: 'Retried result', url: 'https://example.com/retried' }] } });
+  };
+  const retried = await executeSearchWithFailover({ action: 'search', query: 'retry after fallbacks' }, retryContext);
+  assert.equal(retried.provider, 'brave');
+  assert.deepEqual(providerCalls, ['api.search.brave.com', 'search.example.com', 'api.search.brave.com']);
+
+  await testStalledNativeSearch();
 
   let selfHostedURL = '';
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -115,6 +131,54 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
+}
+
+async function testStalledNativeSearch(): Promise<void> {
+  applyRuntimeSearchSettings({
+    preferModelSearch: true,
+    provider: 'brave',
+    fallbackProviders: [],
+    apiKeys: { brave: ['external-key'] },
+    baseURLs: { brave: 'https://api.search.brave.com/res/v1' },
+  });
+  const originalTimeout = AbortSignal.timeout;
+  const deadline = new AbortController();
+  const request = new AbortController();
+  const watchdog = setTimeout(() => request.abort(), 2_000);
+  let nativeAborted = false;
+  const providerCalls: string[] = [];
+  AbortSignal.timeout = milliseconds => milliseconds === 12_000 ? deadline.signal : originalTimeout(milliseconds);
+  globalThis.fetch = async (input, init) => {
+    const host = new URL(String(input)).hostname;
+    providerCalls.push(host);
+    if (host === 'api.openai.com') {
+      const signal = init?.signal;
+      assert.ok(signal);
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => {
+          nativeAborted = true;
+          reject(signal.reason);
+        }, { once: true });
+        deadline.abort(new DOMException('Search route deadline reached.', 'TimeoutError'));
+      });
+    }
+    return Response.json({ web: { results: [{ title: 'External result', url: 'https://example.com/external' }] } });
+  };
+  try {
+    const result = await executeSearchWithFailover({ query: 'stalled native search' }, {
+      abortSignal: request.signal,
+      selectedModelProvider: 'openai',
+      selectedModelName: 'gpt-5',
+      runtimeSettings: { apiKeys: { openai: ['model-key'] } },
+    });
+    assert.equal(result.provider, 'brave');
+    assert.match(result.modelSearch?.error || '', /timed out/);
+    assert.equal(nativeAborted, true);
+    assert.deepEqual(providerCalls, ['api.openai.com', 'api.search.brave.com']);
+  } finally {
+    clearTimeout(watchdog);
+    AbortSignal.timeout = originalTimeout;
+  }
 }
 
 run().catch(error => {
