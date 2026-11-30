@@ -3,9 +3,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
+import { Document, HeadingLevel, Packer, Paragraph, Table, TableCell, TableRow, TextRun } from 'docx';
 import { GET, HEAD } from '../src/app/api/preview/route';
 import { GET as getLegacyPreview } from '../src/app/api/preview/[...path]/route';
 import { GET as getPdfAsset } from '../src/app/api/pdf-assets/[...asset]/route';
+import { GET as getWordPreview } from '../src/app/api/document-preview/route';
 import pdfPackage from 'pdfjs-dist/package.json';
 import { buildFilePreviewUrl } from '../src/lib/path-utils';
 
@@ -27,10 +29,39 @@ async function checkPdfAssets() {
   assert.equal((await requestAsset('build', '../package.json')).status, 404);
 }
 
+async function checkWordPreview(directory: string) {
+  const file = path.join(directory, 'Meeting notes – résumé #1.docx');
+  const cell = (text: string) => new TableCell({ children: [new Paragraph(text)] });
+  const document = new Document({ sections: [{ children: [
+    new Paragraph({ text: 'Project update', heading: HeadingLevel.HEADING_1 }),
+    new Paragraph({ children: [new TextRun('Progress & next steps'), new TextRun({ text: 'Unicode ✓', break: 1 })] }),
+    new Table({ rows: [new TableRow({ children: [cell('Owner'), cell('Design')] })] }),
+  ] }] });
+  await writeFile(file, await Packer.toBuffer(document));
+  const read = (target: string) => getWordPreview(new NextRequest(`http://localhost/api/document-preview?path=${encodeURIComponent(target)}`));
+  const response = await read(file);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    blocks: [
+      { kind: 'paragraph', text: 'Project update', heading: 1, list: false },
+      { kind: 'paragraph', text: 'Progress & next steps\nUnicode ✓', list: false },
+      { kind: 'table', rows: [['Owner', 'Design']] },
+    ],
+    truncated: false,
+  });
+
+  assert.equal((await read(path.join(directory, 'Missing.docx'))).status, 404);
+  assert.equal((await read(path.join(directory, 'Unsupported.doc'))).status, 400);
+  const damaged = path.join(directory, 'Damaged.docx');
+  await writeFile(damaged, 'This is not a Word archive.');
+  assert.equal((await read(damaged)).status, 422);
+}
+
 async function main() {
   await checkPdfAssets();
   const directory = await mkdtemp(path.join(tmpdir(), 'eterx-file-preview-test-'));
   try {
+    await checkWordPreview(directory);
     const pdf = path.join(directory, 'Résumé 100% #1.pdf');
     const contents = '%PDF-1.7\npreview bytes\n';
     await writeFile(pdf, contents);

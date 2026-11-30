@@ -78,6 +78,7 @@ import type { ChatInstruction } from '../../lib/chat-instructions';
 import type { RunLocation } from '../../lib/managed-workspaces';
 import { formatExactContextTokens } from '../../lib/context-window-policy';
 import { buildFilePreviewUrl, getNativeFilePath } from '../../lib/path-utils';
+import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { getFileIconPath } from '../../lib/utils/file-icon-utils';
 import {
   CONTEXT_USAGE_CATEGORIES,
@@ -3605,16 +3606,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         };
 
                         const displayType = getDisplayType();
-                        const ext = item.path.split('.').pop()?.toLowerCase();
-                        const isPreviewable = !isFolder && (ext === 'pdf' || ext === 'docx');
+                        const isPreviewable = !isFolder && isDocumentPreviewFile(item.path);
 
                         return (
                           <div
                             key={item.id}
+                            role={isPreviewable ? 'button' : undefined}
+                            tabIndex={isPreviewable ? 0 : undefined}
+                            aria-label={isPreviewable ? `Preview ${item.name}` : undefined}
                             onClick={event => {
                               if (isPreviewable) {
                                 dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                               }
+                            }}
+                            onKeyDown={event => {
+                              if (!isPreviewable || event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return;
+                              event.preventDefault();
+                              dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                             }}
                             className={`relative flex items-center bg-[#1E1E1E]/92 border border-white/[0.08] rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[200px] shadow-none select-none h-[42px] shrink-0 ${ isPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
                           >
@@ -3722,7 +3730,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         // For non-image files, render the card layout
                         const iconSrc = getFileIconPath(displayName);
                         const isTextPreviewable = att.mimeType === PASTED_TEXT_MIME || ['TXT', 'MD', 'CSV', 'TSV', 'JSON', 'LOG'].includes(extension);
-                        const isDocPreviewable = (extension === 'PDF' || extension === 'DOCX' || isTextPreviewable) && !isPreparing && !isErrored;
+                        const isDocPreviewable = (isDocumentPreviewFile(displayName) || isTextPreviewable) && !isPreparing && !isErrored;
 
                         return (
                           <div

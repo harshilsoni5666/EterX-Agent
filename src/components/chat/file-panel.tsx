@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { buildFilePreviewUrl, isAbsolutePathLike, normalizePathForComparison } from '../../lib/path-utils';
+import { isOfficeFile } from '../../lib/document-preview-types';
 import { getPrimaryModifierLabel } from '../../lib/platform';
 import { decodeLocalFileHref, openLocalFilePath } from './local-file-link';
 import { isAppVisible } from '../../lib/app-visibility';
@@ -127,7 +128,7 @@ function getPreviewKind(fn: string): PreviewKind {
   if (['md', 'mdx'].includes(ext)) return 'markdown';
   if (['json', 'csv', 'xml', 'yaml', 'yml', 'toml', 'ini'].includes(ext)) return 'data';
   if (['txt', 'log', 'env'].includes(ext)) return 'text';
-  if (['doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx'].includes(ext)) return 'office';
+  if (isOfficeFile(fn)) return 'office';
   if (['zip', 'rar', '7z', 'tar', 'gz'].includes(ext)) return 'archive';
   if (['js', 'jsx', 'ts', 'tsx', 'css', 'scss', 'less', 'vue', 'svelte'].includes(ext)) return 'code';
   return 'unknown';

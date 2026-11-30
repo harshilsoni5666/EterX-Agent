@@ -3908,11 +3908,11 @@ ipcMain.handle('get-file-icon', async (event, filePath) => {
   }
 });
 
-// IPC: Convert DOCX with the host's installed document converter.
-ipcMain.handle('convert-docx-to-pdf', async (event, docxPath) => {
-  if (!isTrustedRenderer(event.sender) || event.senderFrame !== event.sender.mainFrame) return null;
-  try { return await require('./document-preview').convertDocumentToPdf(app, docxPath); }
-  catch (error) { logToFile(`[document-preview] ${error?.message || error}`); return null; }
+// IPC: Prepare a page layout with the host's installed document converter.
+ipcMain.handle('workspace-document-layout', async (event, filePath) => {
+  if (!isTrustedRenderer(event.sender) || event.senderFrame !== event.sender.mainFrame) return { error: 'unsupported' };
+  try { return await require('./document-preview').convertDocumentToPdf(app, filePath); }
+  catch (error) { logToFile(`[document-preview] ${error?.message || error}`); return { error: 'failed' }; }
 });
 
 

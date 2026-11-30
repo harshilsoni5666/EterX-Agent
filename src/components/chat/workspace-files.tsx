@@ -3,6 +3,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppWindow, Check, ChevronDown, ChevronRight, ChevronUp, Copy, File, FolderOpen, Folders, Loader2, Search, TerminalSquare, WrapText, X } from 'lucide-react';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
+import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { addWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
 import { createTerminal, showTerminal } from '../../lib/chat-terminal-store';
@@ -367,7 +368,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const [filter, setFilter] = useState('');
   const [compactFolders, setCompactFolders] = useState(true);
   const [query, setQuery] = useState('');
-  const [showTree, setShowTree] = useState(() => !isMarkdownDocument(tab.path || ''));
+  const [showTree, setShowTree] = useState(() => !isMarkdownDocument(tab.path || '') && !isDocumentPreviewFile(tab.path || ''));
   const [treeMounted, setTreeMounted] = useState(showTree);
   const treeScroll = useRef<HTMLDivElement>(null);
   const treePosition = useRef({ top: 0, left: 0 });
@@ -406,8 +407,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const markdownPreview = markdown && !sourceViews[selected];
   const sourceWrap = markdown ? markdownWrap : wrap;
   const media = /\.(png|jpg|jpeg|webp|gif|svg|avif|ico|mp4|webm|mov|mp3|wav|ogg)$/i.test(selected);
-  const office = /\.(xlsx?|docx?|pptx?|od[stp]|rtf|numbers|pages|key|zip|7z|exe|dll)$/i.test(selected);
-  const knownDocument = /\.pdf$/i.test(selected) || office;
+  const knownDocument = isDocumentPreviewFile(selected) || /\.(zip|7z|exe|dll)$/i.test(selected);
   const documentPreview = knownDocument || binary;
   const hasPreview = markdownPreview || media || documentPreview;
   const { revision } = useFolderRevision(selected ? [parentPath(selected)] : [], isActive);
@@ -620,7 +620,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
           }}>
           {!selected ? <Empty><FolderOpen size={32} strokeWidth={1.5} /><h3>Select a file</h3><p>{roots.length ? workspacePath ? 'Browse your selected workspace in the file tree.' : 'Browse the folders used in this chat.' : rootsLoading ? 'Finding this chat’s folders…' : 'Folders appear here when the agent works with files, or you can add one.'}</p>{rootError && <p role="alert">{rootError}</p>}{!workspacePath && <button onClick={() => void chooseFolder()}>Add folder</button>}</Empty>
             : error && !doc ? <Empty><File size={30} /><p role="alert">{error}</p><button onClick={() => void readFile()}>Try again</button><button onClick={() => void openWith()}>Open in app</button></Empty>
-            : documentPreview ? <WorkspaceDocumentPreview key={selected} path={selected} revision={office ? revision : 0} isActive={isActive} onOpen={() => void openWith()} showOpenAction={false} />
+            : documentPreview ? <WorkspaceDocumentPreview key={selected} path={selected} isActive={isActive} onOpen={() => void openWith()} showOpenAction={false} />
             : media ? /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i.test(selected) ? <WorkspaceImagePreview key={selected} path={selected} revision={revision} /> : <div className="eterx-workspace-media">{/\.(mp4|webm|mov)$/i.test(selected) ? <video controls src={buildFilePreviewUrl(selected)} /> : <audio controls src={buildFilePreviewUrl(selected)} />}</div>
             : doc ? <>{error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}{markdownPreview ? <WorkspaceMarkdownPreview content={doc.content} path={selected} onOpenFile={path => openFile(path, root)} /> : <WorkspaceCode content={doc.content} path={selected} language={doc.language} matches={matches} activeMatch={currentMatch} wrap={sourceWrap} size={fontSize} />}{doc.truncated && <button className="eterx-workspace-load-more" disabled={loading || doc.loadedLines >= 10000} onClick={() => void readFile(true)}>{doc.loadedLines >= 10000 ? '10,000 lines shown · Open in app to read more' : loading ? 'Loading…' : 'Read next 1,000 lines (' + doc.loadedLines + ' of ' + doc.totalLines + ')'}</button>}</>
             : loading ? <Empty><Loader2 size={24} className="animate-spin" /><p>Reading file…</p></Empty> : null}

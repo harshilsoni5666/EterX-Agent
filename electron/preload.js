@@ -58,7 +58,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   selectFiles: () => ipcRenderer.invoke('select-files'),
   getFileIcon: (path) => ipcRenderer.invoke('get-file-icon', path),
-  convertDocxToPdf: (path) => ipcRenderer.invoke('convert-docx-to-pdf', path),
+  workspaceDocumentLayout: (path) => ipcRenderer.invoke('workspace-document-layout', path),
   listFolder: (path) => ipcRenderer.invoke('list-folder', path),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openPath: (path) => ipcRenderer.invoke('open-path', path),
