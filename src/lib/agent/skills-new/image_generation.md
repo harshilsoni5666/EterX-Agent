@@ -20,10 +20,10 @@ Create new bitmap assets with a clear purpose, a controlled visual direction, an
 
 1. Identify the subject, intended use, dimensions, aspect ratio, style, and output format.
 2. Write a concrete prompt describing subject, composition, lighting, palette, materials, camera/viewpoint, and exclusions.
-3. Generate the smallest useful set of variants.
+3. Call image_generator with the requested count. Use up to four images per call and specify their order when a brief describes distinct images. For a ChatGPT plan model using the local Codex route, leave provider and model unset.
 4. Inspect the result for composition, anatomy or geometry errors, unwanted text, clipping, and background artifacts.
 5. For transparency, use a clean alpha workflow and verify that the background is actually removed rather than merely painted over.
-6. Copy the chosen asset into the project when it is project-bound; do not leave the only copy in a temporary location.
+6. Use the actual paths returned by the tool when integrating images. A partial result carries the files already saved and any pending job that still needs to be resumed.
 
 ## Quality gate
 

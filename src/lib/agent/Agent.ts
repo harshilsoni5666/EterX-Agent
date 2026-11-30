@@ -5355,7 +5355,8 @@ ${ message.text }
     context: ProjectContext,
   ): void {
     if ((context as any).disableSessionPersistence) return;
-    if (output?.error || output?.success === false) return;
+    const hasSavedImages = toolName === 'image_generator' && output?.filesCreated?.length > 0;
+    if ((output?.error || output?.success === false) && !hasSavedImages) return;
     const chatId = this.getConversationScope(context);
     if (!chatId) return;
 

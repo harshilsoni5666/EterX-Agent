@@ -9,6 +9,7 @@ export const IMAGE_PROVIDER_IDS = [
 ] as const;
 
 export type ImageProvider = typeof IMAGE_PROVIDER_IDS[number];
+export const MAX_IMAGES_PER_GENERATION = 4;
 
 export type ImageModelOption = {
   id: string;

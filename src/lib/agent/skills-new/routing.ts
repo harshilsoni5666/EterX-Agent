@@ -29,7 +29,7 @@ export function getRelevantSkillIds(request: string): Set<string> {
   if (/\b(?:\.pdf|pdf)\b/.test(text)) relevant.add('pdf');
   if (/\b(?:\.pptx|pptx|powerpoint|slide deck|presentation slides?)\b/.test(text) || /\b(?:create|make|build|edit|review|read|update)\b[\s\S]{0,50}\bpresentation\b/.test(text)) relevant.add('pptx');
   if (/\b(?:\.xlsx|\.xlsm|\.xls|\.csv|\.tsv|xlsx|xlsm|excel workbook|excel file|spreadsheet|csv|tsv)\b/.test(text)) relevant.add('xlsx');
-  if (/\b(?:generate|create|make|design|produce)\b[\s\S]{0,80}\b(?:image|illustration|photo|texture|sprite|bitmap|transparent[- ]background asset)\b/.test(text)) {
+  if (/\b(?:generate|create|make|design|produce)\b[\s\S]{0,80}\b(?:images?|illustrations?|photos?|textures?|sprites?|bitmaps?|transparent[- ]background assets?)\b/.test(text)) {
     relevant.add('image_generation');
   }
   if (

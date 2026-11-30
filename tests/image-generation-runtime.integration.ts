@@ -9,6 +9,7 @@ import {
   testImageProvider,
 } from '../src/lib/image/image-generation-runtime';
 import { IMAGE_PROVIDER_IDS } from '../src/lib/image/image-generation-config';
+import { imageGenTool } from '../src/lib/agent/tools/core/imagegen';
 
 const originalFetch = globalThis.fetch;
 const originalAppUpdatesEnabled = process.env.ETERX_APP_UPDATES_ENABLED;
@@ -124,6 +125,41 @@ async function run() {
     const krea = await executeImageGeneration({ prompt: 'krea image', filePath: kreaOutput });
     assert.equal(krea.success, true);
     assert.equal(krea.provider, 'krea');
+
+    applyRuntimeImageSettings({ provider: 'openai', fallbackProviders: [], apiKeys: { openai: ['test-key'] } });
+    const progress: Array<{ ownerTraceId: string; result: { requestedCount: number; images: unknown[] } }> = [];
+    const prompts: string[] = [];
+    globalThis.fetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      prompts.push(JSON.parse(String(init?.body)).prompt);
+      return new Response(JSON.stringify({ data: [{ b64_json: onePixelPng }] }), { status: 200 });
+    }) as typeof fetch;
+    const batch = await imageGenTool.execute({
+      prompt: 'Three ceramic cups in blue, green, and white in that order.',
+      filename: path.join(directory, 'cup.png'), count: 3, enhancePrompt: false,
+    }, { allowNetwork: true, ownerTraceId: 'image-batch', _onTrace: (event: typeof progress[number]) => progress.push(event) });
+    assert.equal(batch.success, true);
+    assert.equal(batch.requestedCount, 3);
+    assert.deepEqual(batch.images.map((image: { name: string }) => image.name), ['cup.png', 'cup-2.png', 'cup-3.png']);
+    assert.deepEqual(progress.map(event => [event.ownerTraceId, event.result.images.length]), [['image-batch', 1], ['image-batch', 2]]);
+    assert.match(prompts[2], /image 3 of 3/);
+    await Promise.all(batch.filesCreated.map(async (file: string) => {
+      assert.deepEqual(await fs.readFile(file), Buffer.from(onePixelPng, 'base64'));
+    }));
+
+    let partialCalls = 0;
+    globalThis.fetch = (async () => {
+      partialCalls++;
+      return partialCalls === 1
+        ? new Response(JSON.stringify({ data: [{ b64_json: onePixelPng }] }), { status: 200 })
+        : new Response('generation rejected', { status: 400 });
+    }) as typeof fetch;
+    const partial = await imageGenTool.execute({
+      prompt: 'Two images', filename: path.join(directory, 'partial.png'), count: 2,
+    }, { allowNetwork: true, runtimeSettings: { apiRetries: { maxRetries: 0 } } });
+    assert.equal(partial.success, false);
+    assert.equal(partial.images.length, 1);
+    assert.match(partial.message, /Created 1 of 2 images/);
+    assert.equal(partial.filesCreated[0], path.join(directory, 'partial.png'));
 
     let apiRequestsDuringCodex = 0;
     globalThis.fetch = (async () => {
