@@ -32,6 +32,7 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 
 const READ_ONLY_ACTIONS: Record<string, Set<string>> = {
+  agent_communicate: new Set(['status', 'history', 'thread']),
   connector_mcp: new Set(['guide', 'list_connectors', 'list_mcp_servers', 'list_tools']),
   channel_agent: new Set(['guide', 'status', 'inbox', 'read', 'prepare_reply']),
   gateway_bridge: new Set([
