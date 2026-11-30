@@ -807,7 +807,7 @@ type PendingSubAgentResult = {
   task: string;
   result: string;
   success: boolean;
-  status: 'completed' | 'failed' | 'cancelled' | 'closed';
+  status: 'completed' | 'failed' | 'cancelled' | 'closed' | 'blocked';
   delegationEvidence: DelegatedAgentEvidence;
   durationMs: number;
   completedAt: number;
@@ -1980,12 +1980,12 @@ export class SubAgentSpawner {
       const attempt = nodes[index].attempt;
       const targetChosen = Boolean(tasks[index].provider || tasks[index].mode);
 
-      const publishFailure = async (reason: string, stopped: boolean) => {
+      const publishFailure = async (reason: string, status: 'failed' | 'cancelled' | 'blocked') => {
         if (swarmCoordinator.get(plan.agentId)?.attempt !== attempt) return;
-        const status = stopped ? 'cancelled' as const : 'failed' as const;
         swarmCoordinator.settle(plan.agentId, status, reason);
         recordWorkerTerminal(context, {
-          id: plan.agentId, attempt, depth: nodes[index].depth, status, provider: t.provider, model: t.model,
+          id: plan.agentId, attempt, depth: nodes[index].depth,
+          status: status === 'blocked' ? 'failed' : status, provider: t.provider, model: t.model,
           background: true, targetChosen,
         });
         const ownership = { ...resolveFeedOwnership(context, plan.subAgentChatId), ...lineage(index) };
@@ -1998,10 +1998,10 @@ export class SubAgentSpawner {
           await agentMessageBus.writeAgentStatus(name, { status, task: t.task, agentId: plan.agentId,
             subAgentChatId: plan.subAgentChatId, result: reason, progress: reason,
             startedAt: nodes[index].createdAt, completedAt, ...ownership }, context.projectId).catch(() => {});
-          onTrace?.({ type: stopped ? 'sub_agent_close' : 'sub_agent_error', subAgent: name, agentName: name,
+          onTrace?.({ type: status === 'cancelled' ? 'sub_agent_close' : 'sub_agent_error', subAgent: name, agentName: name,
             subAgentId: plan.agentId, subAgentChatId: plan.subAgentChatId, ...ownership,
             text: `${name}: ${reason}`, agentStatus: status, timestamp: completedAt });
-          if (!stopped) interAgentMailbox.send({ projectId: context.projectId, from: name, to: nodes[index].parentAgentName,
+          if (status !== 'cancelled') interAgentMailbox.send({ projectId: context.projectId, from: name, to: nodes[index].parentAgentName,
             type: 'alert', subject: `${name} could not complete its assignment`, body: reason,
             metadata: { deliveryMode: 'defer', subAgentId: plan.agentId, evidenceReady: false, ...ownership } });
         }
@@ -2014,17 +2014,19 @@ export class SubAgentSpawner {
         const reserved = await this.reserveSlotWhenAvailable(context.projectId, name, plan.agentId, context, t);
         if (!reserved) {
           const node = swarmCoordinator.get(plan.agentId);
-          await publishFailure(node?.reason || 'Cancelled before execution', node?.state !== 'blocked' && node?.state !== 'failed');
+          const state = node?.state;
+          await publishFailure(node?.reason || 'Cancelled before execution', state === 'blocked' || state === 'failed' ? state : 'cancelled');
           return;
         }
         reservation = this.slotReservations.get(plan.agentId);
         if (isCancelled(context.projectId) || (context as any).abortSignal?.aborted || swarmCoordinator.isTerminal(plan.agentId)) {
-          await publishFailure('Cancelled before execution', true);
+          await publishFailure('Cancelled before execution', 'cancelled');
           return;
         }
         const outcome = await this.spawnAgent(t.task, context, index, parentContext, onTrace, name, t, plan.agentId, { targetChosen });
         if (!outcome.success && !pendingResults.has(runKey)) {
-          await publishFailure(outcome.result, isCancelled(context.projectId) || (context as any).abortSignal?.aborted || swarmCoordinator.get(plan.agentId)?.state === 'cancelled');
+          const stopped = isCancelled(context.projectId) || (context as any).abortSignal?.aborted || swarmCoordinator.get(plan.agentId)?.state === 'cancelled';
+          await publishFailure(outcome.result, stopped ? 'cancelled' : 'failed');
         }
         // A queued direct message can reopen this ID before this promise
         // resumes. The previous answer must not settle the new execution.
@@ -2034,7 +2036,7 @@ export class SubAgentSpawner {
       })()
         .catch(async (error) => {
           const stopped = isCancelled(context.projectId) || (context as any).abortSignal?.aborted || swarmCoordinator.get(plan.agentId)?.state === 'cancelled';
-          await publishFailure(formatUnknownError(error), stopped);
+          await publishFailure(formatUnknownError(error), stopped ? 'cancelled' : 'failed');
           if (!stopped) console.error(`[SubAgent] Background run failed for ${name}:`, error);
         })
         .finally(() => {

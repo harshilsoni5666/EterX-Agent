@@ -80,7 +80,7 @@ export function assessDelegatedAgent(input: any, collected = false): DelegatedAg
   const status = String(input?.status || (input?.success === false ? 'failed' : '')).toLowerCase();
   const result = textOf(input?.result);
   const pending = ['spawning', 'planned', 'queued', 'running', 'paused', 'waiting'].includes(status);
-  const failed = status === 'failed' || input?.success === false;
+  const failed = status === 'failed' || status === 'blocked' || input?.success === false;
   const cancelled = status === 'cancelled';
   // Semantic payloads can legitimately be terse ("Use Redis", a number, a
   // path, or a single identifier). Reject known lifecycle placeholders rather
@@ -211,7 +211,7 @@ export function delegationTelemetryFromTrace(trace: any): DelegationTelemetry | 
     const source = {
       ...trace,
       name: trace?.subAgent || trace?.agentName,
-      status: type === 'sub_agent_error' ? 'failed' : 'completed',
+      status: type === 'sub_agent_error' ? (trace?.agentStatus === 'blocked' ? 'blocked' : 'failed') : 'completed',
       result: trace?.resultSummary || trace?.taskSummary || trace?.secondary || '',
     };
     const agent = trace?.delegationEvidence || assessDelegatedAgent(source, false);
