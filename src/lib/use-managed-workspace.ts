@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from './client-storage';
-import { normalizeScratchRetention, requestWorkspace, type ManagedWorkspace, type RunLocation } from './managed-workspaces';
+import { GIT_CHANGED_EVENT } from './git/client';
+import { normalizeScratchRetention, requestWorkspace, type ManagedWorkspace, type RunLocation, type WorkspaceAction } from './managed-workspaces';
 
 export function useManagedWorkspace(ownerId: string, path: string | null, commit: (location: RunLocation, path: string | null, sourcePath: string | null) => boolean) {
   const chatId = ownerId.replace(/^terminal-draft-/, '');
@@ -14,6 +15,7 @@ export function useManagedWorkspace(ownerId: string, path: string | null, commit
   const current = useRef({ ownerId, path, commit });
   current.current = { ownerId, path, commit };
   const pending = useRef(new Set<string>());
+  const readRevision = useRef(0);
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -33,22 +35,32 @@ export function useManagedWorkspace(ownerId: string, path: string | null, commit
     setWorkspace(null);
     setError('');
     const refresh = async () => {
-      if (!path || !ownerId || ownerId === 'terminal-draft-initial') return;
+      if (!path || !ownerId || ownerId === 'terminal-draft-initial' || pending.current.has(ownerId)) return;
+      const revision = ++readRevision.current;
       try {
         const value = await requestWorkspace({ action: 'inspect', chatId: ownerId, path });
-        if (!disposed) setWorkspace(value);
-      } catch (reason) { if (!disposed) setError(reason instanceof Error ? reason.message : 'Workspace details are unavailable.'); }
+        if (!disposed && revision === readRevision.current) setWorkspace(value);
+      } catch (reason) {
+        if (!disposed && revision === readRevision.current) setError(reason instanceof Error ? reason.message : 'Workspace details are unavailable.');
+      }
     };
     void refresh();
     window.addEventListener('focus', refresh);
+    window.addEventListener(GIT_CHANGED_EVENT, refresh);
     const timer = window.setInterval(() => void refresh(), 60000);
-    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(GIT_CHANGED_EVENT, refresh);
+    };
   }, [ownerId, path]);
 
   const choose = useCallback(async (location: RunLocation) => {
     if (pending.current.has(ownerId)) return false;
     const { commit: commitSelection } = current.current;
     pending.current.add(ownerId);
+    readRevision.current++;
     setBusyOwners(new Set(pending.current));
     setError('');
     const isCurrent = () => mounted.current && current.current.ownerId === ownerId && current.current.path === path;
@@ -77,25 +89,30 @@ export function useManagedWorkspace(ownerId: string, path: string | null, commit
     }
   }, [ownerId, path, retentionDays]);
 
-  const update = useCallback(async (action: 'keep' | 'extend' | 'remove') => {
-    if (!workspace || workspace.path !== path || workspace.chatId !== chatId || pending.current.has(ownerId)) return;
+  const update = useCallback(async (change: WorkspaceAction) => {
+    if (!workspace || workspace.path !== path || workspace.chatId !== chatId || pending.current.has(ownerId)) return false;
     const { commit: commitSelection } = current.current;
+    const isCurrent = () => mounted.current && current.current.ownerId === ownerId && current.current.path === path;
     pending.current.add(ownerId);
+    readRevision.current++;
     setBusyOwners(new Set(pending.current));
     setError('');
     try {
-      const next = await requestWorkspace({ action, chatId: ownerId, id: workspace.id, days: retentionDays });
-      if (mounted.current && current.current.ownerId === ownerId && current.current.path === path) {
-        if (action === 'remove') {
-          commitSelection('local', workspace.sourcePath, workspace.sourcePath);
-          setWorkspace(null);
-        } else setWorkspace(next);
-      }
+      const next = await requestWorkspace({ ...change, chatId: ownerId, id: workspace.id, days: retentionDays });
+      if (!isCurrent()) return false;
+      if (!next) throw new Error('Could not update this workspace.');
+      if (change.action === 'remove') {
+        commitSelection('local', workspace.sourcePath, workspace.sourcePath);
+        setWorkspace(null);
+      } else setWorkspace(next);
+      return true;
     } catch (reason) {
-      if (mounted.current && current.current.ownerId === ownerId && current.current.path === path) setError(reason instanceof Error ? reason.message : 'Could not update the expiry.');
+      if (isCurrent()) setError(reason instanceof Error ? reason.message : 'Could not update this workspace.');
+      return false;
     } finally {
       pending.current.delete(ownerId);
       if (mounted.current) setBusyOwners(new Set(pending.current));
+      if (change.action === 'rename') window.dispatchEvent(new CustomEvent(GIT_CHANGED_EVENT, { detail: { root: workspace.path } }));
     }
   }, [workspace, ownerId, chatId, path, retentionDays]);
 

@@ -66,6 +66,10 @@
 .eterx-workspace-actions button { border: 1px solid var(--composer-menu-line); border-radius: 8px; padding: 6px 9px; font-size: 11.5px; }
 .eterx-workspace-actions button:hover { background: var(--composer-menu-active); }
 .eterx-workspace-actions button:disabled { opacity: .45; }
+.eterx-workspace-rename { margin-top: 12px; }
+.eterx-workspace-rename label { display: block; color: var(--composer-menu-muted); font-size: 11.5px; }
+.eterx-workspace-rename input { width: 100%; margin-top: 4px; padding: 7px 9px; border: 1px solid var(--composer-menu-line); border-radius: 8px; background: var(--composer-control-surface); color: var(--composer-menu-ink); font-size: 12px; }
+.eterx-workspace-rename input:focus-visible { outline: 1px solid var(--composer-menu-muted); }
 .eterx-workspace-expiry { display: flex; align-items: center; gap: 7px; padding: 10px; margin-top: 5px; border-top: 1px solid var(--composer-menu-line); width: 100%; text-align: left; color: var(--composer-menu-muted); font-size: 11px; line-height: 16px; }
 .eterx-workspace-footnote { padding: 10px 0 0; color: var(--composer-menu-muted); font-size: 11px !important; line-height: 17px; }
 .eterx-workspace-feedback { display: flex; align-items: center; gap: 7px; padding: 10px; font-size: 11.5px; color: var(--composer-menu-muted); }

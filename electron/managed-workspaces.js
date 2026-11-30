@@ -138,11 +138,29 @@ async function runGit(cwd, args) {
   try {
     return (await git('git', ['-C', cwd, ...args], { windowsHide: true, timeout: 120000, maxBuffer: 4 * 1024 * 1024, env })).stdout.trim();
   } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('Install Git on this device to create a worktree.');
+    if (error.code === 'ENOENT') throw new Error('Install Git on this device to manage worktrees.');
     if (String(error.stderr).includes('not a git repository')) throw new Error('This folder is not a Git repository. Select a repository folder and try again.');
     if (String(error.stderr).includes('Needed a single revision')) throw new Error('This repository needs its first commit before you can create a worktree.');
-    throw new Error(String(error.stderr || error.message || 'Git could not create the worktree.').trim().slice(0, 1500));
+    throw new Error(String(error.stderr || error.message || 'Git could not complete this workspace action.').trim().slice(0, 1500));
   }
+}
+
+async function worktreeBranch(entry) {
+  assertOwned(entry.id);
+  const dotGit = fs.lstatSync(path.join(entry.path, '.git'), { throwIfNoEntry: false });
+  if (!dotGit?.isFile()) throw new Error('This worktree folder is no longer available.');
+  const ref = await runGit(entry.path, ['rev-parse', '--symbolic-full-name', 'HEAD']);
+  return ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null;
+}
+
+async function withCurrentBranch(entry) {
+  if (entry?.kind !== 'worktree' || entry.status !== 'ready') return entry;
+  // Git records the live branch name, including renames made in another client.
+  return { ...entry, branch: await worktreeBranch(entry).catch(() => null) };
+}
+
+function inspect(directory) {
+  return withCurrentBranch(findByPath(directory));
 }
 
 function list(chatId) {
@@ -164,7 +182,7 @@ async function create({ chatId, kind, sourcePath, days }) {
     await runGit(source, ['rev-parse', '--verify', 'HEAD']);
   }
   const existing = list(chatId).find(entry => entry.kind === kind && entry.status === 'ready' && (!source || key(entry.sourcePath) === key(source)) && fs.existsSync(entry.path) && (!entry.expiresAt || entry.expiresAt > Date.now() || hasLeases(entry.id)));
-  if (existing) return existing;
+  if (existing) return withCurrentBranch(existing);
   // Stable identity prevents duplicate folders on repeated clicks or retries.
   const generation = list(chatId).filter(entry => entry.kind === kind).length;
   const id = createHash('sha256').update(`${owner(chatId)}:${kind}:${source || ''}:${generation}`).digest('hex').slice(0, 32);
@@ -173,7 +191,7 @@ async function create({ chatId, kind, sourcePath, days }) {
   try {
     if (fs.existsSync(recordFor(id))) {
       const previous = read(id);
-      if (previous.status === 'ready') return previous;
+      if (previous.status === 'ready') return withCurrentBranch(previous);
       throw new Error('This workspace could not finish preparing. Select the option again to create a fresh workspace.');
     }
     const createdAt = Date.now();
@@ -198,11 +216,27 @@ async function create({ chatId, kind, sourcePath, days }) {
   } finally { unlock(); }
 }
 
-async function update(id, action, days) {
+async function update(id, action, { days, name, expectedBranch } = {}) {
   const unlock = lock(id);
   try {
     const entry = read(id);
     if (entry.status !== 'ready') throw new Error('This workspace is no longer available. Create a new workspace.');
+    if (action === 'rename') {
+      if (entry.kind !== 'worktree') throw new Error('Choose a worktree to rename its branch.');
+      const branch = typeof name === 'string' ? name.trim() : '';
+      const invalidName = 'Enter a valid Git branch name, such as feature/reporting.';
+      if (!branch || branch.length > 240 || branch.startsWith('-') || branch.includes('\0') || branch.includes('@{')) {
+        throw new Error(invalidName);
+      }
+      const currentBranch = await worktreeBranch(entry);
+      if (!currentBranch) throw new Error('Check out a branch in this worktree before renaming it.');
+      if (currentBranch !== branch) {
+        if (currentBranch !== expectedBranch) throw new Error('The checked-out branch changed. Open the rename field again to use the current branch.');
+        await runGit(entry.path, ['check-ref-format', '--branch', branch]).catch(() => { throw new Error(invalidName); });
+        await runGit(entry.path, ['branch', '-m', '--', currentBranch, branch]);
+      }
+      return { ...entry, branch };
+    }
     if (action === 'remove') {
       if (hasLeases(id)) throw new Error('Stop active agents and close this workspace’s terminals before removing it.');
       assertOwned(id);
@@ -258,4 +292,4 @@ function startWorkspaceCleanup() {
   void cleanupExpiredWorkspaces();
 }
 
-module.exports = { create, list, update, findByPath, acquireWorkspaceLease, cleanupExpiredWorkspaces, startWorkspaceCleanup, retentionDays };
+module.exports = { create, inspect, list, update, findByPath, acquireWorkspaceLease, cleanupExpiredWorkspaces, startWorkspaceCleanup, retentionDays };

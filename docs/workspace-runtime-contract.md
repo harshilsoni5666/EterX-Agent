@@ -26,6 +26,8 @@ language, a domain, or a mandatory sequence of discovery and setup steps.
 - The composer shows the selected mode and scratch expiry. Its info panels
   show the folder, creation date, branch or expiry, and workspace management.
   Scratch workspaces can be extended or kept without automatic deletion.
+- In **Start in → Manage worktree**, **Rename branch** renames the checked-out
+  local branch in place. The chat continues to use the same worktree folder.
 - Creation completes before the chat switches its folder. Errors retain the
   previous selection. The reserved draft chat ID becomes the real chat ID,
   so files and workspace ownership survive the first message.

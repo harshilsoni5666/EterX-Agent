@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
     if (denied) return attachAgentApiSessionCookie(denied, session);
     managedWorkspaces.startWorkspaceCleanup();
     if (body.action === 'inspect') {
-      const workspace = body.path ? managedWorkspaces.findByPath(body.path) : null;
+      const workspace = body.path ? await managedWorkspaces.inspect(body.path) : null;
       return reply({ workspace });
     }
     if (body.action === 'create') {
@@ -27,7 +27,8 @@ export async function POST(request: NextRequest) {
     }
     const workspace = managedWorkspaces.list(chatId).find(item => item.id === body.id);
     if (!workspace) return reply({ error: 'This chat does not own that workspace.' }, 404);
-    return reply({ workspace: await managedWorkspaces.update(workspace.id, body.action, body.days) });
+    const { action, days, name, expectedBranch } = body;
+    return reply({ workspace: await managedWorkspaces.update(workspace.id, action, { days, name, expectedBranch }) });
   } catch (error) {
     return reply({ error: error instanceof Error ? error.message : 'Could not prepare this workspace.' }, 400);
   }

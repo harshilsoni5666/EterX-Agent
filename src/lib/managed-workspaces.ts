@@ -1,4 +1,7 @@
 export type RunLocation = 'local' | 'sandbox' | 'worktree';
+export type WorkspaceAction =
+  | { action: 'keep' | 'extend' | 'remove' }
+  | { action: 'rename'; name: string; expectedBranch: string };
 export type ManagedWorkspace = {
   id: string;
   chatId: string;
