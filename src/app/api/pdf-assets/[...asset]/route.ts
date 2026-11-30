@@ -1,11 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import pdfPackage from 'pdfjs-dist/package.json';
 
 export const runtime = 'nodejs';
 
-const runtimeRequire = createRequire(path.join(process.cwd(), 'package.json'));
 const assets = {
   build: { directory: 'build', names: /^pdf\.worker\.min\.mjs$/, mime: 'text/javascript' },
   cmaps: { directory: 'cmaps', names: /^[\w-]+\.bcmap$/, mime: 'application/octet-stream' },
@@ -24,9 +22,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ asse
   }
 
   try {
-    // The desktop launcher resolves dependencies from its packaged archive.
-    const root = path.dirname(runtimeRequire.resolve('pdfjs-dist/package.json'));
-    const bytes = await readFile(path.join(root, entry.directory, name), { signal: request.signal });
+    // The packaged launcher exposes its dependency archive through this path.
+    const modules = process.env.ETERX_RUNTIME_MODULES || path.join(process.cwd(), 'node_modules');
+    const bytes = await readFile(path.join(modules, 'pdfjs-dist', entry.directory, name), { signal: request.signal });
     return new Response(bytes, {
       headers: {
         'Content-Type': fallback ? 'text/javascript' : entry.mime,
