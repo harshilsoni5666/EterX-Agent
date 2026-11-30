@@ -73,15 +73,6 @@
 :root[data-theme] .eterx-composer-shell[data-compressed="true"] { --composer-corner: 24px; }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
-  --eterx-composer-fog-solid: var(--composer-surface);
-  --eterx-composer-fog-strong: color-mix(in srgb, var(--composer-surface) 95%, transparent);
-  --eterx-composer-fog-clear: color-mix(in srgb, var(--composer-surface) 0%, transparent);
-  --eterx-composer-fog-solid-top: var(--composer-surface);
-  --eterx-composer-fog-strong-top: color-mix(in srgb, var(--composer-surface) 95%, transparent);
-  --eterx-composer-fog-clear-top: color-mix(in srgb, var(--composer-surface) 0%, transparent);
-  --eterx-composer-fog-solid-bottom: var(--composer-surface);
-  --eterx-composer-fog-strong-bottom: color-mix(in srgb, var(--composer-surface) 95%, transparent);
-  --eterx-composer-fog-clear-bottom: color-mix(in srgb, var(--composer-surface) 0%, transparent);
   border-radius: var(--composer-corner) !important;
   border: 1px solid var(--composer-outline) !important;
   background: var(--composer-surface) !important;
@@ -97,13 +88,6 @@
 }
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]):focus-within {
   border-color: var(--composer-outline-focus) !important;
-}
-
-:root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-composer-overflow-fade-top {
-  background: linear-gradient(180deg, var(--composer-surface), color-mix(in srgb, var(--composer-surface) 95%, transparent) 52%, transparent) !important;
-}
-:root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-composer-overflow-fade-bottom {
-  background: linear-gradient(0deg, var(--composer-surface), color-mix(in srgb, var(--composer-surface) 95%, transparent) 52%, transparent) !important;
 }
 
 /* Both rails extend behind the input, preserving all four input corners. */
@@ -144,6 +128,46 @@
   border-color: transparent !important;
   outline: none !important;
   box-shadow: none !important;
+}
+
+.eterx-composer-editor {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-composer-textarea {
+  --eterx-composer-textarea-max: 240px;
+  max-height: min(var(--eterx-composer-textarea-max), 28dvh) !important;
+}
+
+:root[data-theme] .eterx-composer-shell[data-compressed="true"] .eterx-composer-main:not([data-live="true"]) .eterx-composer-textarea {
+  --eterx-composer-textarea-max: 180px;
+}
+
+.eterx-composer-scroll-fade-x {
+  --scroll-fade-left: #000;
+  --scroll-fade-right: #000;
+  scroll-padding-inline: 16px;
+}
+
+.eterx-composer-scroll-fade-x[data-fade-left] { --scroll-fade-left: transparent; }
+.eterx-composer-scroll-fade-x[data-fade-right] { --scroll-fade-right: transparent; }
+.eterx-composer-scroll-fade-x:is([data-fade-left], [data-fade-right]) {
+  mask-image: linear-gradient(to right, var(--scroll-fade-left), #000 16px, #000 calc(100% - 16px), var(--scroll-fade-right));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .eterx-composer-editor,
+  .eterx-composer-attachment-list > *,
+  .eterx-composer-mode-chip {
+    animation: eterx-composer-content-appear 160ms ease-out;
+  }
+}
+
+@keyframes eterx-composer-content-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project {

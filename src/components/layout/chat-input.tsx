@@ -23,7 +23,7 @@ import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Ligh
 import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/coding-modes';
 import { CodingModeDetails } from './coding-mode-details';
 import { ComposerPermissionSelector, ComposerToolApprovals } from './composer-permissions';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
 import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
 import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
@@ -33,6 +33,7 @@ import { DictationButton } from '../ui/dictation-button';
 import type { DictationPhase } from '../../lib/microphone';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
+import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import { ChatModelPicker, type ModelPickerScrollPositions } from './chat-model-picker';
 import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { ConnectorsModal } from './connectors-modal';
@@ -414,15 +415,22 @@ export interface ChatInputProps {
 }
 
 type ComposerTextareaProps = Omit<
-  React.ComponentProps<typeof motion.textarea>,
-  'value' | 'defaultValue' | 'onChange'
+  React.ComponentProps<'textarea'>,
+  'value' | 'defaultValue' | 'onChange' | 'onScroll'
 > & {
   ownerKey: string;
   revision: number | string;
   value: string;
   onValueChange: (value: string, selectionStart: number | null) => void;
-  onValueCommitted?: (textarea: HTMLTextAreaElement) => void;
 };
+
+function resizeComposerTextarea(textarea: HTMLTextAreaElement) {
+  const scrollTop = textarea.scrollTop;
+  textarea.style.height = '0px';
+  textarea.style.height = `${textarea.scrollHeight}px`;
+  textarea.scrollTop = scrollTop;
+  updateVerticalScrollFades(textarea);
+}
 
 // Keep the keystroke-owned state next to the native textarea. The surrounding
 // composer contains menus, previews, model controls, and animated status UI;
@@ -434,7 +442,6 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
   revision,
   value,
   onValueChange,
-  onValueCommitted,
   ...props
 }, forwardedRef) => {
   const [draft, setDraft] = useState(value);
@@ -446,9 +453,7 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
     else if (forwardedRef) forwardedRef.current = element;
   }, [forwardedRef]);
 
-  // Commit a chat switch or cleared draft before the parent measures the
-  // native scrollHeight. A passive update could measure the previous chat's
-  // long text and leave this empty composer stuck at its maximum height.
+  // Commit the new owner's draft before measuring the textarea.
   React.useLayoutEffect(() => {
     if (draftRef.current === value) return;
     draftRef.current = value;
@@ -459,15 +464,33 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
   // after that draft reaches the DOM, including dictation and Send clears.
   React.useLayoutEffect(() => {
     if (elementRef.current && draft === draftRef.current) {
-      onValueCommitted?.(elementRef.current);
+      resizeComposerTextarea(elementRef.current);
     }
-  }, [draft, ownerKey, revision, onValueCommitted]);
+  }, [draft, ownerKey, revision]);
+
+  React.useLayoutEffect(() => {
+    const textarea = elementRef.current;
+    if (!textarea) return;
+    let width = textarea.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (textarea.clientWidth !== width) {
+        width = textarea.clientWidth;
+        resizeComposerTextarea(textarea);
+      } else {
+        updateVerticalScrollFades(textarea);
+      }
+    });
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, []);
 
   return (
-    <motion.textarea
+    <textarea
       {...props}
       ref={attachRef}
+      rows={1}
       value={draft}
+      onScroll={event => updateVerticalScrollFades(event.currentTarget)}
       onChange={(event) => {
         const nextValue = event.currentTarget.value;
         draftRef.current = nextValue;
@@ -479,6 +502,42 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
 }));
 
 ComposerTextarea.displayName = 'ComposerTextarea';
+
+function ComposerFade({ collapse = false, ...props }: React.ComponentProps<typeof motion.div> & { collapse?: boolean }) {
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
+  const hidden = collapse ? { height: 0, opacity: 0 } : { opacity: 0 };
+  const visible = collapse ? { height: 'auto', opacity: 1 } : { opacity: 1 };
+  return (
+    <motion.div
+      {...props}
+      className={collapse ? `overflow-hidden ${props.className ?? ''}` : props.className}
+      inert={!isPresent || props.inert}
+      aria-hidden={!isPresent || props['aria-hidden']}
+      initial={hidden}
+      animate={visible}
+      exit={hidden}
+      transition={{ duration: reduceMotion ? 0 : 0.18, ease: 'easeOut' }}
+    />
+  );
+}
+
+function ComposerScrollArea({ children, className, contentClassName, horizontal = false }: {
+  children: React.ReactNode;
+  className: string;
+  contentClassName: string;
+  horizontal?: boolean;
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  useScrollFades(viewport, content, horizontal);
+  const fadeClass = horizontal ? 'eterx-composer-scroll-fade-x' : 'eterx-composer-scroll-fade';
+  return (
+    <div ref={viewport} className={`${className} ${fadeClass}`}>
+      <div ref={content} className={contentClassName}>{children}</div>
+    </div>
+  );
+}
 
 const formatContextTokenCount = (value: number) => {
   const safeValue = Math.max(0, Math.round(Number.isFinite(value) ? value : 0));
@@ -921,12 +980,7 @@ const TaskTrackerDock = React.memo(({
   if (!hasTracker) return null;
 
   return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, y: 10, scale: 0.992 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 8, scale: 0.992 }}
-      transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
+    <ComposerFade
       className="eterx-task-tracker-dock relative z-0 mx-auto w-full overflow-hidden rounded-t-[20px] border border-b-0 border-white/[0.09] bg-[#202020] shadow-none"
     >
       <button
@@ -955,13 +1009,7 @@ const TaskTrackerDock = React.memo(({
 
       <AnimatePresence initial={false}>
         {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.24, ease: [0.2, 0.8, 0.2, 1] }}
-            className="overflow-hidden"
-          >
+          <ComposerFade collapse>
             <div className="eterx-task-tracker-body px-2.5 pb-2.5 pt-0.5">
               <div className="flex items-center justify-between gap-2 px-2.5 py-1">
                 <button type="button" onClick={onOpen} className="flex min-w-0 items-center gap-1 text-left text-xs font-medium" title="Open plan in side panel">
@@ -969,8 +1017,10 @@ const TaskTrackerDock = React.memo(({
                 </button>
                 {onImplement && <button type="button" className="eterx-implement-plan shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold" onClick={onImplement}>Implement plan</button>}
               </div>
-              <div className="relative">
-                  <div className="eterx-task-tracker-list relative max-h-[176px] space-y-0.5 overflow-y-auto py-1 pr-1 eterx-scrollbar">
+              <ComposerScrollArea
+                className="eterx-task-tracker-list relative max-h-[min(176px,24dvh)] overflow-y-auto pr-1 eterx-scrollbar"
+                contentClassName="space-y-0.5"
+              >
                     {steps.map((step) => {
                       const active = step === activeStep;
                       const activeWorking = active && !isComplete && isThinking && tracker?.status !== 'stopped';
@@ -995,13 +1045,12 @@ const TaskTrackerDock = React.memo(({
                         </div>
                       );
                     })}
-                  </div>
-              </div>
+              </ComposerScrollArea>
             </div>
-          </motion.div>
+          </ComposerFade>
         )}
       </AnimatePresence>
-    </motion.div>
+    </ComposerFade>
   );
 })
 
@@ -1070,6 +1119,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onScrollToBottom = () => { },
 }) => {
   const workspaceVisible = useWorkspacePaneVisible();
+  const reduceMotion = useReducedMotion();
   const isAgentBuilder = Boolean(buildingAgentId || activeChatId?.startsWith('agent_builder_') || activeChatId?.includes('agent_builder'));
   const isLiveActive = liveState !== 'idle' && liveState !== 'error';
   const isAgentRunning = isThinking || canStop;
@@ -1078,8 +1128,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const latestInputValueRef = useRef(inputValue);
   const goalTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const textareaWidthRef = useRef(0);
-  const textareaResizeFrameRef = useRef<number | null>(null);
   const slashDragFrameRef = useRef<number | null>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const slashMenuId = React.useId();
@@ -1092,9 +1140,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [showPinMenu, setShowPinMenu] = useState(false);
   const [openPillDrop, setOpenPillDrop] = useState<'files' | 'folders' | null>(null);
   const [hasPromptText, setHasPromptText] = useState(Boolean(inputValue.trim()));
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const [isAtTop, setIsAtTop] = useState(true);
-  const [isAtBottom, setIsAtBottom] = useState(false);
   const [isLogoHovered, setIsLogoHovered] = useState(false);
   const [stoppingChatIds, setStoppingChatIds] = useState<Set<string>>(new Set());
   const stopRequestsRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -1132,6 +1177,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, MainAgentThinkingLevel>>(readModelThinkingLevels);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [previewImages, setPreviewImages] = useState<string[]>([]);
+  const attachmentPreviewTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [failedPreviewImage, setFailedPreviewImage] = useState<string | null>(null);
   const navigatePreviewImage = (direction: number) => {
     const index = previewImages.indexOf(previewImage || '');
@@ -1144,6 +1190,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setIsDragging(false);
   };
   const [previewVideo, setPreviewVideo] = useState<{ url: string; name?: string } | null>(null);
+  React.useLayoutEffect(() => {
+    if (previewImage || previewVideo) return;
+    const trigger = attachmentPreviewTriggerRef.current;
+    attachmentPreviewTriggerRef.current = null;
+    if (trigger?.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+  }, [previewImage, previewVideo]);
   const [zoomScale, setZoomScale] = useState(1);
   const [panPos, setPanPos] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
@@ -1450,11 +1502,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         : loadedThinkingLevels
     );
   }, []);
-  // Let the editor grow with the draft, but keep long prompts from taking over
-  // the chat. Once this bound is reached, the textarea itself becomes the
-  // scroll viewport and the rest of the composer stays in place.
-  const textareaMinHeight = 32;
-  const textareaMaxHeight = isCompressed ? 180 : 240;
   // Agent identity and model selection have different lifecycles. A worker's
   // identity stays fixed, while choosing a model during its current response
   // is a valid request for the next continuation turn.
@@ -1698,15 +1745,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     "Fully initialized!",
     "Awaiting instructions."
   ];
-
-  // Smart scroll position tracking for textarea fumes
-  const handleTextareaScroll = useCallback(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const threshold = 5; // Slightly larger tolerance for mobile/retina
-    setIsAtTop(el.scrollTop <= threshold);
-    setIsAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - threshold);
-  }, []);
 
   const syncSlashTrigger = useCallback((value = latestInputValueRef.current, selectionStart?: number | null) => {
     const cursor = typeof selectionStart === 'number'
@@ -2060,40 +2098,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
   }, [openPillDrop, openStatusMenu, showPinMenu, slashTrigger]);
 
-  const syncTextareaOverflow = useCallback(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-
-    textarea.style.overflowY = 'hidden';
-    textarea.style.height = '0px';
-    const contentHeight = Math.ceil(textarea.scrollHeight);
-    const overflowing = contentHeight > textareaMaxHeight + 1;
-    const nextHeight = Math.max(
-      textareaMinHeight,
-      Math.min(contentHeight, textareaMaxHeight),
-    );
-
-    textarea.style.height = `${ nextHeight }px`;
-    textarea.style.overflowY = overflowing ? 'auto' : 'hidden';
-    setIsOverflowing(overflowing);
-
-    if (overflowing) {
-      handleTextareaScroll();
-    } else {
-      textarea.scrollTop = 0;
-      setIsAtTop(true);
-      setIsAtBottom(true);
-    }
-  }, [handleTextareaScroll, textareaMaxHeight, textareaMinHeight]);
-
-  const scheduleTextareaOverflowSync = useCallback(() => {
-    if (textareaResizeFrameRef.current !== null) return;
-    textareaResizeFrameRef.current = window.requestAnimationFrame(() => {
-      textareaResizeFrameRef.current = null;
-      syncTextareaOverflow();
-    });
-  }, [syncTextareaOverflow]);
-
   const handleComposerValueChange = useCallback((nextValue: string, selectionStart: number | null) => {
     const previousValue = latestInputValueRef.current;
     latestInputValueRef.current = nextValue;
@@ -2104,37 +2108,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     else setInputValue(nextValue);
     syncSlashTrigger(nextValue, selectionStart);
   }, [onInputValueChange, setInputValue, syncSlashTrigger]);
-
-  useEffect(() => () => {
-    if (textareaResizeFrameRef.current !== null) {
-      window.cancelAnimationFrame(textareaResizeFrameRef.current);
-      textareaResizeFrameRef.current = null;
-    }
-  }, []);
-
-  const syncLiveTextareaHeight = useCallback((textarea: HTMLTextAreaElement) => {
-    textarea.style.overflowY = 'hidden';
-    textarea.style.height = 'auto';
-    const contentHeight = textarea.scrollHeight;
-    textarea.style.height = `${Math.min(contentHeight, 150)}px`;
-    textarea.style.overflowY = contentHeight > 150 ? 'auto' : 'hidden';
-  }, []);
-
-  useEffect(() => {
-    const textarea = textareaRef.current;
-    const container = textarea?.parentElement;
-    if (!container || typeof ResizeObserver === 'undefined') return;
-
-    textareaWidthRef.current = container.getBoundingClientRect().width;
-    const observer = new ResizeObserver(entries => {
-      const nextWidth = entries[0]?.contentRect.width || 0;
-      if (Math.abs(nextWidth - textareaWidthRef.current) < 0.5) return;
-      textareaWidthRef.current = nextWidth;
-      syncTextareaOverflow();
-    });
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [syncTextareaOverflow]);
 
   // Generate a random ID for items
   const genId = () => Math.random().toString(36).substr(2, 9);
@@ -2828,17 +2801,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       data-compressed={isCompressed ? 'true' : 'false'}
       onDragStart={handleComposerDragStart}
     >
-        {showScrollBottom && traceLogsLength > 0 && !isEmptyHome && !showModelMenu && !showAgentMenu && !showContextUsagePanel && !slashMenuVisible && !slashPanel && (
-          <button
+        <AnimatePresence>{showScrollBottom && traceLogsLength > 0 && !isEmptyHome && !showModelMenu && !showAgentMenu && !showContextUsagePanel && !slashMenuVisible && !slashPanel && !openStatusMenu && (
+          <motion.button
             type="button"
             aria-label="Jump to latest message"
             onClick={onScrollToBottom}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, pointerEvents: 'auto' }}
+            exit={{ opacity: 0, pointerEvents: 'none' }}
+            transition={{ duration: reduceMotion ? 0 : 0.15 }}
             style={{ top: 'calc(var(--eterx-composer-top-padding, 0px) - 36px)' }}
             className="eterx-composer-scroll-latest absolute z-[70] flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#252525]/95 text-white/70 shadow-none backdrop-blur-xl transition-colors hover:bg-[#333333] hover:text-white cursor-pointer"
           >
             <ChevronDown className="h-4 w-4" />
-          </button>
-        )}
+          </motion.button>
+        )}</AnimatePresence>
 
       {liveError && (
         <div role="alert" className="mb-2 flex items-center gap-3 rounded-xl border border-amber-400/20 bg-[#25221d] px-3 py-2 text-[12px] text-amber-100">
@@ -3413,7 +3390,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 <ComposerTextarea
                   ownerKey={`${ activeComposerChatKey }:live`}
                   revision={composerDraftRevision}
-                  onValueCommitted={syncLiveTextareaHeight}
                   value={inputValue}
                   onValueChange={handleComposerValueChange}
                   onKeyDown={(e) => {
@@ -3426,8 +3402,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     }
                   }}
                   placeholder="Type..."
-                  rows={1}
-                  className="flex-1 bg-transparent border-0 outline-hidden ring-0 text-[14.5px] text-[#F0F0F0] placeholder:text-[#6B6964] font-normal pr-3 resize-none min-h-[42px] max-h-[150px] leading-[1.45] py-2 overflow-y-auto eterx-scrollbar scrollbar-no-buttons"
+                  className="eterx-composer-editor eterx-composer-scroll-fade min-w-0 flex-1 bg-transparent border-0 outline-hidden ring-0 text-[14.5px] text-[#F0F0F0] placeholder:text-[#6B6964] font-normal pr-3 resize-none min-h-[42px] max-h-[min(150px,28dvh)] leading-[1.45] py-2 eterx-scrollbar scrollbar-no-buttons"
                   style={{ caretColor: '#F0F0F0' }}
                 />
               )}
@@ -3591,7 +3566,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </motion.div>
               ) : (
                 <div className="eterx-composer-textarea-wrap relative w-full">
-                  {!chatMode && (planModeActive || swarmModeActive) && (
+                  <AnimatePresence>{!chatMode && (planModeActive || swarmModeActive) && (
+                    <ComposerFade collapse>
                     <div className="eterx-composer-mode-row" role="group" aria-label="Active modes">
                       {([{ kind: 'plan', active: planModeActive, label: 'Plan', tooltip: 'Explore and propose changes', Icon: Lightbulb, toggle: setPlanModeActive },
                         { kind: 'swarm', active: swarmModeActive, label: 'Swarm', tooltip: 'Coordinate a team', Icon: Network, toggle: setSwarmModeActive }] as const).filter(mode => mode.active).map(mode => {
@@ -3618,11 +3594,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         );
                       })}
                     </div>
-                  )}
+                    </ComposerFade>
+                  )}</AnimatePresence>
 
                   {/* Folders, Files, and Attachments rendered in a unified upper row */}
-                  {(pinnedItems.length > 0 || attachments.length > 0) && (
-                    <div className="eterx-pinned-items flex flex-nowrap items-start gap-3 px-0 pt-0.5 pb-3 bg-transparent min-w-0 overflow-x-auto w-full [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+                  <AnimatePresence>{(pinnedItems.length > 0 || attachments.length > 0) && (
+                    <ComposerFade collapse>
+                    <ComposerScrollArea horizontal
+                      className="eterx-pinned-items w-full min-w-0 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                      contentClassName="eterx-composer-attachment-list flex w-max min-w-full items-start gap-3 pt-0.5 pb-3"
+                    >
                       {/* Pinned Folders and Files */}
                       {pinnedItems.map((item) => {
                         const isFolder = item.type === 'folder';
@@ -3712,7 +3693,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         const mimeType = String(att.mimeType || att.file?.type || '').toLowerCase();
                         const isImage = mimeType.startsWith('image/');
                         const isVideo = mimeType.startsWith('video/');
-                        const displayName = att.name || att.file.name || 'file';
+                        const displayName = att.name || att.file?.name || 'file';
                         const extension = displayName.split('.').pop()?.toUpperCase() || 'FILE';
                         const isPreparing = att.uploadStatus === 'uploading';
                         const isErrored = att.uploadStatus === 'error';
@@ -3721,33 +3702,41 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           return (
                             <div
                               key={att.id || i}
-                              className={`relative w-24 h-24 shrink-0 overflow-hidden rounded-2xl bg-black/40 border ${ isErrored ? 'border-[#E2765A]/45' : 'border-white/[0.08]' } shadow-none select-none group ${ isPreparing ? 'cursor-default' : 'cursor-pointer' }`}
-                              onClick={() => {
-                                if (isPreparing) return;
-                                if (att.preview) {
+                              className={`relative w-24 h-24 shrink-0 overflow-hidden rounded-2xl bg-black/40 border ${ isErrored ? 'border-[#E2765A]/45' : 'border-white/[0.08]' } shadow-none select-none group`}
+                            >
+                              <button
+                                type="button"
+                                aria-label={`Preview ${displayName}`}
+                                disabled={isPreparing || !att.preview}
+                                className="block h-full w-full cursor-pointer disabled:cursor-default"
+                                onClick={(event) => {
+                                  attachmentPreviewTriggerRef.current = event.currentTarget;
                                   setZoomScale(1);
                                   setPanPos({ x: 0, y: 0 });
                                   if (isVideo) setPreviewVideo({ url: att.preview, name: displayName });
-                                  else { setPreviewImages([att.preview]); setPreviewImage(att.preview); setZoomScale(1); setPanPos({ x: 0, y: 0 }); }
-                                }
-                              }}
-                            >
-                              {isVideo ? (
-                                <video src={att.preview} muted playsInline preload="metadata" className={`h-full w-full object-cover ${ isErrored ? 'opacity-40 grayscale' : 'opacity-100' }`} />
-                              ) : (
-                                <img
-                                  src={att.preview}
-                                  alt={displayName}
-                                  className={`w-full h-full object-cover ${ isErrored ? 'opacity-40 grayscale' : 'opacity-100' }`}
-                                />
-                              )}
-                              {isPreparing && (
-                                <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-2xl bg-black/25">
+                                  else {
+                                    setPreviewImages([att.preview]);
+                                    setPreviewImage(att.preview);
+                                  }
+                                }}
+                              >
+                                {isVideo ? (
+                                  <video src={att.preview} muted playsInline preload="metadata" className={`h-full w-full object-cover ${ isErrored ? 'opacity-40 grayscale' : 'opacity-100' }`} />
+                                ) : (
+                                  <img
+                                    src={att.preview}
+                                    alt=""
+                                    className={`w-full h-full object-cover ${ isErrored ? 'opacity-40 grayscale' : 'opacity-100' }`}
+                                  />
+                                )}
+                              </button>
+                              <AnimatePresence>{isPreparing && (
+                                <ComposerFade className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-2xl bg-black/25">
                                   <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/30 border-t-white/85" />
-                                </div>
-                              )}
+                                </ComposerFade>
+                              )}</AnimatePresence>
                               {isErrored && (
-                                <div className="absolute inset-0 flex items-center justify-center bg-black/28 rounded-2xl">
+                                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/28 rounded-2xl">
                                   <AlertCircle className="w-6 h-6 text-[#F0B6A7]" strokeWidth={2.2} />
                                 </div>
                               )}
@@ -3835,54 +3824,32 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           </div>
                         );
                       })}
-                    </div>
-                  )}
-                  <div className="relative min-w-0">
-                    {isOverflowing && !isAtTop && (
-                      <div className="eterx-composer-overflow-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-4 bg-gradient-to-b from-[#2F2F2F] via-[#2F2F2F]/90 to-transparent transition-opacity duration-200" />
-                    )}
-                    <ComposerTextarea
-                      ref={textareaRef}
-                      onValueCommitted={scheduleTextareaOverflowSync}
-                      key="textarea"
-                      ownerKey={activeComposerChatKey}
-                      revision={composerDraftRevision}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      value={inputValue}
-                      onValueChange={handleComposerValueChange}
-                      onKeyDown={handleTextareaKeyDown}
-                      onSelect={(e) => syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart)}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart);
-                      }}
-                      onPaste={handlePaste}
-                      data-eterx-paste-handler="controlled"
-                      onDragOver={handleDragOver}
-                      onDrop={handleDrop}
-                      onScroll={handleTextareaScroll}
-                      placeholder={resolvedComposerPlaceholder}
-                      spellCheck={false}
-                      aria-label={resolvedComposerPlaceholder}
-                      aria-controls={slashMenuVisible ? slashMenuId : undefined}
-                      aria-activedescendant={slashMenuVisible && activeSlashCommand ? `${slashMenuId}-${activeSlashCommand.id}` : undefined}
-                      className={`eterx-composer-textarea w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] max-h-[400px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1 scrollbar-no-buttons ${ isOverflowing ? 'overflow-y-auto eterx-scrollbar pr-2' : 'overflow-hidden' }`}
-                      style={{
-                        ['--eterx-composer-textarea-max' as any]: `${ textareaMaxHeight }px`,
-                        height: hasPromptText ? undefined : textareaMinHeight,
-                        caretColor: 'var(--composer-menu-ink)',
-                        maxHeight: textareaMaxHeight,
-                        outline: 'none',
-                        boxShadow: 'none',
-                        border: 0,
-                      }}
-                    />
-                    {isOverflowing && !isAtBottom && (
-                      <div className="eterx-composer-overflow-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-4 bg-gradient-to-t from-[#242424] via-[#242424]/90 to-transparent transition-opacity duration-200" />
-                    )}
-                  </div>
+                    </ComposerScrollArea>
+                    </ComposerFade>
+                  )}</AnimatePresence>
+                  <ComposerTextarea
+                    ref={textareaRef}
+                    ownerKey={activeComposerChatKey}
+                    revision={composerDraftRevision}
+                    value={inputValue}
+                    onValueChange={handleComposerValueChange}
+                    onKeyDown={handleTextareaKeyDown}
+                    onSelect={(e) => syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      syncSlashTrigger(latestInputValueRef.current, e.currentTarget.selectionStart);
+                    }}
+                    onPaste={handlePaste}
+                    data-eterx-paste-handler="controlled"
+                    onDragOver={handleDragOver}
+                    onDrop={handleDrop}
+                    placeholder={resolvedComposerPlaceholder}
+                    spellCheck={false}
+                    aria-label={resolvedComposerPlaceholder}
+                    aria-controls={slashMenuVisible ? slashMenuId : undefined}
+                    aria-activedescendant={slashMenuVisible && activeSlashCommand ? `${slashMenuId}-${activeSlashCommand.id}` : undefined}
+                    className="eterx-composer-textarea eterx-composer-editor eterx-composer-scroll-fade w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1 eterx-scrollbar scrollbar-no-buttons"
+                  />
                 </div>
               )}
             </AnimatePresence>
@@ -4507,8 +4474,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         composerNoticeTarget || document.body,
       )}
 
-      {workspaceVisible && previewImage && typeof window !== 'undefined' && createPortal(
-        <div
+      {workspaceVisible && typeof window !== 'undefined' && createPortal(
+        <AnimatePresence>{previewImage && (
+        <ComposerFade
           onClick={() => {
             setPreviewImage(null);
             setZoomScale(1);
@@ -4752,8 +4720,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               </button>
             </Tooltip>
           </div>}
-        </div>,
-        document.body
+        </ComposerFade>
+        )}</AnimatePresence>,
+        document.body,
       )}
 
       {workspaceVisible && previewVideo && typeof window !== 'undefined' && createPortal(

@@ -848,20 +848,6 @@
   box-shadow: 0 8px 24px rgba(31, 31, 29, 0.04) !important;
 }
 
-:root[data-theme="light"] .eterx-composer-shell .eterx-composer-overflow-fade-top {
-  background: linear-gradient(180deg,
-      var(--eterx-composer-fog-solid-top, #FFFFFF) 0%,
-      var(--eterx-composer-fog-strong-top, rgba(255, 255, 255, 0.94)) 56%,
-      var(--eterx-composer-fog-clear-top, rgba(255, 255, 255, 0)) 100%) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-composer-overflow-fade-bottom {
-  background: linear-gradient(0deg,
-      var(--eterx-composer-fog-solid-bottom, #FFFFFF) 0%,
-      var(--eterx-composer-fog-strong-bottom, rgba(255, 255, 255, 0.94)) 56%,
-      var(--eterx-composer-fog-clear-bottom, rgba(255, 255, 255, 0)) 100%) !important;
-}
-
 :root[data-theme="light"] .eterx-composer-shell .eterx-chat-controls {
   margin-top: 2px !important;
   padding-top: 4px !important;

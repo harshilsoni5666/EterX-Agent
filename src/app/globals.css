@@ -6221,20 +6221,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   max-height: var(--eterx-composer-textarea-max, min(196px, 30vh)) !important;
 }
 
-:root[data-theme="dark"] .eterx-composer-shell .eterx-composer-overflow-fade-top {
-  background: linear-gradient(180deg,
-      var(--eterx-composer-fog-solid-top, #2D2D2D) 0%,
-      var(--eterx-composer-fog-strong-top, rgba(45, 45, 45, 0.95)) 56%,
-      var(--eterx-composer-fog-clear-top, rgba(45, 45, 45, 0)) 100%) !important;
-}
-
-:root[data-theme="dark"] .eterx-composer-shell .eterx-composer-overflow-fade-bottom {
-  background: linear-gradient(0deg,
-      var(--eterx-composer-fog-solid-bottom, #2D2D2D) 0%,
-      var(--eterx-composer-fog-strong-bottom, rgba(45, 45, 45, 0.95)) 56%,
-      var(--eterx-composer-fog-clear-bottom, rgba(45, 45, 45, 0)) 100%) !important;
-}
-
 :root[data-theme="dark"] .eterx-composer-shell .eterx-composer-textarea::placeholder {
   color: rgba(255, 255, 255, 0.35) !important;
 }
@@ -10727,16 +10713,6 @@ body.eterx-gateway-view section.mt-8 > main {
   background: #ffffff;
 }
 
-:root[data-theme="light"] .eterx-task-tracker-fade-top,
-[data-theme="light"] .eterx-task-tracker-fade-top {
-  background: linear-gradient(to bottom, #ffffff, rgba(255, 255, 255, 0)) !important;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-fade-bottom,
-[data-theme="light"] .eterx-task-tracker-fade-bottom {
-  background: linear-gradient(to top, #ffffff, rgba(255, 255, 255, 0)) !important;
-}
-
 :root[data-theme="light"] .eterx-task-tracker-list,
 [data-theme="light"] .eterx-task-tracker-list {
   row-gap: 0 !important;
@@ -12366,7 +12342,7 @@ body.eterx-gateway-view section.mt-8 > main {
    multiline draft is always visible inside the composer rather than behind
    the text or controls. */
 .eterx-composer-shell .eterx-composer-textarea-wrap > .eterx-plan-mode-banner,
-.eterx-composer-shell .eterx-composer-textarea-wrap > .eterx-pinned-items {
+.eterx-composer-shell .eterx-composer-textarea-wrap .eterx-pinned-items {
   position: static;
   width: 100%;
   z-index: auto;

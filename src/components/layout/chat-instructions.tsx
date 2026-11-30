@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm';
 import { appStorage, flushAppStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { normalizeChatInstructions, type ChatInstruction } from '../../lib/chat-instructions';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
-import { updateVerticalScrollFades, useVerticalScrollFades } from '../ui/scroll-fades';
+import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import styles from './chat-instructions.module.css';
 
 const LIBRARY_PREFIX = 'eterx_chat_instruction_v1:';
@@ -29,7 +29,7 @@ function InstructionScrollRegion({ children, className, menu }: {
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  useVerticalScrollFades(viewport, content);
+  useScrollFades(viewport, content);
   return (
     <div ref={viewport} className={`${styles.scrollRegion} ${className ?? ''}`} data-menu-scroll-region={menu || undefined}>
       <div ref={content}>{children}</div>
@@ -53,7 +53,7 @@ function InstructionEditor({ onClose, onSave, restoreFocus }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const savingRef = useRef(false);
-  useVerticalScrollFades(textarea);
+  useScrollFades(textarea);
   useLayoutEffect(() => {
     if (textarea.current) updateVerticalScrollFades(textarea.current);
   }, [text]);
