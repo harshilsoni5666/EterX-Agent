@@ -334,6 +334,8 @@ const MUTABLE_POLL_SNAPSHOT_TYPES = new Set([
   'context_usage',
 ]);
 
+const TERMINAL_SUB_AGENT_STATUSES = new Set(['completed', 'failed', 'error', 'closed', 'cancelled', 'blocked']);
+
 const isExplicitFinalAnswerTrace = (log: any): boolean => Boolean(
   log?.type === 'answer' &&
   isSettledAnswerTrace(log) &&
@@ -15285,7 +15287,7 @@ function DeepWorkUI() {
     const getTraceEventTime = (log: any) => {
       return normalizeClientTraceTime(log?.startTime || log?.timestamp || log?.endTime, 0);
     };
-    const settleSubAgentState = (agent: any, log: any, status: 'completed' | 'error' | 'closed') => {
+    const settleSubAgentState = (agent: any, log: any, status: 'completed' | 'error' | 'closed' | 'blocked') => {
       if (!agent) return;
       const completedAt = normalizeClientTraceTime(log?.endTime || log?.timestamp, 0);
       const explicitDuration = Number(log?.durationMs);
@@ -15434,7 +15436,8 @@ function DeepWorkUI() {
           name,
           turnScope: turnScope || existing?.turnScope,
           runScope: log.runId || existing?.runScope,
-          status: !isNewExecution && ['completed', 'error', 'closed', 'paused'].includes(String(existing?.status)) ? existing.status : (log.agentStatus || 'working'),
+          status: !isNewExecution && (TERMINAL_SUB_AGENT_STATUSES.has(existing?.status) || existing?.status === 'paused')
+            ? existing.status : (log.agentStatus || 'working'),
           task: log.task || log.secondary || log.text || '',
           unreadCount: Number(log.unreadCount ?? existing?.unreadCount ?? 0),
           stepCount: 0, durationMs: 0,
@@ -15452,12 +15455,12 @@ function DeepWorkUI() {
           a.depth ??= log.depth;
           a.runScope ||= log.runId;
         }
-        if (a && !['completed', 'error', 'closed', 'paused'].includes(String(a.status)) && reportedStatus !== 'paused') {
+        if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused' && reportedStatus !== 'paused') {
           a.status = ['waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus) ? reportedStatus : 'working';
           a.currentAction = log.text?.substring(0, 80);
           a.stepCount = log.agentStep || (log._teamPollSignature ? a.stepCount : a.stepCount + 1);
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
-        } else if (a && ['paused', 'waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus)) {
+        } else if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && ['paused', 'waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus)) {
           a.status = reportedStatus;
           a.currentAction = log.text;
         }
@@ -15466,14 +15469,14 @@ function DeepWorkUI() {
         settleSubAgentState(a, log, 'completed');
       } else if (log.type === 'sub_agent_error') {
         const a = agentMap.get(agentIdentity);
-        settleSubAgentState(a, log, 'error');
+        settleSubAgentState(a, log, log.agentStatus === 'blocked' ? 'blocked' : 'error');
       } else if (log.type === 'sub_agent_pause') {
         const a = agentMap.get(agentIdentity);
         if (a) { a.status = 'paused'; a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0); }
       } else if (log.type === 'sub_agent_resume') {
         const a = agentMap.get(agentIdentity);
         const reportedStatus = String(log.agentStatus || '').trim().toLowerCase();
-        if (a && !['completed', 'error', 'closed'].includes(String(a.status))) {
+        if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status)) {
           a.status = ['queued', 'waiting', 'paused'].includes(reportedStatus) ? reportedStatus : 'working';
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
         }
@@ -15485,7 +15488,7 @@ function DeepWorkUI() {
         if (a) { a.status = 'paused'; }
       } else {
         const a = agentMap.get(agentIdentity);
-        if (a && !['completed', 'error', 'closed', 'paused'].includes(String(a.status))) {
+        if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused') {
           a.currentAction = String(log.text || log.secondary || log.toolName || '').substring(0, 80);
           if (log.agentStep) a.stepCount = log.agentStep;
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
@@ -15887,7 +15890,7 @@ function DeepWorkUI() {
           if (seenSnapshots.get(identity) === signature) return [];
 
           const type = status === 'completed' ? 'sub_agent_complete'
-            : status === 'failed' || status === 'error' ? 'sub_agent_error'
+            : ['failed', 'error', 'blocked'].includes(status) ? 'sub_agent_error'
               : status === 'closed' ? 'sub_agent_close'
                 : status === 'paused' ? 'sub_agent_pause'
                   : status === 'planned' || status === 'spawning' ? 'sub_agent_spawn'
@@ -15944,7 +15947,7 @@ function DeepWorkUI() {
             }
             const latestStatus = String(latest?.agentStatus || '').toLowerCase();
             const incomingStatus = String(update.agentStatus || '').toLowerCase();
-            const latestIsTerminal = ['completed', 'failed', 'error', 'closed', 'cancelled'].includes(latestStatus) ||
+            const latestIsTerminal = TERMINAL_SUB_AGENT_STATUSES.has(latestStatus) ||
               ['sub_agent_answer', 'sub_agent_result', 'sub_agent_complete', 'sub_agent_error', 'sub_agent_close'].includes(String(latest?.type || ''));
             if (latestIsTerminal && latest && !latest._teamPollSignature) {
               if (Number(latest.unreadCount || 0) !== Number(update.unreadCount || 0)) {
@@ -15953,7 +15956,7 @@ function DeepWorkUI() {
               }
               continue;
             }
-            if (latestIsTerminal && !['completed', 'failed', 'error', 'closed', 'cancelled'].includes(incomingStatus)) {
+            if (latestIsTerminal && !TERMINAL_SUB_AGENT_STATUSES.has(incomingStatus)) {
               continue;
             }
 

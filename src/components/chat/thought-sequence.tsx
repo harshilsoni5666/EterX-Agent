@@ -3755,7 +3755,8 @@ const SubAgentCard = ({ log, onOpenAgentTeam, assetIndexes }: { log: any; onOpen
     log.agentStatus === 'working'
   );
   const identityStatus = isComplete ? 'completed' : isFailed ? 'error' : isWorking ? 'working' : 'idle';
-  const statusLabel = isComplete ? 'completed' : isFailed ? 'failed' : isClosed ? 'closed' : isPaused ? 'paused' : isWorking ? 'working' : 'ready';
+  const statusLabel = isComplete ? 'completed' : log.agentStatus === 'blocked' ? 'blocked'
+    : isFailed ? 'failed' : isClosed ? 'closed' : isPaused ? 'paused' : isWorking ? 'working' : 'ready';
   return (
     <button
       type="button"
