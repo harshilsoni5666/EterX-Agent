@@ -933,7 +933,8 @@ function restoreDesktopRuntimeAfterInstallerFailure(error) {
   desktopUpdateRecoveryPromise = Promise.resolve().then(async () => {
     if (restartRuntime) {
       await startPackagedServer();
-      await bootApp({ retryOnFailure: true });
+      if (mainWindow && !mainWindow.isDestroyed()) await bootApp({ retryOnFailure: true });
+      else showMainWindow();
     }
     await notifyDesktopResume();
   })
@@ -1011,6 +1012,7 @@ async function stopDesktopRunsForClose({ keepScheduled = false, keepChannels = f
       const request = client.request(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), Origin: target.origin },
+        signal: AbortSignal.timeout(stopTerminals ? 15_000 : 8_000),
       }, response => {
         let body = '';
         response.setEncoding('utf8');
@@ -1024,7 +1026,6 @@ async function stopDesktopRunsForClose({ keepScheduled = false, keepChannels = f
           } catch (error) { reject(error); }
         });
       });
-      request.setTimeout(stopTerminals ? 15_000 : 8_000, () => request.destroy(new Error('Agent shutdown timed out.')));
       request.on('error', reject);
       request.end(payload);
     });
@@ -1077,8 +1078,10 @@ function requestDesktopSubscription(route, body, timeout, fallbackMessage) {
 }
 
 let desktopClosePending = null;
+let desktopResumePending = null;
 async function prepareDesktopClose(background = false, { forUpdate = false } = {}) {
   if (desktopClosePending) await desktopClosePending;
+  if (forUpdate && desktopResumePending) await desktopResumePending;
   const policy = desktopBackgroundPolicy();
   const operation = (async () => {
     const closeOptions = {
@@ -1099,22 +1102,22 @@ async function prepareDesktopClose(background = false, { forUpdate = false } = {
   finally { if (desktopClosePending === operation) desktopClosePending = null; }
 }
 
-let desktopResumePending = false;
-async function notifyDesktopResume() {
-  if (isQuitting || desktopUpdateState.status === 'installing') return;
+function notifyDesktopResume() {
+  if (isQuitting || desktopUpdateState.status === 'installing') return Promise.resolve();
   startAutomaticDesktopUpdateChecks({ immediate: true });
-  if (desktopResumePending) return;
-  desktopResumePending = true;
-  try {
+  if (desktopResumePending) return desktopResumePending;
+  desktopResumePending = Promise.resolve().then(async () => {
     if (desktopClosePending) await desktopClosePending;
     if (isQuitting || desktopUpdateState.status === 'installing') return;
     // Clear the close admission fence before rearming renderer work. This is
     // independent of whether an old live socket still appears connected.
-    if (!isQuitting && mainWindow?.isVisible()) await stopDesktopRunsForClose({ resume: true });
-    if (!isQuitting && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    if (mainWindow?.isVisible()) await stopDesktopRunsForClose({ resume: true });
+    if (!isQuitting && desktopUpdateState.status !== 'installing' && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('desktop-resume');
     }
-  } finally { desktopResumePending = false; }
+  }).catch(error => logToFile(`[shutdown] Could not notify the renderer to resume: ${error?.message || error}`))
+    .finally(() => { desktopResumePending = null; });
+  return desktopResumePending;
 }
 
 function getRunningMacApplicationBundle() {

@@ -54,9 +54,15 @@ if ($env:ETERX_UPDATE_REQUIRE_ADMIN -eq '1') { $installerOptions.Verb = 'RunAs' 
 Remove-Item Env:ETERX_UPDATE_APP_PATH, Env:ETERX_UPDATE_APP_PID, Env:ETERX_UPDATE_INSTALLER, Env:ETERX_UPDATE_INSTALLER_ARGS, Env:ETERX_UPDATE_REQUIRE_ADMIN
 
 $appProcess = Get-Process -Id $appPid -ErrorAction SilentlyContinue
-if ($appProcess -and -not $appProcess.WaitForExit(30000)) {
-  Write-Output 'EterX did not exit. The installer was left unused.'
-  exit 1
+if ($appProcess) {
+  try {
+    if (-not $appProcess.WaitForExit(30000)) {
+      Write-Output 'EterX did not exit. The installer was left unused.'
+      exit 1
+    }
+  } catch {
+    if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw }
+  }
 }
 
 try {
