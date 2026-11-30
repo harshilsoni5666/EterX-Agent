@@ -46,7 +46,7 @@ setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
 const { WhisperDictation } = require('./whisper-dictation');
-const { launchWindowsUpdateInstaller, prepareAppImageUpdate, activateAppImageUpdate, discardAppImageUpdate } = require('./update-installers');
+const { launchWindowsUpdateInstaller, prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate } = require('./update-installers');
 const { readUpdateInstallAttempt, writeUpdateInstallAttempt } = require('./update-install-state');
 const { normalizeReleaseNotes } = require('./release-notes');
 const { attachMacTitlebarControls } = require('./macos-titlebar');
@@ -887,6 +887,13 @@ function notifyDesktopUpdate(version, ready) {
 function clearDesktopUpdateDownloadWatchdog() {
   if (desktopUpdateDownloadWatchdog) clearInterval(desktopUpdateDownloadWatchdog);
   desktopUpdateDownloadWatchdog = null;
+}
+
+function quitForDesktopUpdate() {
+  desktopUpdateInstallWatchdog = setTimeout(() => {
+    void restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX did not close in time. Close any pending dialogs and try again.'));
+  }, 45_000);
+  setImmediate(() => app.quit());
 }
 
 function restoreDesktopRuntimeAfterInstallerFailure(error) {
@@ -4647,22 +4654,20 @@ ipcMain.handle('desktop-update-install', async () => {
     // avoids locked runtime files on Windows and a stale helper process on
     // macOS, while leaving AppData untouched.
     await stopPackagedServer(5000);
+    const installLog = path.join(app.getPath('userData'), 'update-install.log');
     if (preparedAppImage) {
-      await activateAppImageUpdate(preparedAppImage);
-      // Electron waits for this instance to exit, avoiding a race with the
-      // single-instance lock and preserving versioned/custom launcher paths.
-      app.relaunch({ execPath: preparedAppImage.targetPath, args: process.argv.slice(1).filter(arg => arg !== '--background') });
-      // The new process cleans up only after its application window loads.
-      // A failed relaunch must leave the previous image available for recovery.
+      await launchAppImageUpdate(preparedAppImage, {
+        appImagePath: process.env.APPIMAGE,
+        args: process.argv.slice(1).filter(arg => arg !== '--background'),
+        installLog,
+      });
       preparedAppImage = null;
-      setImmediate(() => app.quit());
+      quitForDesktopUpdate();
       return desktopUpdateState;
     }
     if (process.platform === 'win32') {
-      // NsisUpdater.quitAndInstall() schedules quit before its async spawn can
-      // report a launch failure. Wait for spawn so failure stays retryable.
-      await launchWindowsUpdateInstaller(desktopAutoUpdater, process.resourcesPath);
-      setImmediate(() => app.quit());
+      await launchWindowsUpdateInstaller(desktopAutoUpdater, { appPath: app.getPath('exe'), installLog });
+      quitForDesktopUpdate();
       return desktopUpdateState;
     }
     if (unsignedMacInstaller) {
@@ -4670,10 +4675,7 @@ ipcMain.handle('desktop-update-install', async () => {
         await launchUnsignedMacUpdateInstaller(unsignedMacInstaller);
         unsignedMacInstallerStarted = true;
         logToFile(`[update] macOS update helper started; log: ${unsignedMacInstaller.installLog}`);
-        desktopUpdateInstallWatchdog = setTimeout(() => {
-          restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX could not close for the macOS update. Close any pending dialogs and retry.'));
-        }, 45_000);
-        setTimeout(() => app.quit(), 100);
+        quitForDesktopUpdate();
         return desktopUpdateState;
       } catch (error) {
         restoreDesktopRuntimeAfterInstallerFailure(error);
@@ -4721,12 +4723,6 @@ ipcMain.handle('desktop-update-install', async () => {
     });
     return desktopUpdateState;
   }).catch(async error => {
-    if (preparedAppImage) {
-      await discardAppImageUpdate(preparedAppImage, true).catch(rollbackError => {
-        logToFile(`[update] AppImage recovery failed; backup retained at ${preparedAppImage.previousPath}: ${rollbackError?.message || rollbackError}`);
-      });
-      preparedAppImage = null;
-    }
     await restoreDesktopRuntimeAfterInstallerFailure(error);
     return desktopUpdateState;
   }).finally(async () => {
