@@ -999,7 +999,7 @@ async function stopDesktopRunsForClose({ keepScheduled = false, keepChannels = f
     });
   } catch (error) {
     logToFile(`[shutdown] Could not confirm the final agent snapshot: ${error?.message || error}`);
-    return [];
+    return null;
   }
 }
 
@@ -1046,14 +1046,22 @@ function requestDesktopSubscription(route, body, timeout, fallbackMessage) {
 }
 
 let desktopClosePending = null;
-async function prepareDesktopClose(background = false, timeoutMs = 8000) {
+async function prepareDesktopClose(background = false, { forUpdate = false } = {}) {
   if (desktopClosePending) await desktopClosePending;
   const policy = desktopBackgroundPolicy();
   const operation = (async () => {
-    const stoppedChatIds = !background || !policy.keepActive
-      ? await stopDesktopRunsForClose({ keepScheduled: background && policy.keepScheduled, keepChannels: background && policy.keepRuntime, stopTerminals: !background })
-      : [];
-    return requestRendererDurableFlush(timeoutMs, 1, { stoppedChatIds });
+    const closeOptions = {
+      keepScheduled: background && policy.keepScheduled,
+      keepChannels: background && policy.keepRuntime,
+      stopTerminals: !background,
+    };
+    let stoppedChatIds = !background || !policy.keepActive ? await stopDesktopRunsForClose(closeOptions) : [];
+    if (forUpdate && stoppedChatIds === null) {
+      await delay(350);
+      stoppedChatIds = await stopDesktopRunsForClose(closeOptions);
+      if (stoppedChatIds === null) return false;
+    }
+    return requestRendererDurableFlush(forUpdate ? 60_000 : 8000, 1, { stoppedChatIds: stoppedChatIds ?? [] });
   })();
   desktopClosePending = operation;
   try { return await operation; }
@@ -1062,11 +1070,13 @@ async function prepareDesktopClose(background = false, timeoutMs = 8000) {
 
 let desktopResumePending = false;
 async function notifyDesktopResume() {
+  if (isQuitting || desktopUpdateState.status === 'installing') return;
   startAutomaticDesktopUpdateChecks({ immediate: true });
   if (desktopResumePending) return;
   desktopResumePending = true;
   try {
     if (desktopClosePending) await desktopClosePending;
+    if (isQuitting || desktopUpdateState.status === 'installing') return;
     // Clear the close admission fence before rearming renderer work. This is
     // independent of whether an old live socket still appears connected.
     if (!isQuitting && mainWindow?.isVisible()) await stopDesktopRunsForClose({ resume: true });
@@ -4605,7 +4615,8 @@ ipcMain.handle('desktop-update-install', async () => {
         return desktopUpdateState;
       }
     }
-    const flushed = await prepareDesktopClose(false, 15000);
+    const flushed = await prepareDesktopClose(false, { forUpdate: true });
+    if (isQuitting) return desktopUpdateState;
     if (!flushed) {
       publishDesktopUpdateState({
         status: 'error',

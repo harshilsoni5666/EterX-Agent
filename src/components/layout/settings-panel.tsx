@@ -2513,6 +2513,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
           baseURLs: providerBaseURLsRef.current,
           persist: false,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
       const payload = await res.json();
       if (!res.ok || !payload?.ok) throw new Error(payload?.error || 'Key sync failed');
@@ -2981,6 +2982,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseURLs: snapshot }),
+        signal: AbortSignal.timeout(10_000),
       }).then(async response => {
         if (!response.ok) return false;
         const runtimeSaved = await persistDesktopRuntimeSettings(
@@ -3046,11 +3048,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       clearTimeout(providerBaseURLSyncTimerRef.current);
       providerBaseURLSyncTimerRef.current = null;
     }
-    const snapshot = { ...providerBaseURLs };
+    const snapshot = { ...providerBaseURLsRef.current };
     const sync = () => fetch('/api/settings/keys', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ baseURLs: snapshot }),
+      signal: AbortSignal.timeout(10_000),
     }).then(async response => {
       if (!response.ok) return false;
       const runtimeSaved = await persistDesktopRuntimeSettings(
@@ -3071,31 +3074,22 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     providerBaseURLSyncChainRef.current = providerBaseURLSyncChainRef.current.then(sync, sync);
     const result = await providerBaseURLSyncChainRef.current;
     return result !== false;
-  }, [persistDesktopRuntimeSettings, providerBaseURLs]);
+  }, [persistDesktopRuntimeSettings]);
 
   useEffect(() => {
     return registerDurableFlush(async () => {
-      // Do not write default empty refs while the initial AppData snapshot is
-      // still loading. Once hydrated, always retry a complete current
-      // snapshot; this recovers from an earlier localhost write failure that
-      // would otherwise leave the old rejected promise in the flush chain.
-      if (!runtimeSettingsHydratedRef.current) {
-        const deadline = Date.now() + 10_000;
-        while (!runtimeSettingsHydratedRef.current && Date.now() < deadline) {
-          await new Promise(resolve => window.setTimeout(resolve, 200));
-        }
-      }
-      if (!runtimeSettingsHydratedRef.current) return false;
       await flushRuntimeSync();
-      const currentRuntimeSaved = await persistDesktopRuntimeSettings(
+      if (!await flushProviderBaseURLSync()) return false;
+      const runtimeSettingsSaved = await runtimeSettingsWriteRef.current.catch(() => false);
+      if (runtimeSettingsSaved !== false) return true;
+      // Use a complete snapshot for recovery once the saved values are loaded.
+      if (!runtimeSettingsHydratedRef.current) return false;
+      return persistDesktopRuntimeSettings(
         apiKeysRef.current,
         modelApiKeysRef.current,
         modelOverridesRef.current,
         providerBaseURLsRef.current,
       );
-      const runtimeSettingsSaved = await runtimeSettingsWriteRef.current;
-      const providerURLsSaved = await flushProviderBaseURLSync();
-      return currentRuntimeSaved !== false && runtimeSettingsSaved !== false && providerURLsSaved;
     });
   }, [flushProviderBaseURLSync, flushRuntimeSync, persistDesktopRuntimeSettings]);
 

@@ -208,10 +208,14 @@ export function registerDurableFlush(flush: () => Promise<boolean | void> | bool
 }
 
 export async function flushDurableState(): Promise<boolean> {
-  const flushers = Array.from(durableFlushers);
+  let flushers = Array.from(durableFlushers);
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const results = await Promise.allSettled(flushers.map(flush => Promise.resolve().then(flush)));
-    if (results.every(result => result.status === 'fulfilled' && result.value !== false)) return true;
+    flushers = flushers.filter((_, index) => {
+      const result = results[index];
+      return result.status === 'rejected' || result.value === false;
+    });
+    if (flushers.length === 0) return true;
     if (attempt < 2) {
       await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
     }

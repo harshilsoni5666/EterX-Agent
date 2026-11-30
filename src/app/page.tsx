@@ -9710,12 +9710,18 @@ function DeepWorkUI() {
         }
       }
       flushBackgroundChatUpdates();
-      const chatsSaved = !needsChatStore() || await persistChats();
-      const preferencesSaved = await flushAppStorage();
-      const scheduledTasksSaved = await flushScheduledTaskWrites();
-      return chatsSaved && preferencesSaved && scheduledTasksSaved;
+      if (durableSnapshotTimerRef.current) {
+        clearTimeout(durableSnapshotTimerRef.current);
+        durableSnapshotTimerRef.current = null;
+      }
+      pendingDurableSnapshotWrite.current = false;
+      const [chatsSaved, scheduledTasksSaved] = await Promise.all([
+        !needsChatStore() || persistChats(),
+        flushScheduledTaskWrites(),
+      ]);
+      return chatsSaved && scheduledTasksSaved;
     });
-    const unsubscribe = desktopApi.onPrepareForQuit(async (options: { stoppedChatIds?: string[] } = {}) => {
+    const saveBeforeQuit = async (options: { stoppedChatIds?: string[] }) => {
       if (Array.isArray(options.stoppedChatIds)) {
         await Promise.allSettled(options.stoppedChatIds.map(async chatId => {
           if (!chatsRef.current.some(chat => chat.id === chatId)) return;
@@ -9729,18 +9735,15 @@ function DeepWorkUI() {
           }
         }));
       }
-      // Persistence already runs continuously. Give the final coordinated
-      // flush a bounded window so a suspended API route or stale renderer can
-      // never deadlock a verified desktop update.
-      let timeoutId: number | undefined;
-      const timeout = new Promise<boolean>(resolve => {
-        timeoutId = window.setTimeout(() => resolve(false), 12_000);
-      });
-      try {
-        return await Promise.race([flushDurableState(), timeout]);
-      } finally {
-        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
-      }
+      const durableStateSaved = await flushDurableState();
+      const preferencesSaved = await flushAppStorage();
+      return durableStateSaved && preferencesSaved;
+    };
+    let pendingQuitFlush = Promise.resolve(true);
+    const unsubscribe = desktopApi.onPrepareForQuit((options: { stoppedChatIds?: string[] } = {}) => {
+      const save = () => saveBeforeQuit(options);
+      pendingQuitFlush = pendingQuitFlush.then(save, save);
+      return pendingQuitFlush;
     });
     return () => {
       unregisterDurableFlush();
