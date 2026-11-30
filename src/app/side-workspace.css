@@ -237,6 +237,7 @@ html[data-theme="light"] .eterx-side-workspace img.eterx-workspace-pack-icon:is(
 .eterx-workspace-files-body,.eterx-workspace-review-body { display:flex; flex:1; min-width:0; min-height:0; overflow:hidden; isolation:isolate; }
 .eterx-workspace-document,.eterx-workspace-diff-document { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0; }
 .eterx-workspace-document-scroll,.eterx-workspace-diff-scroll { min-height:0; min-width:0; flex:1; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; scroll-behavior:auto; }
+.eterx-workspace-document-scroll[data-document-reader="true"] { overflow:hidden; scrollbar-gutter:auto; }
 .eterx-workspace-retained-panel :is(.eterx-workspace-document-scroll,.eterx-workspace-diff-scroll,.eterx-workspace-tree-scroll):focus-visible { outline:2px solid var(--ws-muted); outline-offset:-2px; }
 .eterx-workspace-retained-panel :is(button,summary,[role="separator"]):focus-visible { outline:2px solid var(--ws-muted); outline-offset:-2px; }
 /* Nested code and tables hand vertical gestures back to their document. The
@@ -410,7 +411,6 @@ html[data-theme="light"] .eterx-workspace-code .tok-number { color:#2b7190; }
 .eterx-workspace-file-status span:last-child { margin-left:auto; }
 .eterx-workspace-media { display:grid; place-items:center; height:100%; padding:16px; }
 .eterx-workspace-media img,.eterx-workspace-media video { max-width:100%; max-height:100%; object-fit:contain; }
-.eterx-workspace-media iframe { height:100%; width:100%; border:0; }
 .eterx-workspace-review-body > .eterx-workspace-tree { border-left:1px solid var(--ws-border); border-right:0; }
 .eterx-workspace-review-view > .eterx-workspace-file-toolbar { position:relative; z-index:5; }
 .eterx-workspace-review-count { flex:1; min-width:0; font-size:11px; color:var(--ws-muted); }

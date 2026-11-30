@@ -1,0 +1,118 @@
+.eterx-file-reader {
+  --reader-bg: var(--ws-bg, var(--background));
+  --reader-fg: var(--ws-text, var(--foreground));
+  --reader-muted: var(--ws-muted, var(--muted-foreground));
+  --reader-border: var(--ws-border, var(--border));
+  --reader-hover: var(--ws-hover, var(--muted));
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  color: var(--reader-fg);
+  background: var(--reader-bg);
+}
+
+.eterx-file-reader-toolbar, .eterx-file-reader-search {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--reader-border);
+  color: var(--reader-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.eterx-file-reader-group, .eterx-file-reader-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.eterx-file-reader-actions { margin-inline-start: auto; }
+
+.eterx-file-reader :is(.eterx-file-reader-toolbar, .eterx-file-reader-search) :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 28px;
+  height: 28px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  color: var(--reader-muted);
+}
+
+.eterx-file-reader :is(.eterx-file-reader-toolbar, .eterx-file-reader-search) :is(button:not(:disabled), a):hover,
+.eterx-file-reader-toolbar button[aria-pressed='true'] {
+  color: var(--reader-fg);
+  background: var(--reader-hover);
+}
+
+.eterx-file-reader button:disabled { opacity: .38; }
+.eterx-file-reader :is(button, a, input, .eterx-pdf-scroll):focus-visible { outline: 2px solid var(--reader-muted); outline-offset: -2px; }
+.eterx-file-reader input {
+  color: var(--reader-fg);
+  background: var(--reader-bg);
+  border: 1px solid var(--reader-border);
+  border-radius: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+}
+
+.eterx-file-reader input.eterx-pdf-page-number { width: 42px; text-align: center; padding-inline: 4px; }
+.eterx-pdf-page-count { white-space: nowrap; padding-inline: 4px; }
+.eterx-file-reader-search { gap: 4px; }
+.eterx-file-reader-search input { flex: 1 1 92px; width: 92px; }
+.eterx-file-reader-search span { white-space: nowrap; }
+.eterx-file-reader-body { position: relative; flex: 1 1 0; min-height: 0; min-width: 0; overflow: hidden; }
+.eterx-pdf-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  background: color-mix(in srgb, var(--reader-bg) 94%, var(--reader-fg));
+}
+
+.eterx-pdf-scroll > .pdfViewer { min-width: 100%; padding-block: 12px 4px; }
+.eterx-pdf-scroll > .pdfViewer > .page { margin-bottom: 12px; border-color: transparent; box-shadow: 0 1px 6px #0002; }
+.eterx-pdf-scroll > #hiddenCopyElement { position: absolute; inset: 0 auto auto 0; width: 0; height: 0; overflow: hidden; }
+.eterx-pdf-page-error { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--reader-border); color: var(--reader-muted); font-size: 12px; }
+
+.eterx-file-reader-state {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 16px;
+  color: var(--reader-muted, var(--muted-foreground));
+  background: var(--reader-bg, var(--background));
+  font-size: 13px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.eterx-file-reader-state > svg { flex-shrink: 0; }
+.eterx-file-reader-state > h3 { margin: 0; color: var(--reader-fg); font-size: 14px; font-weight: 600; }
+.eterx-file-reader-state > p { margin: 0; max-width: 340px; }
+.eterx-file-reader-state > button {
+  border: 1px solid var(--reader-border);
+  border-radius: 7px;
+  padding: 6px 10px;
+  color: var(--reader-fg);
+}
+.eterx-file-reader-state > button:hover { background: var(--reader-hover); }

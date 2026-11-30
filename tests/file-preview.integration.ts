@@ -5,13 +5,30 @@ import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { GET, HEAD } from '../src/app/api/preview/route';
 import { GET as getLegacyPreview } from '../src/app/api/preview/[...path]/route';
+import { GET as getPdfAsset } from '../src/app/api/pdf-assets/[...asset]/route';
+import pdfPackage from 'pdfjs-dist/package.json';
 import { buildFilePreviewUrl } from '../src/lib/path-utils';
 
-function request(filename: string, init?: RequestInit, download = false) {
+function request(filename: string, init?: ConstructorParameters<typeof NextRequest>[1], download = false) {
   return new NextRequest(new URL(buildFilePreviewUrl(filename, { download }), 'http://localhost'), init);
 }
 
+async function checkPdfAssets() {
+  const requestAsset = (group: string, name: string) => getPdfAsset(new Request('http://localhost/api/pdf-assets'), {
+    params: Promise.resolve({ asset: [pdfPackage.version, group, name] }),
+  });
+  const worker = await requestAsset('build', 'pdf.worker.min.mjs');
+  assert.equal(worker.status, 200);
+  assert.equal(worker.headers.get('content-type'), 'text/javascript');
+  assert.match(await worker.text(), /WorkerMessageHandler/);
+  const wasm = await requestAsset('wasm', 'openjpeg.wasm');
+  assert.equal(wasm.headers.get('content-type'), 'application/wasm');
+  assert.deepEqual([...new Uint8Array(await wasm.arrayBuffer()).slice(0, 4)], [0, 97, 115, 109]);
+  assert.equal((await requestAsset('build', '../package.json')).status, 404);
+}
+
 async function main() {
+  await checkPdfAssets();
   const directory = await mkdtemp(path.join(tmpdir(), 'eterx-file-preview-test-'));
   try {
     const pdf = path.join(directory, 'Résumé 100% #1.pdf');

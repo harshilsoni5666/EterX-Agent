@@ -405,8 +405,11 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const markdown = isMarkdownDocument(selected);
   const markdownPreview = markdown && !sourceViews[selected];
   const sourceWrap = markdown ? markdownWrap : wrap;
-  const media = /\.(png|jpg|jpeg|webp|gif|svg|avif|ico|mp4|webm|mov|mp3|wav|ogg|pdf)$/i.test(selected);
+  const media = /\.(png|jpg|jpeg|webp|gif|svg|avif|ico|mp4|webm|mov|mp3|wav|ogg)$/i.test(selected);
   const office = /\.(xlsx?|docx?|pptx?|od[stp]|rtf|numbers|pages|key|zip|7z|exe|dll)$/i.test(selected);
+  const knownDocument = /\.pdf$/i.test(selected) || office;
+  const documentPreview = knownDocument || binary;
+  const hasPreview = markdownPreview || media || documentPreview;
   const { revision } = useFolderRevision(selected ? [parentPath(selected)] : [], isActive);
   const request = useRef<AbortController>(undefined);
   const documents = useRef(new Map<string, { doc: Document | null; binary: boolean }>());
@@ -471,8 +474,8 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     } catch (error) { if (!abort.signal.aborted) setError(String((error as Error).message || error)); }
     finally { if (!abort.signal.aborted) setLoading(false); }
   };
-  useLayoutEffect(() => { request.current?.abort(); const saved = documents.current.get(selected); setDoc(saved?.doc || null); docRef.current = saved?.doc || null; setError(''); setBinary(saved?.binary || false); setQuery(''); pendingFind.current = false; setActiveMatch(0); setCopied(false); setFolderMenu(''); if (media || office) scroll.current?.scrollTo(0, 0); }, [selected]);
-  useEffect(() => { if (isActive && selected && !media && !office) void readFile(); else setLoading(false); return () => request.current?.abort(); }, [selected, revision, isActive]);
+  useLayoutEffect(() => { request.current?.abort(); const saved = documents.current.get(selected); setDoc(saved?.doc || null); docRef.current = saved?.doc || null; setError(''); setBinary(saved?.binary || false); setQuery(''); pendingFind.current = false; setActiveMatch(0); setCopied(false); setFolderMenu(''); if (hasPreview) scroll.current?.scrollTo(0, 0); }, [selected]);
+  useEffect(() => { if (isActive && selected && !media && !knownDocument) void readFile(); else setLoading(false); return () => request.current?.abort(); }, [selected, revision, isActive]);
   const chooseFolder = async () => {
     setFolderMenu('');
     try { const next = await api()?.selectFolder(); if (typeof next === 'string' && next) onAddFolder(next); } catch (error) { setActionError(String(error)); }
@@ -495,9 +498,9 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   useEffect(() => { mounted.current = true; loadApps(); return () => { mounted.current = false; }; }, []);
   useEffect(() => {
     let saved = ''; try { saved = localStorage.getItem(preferenceKey) || ''; } catch {}
-    const editor = selected && !media && !office && !binary ? apps.find(item => ['code', 'code-insiders', 'cursor', 'antigravity', 'windsurf', 'zed', 'sublime'].includes(item.id))?.id : undefined;
+    const editor = selected && !media && !documentPreview ? apps.find(item => ['code', 'code-insiders', 'cursor', 'antigravity', 'windsurf', 'zed', 'sublime'].includes(item.id))?.id : undefined;
     setPreferred(saved === 'default' || apps.some(item => item.id === saved && (selected || item.folders !== false)) ? saved : saved ? 'default' : editor || 'default');
-  }, [apps, preferenceKey, selected, media, office, binary]);
+  }, [apps, preferenceKey, selected, media, documentPreview]);
   const openWith = async (application = appChoice?.id || 'default') => {
     if (actionPending.current || (!selected && !root)) return;
     actionPending.current = true;
@@ -554,7 +557,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     setTreeMounted(true); setShowTree(value => !value);
   };
   return <FileActivity.Provider value={isActive}><div className="eterx-workspace-files" data-markdown={markdown} data-file-view={markdownPreview ? 'preview' : 'source'} onKeyDown={event => {
-    if (!isActive || !selected || media || office || binary || event.defaultPrevented) return;
+    if (!isActive || !selected || media || documentPreview || event.defaultPrevented) return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); event.stopPropagation(); beginFind(); }
     else if (event.key === 'F3') { event.preventDefault(); event.stopPropagation(); if (markdownPreview || !query) beginFind(); else moveMatch(event.shiftKey ? -1 : 1); }
   }}>
@@ -587,7 +590,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     {actionError && <div className="eterx-workspace-inline-error" role="alert">{actionError}<button aria-label="Dismiss error" onClick={() => setActionError('')}><X size={14} /></button></div>}
     <div className="eterx-workspace-files-body" data-tree={showTree} data-empty={!selected && roots.length > 0 && showTree}>
       <div className="eterx-workspace-document">
-        {selected && !media && !office && !binary && !markdownPreview && <div className="eterx-workspace-document-tools">
+        {selected && !hasPreview && <div className="eterx-workspace-document-tools">
           <div className="eterx-workspace-search">
             <FileSearchCorner size={14} />
             <input ref={findInput} placeholder="Find in file" aria-label="Find in loaded file text" value={query} onChange={event => { setQuery(event.target.value); setActiveMatch(0); pendingFind.current = true; setFindNavigation(value => value + 1); }} onKeyDown={event => {
@@ -602,23 +605,23 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
           <Tooltip text={copied ? 'Copied' : 'Copy loaded text'}><button aria-label={copied ? 'Copied' : 'Copy loaded text'} disabled={!doc} onClick={() => void copy()}>{copied ? <Check size={15} /> : <Copy size={15} />}</button></Tooltip>
           <WorkspaceMenu label="Text size" trigger={<><span>{fontSize}px</span><ChevronDown size={12} /></>}>{[12,13,14,16,18,20,24].map(size => <button role="menuitemradio" aria-checked={fontSize === size} key={size} onClick={() => setFontSize(size)}><span>{size}px</span>{fontSize === size && <Check size={13} />}</button>)}</WorkspaceMenu>
         </div>}
-        <div ref={scroll} className="eterx-workspace-document-scroll eterx-scrollbar" data-markdown-preview={markdownPreview} tabIndex={selected ? 0 : -1} role="region" aria-label={selected ? `${fileName(selected)} ${markdownPreview ? 'preview' : 'source'}` : 'File viewer'}
+        <div ref={scroll} className="eterx-workspace-document-scroll eterx-scrollbar" data-markdown-preview={markdownPreview} data-document-reader={documentPreview} tabIndex={selected && !documentPreview ? 0 : -1} role="region" aria-label={selected ? `${fileName(selected)} ${hasPreview ? 'preview' : 'source'}` : 'File viewer'}
           onPointerDown={event => {
             const target = event.target as Element;
             const focusable = target.closest('[tabindex]');
-            if (event.button === 0 && (!focusable || focusable === event.currentTarget) && !target.closest('a,button,input,textarea,select,[contenteditable="true"],iframe,video,audio')) event.currentTarget.focus({ preventScroll: true });
+            if (!documentPreview && event.button === 0 && (!focusable || focusable === event.currentTarget) && !target.closest('a,button,input,textarea,select,[contenteditable="true"],iframe,video,audio')) event.currentTarget.focus({ preventScroll: true });
           }}
           onKeyDown={event => {
             if (event.target !== event.currentTarget) return;
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && !media && !office && !binary) {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a' && !media && !documentPreview) {
               const content = event.currentTarget.querySelector('.eterx-workspace-code,.eterx-workspace-markdown');
               if (content) { event.preventDefault(); event.stopPropagation(); const range = document.createRange(); range.selectNodeContents(content); const selection = window.getSelection(); selection?.removeAllRanges(); selection?.addRange(range); }
             } else if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End',' '].includes(event.key)) event.stopPropagation();
           }}>
           {!selected ? <Empty><FolderOpen size={32} strokeWidth={1.5} /><h3>Select a file</h3><p>{roots.length ? workspacePath ? 'Browse your selected workspace in the file tree.' : 'Browse the folders used in this chat.' : rootsLoading ? 'Finding this chat’s folders…' : 'Folders appear here when the agent works with files, or you can add one.'}</p>{rootError && <p role="alert">{rootError}</p>}{!workspacePath && <button onClick={() => void chooseFolder()}>Add folder</button>}</Empty>
             : error && !doc ? <Empty><File size={30} /><p role="alert">{error}</p><button onClick={() => void readFile()}>Try again</button><button onClick={() => void openWith()}>Open in app</button></Empty>
-            : office || binary ? <WorkspaceDocumentPreview key={selected} path={selected} revision={revision} isActive={isActive} onOpen={() => void openWith()} />
-            : media ? /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i.test(selected) ? <WorkspaceImagePreview key={selected} path={selected} revision={revision} /> : <div className="eterx-workspace-media">{/\.pdf$/i.test(selected) ? <iframe title={fileName(selected)} src={buildFilePreviewUrl(selected)} /> : /\.(mp4|webm|mov)$/i.test(selected) ? <video controls src={buildFilePreviewUrl(selected)} /> : <audio controls src={buildFilePreviewUrl(selected)} />}</div>
+            : documentPreview ? <WorkspaceDocumentPreview key={selected} path={selected} revision={office ? revision : 0} isActive={isActive} onOpen={() => void openWith()} showOpenAction={false} />
+            : media ? /\.(png|jpe?g|webp|gif|svg|avif|ico)$/i.test(selected) ? <WorkspaceImagePreview key={selected} path={selected} revision={revision} /> : <div className="eterx-workspace-media">{/\.(mp4|webm|mov)$/i.test(selected) ? <video controls src={buildFilePreviewUrl(selected)} /> : <audio controls src={buildFilePreviewUrl(selected)} />}</div>
             : doc ? <>{error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}{markdownPreview ? <WorkspaceMarkdownPreview content={doc.content} path={selected} onOpenFile={path => openFile(path, root)} /> : <WorkspaceCode content={doc.content} path={selected} language={doc.language} matches={matches} activeMatch={currentMatch} wrap={sourceWrap} size={fontSize} />}{doc.truncated && <button className="eterx-workspace-load-more" disabled={loading || doc.loadedLines >= 10000} onClick={() => void readFile(true)}>{doc.loadedLines >= 10000 ? '10,000 lines shown · Open in app to read more' : loading ? 'Loading…' : 'Read next 1,000 lines (' + doc.loadedLines + ' of ' + doc.totalLines + ')'}</button>}</>
             : loading ? <Empty><Loader2 size={24} className="animate-spin" /><p>Reading file…</p></Empty> : null}
         </div>

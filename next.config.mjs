@@ -27,6 +27,14 @@ const nextConfig = {
   outputFileTracingExcludes: {
     '*': runtimeDataExcludes,
   },
+  outputFileTracingIncludes: {
+    '/api/pdf-assets/*': [
+      './node_modules/pdfjs-dist/package.json',
+      './node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+      './node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts,wasm}/**/*',
+      './node_modules/pdfjs-dist/web/images/annotation-*.svg',
+    ],
+  },
   serverExternalPackages: desktopCommonJsPackages,
   experimental: {
     optimizePackageImports: ['lucide-react'],
