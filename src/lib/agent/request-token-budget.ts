@@ -65,8 +65,15 @@ export function estimateRequestTokenBudget(input: {
   const dynamicPromptChars = serializedLength(input.dynamicPrompt);
   const toolChars = serializedLength(tools);
   const messageChars = serializedLength(messages);
-  const systemMessageChars = serializedLength(messages.filter(message => message?.role === 'system'));
-  const conversationChars = serializedLength(messages.filter(message => message?.role !== 'system'));
+  const systemMessages = messages.filter(message => message?.role === 'system');
+  const conversationMessages = messages.filter(message => message?.role !== 'system');
+  // Some providers send the system prompt separately. An unchanged partition
+  // of a plain message array already has the full array's serialized length.
+  const plainMessages = Object.getPrototypeOf(messages) === Array.prototype && !('toJSON' in messages);
+  const systemMessageChars = plainMessages && systemMessages.length === messages.length
+    ? messageChars : serializedLength(systemMessages);
+  const conversationChars = plainMessages && conversationMessages.length === messages.length
+    ? messageChars : serializedLength(conversationMessages);
   const toolResultChars = providerToolResultChars(messages);
   const staticPromptTokens = estimateTokens(staticPromptChars);
   const toolDefinitionTokens = estimateTokens(toolChars);
