@@ -123,7 +123,7 @@ export function isParallelSafeToolCall(call: ParallelToolCallLike): boolean {
   }
   if (lowerName === 'workspace_run_command') {
     const mode = String(args.mode || 'run').toLowerCase();
-    if (mode === 'check' || mode === 'wait' || mode === 'list') return true;
+    if (mode === 'inspect' || mode === 'check' || mode === 'wait' || mode === 'list') return true;
     if (mode !== 'run') return false;
     // A background launch mutates the runtime process registry. Keep it as an
     // ordering barrier so a same-turn check/list cannot race registration.

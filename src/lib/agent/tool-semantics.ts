@@ -241,7 +241,7 @@ export function classifyToolSemantics(toolName: string, args: Record<string, any
 
   if (name === 'workspace_run_command') {
     const mode = normalizeAction(args);
-    if (mode === 'check' || mode === 'wait' || mode === 'list') {
+    if (mode === 'inspect' || mode === 'check' || mode === 'wait' || mode === 'list') {
       return {
         effect: 'observation',
         isMutation: false,
