@@ -348,12 +348,40 @@ class AgentRegistry {
 
   private archiveExecution(execution: AgentExecution): void {
     if (!execution?.runId || !execution.settled) return;
+    this.releaseArchivedExecutionContext(execution);
     const archives = this.archivedExecutions.get(execution.chatId) || [];
     const withoutDuplicate = archives.filter(candidate => candidate.runId !== execution.runId);
     withoutDuplicate.push(execution);
     // Queue handoffs only need a short predecessor window, but retain a few
     // runs so multiple fast follow-ups can still reconcile in exact order.
     this.archivedExecutions.set(execution.chatId, withoutDuplicate.slice(-4));
+  }
+
+  /**
+   * A successor has already captured any history or attachments needed for a
+   * follow-up. Archived runs only serve exact-run polling, steering receipts,
+   * and manual compaction, so release their duplicate conversation payloads
+   * while retaining the small metadata those paths still read.
+   */
+  private releaseArchivedExecutionContext(execution: AgentExecution): void {
+    const pinned = execution.launchSpec.pinnedContext || {};
+    const autonomy = pinned.autonomy?.origin === 'proxy_manager'
+      ? {
+        origin: 'proxy_manager',
+        proxyTaskId: pinned.autonomy.proxyTaskId,
+        proxyTaskPrompt: pinned.autonomy.proxyTaskPrompt,
+      }
+      : undefined;
+
+    execution.launchSpec.history = [];
+    execution.launchSpec.mediaAttachments = [];
+    execution.launchSpec.pinnedContext = {
+      ...(pinned.contextCompaction !== undefined ? { contextCompaction: pinned.contextCompaction } : {}),
+      ...(pinned.selectedModelProvider !== undefined ? { selectedModelProvider: pinned.selectedModelProvider } : {}),
+      ...(pinned.selectedModelName !== undefined ? { selectedModelName: pinned.selectedModelName } : {}),
+      ...(pinned.thinkingLevel !== undefined ? { thinkingLevel: pinned.thinkingLevel } : {}),
+      ...(autonomy ? { autonomy } : {}),
+    };
   }
 
   private getArchivedExecution(chatId: string, runId: string): AgentExecution | undefined {
