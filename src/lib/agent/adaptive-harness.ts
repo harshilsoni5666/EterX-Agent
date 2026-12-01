@@ -326,7 +326,7 @@ export class AdaptiveHarness {
     const nodes = this.evidence.list();
     const epoch = this.evidence.currentMutationEpoch();
     const lastMutation = this.evidence.lastSuccessfulMutation();
-    const latestVerification = this.evidence.latestVerification();
+    const latestVerification = this.evidence.latestVerification(epoch);
     const unresolved = this.evidence.unresolvedFailures();
 
     if (this.signals.expectsAction && !nodes.some(isActionEvidence)) {
@@ -392,7 +392,7 @@ export class AdaptiveHarness {
       });
     }
 
-    if (latestVerification && !latestVerification.success && latestVerification.mutationEpoch === epoch) {
+    if (latestVerification && !latestVerification.success) {
       obligations.push({
         id: `repair-evaluation-${latestVerification.id}`,
         kind: 'repair_failed_evaluation',

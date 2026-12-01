@@ -1,5 +1,6 @@
 import {
   classifyToolSemantics,
+  commandLooksLikeVerification,
   extractToolTargets,
   getToolResultOutcome,
   toolResultChangedState,
@@ -168,8 +169,8 @@ export class RuntimeEvidenceLedger {
 
     const targets = extractToolTargets(args, result);
     const workId = String(result?.taskId || result?.backgroundTaskId || args?.taskId || '').trim() || undefined;
-    const groupedTerminalPoll = toolName === 'workspace_run_command' && result?.batch === true
-      && (args.mode === 'check' || args.mode === 'wait');
+    const terminalPoll = toolName === 'workspace_run_command' && (args.mode === 'check' || args.mode === 'wait');
+    const groupedTerminalPoll = terminalPoll && result?.batch === true;
     let pendingWorkIds: Set<string> | undefined;
     let settledWorkIds: Set<string> | undefined;
     if (Array.isArray(result?.results)) {
@@ -184,13 +185,15 @@ export class RuntimeEvidenceLedger {
         }
       }
     }
-    const pendingOrigin = workId ? [...this.nodes].reverse().find(node =>
-      node.toolName === toolName && (
-        node.workId === workId && node.outcome === 'pending' || node.pendingWorkIds?.includes(workId)
+    // Carry the launch epoch onto terminal reads of a pending verifier.
+    const verificationOrigin = terminalPoll && workId ? this.nodes.findLast(node =>
+      node.toolName === toolName && node.effect === 'verification' && (
+        (node.workId === workId && node.outcome === 'pending')
+        || (node.pendingWorkIds?.includes(workId) && result != null && commandLooksLikeVerification(result))
       ),
     ) : undefined;
-    const effect = pendingOrigin?.effect === 'verification' ? 'verification' : semantics.effect;
-    const observedEpoch = pendingOrigin?.effect === 'verification' ? pendingOrigin.mutationEpoch : this.mutationEpoch;
+    const effect = verificationOrigin ? 'verification' : semantics.effect;
+    const observedEpoch = verificationOrigin?.mutationEpoch ?? this.mutationEpoch;
     const observation = effect === 'observation' && outcome === 'completed'
       ? stampObservation(toolName, args, result) : undefined;
     const repeatedObservation = !this.observations.record(observation, observedEpoch);
@@ -261,8 +264,10 @@ export class RuntimeEvidenceLedger {
     ) || null;
   }
 
-  latestVerification(): RuntimeEvidenceNode | null {
-    return [...this.nodes].reverse().find(node => node.effect === 'verification' && node.outcome !== 'pending' && node.outcome !== 'noop') || null;
+  latestVerification(epoch?: number): RuntimeEvidenceNode | null {
+    return this.nodes.findLast(node => node.effect === 'verification'
+      && (epoch === undefined || node.mutationEpoch === epoch)
+      && node.outcome !== 'pending' && node.outcome !== 'noop') ?? null;
   }
 
   unresolvedFailures(): RuntimeEvidenceNode[] {
