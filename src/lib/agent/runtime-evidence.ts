@@ -5,7 +5,6 @@ import {
   getToolResultOutcome,
   toolResultChangedState,
   toolResultMadeProgress,
-  toolResultSucceeded,
   type ToolEffect,
   type ToolResultOutcome,
 } from './tool-semantics';
@@ -106,10 +105,10 @@ function summarizeToolResult(
   toolName: string,
   args: Record<string, any>,
   result: any,
+  outcome: ToolResultOutcome,
   effect: ToolEffect,
   targets: string[],
 ): string {
-  const outcome = getToolResultOutcome(result);
   if (outcome === 'pending') return `${toolName}: accepted, still pending completion`;
   if (outcome === 'noop') return `${toolName}: ${truncate(result?.message || 'no action performed')}`;
   if (result?.error) return `${toolName} failed: ${truncate(result.error)}`;
@@ -168,8 +167,8 @@ export class RuntimeEvidenceLedger {
   ): RuntimeEvidenceNode {
     const semantics = classifyToolSemantics(toolName, args);
     const outcome = getToolResultOutcome(result);
-    const success = toolResultSucceeded(result);
-    const changedState = toolResultChangedState(result, semantics);
+    const success = outcome !== 'failed';
+    const changedState = toolResultChangedState(result, semantics, outcome);
     if (changedState) this.mutationEpoch++;
 
     const targets = extractToolTargets(args, result);
@@ -210,11 +209,11 @@ export class RuntimeEvidenceLedger {
       effect,
       kind: !success ? 'failure' : outcome === 'pending' ? 'command' : classifyKind(toolName, effect),
       success,
-      materialProgress: toolResultMadeProgress(result, semantics) && !repeatedObservation,
+      materialProgress: toolResultMadeProgress(result, semantics, outcome) && !repeatedObservation,
       stateChanging: changedState,
       mutationEpoch: observedEpoch,
       signature: `${toolName}:${stableSerialize(args)}`,
-      summary: summarizeToolResult(toolName, args, result, effect, targets),
+      summary: summarizeToolResult(toolName, args, result, outcome, effect, targets),
       targets,
       metrics: extractNumericMetrics(result),
       outcome,

@@ -13,7 +13,7 @@
  *   - Mutation/verification evidence tracking
  */
 
-import { classifyToolSemantics, getToolResultOutcome, toolResultChangedState, toolResultMadeProgress, toolResultSucceeded } from './tool-semantics';
+import { classifyToolSemantics, getToolResultOutcome, toolResultChangedState, toolResultMadeProgress } from './tool-semantics';
 import { ObservationProgressTracker, stampObservation, type ObservationStamp } from './observation-progress';
 
 export type ExecutionGovernorDecision = {
@@ -228,14 +228,14 @@ export class ExecutionGovernor {
     const normalizedName = String(toolName || '').trim();
     if (!normalizedName) return;
 
-    const success = toolResultSucceeded(output);
+    const outcome = getToolResultOutcome(output);
+    const success = outcome !== 'failed';
     const semantics = classifyToolSemantics(normalizedName, args);
-    const isMutation = toolResultChangedState(output, semantics);
-    const isVerification = semantics.isVerification;
-    const observation = semantics.effect === 'observation' && getToolResultOutcome(output) === 'completed'
+    const isMutation = toolResultChangedState(output, semantics, outcome);
+    const observation = semantics.effect === 'observation' && outcome === 'completed'
       ? stampObservation(normalizedName, args, output) : undefined;
     const novelObservation = this.observations.record(observation, this.mutationEpoch);
-    const materialProgress = toolResultMadeProgress(output, semantics) && novelObservation;
+    const materialProgress = toolResultMadeProgress(output, semantics, outcome) && novelObservation;
 
     this.attempts.push({
       signature: this.signature(normalizedName, args),
@@ -250,7 +250,7 @@ export class ExecutionGovernor {
       this.hasMutation = true;
       this.mutationEpoch++;
       this.hasVerification = false;
-    } else if (success && semantics.effect === 'command' && getToolResultOutcome(output) === 'completed') {
+    } else if (semantics.effect === 'command' && outcome === 'completed') {
       // A script or native program can repair dependencies without producing
       // an editor diff. Its completion invalidates an unchanged-state retry
       // assumption, but does not prove that it modified or verified files.
@@ -264,7 +264,7 @@ export class ExecutionGovernor {
     }
 
     // An accepted background job is neither a failed tactic nor completed work.
-    if (getToolResultOutcome(output) === 'pending') return;
+    if (outcome === 'pending') return;
 
     this.consecutiveFailures = 0;
     if (materialProgress) {
@@ -273,7 +273,7 @@ export class ExecutionGovernor {
       this.consecutiveNoProgress++;
     }
 
-    if (isVerification && getToolResultOutcome(output) === 'completed') this.hasVerification = true;
+    if (semantics.isVerification && outcome === 'completed') this.hasVerification = true;
     return observation;
   }
 

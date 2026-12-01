@@ -892,8 +892,9 @@ function summarizeResult(
   result: any,
   effect: ToolEffect,
   maxChars = MAX_RESULT_SUMMARY,
+  success = toolResultSucceeded(result),
 ): string {
-  if (!toolResultSucceeded(result)) {
+  if (!success) {
     const error = result?.error || result?.CRITICAL_ERROR || result?.message || result?.stderr || result;
     return normalizeText(`${toolName} failed: ${typeof error === 'string' ? error : stableSerialize(error)}`, maxChars);
   }
@@ -2862,8 +2863,8 @@ export class ContextFabric {
   ): string {
     const semantics = classifyToolSemantics(toolName, args);
     const normalizedToolName = String(toolName || '').trim().toLowerCase();
-    const success = toolResultSucceeded(rawResult);
     const outcome = getToolResultOutcome(rawResult);
+    const success = outcome !== 'failed';
     let targets = extractToolTargets(args, rawResult);
     if (
       success
@@ -2872,7 +2873,7 @@ export class ContextFabric {
     ) {
       targets = enrichWorkspaceObservationTargets(targets, args, rawResult);
     }
-    const changedState = toolResultChangedState(rawResult, semantics);
+    const changedState = toolResultChangedState(rawResult, semantics, outcome);
     if (changedState) this.mutationEpoch += 1;
     const resultHash = sha256(stableSerialize(rawResult));
     const sourceId = `tool_${sha256(`${toolName}\u0000${stableSerialize(args)}\u0000${this.revision}`).slice(0, 16)}`;
@@ -2907,6 +2908,7 @@ export class ContextFabric {
       result,
       semantics.isMutation && !changedState ? 'observation' : semantics.effect,
       reusableWorkspaceObservation ? MAX_REUSABLE_OBSERVATION : MAX_RESULT_SUMMARY,
+      result === rawResult ? success : undefined,
     );
     const exactValues = uniqueStrings([
       ...targets,

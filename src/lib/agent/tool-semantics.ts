@@ -193,18 +193,22 @@ export function toolResultSucceeded(result: any): boolean {
   return getToolResultOutcome(result) !== 'failed';
 }
 
-export function toolResultMadeProgress(result: any, semantics: ToolSemantics): boolean {
-  if (getToolResultOutcome(result) !== 'completed') return false;
-  if (semantics.isMutation) return toolResultChangedState(result, semantics);
+export function toolResultMadeProgress(
+  result: any,
+  semantics: ToolSemantics,
+  outcome = getToolResultOutcome(result),
+): boolean {
+  if (outcome !== 'completed') return false;
+  if (semantics.isMutation) return toolResultChangedState(result, semantics, outcome);
   // New observations are useful evidence for research and diagnosis too.
   return semantics.materialOnSuccess || semantics.effect === 'observation';
 }
 
 /** A successful mutation-shaped call can still explicitly report a no-op. */
-export function toolResultChangedState(result: any, semantics?: ToolSemantics): boolean {
+export function toolResultChangedState(result: any, semantics?: ToolSemantics, outcome?: ToolResultOutcome): boolean {
   if (semantics && !semantics.isMutation) return false;
   if (result?.stateChanged === true || result?.rollbackIncomplete === true) return true;
-  if (getToolResultOutcome(result) !== 'completed') return false;
+  if ((outcome ?? getToolResultOutcome(result)) !== 'completed') return false;
   if (!result || typeof result !== 'object') return true;
   const changedPaths = [
     ...(Array.isArray(result.filesModified) ? result.filesModified : []),
