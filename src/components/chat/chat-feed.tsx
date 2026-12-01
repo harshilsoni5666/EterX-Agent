@@ -3550,6 +3550,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
               if (event.target instanceof Element && event.target.closest('.eterx-chat-message-group')) pauseAutoFollow();
             }}
             onWheel={(e) => {
+              if (e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
               const container = e.currentTarget;
               const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
               userScrollIntentUntilRef.current = performance.now() + 500;
@@ -3559,7 +3560,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
             }}
             onTouchMove={pauseAutoFollow}
             onKeyDownCapture={(event) => {
-              if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+              const opensActivity = event.key === 'Enter' && event.target instanceof Element
+                && event.target.closest('.eterx-activity-panel [aria-expanded]');
+              if (opensActivity || ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
                 pauseAutoFollow();
               }
             }}

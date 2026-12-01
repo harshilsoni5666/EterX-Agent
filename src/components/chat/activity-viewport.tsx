@@ -2,6 +2,14 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
+type ActivityReadingPosition = {
+  feed: HTMLElement | null;
+  visibleTop: number;
+  contentOffset: number;
+  row: HTMLElement | undefined;
+  rowOffset: number;
+};
+
 /** One scroll boundary for an activity phase. Never clips or removes its history. */
 export function ActivityViewport({ children, active, label, onInspect }: {
   children: React.ReactNode;
@@ -11,12 +19,11 @@ export function ActivityViewport({ children, active, label, onInspect }: {
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const footerRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(active);
   const activeRef = useRef(active);
   const inspectRef = useRef(onInspect);
   const lastScrollTopRef = useRef(0);
-  const disclosureFrameRef = useRef<number | null>(null);
+  const readingPositionRef = useRef<ActivityReadingPosition | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [edges, setEdges] = useState({ top: false, bottom: false, overflow: false });
   const viewportId = React.useId();
@@ -40,9 +47,24 @@ export function ActivityViewport({ children, active, label, onInspect }: {
     inspectRef.current?.();
   }, []);
 
-  useLayoutEffect(() => () => {
-    if (disclosureFrameRef.current !== null) window.cancelAnimationFrame(disclosureFrameRef.current);
-  }, []);
+  useLayoutEffect(() => {
+    const position = readingPositionRef.current;
+    const viewport = viewportRef.current;
+    if (!position || !viewport) return;
+    readingPositionRef.current = null;
+
+    const viewportTop = viewport.getBoundingClientRect().top;
+    const contentOffset = position.row && viewport.contains(position.row)
+      ? position.row.getBoundingClientRect().top - viewportTop + viewport.scrollTop + position.rowOffset
+      : position.contentOffset;
+    if (!expanded) viewport.scrollTop = contentOffset;
+    // Move the reading point between the inner activity scroller and the chat.
+    if (position.feed?.isConnected) {
+      position.feed.scrollTop += viewportTop + contentOffset - viewport.scrollTop - position.visibleTop;
+    }
+    lastScrollTopRef.current = viewport.scrollTop;
+    viewport.focus({ preventScroll: true });
+  }, [expanded]);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -94,25 +116,22 @@ export function ActivityViewport({ children, active, label, onInspect }: {
 
   const toggleExpanded = () => {
     const viewport = viewportRef.current;
-    if (!viewport) return;
+    const content = contentRef.current;
+    if (!viewport || !content) return;
     pauseFollowing();
-    // Keep the clicked control in view when a long full history is shortened.
     const feed = viewport.closest<HTMLElement>('.eterx-chat-feed-scroll');
-    const footerTop = footerRef.current?.getBoundingClientRect().top;
+    const bounds = viewport.getBoundingClientRect();
+    const visibleTop = Math.min(bounds.bottom, Math.max(bounds.top, feed?.getBoundingClientRect().top ?? bounds.top));
+    const row = Array.from(content.querySelectorAll<HTMLElement>('[data-feed-action-id], .eterx-thought-block'))
+      .find(item => item.getBoundingClientRect().bottom > visibleTop);
+    readingPositionRef.current = {
+      feed,
+      visibleTop,
+      contentOffset: viewport.scrollTop + visibleTop - bounds.top,
+      row,
+      rowOffset: row ? visibleTop - row.getBoundingClientRect().top : 0,
+    };
     setExpanded(value => !value);
-    if (disclosureFrameRef.current !== null) window.cancelAnimationFrame(disclosureFrameRef.current);
-    disclosureFrameRef.current = window.requestAnimationFrame(() => {
-      disclosureFrameRef.current = null;
-      if (!viewport.isConnected) return;
-      if (expanded && feed?.isConnected && footerRef.current && footerTop !== undefined) {
-        const shift = footerRef.current.getBoundingClientRect().top - footerTop;
-        feed.scrollTop += shift;
-      } else if (!expanded) {
-        // Expanding moves the footer down. Keyboard navigation should continue
-        // through the revealed history, not jump straight to its distant end.
-        viewport.focus({ preventScroll: true });
-      }
-    });
   };
 
   return (
@@ -127,16 +146,19 @@ export function ActivityViewport({ children, active, label, onInspect }: {
           tabIndex={edges.overflow && !expanded ? 0 : -1}
           onScroll={event => {
             const viewport = event.currentTarget;
-            if (viewport.scrollTop < lastScrollTopRef.current - 1) pauseFollowing();
+            const movement = viewport.scrollTop - lastScrollTopRef.current;
             const atEnd = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
+            if (movement < -1 && !atEnd) pauseFollowing();
             const selection = window.getSelection();
-            if (atEnd && !contentRef.current?.contains(document.activeElement) && (!selection || selection.isCollapsed)) {
+            if (movement > 0 && atEnd && !contentRef.current?.contains(document.activeElement) && (!selection || selection.isCollapsed)) {
               followingRef.current = true;
             }
             lastScrollTopRef.current = viewport.scrollTop;
             measure();
           }}
-          onWheelCapture={event => { if (event.deltaY < 0) pauseFollowing(); }}
+          onWheelCapture={event => {
+            if (!event.ctrlKey && !event.metaKey && !event.shiftKey && -event.deltaY > Math.abs(event.deltaX)) pauseFollowing();
+          }}
           onTouchStart={pauseFollowing}
           onPointerDownCapture={pauseFollowing}
           onKeyDownCapture={event => {
@@ -152,7 +174,7 @@ export function ActivityViewport({ children, active, label, onInspect }: {
         {!expanded && edges.bottom && <div className="eterx-activity-edge eterx-activity-edge-bottom" aria-hidden="true" />}
       </div>
       {(edges.overflow || expanded) && (
-        <div ref={footerRef} className="eterx-activity-footer">
+        <div className="eterx-activity-footer">
           <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={viewportId}>
             {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
             {expanded ? 'Compact view' : 'Show full activity'}
@@ -160,7 +182,7 @@ export function ActivityViewport({ children, active, label, onInspect }: {
           {!expanded && edges.bottom && (
             <button type="button" onClick={jumpToLatest}>
               <ArrowDown aria-hidden="true" />
-              {active ? 'Latest activity' : 'Jump to end'}
+              {active ? 'Jump to latest' : 'Jump to end'}
             </button>
           )}
         </div>

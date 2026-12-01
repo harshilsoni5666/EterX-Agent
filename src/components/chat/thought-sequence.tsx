@@ -4201,7 +4201,10 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         </span>
       </button>
       <ActivityDisclosure open={!hasGroup || open} id={contentId} className={hasGroup ? 'eterx-activity-disclosure' : undefined}>
-          <ActivityViewport active={isActive} label="Tool activity" onInspect={() => { manualDisclosureRef.current = true; }}>
+          <ActivityViewport active={isActive} label="Tool activity" onInspect={() => {
+            manualDisclosureRef.current = true;
+            setOpen(true);
+          }}>
             {children}
           </ActivityViewport>
       </ActivityDisclosure>
