@@ -12,7 +12,8 @@ export const usePausedProviders = () => useContext(PausedProvidersContext);
 export function ModelBadges({ provider, modelId }: { provider: string; modelId: string }) {
   const badges = useContext(ModelBadgesContext).get(modelEntryKey(provider, modelId));
   if (!badges?.length) return null;
-  return <span className="eterx-model-badges">{badges.map(badge => (
-    <span key={badge} className="eterx-model-badge" data-badge={badge} title={modelBadgeLabel(badge)}>{modelBadgeLabel(badge)}</span>
-  ))}</span>;
+  return <span className="eterx-model-badges">{badges.map(badge => {
+    const label = modelBadgeLabel(badge);
+    return <span key={badge} className="eterx-model-badge" title={label}>{label}</span>;
+  })}</span>;
 }
