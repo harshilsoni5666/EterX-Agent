@@ -15,7 +15,7 @@ import { getActionSummary } from './action-summary';
 import { extractWebSources, getToolMedia, getWebActivity, hasDesignedToolPreview, parseToolResult, toolResultFailed } from '../../lib/tool-result-presentation';
 import { WebSourceActivity, WebSourceChips } from './web-source-activity';
 import { getTextPlaybackId, usePacedText } from './use-paced-text';
-import { LivePendingIndicator, useLiveFallbackLabel, type TurnPendingMode } from './live-pending-indicator';
+import { LivePendingIndicator, type TurnPendingMode } from './live-pending-indicator';
 import { createPortal } from 'react-dom';
 import { InlineRunNotice } from './inline-run-notice';
 import { useFilePanelActions } from '../../contexts/FilePanelContext';
@@ -23,7 +23,7 @@ import {
   ChevronRight, ChevronDown, Monitor, ShieldHalf, Copy, CheckCircle, Maximize2, CornerDownLeft,
   RefreshCw, ExternalLink, Check, Globe, Smartphone, Tablet, Terminal, ArrowRight,
   Search, FileText, Hash, FolderOpen, Folder, AlertTriangle, MessageSquare,
-  AppWindow, FileMinus, FilePenLine, FilePlus, MessageSquareMore, SquareTerminal, Timer,
+  AppWindow, FileMinus, FilePenLine, FilePlus, ListTree, MessageSquareMore, SquareTerminal, Timer,
 } from 'lucide-react';
 // @ts-ignore
 import ReactMarkdown from 'react-markdown';
@@ -2783,10 +2783,6 @@ const TerminalTraceCard = ({
   const compactTitle = isProcessControl ? isStreaming || isFailed ? title : compactControlLabels[mode] || title
     : isStreaming ? 'Running' : isStopped ? 'Stopped' : isFailed ? 'Failed'
     : resultStatus === 'unknown' && !log.importedFrom ? 'Result unavailable' : 'Ran';
-  const rowGridClass = isExpanded
-    ? 'grid-cols-[20px_minmax(0,1fr)_auto]'
-    : 'grid-cols-[20px_auto_minmax(0,1fr)_auto]';
-
   return (
     <div className={`eterx-terminal-trace w-full ${ inCard ? '' : ACTION_CARD_CLASS }`} data-status={resultStatus === 'unknown' && log.importedFrom ? 'historical' : resultStatus}>
       <button
@@ -2799,19 +2795,17 @@ const TerminalTraceCard = ({
         aria-controls={isExpanded ? outputId : undefined}
         aria-describedby={actionTime !== null ? timeId : undefined}
         aria-label={`${title}${durationLabel ? `, ${durationLabel}` : ''}: ${command}. ${isExpanded ? 'Hide' : 'Show'} output`}
-        className={`eterx-terminal-trace-row group grid w-full ${ rowGridClass } items-center gap-1.5 py-0.5 text-left transition-colors outline-hidden focus:outline-hidden focus-visible:outline-hidden focus-visible:ring-0 ${ inCard ? 'min-h-[29px] px-1 hover:bg-white/[0.024]' : 'min-h-[34px] px-2.5 hover:bg-white/[0.024]' }`}
+        className={`eterx-terminal-trace-row group grid w-full grid-cols-[20px_auto_minmax(0,1fr)_auto] items-center gap-1.5 py-0.5 text-left transition-colors outline-hidden focus:outline-hidden focus-visible:outline-hidden focus-visible:ring-0 ${ inCard ? 'min-h-[29px] px-1 hover:bg-white/[0.024]' : 'min-h-[34px] px-2.5 hover:bg-white/[0.024]' }`}
       >
         <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
           {connectorId ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <SquareTerminal size={15} strokeWidth={1.8} aria-hidden="true" />}
         </span>
         <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
-          {isExpanded ? title : compactTitle}
+          {compactTitle}
         </Shimmer>
-        {!isExpanded && (
-          <TerminalCommandPreview className="eterx-trace-command text-[13.5px] leading-tight">
-            {collapsedCommand || '(no command)'}
-          </TerminalCommandPreview>
-        )}
+        <TerminalCommandPreview className="eterx-activity-row-detail eterx-trace-command text-[13.5px] leading-tight">
+          {collapsedCommand || '(no command)'}
+        </TerminalCommandPreview>
         <ActivityRowEnd timestamp={actionTime} timeId={timeId} expandable>
           {durationLabel && <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>}
         </ActivityRowEnd>
@@ -3192,7 +3186,7 @@ const FileChangeTraceCard = ({
           <Shimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-max whitespace-nowrap text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {title}
         </Shimmer>
-        <span className="eterx-file-change-detail flex min-w-0 items-center gap-1.5 overflow-hidden">
+        <span className="eterx-activity-row-detail eterx-file-change-detail flex min-w-0 items-center gap-1.5 overflow-hidden">
           {targetLabel ? (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
               <LocalFileIcon fileName={filename || targetLabel} size="sm" />
@@ -3628,7 +3622,7 @@ const ActionChip = ({
         </span>
         <Shimmer active={isLiveChip} className="eterx-action-verb shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">{displayVerbLabel}</Shimmer>
         {hasFile && (
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="eterx-activity-row-detail flex min-w-0 items-center gap-2">
             <LocalFileIcon fileName={fileName} size="sm" />
             <button
               type="button"
@@ -3661,7 +3655,7 @@ const ActionChip = ({
           </span>
         )}
         {!hasFile && subtitle && (
-          <span className="min-w-0 truncate font-mono text-[11.5px] leading-tight text-[#918A80]">{subtitle}</span>
+          <span className="eterx-activity-row-detail min-w-0 truncate font-mono text-[11.5px] leading-tight text-[#918A80]">{subtitle}</span>
         )}
         {!hasFile && !subtitle && <span className="min-w-0" />}
         <ActivityRowEnd timestamp={actionTime} expandable={Boolean(preview)}>
@@ -3956,7 +3950,7 @@ const ControlActivityGroup = ({
         onClick={() => setOpenOverride(!open)}
         className="eterx-browser-activity-header flex min-h-[38px] w-full items-center gap-2.5 px-3 py-2 text-left transition-colors hover:bg-white/[0.028] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/25"
       >
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden="true">
+        <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden="true">
           {isActive ? (
             <span className="eterx-trace-spinner" />
           ) : (
@@ -3971,10 +3965,9 @@ const ControlActivityGroup = ({
         >
           {label}
         </Shimmer>
-        <ChevronDown
-          className={`h-3.5 w-3.5 shrink-0 text-[#8F897F] transition-transform duration-200 ${ open ? '' : '-rotate-90' }`}
-          aria-hidden="true"
-        />
+        <span className="eterx-sequence-caret" aria-hidden="true">
+          <ChevronDown className={`h-3.5 w-3.5 ${ open ? '' : '-rotate-90' }`} />
+        </span>
       </button>
 
       <ActivityDisclosure open={open} id={contentId} className="eterx-activity-disclosure eterx-control-activity-details">
@@ -4028,7 +4021,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const pointerStartRef = useRef<{ x: number; y: number } | null>(null);
   const sequenceRef = useRef<HTMLDivElement>(null);
   const contentId = React.useId();
-  const actionCount = logs.reduce((count, log) => count + (log.type === 'thought_stream' ? 0 : Math.max(1, Number(log.occurrenceCount) || 1)), 0);
+  const actionCount = logs.reduce((count, log) => count + (log.type === 'thought_stream' ? 0 : Math.max(1, Math.floor(numberFrom(log.occurrenceCount)))), 0);
   const hasGroup = actionCount > 1 || logs.length > 1;
   React.useLayoutEffect(() => {
     if (manualDisclosureRef.current) return;
@@ -4053,7 +4046,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     }
     setOpen(false);
   }, [isActive, keepOpenWhileRunning, open]);
-  const categories = new Map<string, { count: number; summary?: ReturnType<typeof getActionSummary> }>();
+  const categories = new Map<string, { count: number; summary?: ReturnType<typeof getActionSummary>; fileCountUnknown: boolean }>();
   const editedPaths = new Set<string>();
   let creationOnly = true;
   for (const log of logs) {
@@ -4063,7 +4056,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     const actionText = String(log.text || '');
     const summary = !fileEdit && !command ? getActionSummary(log) : undefined;
     const category = fileEdit ? 'edit' : command ? 'command' : summary!.key;
-    const entry = categories.get(category) || { count: 0, summary };
+    const entry = categories.get(category) ?? { count: 0, summary, fileCountUnknown: false };
     if (fileEdit) {
       const ownedPreviews = getActionPreviewCandidates(log, allLogs).filter(preview => previewBelongsToAction(preview, log, allLogs));
       creationOnly = creationOnly && isCreationOnlyFileAction(log, ownedPreviews);
@@ -4076,13 +4069,14 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         if (!editedPaths.has(path)) entry.count += 1;
         editedPaths.add(path);
       }
-      const explicitCount = Number(log.fileCount || log.filesCount || log.count) || 0;
+      const explicitCount = Math.floor(numberFrom(log.fileCount || log.filesCount || log.count));
       entry.count += Math.max(0, explicitCount - targets.length);
-      if (!targets.length && !explicitCount) entry.count += /\bfiles\b/i.test(String(log.text || '')) ? 2 : 1;
+      if (!targets.length && !explicitCount) entry.count += 1;
+      if (targets.length <= 1 && !explicitCount && /\bfiles\b/i.test(actionText)) entry.fileCountUnknown = true;
     } else if (category === 'read') {
       entry.count += Math.max(1, collectFileTargets(log).length, Number(log.fileCount || log.filesCount || log.count) || 0, /\bfiles\b/i.test(actionText) ? 2 : 1);
     } else {
-      entry.count += Math.max(1, Number(log.occurrenceCount) || 1);
+      entry.count += Math.max(1, Math.floor(numberFrom(log.occurrenceCount)));
     }
     categories.set(category, entry);
   }
@@ -4090,8 +4084,9 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     if (entry.summary) return entry.count > 1 ? entry.summary.plural : entry.summary.singular;
     const noun = category === 'edit' ? 'file' : 'command';
     const verb = category === 'edit' ? creationOnly ? 'Created' : 'Edited' : 'Ran';
-    return `${ verb } ${ entry.count > 1 ? `${ noun }s` : `a ${ noun }` }`;
-  }).join(', ');
+    if (entry.fileCountUnknown) return `${ verb } files`;
+    return `${ verb } ${ entry.count > 1 ? `${ entry.count } ${ noun }s` : `a ${ noun }` }`;
+  }).join(' · ');
   const currentAction = useMemo(() => isActive ? logs.findLast((log, index) => {
     if (!isLiveActionEvent(log)) return false;
     if (log.type === 'thought_stream') return index === logs.length - 1;
@@ -4128,8 +4123,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const liveFileLabel = liveFileTargets.length
     ? liveFileTargets.slice(0, 2).map(target => target.filename).join(', ') + (liveFileTargets.length > 2 ? ` +${liveFileTargets.length - 2} more` : '')
     : '';
-  const recentThoughtHeading = useMemo(() => isActive ? getRecentThoughtHeading(allLogs) : '', [isActive, allLogs]);
-  const thoughtHeading = thinking ? recentThoughtHeading : '';
+  const thoughtHeading = useMemo(() => thinking ? getRecentThoughtHeading(allLogs) : '', [thinking, allLogs]);
   const liveSummary = currentAction && !thinking && !runningCommand ? getActionSummary(currentAction) : null;
   const skillName = liveSummary?.key === 'skill'
     ? String(currentAction?.toolArgs?.skill_name || currentAction?.args?.skill_name || currentAction?.secondary || '').trim()
@@ -4142,27 +4136,22 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
       : liveSummary?.key === 'skill' ? `Loading skill${skillName && skillName.length <= 80 ? `: ${skillName}` : ''}`
       : liveSummary?.live || 'Working'
     : 'Working';
-  const hasLiveHeading = Boolean(currentAction);
-  const hasWebActivity = [...categories.keys()].some(key => key.startsWith('web:'));
-  const headingIsLive = isActive && (hasLiveHeading || !hasWebActivity);
-  const idleHeading = recentThoughtHeading || 'Working';
+  const usesDetailedHeading = currentAction?.type === 'file_edit' || runningCommand || thinking || liveSummary?.key === 'skill';
+  const headingIsLive = Boolean(currentAction);
   const rawHeading = headingIsLive
-    ? hasLiveHeading ? currentAction?.type === 'file_edit' || runningCommand || thinking || liveSummary?.key === 'skill' ? liveLabel : activityLabel || liveLabel : idleHeading
+    ? (usesDetailedHeading ? liveLabel : activityLabel || liveLabel)
     : label || 'Thought';
-  const fallbackHeading = useLiveFallbackLabel(headingIsLive && hasGroup && rawHeading === 'Working', 'group');
-  const displayHeading = fallbackHeading || rawHeading;
   // Command names and paths are case-sensitive; do not title-case them.
-  const heading = commandHeading ? displayHeading : displayHeading.charAt(0).toUpperCase() + displayHeading.slice(1);
-  const iconLog = commandHeadingLog || (isActive ? currentAction : logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream'));
-  const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog);
+  const heading = commandHeading ? rawHeading : rawHeading.charAt(0).toUpperCase() + rawHeading.slice(1);
+  const iconLog = currentAction || logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream');
+  const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog) ?? ListTree;
   const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
-  const showIcon = Boolean(iconLog?.type !== 'thought_stream' && (SummaryIcon || connectorId));
   const headingLabel = (
     <Shimmer
       active={headingIsLive}
       stableSweep
       durationMs={3000}
-      className={fallbackHeading ? 'eterx-live-status-label block' : 'block'}
+      className="block"
     >
       {heading}
     </Shimmer>
@@ -4174,7 +4163,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         type="button"
         hidden={!hasGroup}
         aria-expanded={open}
-        aria-controls={contentId}
+        aria-controls={open && hasGroup ? contentId : undefined}
         onPointerDown={event => { pointerStartRef.current = { x: event.clientX, y: event.clientY }; }}
         onPointerCancel={() => { pointerStartRef.current = null; }}
         onClick={event => {
@@ -4186,10 +4175,10 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         }}
         className="eterx-action-sequence-header flex min-h-[34px] w-full items-center gap-2 rounded-md px-1 py-1 text-left text-[13px] font-medium text-[#96938E] transition-colors hover:text-[#D5CFC7] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/25"
       >
-        <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center" data-visible={showIcon ? 'true' : 'false'} aria-hidden="true">
-          {showIcon && (connectorId
+        <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center" aria-hidden="true">
+          {connectorId
             ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
-            : SummaryIcon && <SummaryIcon size={15} strokeWidth={1.8} />)}
+            : <SummaryIcon size={15} strokeWidth={1.8} />}
         </span>
         {commandHeading ? (
           <TerminalCommandPreview className="eterx-sequence-heading select-none">{headingLabel}</TerminalCommandPreview>
@@ -4201,7 +4190,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         </span>
       </button>
       <ActivityDisclosure open={!hasGroup || open} id={contentId} className={hasGroup ? 'eterx-activity-disclosure' : undefined}>
-          <ActivityViewport active={isActive} label="Tool activity" onInspect={() => {
+          <ActivityViewport active={isActive} label={label || 'Tool activity'} onInspect={() => {
             manualDisclosureRef.current = true;
             setOpen(true);
           }}>
