@@ -2,6 +2,7 @@ import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs-extra';
+import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'string_decoder';
 import {
   normalizeCheckInMs,
@@ -670,10 +671,13 @@ export async function listTerminalBackgroundTasks(ownerChatId?: string, backgrou
 /** Cheap automatic context for this chat; no filesystem scan or process probe. */
 export function getLiveTerminalTaskContext(ownerChatId: string): any[] {
   if (!ownerChatId) return [];
-  return [...terminalTasks.values()]
-    // Completed foreground commands already returned their result. Repeating
-    // them in every runtime prompt adds noise; handed-off work still needs status.
-    .filter(task => task.ownerChatId === ownerChatId && (task.status === 'running' || task.handedOff))
+  const tasks: TerminalBackgroundTask[] = [];
+  // Foreground commands return their own result. The active or handed-off
+  // commands owned by this chat supply its automatic process context.
+  for (const task of terminalTasks.values()) {
+    if (task.ownerChatId === ownerChatId && (task.status === 'running' || task.handedOff)) tasks.push(task);
+  }
+  return tasks
     .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt)
     .slice(0, 12)
     .map(task => ({
@@ -805,6 +809,12 @@ export async function stopAllTerminalTasks(): Promise<void> {
 }
 
 function retainFinishedTask(task: TerminalBackgroundTask) {
+  // Keep the status and output available for checks without retaining child
+  // process handles or callbacks that still reference the launching agent.
+  task.process = undefined;
+  task.stop = undefined;
+  task.previewLines = undefined;
+  if (task.traceContext) task.traceContext._onTrace = undefined;
   const timer = setTimeout(() => {
     if (terminalTasks.get(task.id) === task && task.status !== 'running') terminalTasks.delete(task.id);
   }, 15 * 60 * 1000);
@@ -849,6 +859,35 @@ function appendTaskOutput(task: TerminalBackgroundTask, stream: 'stdout' | 'stde
   scheduleTaskOutputWrite(task);
 }
 
+async function retainTaskOutputTail(filePath: string, size: number, mode: number): Promise<void> {
+  const temporary = `${filePath}.${crypto.randomUUID()}.tmp`;
+  try {
+    await pipeline(
+      fs.createReadStream(filePath, { start: size - PERSISTED_OUTPUT_RETAIN_BYTES, end: size - 1 }),
+      async function* alignUtf8(chunks: AsyncIterable<Buffer>) {
+        let aligned = false;
+        for await (const chunk of chunks) {
+          if (aligned) {
+            yield chunk;
+            continue;
+          }
+          let start = 0;
+          while (start < chunk.length && (chunk[start] & 0xC0) === 0x80) start++;
+          if (start < chunk.length) {
+            aligned = true;
+            yield chunk.subarray(start);
+          }
+        }
+      },
+      fs.createWriteStream(temporary, { flags: 'wx', mode: mode & 0o777 }),
+    );
+    // An overlapping read sees either the old output or the complete tail.
+    await fs.rename(temporary, filePath);
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined);
+  }
+}
+
 function scheduleTaskOutputWrite(task: TerminalBackgroundTask) {
   if (task.outputWrite || !task.pendingFileOutput || task.outputPersistenceError) return;
 
@@ -863,14 +902,7 @@ function scheduleTaskOutputWrite(task: TerminalBackgroundTask) {
 
     const stats = await fs.stat(task.outputFile).catch(() => null);
     if (resolveTerminalOutputKind(task.command, task.outputKind) !== 'read' && stats && stats.size > MAX_PERSISTED_OUTPUT_BYTES) {
-      const content = await fs.readFile(task.outputFile);
-      let retainFrom = Math.max(0, content.length - PERSISTED_OUTPUT_RETAIN_BYTES);
-      // Advance past UTF-8 continuation bytes so rotation never begins in the
-      // middle of a character.
-      while (retainFrom < content.length && (content[retainFrom] & 0xC0) === 0x80) retainFrom += 1;
-      // Leave rotation headroom so the next small append does not immediately
-      // trigger another full-file read and rewrite.
-      await fs.writeFile(task.outputFile, content.subarray(retainFrom));
+      await retainTaskOutputTail(task.outputFile, stats.size, stats.mode);
     }
   })()
     .catch(error => {
