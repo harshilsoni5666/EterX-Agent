@@ -38,8 +38,9 @@ export interface RuntimeEvidenceNode {
   metrics: Record<string, number>;
   outcome?: ToolResultOutcome;
   workId?: string;
-  /** Pending children of a compound call, settled individually by task ID. */
+  /** Children of a compound call tracked individually by task ID. */
   pendingWorkIds?: string[];
+  settledWorkIds?: string[];
   observation?: ObservationStamp;
   repeatedObservation?: boolean;
 }
@@ -167,12 +168,22 @@ export class RuntimeEvidenceLedger {
 
     const targets = extractToolTargets(args, result);
     const workId = String(result?.taskId || result?.backgroundTaskId || args?.taskId || '').trim() || undefined;
-    const pendingWorkIds = Array.isArray(result?.results)
-      ? [...new Set<string>(result.results
-        .filter((entry: any) => getToolResultOutcome(entry) === 'pending')
-        .map((entry: any) => String(entry?.taskId || entry?.backgroundTaskId || '').trim())
-        .filter(Boolean))]
-      : [];
+    const groupedTerminalPoll = toolName === 'workspace_run_command' && result?.batch === true
+      && (args.mode === 'check' || args.mode === 'wait');
+    let pendingWorkIds: Set<string> | undefined;
+    let settledWorkIds: Set<string> | undefined;
+    if (Array.isArray(result?.results)) {
+      for (const entry of result.results) {
+        const taskId = String(entry?.taskId || entry?.backgroundTaskId || '').trim();
+        if (!taskId) continue;
+        // An output read can fail while the process is still running.
+        if ((groupedTerminalPoll && entry.stillRunning === true) || getToolResultOutcome(entry) === 'pending') {
+          (pendingWorkIds ??= new Set()).add(taskId);
+        } else if (groupedTerminalPoll && ['completed', 'failed', 'killed'].includes(entry.status)) {
+          (settledWorkIds ??= new Set()).add(taskId);
+        }
+      }
+    }
     const pendingOrigin = workId ? [...this.nodes].reverse().find(node =>
       node.toolName === toolName && (
         node.workId === workId && node.outcome === 'pending' || node.pendingWorkIds?.includes(workId)
@@ -201,7 +212,8 @@ export class RuntimeEvidenceLedger {
       outcome,
       workId,
       ...(observation ? { observation, repeatedObservation } : {}),
-      ...(pendingWorkIds.length ? { pendingWorkIds } : {}),
+      ...(pendingWorkIds ? { pendingWorkIds: [...pendingWorkIds] } : {}),
+      ...(settledWorkIds ? { settledWorkIds: [...settledWorkIds] } : {}),
     };
     this.nodes.push(node);
     return node;
@@ -270,6 +282,7 @@ export class RuntimeEvidenceLedger {
     const settled = new Set<string>();
     const pending: RuntimeEvidenceNode[] = [];
     for (const node of [...this.nodes].reverse()) {
+      node.settledWorkIds?.forEach(id => settled.add(`${node.toolName}:${id}`));
       if (node.pendingWorkIds?.length) {
         const outstanding = node.pendingWorkIds.filter(id => !settled.has(`${node.toolName}:${id}`));
         outstanding.forEach(id => settled.add(`${node.toolName}:${id}`));
@@ -306,7 +319,13 @@ export class RuntimeEvidenceLedger {
       scopeId: this.scopeId,
       sequence: this.sequence,
       mutationEpoch: this.mutationEpoch,
-      nodes: this.nodes.map(node => ({ ...node, targets: [...node.targets], metrics: { ...node.metrics }, ...(node.pendingWorkIds ? { pendingWorkIds: [...node.pendingWorkIds] } : {}) })),
+      nodes: this.nodes.map(node => ({
+        ...node,
+        targets: [...node.targets],
+        metrics: { ...node.metrics },
+        ...(node.pendingWorkIds ? { pendingWorkIds: [...node.pendingWorkIds] } : {}),
+        ...(node.settledWorkIds ? { settledWorkIds: [...node.settledWorkIds] } : {}),
+      })),
     };
   }
 
@@ -314,7 +333,13 @@ export class RuntimeEvidenceLedger {
     this.sequence = Math.max(0, Number(snapshot.sequence) || 0);
     this.mutationEpoch = Math.max(0, Number(snapshot.mutationEpoch) || 0);
     this.nodes = Array.isArray(snapshot.nodes)
-      ? snapshot.nodes.map(node => ({ ...node, targets: [...(node.targets || [])], metrics: { ...(node.metrics || {}) }, ...(node.pendingWorkIds ? { pendingWorkIds: [...node.pendingWorkIds] } : {}) }))
+      ? snapshot.nodes.map(node => ({
+        ...node,
+        targets: [...(node.targets || [])],
+        metrics: { ...(node.metrics || {}) },
+        ...(node.pendingWorkIds ? { pendingWorkIds: [...node.pendingWorkIds] } : {}),
+        ...(node.settledWorkIds ? { settledWorkIds: [...node.settledWorkIds] } : {}),
+      }))
       : [];
   }
 }

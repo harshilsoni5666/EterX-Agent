@@ -75,6 +75,41 @@ function testSnapshotSurvivesProviderRetry(): void {
   assert.equal(restored.getOpenObligations().length, 0);
 }
 
+function testGroupedTerminalPollsSettleIndividualTasks(): void {
+  const harness = new AdaptiveHarness('Monitor the running commands.', 'grouped-terminal');
+  const outstanding = (current: AdaptiveHarness) => current.getTrajectory().pending
+    .flatMap(item => item.workIds).sort();
+  const running = (taskId: string) => ({ taskId, success: true, status: 'running', stillRunning: true });
+  const completed = (taskId: string) => ({ taskId, success: true, status: 'completed', exitCode: 0 });
+
+  harness.recordTool('workspace_run_command', {
+    commands: [{ command: 'npm test' }, { command: 'npm run lint' }, { command: 'npm run build' }],
+  }, {
+    batch: true, success: true, stillRunning: true,
+    results: [running('tests'), running('lint'), running('build')],
+  });
+  assert.deepEqual(outstanding(harness), ['build', 'lint', 'tests']);
+
+  harness.recordTool('workspace_run_command', {
+    mode: 'wait', tasks: [{ taskId: 'tests' }, { taskId: 'lint' }],
+  }, {
+    batch: true, mode: 'wait', success: false, stillRunning: true,
+    results: [completed('tests'), { ...running('lint'), success: false, outputReadError: 'Output temporarily unavailable' }],
+  });
+  assert.deepEqual(outstanding(harness), ['build', 'lint']);
+
+  const restored = new AdaptiveHarness(harness.objective, 'grouped-terminal', harness.snapshot());
+  assert.deepEqual(outstanding(restored), ['build', 'lint']);
+  restored.recordTool('workspace_run_command', {
+    mode: 'check', tasks: [{ taskId: 'lint' }, { taskId: 'build' }],
+  }, {
+    batch: true, mode: 'check', success: false, exitCode: 1,
+    results: [{ taskId: 'lint', success: false, status: 'failed', exitCode: 1 }, completed('build')],
+  });
+  assert.deepEqual(outstanding(restored), []);
+  assert.equal(restored.evidence.unresolvedFailures().length, 1);
+}
+
 function testEvolutionaryPortfolioPreservesBestCandidate(): void {
   const harness = new AdaptiveHarness('Optimize the engine until the benchmark score is above 90%.', 'portfolio');
   harness.recordTool('workspace_edit_file', { filename: 'engine.ts', change: 'candidate-a' }, { success: true, path: 'engine.ts' });
@@ -111,6 +146,7 @@ function main(): void {
   testFailedEvaluationTriggersRecoveryAndEvolution();
   testResearchAndExternalActionsUseDifferentProof();
   testSnapshotSurvivesProviderRetry();
+  testGroupedTerminalPollsSettleIndividualTasks();
   testEvolutionaryPortfolioPreservesBestCandidate();
   testProviderNeutrality();
   console.log('Adaptive harness integration checks passed.');
