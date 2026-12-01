@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useLiveFeedFlow } from './use-live-feed-flow';
 import { ActivityViewport } from './activity-viewport';
 import { ActivityDisclosure } from './activity-disclosure';
+import { ActivityRowEnd, getActivityTimestamp } from './activity-row-end';
 import { WorkbenchChatAction } from './workbench-chat-action';
 import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { ImageGenerationChatAction } from './image-generation-chat-action';
@@ -2724,12 +2725,14 @@ const TerminalTraceCard = ({
     exitCode,
     hasResult: rawResult !== undefined && rawResult !== null,
   });
+  const startedAt = normalizeLifecycleTimestamp(log?.startTime)
+    ?? normalizeLifecycleTimestamp(resultObject?.startTime)
+    ?? normalizeLifecycleTimestamp(preview?.startTime)
+    ?? normalizeLifecycleTimestamp(log?.timestamp);
+  const actionTime = startedAt ?? getActivityTimestamp(log) ?? getActivityTimestamp(preview);
   const durationMs = useLifecycleElapsedMs({
     active: isStreaming,
-    startedAt: normalizeLifecycleTimestamp(log?.startTime)
-      ?? normalizeLifecycleTimestamp(resultObject?.startTime)
-      ?? normalizeLifecycleTimestamp(preview?.startTime)
-      ?? normalizeLifecycleTimestamp(log?.timestamp),
+    startedAt,
     endedAt: preview?.endTime ?? resultObject?.endTime ?? log?.endTime,
     durationMs: recordedDurationMs,
   }) ?? undefined;
@@ -2744,6 +2747,7 @@ const TerminalTraceCard = ({
   // inline console or steal attention from the live action sequence.
   const [isExpanded, setIsExpanded] = useState(false);
   const outputId = React.useId();
+  const timeId = `${ outputId }-time`;
 
   // If this is a timer/schedule log, render an unopenable static status row with seconds/mins
   if (isTimer) {
@@ -2755,18 +2759,15 @@ const TerminalTraceCard = ({
 
     return (
       <div className={`eterx-terminal-trace w-full ${ inCard ? '' : ACTION_CARD_CLASS }`}>
-        <div className={`eterx-terminal-trace-row flex w-full items-center gap-1.5 py-0.5 text-left ${ inCard ? 'min-h-[29px] px-1' : 'min-h-[34px] px-2.5' }`}>
+        <div className={`eterx-terminal-trace-row grid w-full grid-cols-[20px_auto_minmax(0,1fr)_auto] items-center gap-1.5 py-0.5 text-left ${ inCard ? 'min-h-[29px] px-1' : 'min-h-[34px] px-2.5' }`}>
           <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
             <Timer size={15} strokeWidth={1.8} aria-hidden="true" color={isStreaming ? '#67C58A' : 'currentColor'} />
           </span>
           <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
             {headerLabel}
           </Shimmer>
-          {displayCollapsed && (
-            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] leading-tight text-[#857E73] select-text">
-              {displayCollapsed}
-            </span>
-          )}
+          <span className="min-w-0 truncate font-mono text-[11.5px] leading-tight text-[#857E73]">{displayCollapsed}</span>
+          <ActivityRowEnd timestamp={actionTime} />
         </div>
       </div>
     );
@@ -2783,8 +2784,8 @@ const TerminalTraceCard = ({
     : isStreaming ? 'Running' : isStopped ? 'Stopped' : isFailed ? 'Failed'
     : resultStatus === 'unknown' && !log.importedFrom ? 'Result unavailable' : 'Ran';
   const rowGridClass = isExpanded
-    ? 'grid-cols-[20px_minmax(0,1fr)_auto_14px]'
-    : 'grid-cols-[20px_auto_minmax(0,1fr)_auto_14px]';
+    ? 'grid-cols-[20px_minmax(0,1fr)_auto]'
+    : 'grid-cols-[20px_auto_minmax(0,1fr)_auto]';
 
   return (
     <div className={`eterx-terminal-trace w-full ${ inCard ? '' : ACTION_CARD_CLASS }`} data-status={resultStatus === 'unknown' && log.importedFrom ? 'historical' : resultStatus}>
@@ -2796,6 +2797,7 @@ const TerminalTraceCard = ({
         }}
         aria-expanded={isExpanded}
         aria-controls={isExpanded ? outputId : undefined}
+        aria-describedby={actionTime !== null ? timeId : undefined}
         aria-label={`${title}${durationLabel ? `, ${durationLabel}` : ''}: ${command}. ${isExpanded ? 'Hide' : 'Show'} output`}
         className={`eterx-terminal-trace-row group grid w-full ${ rowGridClass } items-center gap-1.5 py-0.5 text-left transition-colors outline-hidden focus:outline-hidden focus-visible:outline-hidden focus-visible:ring-0 ${ inCard ? 'min-h-[29px] px-1 hover:bg-white/[0.024]' : 'min-h-[34px] px-2.5 hover:bg-white/[0.024]' }`}
       >
@@ -2810,8 +2812,9 @@ const TerminalTraceCard = ({
             {collapsedCommand || '(no command)'}
           </TerminalCommandPreview>
         )}
-        <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>
-        <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-[#898176] transition-transform ${ isExpanded ? 'rotate-90 text-[#C8C1B8]' : '' }`} />
+        <ActivityRowEnd timestamp={actionTime} timeId={timeId} expandable>
+          {durationLabel && <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>}
+        </ActivityRowEnd>
       </button>
       <ActivityDisclosure open={isExpanded} id={outputId}>
           <InlineConsole
@@ -2858,6 +2861,7 @@ const FileChangeTraceCard = ({
   singleFileResult?: FileOperationResult | null;
 }): React.ReactElement => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const timeId = React.useId();
   const previewIsLive = preview?.type === 'file_preview' && isFeedTraceOpen(preview);
   // File writes must not move the feed by opening and closing themselves.
   // The row streams its real status/diff in place and its details remain a
@@ -3163,6 +3167,7 @@ const FileChangeTraceCard = ({
   const collapsedRowClass = inCard
     ? `eterx-file-change-row eterx-file-change-row--embedded group grid min-h-[29px] w-full grid-cols-[20px_auto_minmax(0,1fr)_auto] items-center gap-1.5 px-1 py-0.5 text-left transition-colors hover:bg-white/[0.024] ${ canExpand ? 'cursor-pointer' : 'cursor-default' }`
     : `eterx-file-change-row eterx-file-change-row--standalone group grid min-h-[34px] w-full grid-cols-[20px_auto_minmax(0,1fr)_auto] items-center gap-1.5 px-2.5 py-0.5 text-left transition-colors ${ canExpand ? 'cursor-pointer hover:bg-white/[0.025]' : 'cursor-default' }`;
+  const actionTime = getActivityTimestamp(log) ?? getActivityTimestamp(preview);
 
   return (
     <div className={`eterx-file-change-trace w-full ${ inCard ? '' : ACTION_CARD_CLASS }`}>
@@ -3170,6 +3175,7 @@ const FileChangeTraceCard = ({
         role={canExpand ? 'button' : undefined}
         tabIndex={canExpand ? 0 : undefined}
         aria-expanded={canExpand ? isExpanded : undefined}
+        aria-describedby={canExpand && actionTime !== null ? timeId : undefined}
         aria-label={canExpand ? `${isExpanded ? 'Hide' : 'Show'} ${title.toLowerCase()} details${previewFilePath ? `: ${previewFilePath}` : ''}` : undefined}
         onClick={activate}
         onKeyDown={(event) => {
@@ -3200,11 +3206,7 @@ const FileChangeTraceCard = ({
           )}
           <ChangeStats stats={effectiveStats} />
         </span>
-        {canExpand ? (
-          <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-[#8F897F] transition-transform duration-200 ${ isExpanded ? 'rotate-90 text-[#C9C5BE]' : '' }`} />
-        ) : (
-          <span className="h-3.5 w-3.5 shrink-0" />
-        )}
+        <ActivityRowEnd timestamp={actionTime} timeId={timeId} expandable={canExpand} />
       </div>
       <ActivityDisclosure open={isExpanded && canExpand} className="eterx-file-change-preview w-full">
         {previewPanel}
@@ -3500,7 +3502,7 @@ const ActionChip = ({
   const fileDisplayVerb = isRead ? (actionIsLive ? 'Reading' : 'Read') : displayVerbLabel;
   if (webActivity) {
     return <WebSourceActivity activity={webActivity} sources={webSources} live={isActiveGroup && isWebActionOpen(log, allLogs)}
-      failed={toolResultFailed(toolResult) || log.status === 'failed'} inCard={inCard} />;
+      failed={toolResultFailed(toolResult) || log.status === 'failed'} timestamp={getActivityTimestamp(log) ?? getActivityTimestamp(preview)} inCard={inCard} />;
   }
   const isTerminalAction = isTerminalActionLike(log, preview);
   if (isTerminalAction) {
@@ -3598,6 +3600,7 @@ const ActionChip = ({
   const outcomeLabel = actionFailed ? (delivery === 'unknown' ? 'Delivery unknown' : 'Failed')
     : needsObservation ? 'Screen captured · input pending'
     : observationError ? (delivery === 'sent' ? 'Input sent · screenshot unavailable' : 'Screenshot unavailable') : '';
+  const actionTime = getActivityTimestamp(log) ?? getActivityTimestamp(preview);
 
   return (
     <div className="w-full">
@@ -3661,12 +3664,9 @@ const ActionChip = ({
           <span className="min-w-0 truncate font-mono text-[11.5px] leading-tight text-[#918A80]">{subtitle}</span>
         )}
         {!hasFile && !subtitle && <span className="min-w-0" />}
-        <span className="flex shrink-0 items-center justify-end gap-2 justify-self-end">
+        <ActivityRowEnd timestamp={actionTime} expandable={Boolean(preview)}>
           {outcomeLabel && <span className={actionFailed ? 'eterx-tool-failure-label' : 'text-[11px] text-[#AAA49C]'}>{outcomeLabel}</span>}
-          {preview && (
-            <ChevronRight className={`h-3.5 w-3.5 shrink-0 transition-all ${ isExpanded ? 'rotate-90 text-[#C8C1B8]' : 'text-[#898176]' } group-hover:text-[#C8C1B8]`} />
-          )}
-        </span>
+        </ActivityRowEnd>
       </div>
       {desktopDetail && (
         <p className={`m-0 pb-2 pt-1 text-[12px] leading-relaxed whitespace-pre-wrap break-words select-text ${actionFailed ? 'text-[#D5AAA5]' : 'text-[#AAA49C]'} ${inCard ? 'pl-7 pr-2' : 'pl-9 pr-3'}`}>
@@ -3991,10 +3991,11 @@ const ControlActivityGroup = ({
 
             return item.logs.map(log => {
               const currentIndex = actionIndex++;
+              const actionId = getActionIdentity(log, currentIndex);
               return (
                 <div
-                  key={getActionIdentity(log, currentIndex)}
-                  className={currentIndex === currentActionIndex && log.type !== 'file_edit' ? 'eterx-live-feed-arrival' : undefined}
+                  key={actionId}
+                  data-feed-action-id={actionId}
                 >
                   <ActionChip
                     log={log}
@@ -4235,22 +4236,21 @@ const ActionGroupRows = ({
         <div
           className={embedded ? 'eterx-activity-rows w-full' : useStandaloneRows ? 'w-full' : `${ ACTION_CARD_CLASS } eterx-action-group`}
         >
-          {cardLogs.map((log, i) => (
-            <div
-              key={getActionIdentity(log, i)}
-              data-feed-action-id={getActionIdentity(log, i)}
-              className={i > 0 ? ACTION_ROW_DIVIDER_CLASS : ''}
-            >
-              <ActionChip
-                log={log}
-                isLastChip={i === currentCardIndex}
-                isActiveGroup={isActiveGroup}
-                allLogs={allLogs}
-                isNested={i > 0}
-                inCard={!useStandaloneRows}
-              />
-            </div>
-          ))}
+          {cardLogs.map((log, i) => {
+            const actionId = getActionIdentity(log, i);
+            return (
+              <div key={actionId} data-feed-action-id={actionId} className={i > 0 ? ACTION_ROW_DIVIDER_CLASS : ''}>
+                <ActionChip
+                  log={log}
+                  isLastChip={i === currentCardIndex}
+                  isActiveGroup={isActiveGroup}
+                  allLogs={allLogs}
+                  isNested={i > 0}
+                  inCard={!useStandaloneRows}
+                />
+              </div>
+            );
+          })}
         </div>
   ) : null;
   return (

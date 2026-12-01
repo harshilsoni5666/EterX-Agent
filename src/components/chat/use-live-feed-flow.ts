@@ -26,7 +26,8 @@ export function useLiveFeedFlow(active: boolean) {
       if (id) seenActionIdsRef.current.add(id);
     });
     const observer = new MutationObserver(records => {
-      if (!activeRef.current || !isAppVisible() || reducedMotion.matches) return;
+      if (!activeRef.current) return;
+      const allowMotion = isAppVisible() && !reducedMotion.matches;
       const arrivals = new Set<Element>();
       for (const record of records) {
         for (const node of Array.from(record.addedNodes)) {
@@ -41,8 +42,7 @@ export function useLiveFeedFlow(active: boolean) {
         const id = actionId(row);
         if (id && seenActionIdsRef.current.has(id)) continue;
         if (id) seenActionIdsRef.current.add(id);
-        if (row.closest('.eterx-live-feed-arrival')) continue;
-        if (!activeRef.current || !isAppVisible() || reducedMotion.matches || !row.isConnected) continue;
+        if (!allowMotion || !row.isConnected || row.closest('.eterx-live-feed-arrival, [inert]')) continue;
         // Do not compound motion when both a group and its children arrive.
         let parent = row.parentElement;
         let parentArrived = false;
@@ -51,11 +51,10 @@ export function useLiveFeedFlow(active: boolean) {
           parent = parent.parentElement;
         }
         if (parentArrived || animations.size >= 3 || typeof row.animate !== 'function') continue;
-        // Never force synchronous layout during streamed DOM updates. Opacity
-        // is compositor-only and does not compete with scroll anchoring.
+        // A compositor-only entrance lets the activity viewport follow the new row.
         const animation = row.animate(
-          [{ opacity: 0.8 }, { opacity: 1 }],
-          { duration: 120, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' },
+          [{ opacity: 0.76, transform: 'translateY(-2px)' }, { opacity: 1, transform: 'translateY(0)' }],
+          { duration: 155, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
         );
         animations.add(animation);
         void animation.finished.then(() => animations.delete(animation), () => animations.delete(animation));

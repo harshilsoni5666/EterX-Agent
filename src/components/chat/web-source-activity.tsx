@@ -3,11 +3,12 @@
 /* eslint-disable @next/next/no-img-element -- Arbitrary source domains require sequential favicon fallbacks. */
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { ChevronRight, Globe, Globe2 } from 'lucide-react';
+import { Globe, Globe2 } from 'lucide-react';
 import { useFilePanelOwner, useFilePanelReveal } from '../../contexts/FilePanelContext';
 import { openWorkspaceBrowser } from '../../lib/side-workspace-store';
 import { WEB_ACTIVITY_LABELS, type WebActivity, type WebSource } from '../../lib/tool-result-presentation';
 import { ActivityDisclosure } from './activity-disclosure';
+import { ActivityRowEnd } from './activity-row-end';
 import { ToolResultScroll } from './tool-result-scroll';
 import { Shimmer } from '../ui/shimmer';
 
@@ -58,15 +59,17 @@ export function WebSourceChips({ sources }: { sources: WebSource[] }) {
   </div>;
 }
 
-export function WebSourceActivity({ activity, sources, live, failed, inCard = false }: {
+export function WebSourceActivity({ activity, sources, live, failed, timestamp, inCard = false }: {
   activity: WebActivity;
   sources: WebSource[];
   live: boolean;
   failed: boolean;
+  timestamp: number | null;
   inCard?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const contentId = useId();
+  const timeId = `${contentId}-time`;
   const sites = useMemo(() => [...new Map(sources.map(source => [source.hostname, source])).values()], [sources]);
   const labels = WEB_ACTIVITY_LABELS[activity];
   const label = live ? labels.live : failed ? labels.failed : labels.done;
@@ -80,11 +83,12 @@ export function WebSourceActivity({ activity, sources, live, failed, inCard = fa
       {sites.length > 3 && <span className="eterx-source-more">+{sites.length - 3}</span>}
       <span className="eterx-source-summary-label">Sources</span>
     </span>}
-    {expandable && <ChevronRight className="eterx-source-chevron" size={14} />}
+    <ActivityRowEnd timestamp={timestamp} timeId={timeId} expandable={expandable} />
   </>;
   return <div className="eterx-web-activity" data-status={failed && !live ? 'failed' : live ? 'running' : 'completed'}>
     {expandable ? <button type="button" className={`eterx-action-chip eterx-web-source-row ${inCard ? '' : 'eterx-action-card'}`}
       aria-expanded={expanded} aria-controls={expanded ? contentId : undefined}
+      aria-describedby={timestamp !== null ? timeId : undefined}
       aria-label={`${label}. ${sources.length} source${sources.length === 1 ? '' : 's'}. ${expanded ? 'Hide' : 'Show'} sources`}
       onClick={() => setOpen(value => !value)}>{contents}</button>
       : <div className={`eterx-action-chip eterx-web-source-row ${inCard ? '' : 'eterx-action-card'}`}>{contents}</div>}

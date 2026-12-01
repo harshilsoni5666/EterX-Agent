@@ -12982,7 +12982,7 @@ body.eterx-gateway-view section.mt-8 > main {
 
 /* Feed polish changes surfaces, never the availability of incoming text. */
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-action-chip, .eterx-file-change-row) {
-  grid-template-columns: 20px auto minmax(0, 1fr) 14px;
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
 }
 
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row, .eterx-browser-activity-header, .eterx-action-group-header, .eterx-thought-toggle) {
