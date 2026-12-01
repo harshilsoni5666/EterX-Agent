@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Link as LinkIcon, ListFilter, RotateCcw, Users } from 'lucide-react';
+import { X, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Link as LinkIcon, ListFilter, MessageCircleQuestionMark, RotateCcw, Users } from 'lucide-react';
 import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
 import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -10,7 +10,7 @@ import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
-import { canSettleFocusItem, FOCUS_GROUPS, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
+import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
 import { getAskUserResponseKey } from '../../lib/ask-user';
 import type { LiveChatLedger } from '../../lib/live-chat-ledger';
 import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
@@ -39,6 +39,48 @@ function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }
     <span className={`eterx-sidebar-loading-spinner ${className}`} aria-hidden="true">
       <LoaderCircle className="h-full w-full" strokeWidth={1.75} />
     </span>
+  );
+}
+
+function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, onOpenQuestion }: {
+  chatId: string;
+  title: string;
+  working: boolean;
+  ledger: LiveChatLedger;
+  focusedQuestion?: FocusQuestionTarget | null;
+  onOpenQuestion: SidebarProps['onOpenFocusQuestion'];
+}) {
+  const subscribe = React.useCallback((listener: () => void) => ledger.subscribeChat(chatId, listener), [chatId, ledger]);
+  const readQuestion = React.useCallback(() => {
+    const chat = ledger.getChat(chatId);
+    return chat ? getAskUserResponseKey(readFocusTrace(chat.traceLogs).question) : '';
+  }, [chatId, ledger]);
+  const responseKey = React.useSyncExternalStore(subscribe, readQuestion, () => '');
+
+  return (
+    <div id={`sidebar-chat-status-${chatId}`} className="eterx-sidebar-chat-status">
+      {responseKey ? (
+        <button
+          type="button"
+          className="eterx-sidebar-chat-input"
+          aria-label={`Needs input. Answer question from ${title}`}
+          aria-expanded={focusedQuestion?.chatId === chatId && focusedQuestion.responseKey === responseKey}
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => {
+            event.stopPropagation();
+            onOpenQuestion({ chatId, responseKey }, event.currentTarget);
+          }}
+        >
+          <MessageCircleQuestionMark size={12} strokeWidth={1.9} aria-hidden="true" />
+          Needs input
+        </button>
+      ) : working ? (
+        <span className="eterx-sidebar-chat-progress">
+          <span className="eterx-sidebar-running-indicator" aria-hidden="true" />
+          Working
+        </span>
+      ) : null}
+    </div>
   );
 }
 
@@ -181,7 +223,7 @@ const ChatTitleMarquee = React.memo(({ title, isFavorite }: { title: string; isF
       className="eterx-sidebar-chat-title-wrap flex min-w-0 flex-1 items-center overflow-hidden relative z-10"
     >
       {isFavorite && <PremiumStar className="eterx-sidebar-favorite-icon w-3.5 h-3.5 text-yellow-500/90 mr-1.5 shrink-0" />}
-      <div ref={textViewportRef} className="min-w-0 flex-1 overflow-hidden">
+      <div ref={textViewportRef} className="eterx-sidebar-chat-title-viewport min-w-0 flex-1 overflow-hidden">
         <motion.span
           ref={textRef}
           initial={false}
@@ -344,8 +386,7 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot: #77BCFF;
     --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
     --sidebar-time-text: rgba(210, 206, 197, 0.56);
-    --sidebar-running-track: rgba(255, 255, 255, 0.20);
-    --sidebar-running-head: rgba(241, 236, 228, 0.92);
+    --sidebar-status-blue: #9ccaff;
     background: var(--sidebar-bg) !important;
   }
 
@@ -366,8 +407,7 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot: #228BE6;
     --sidebar-unread-dot-ring: rgba(34, 139, 230, 0.16);
     --sidebar-time-text: rgba(75, 73, 69, 0.62);
-    --sidebar-running-track: rgba(39, 49, 63, 0.18);
-    --sidebar-running-head: rgba(39, 49, 63, 0.82);
+    --sidebar-status-blue: #215d9a;
     background: linear-gradient(180deg, #FFFFFF 0%, var(--sidebar-bg) 72%, #F7F7F5 100%) !important;
     animation: none !important;
     will-change: auto;
@@ -1366,8 +1406,7 @@ const lightweightSidebarCss = `
     overflow: hidden !important;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-chat-content {
-    min-width: 0;
+  .eterx-sidebar-shell .eterx-sidebar-chat-title-viewport {
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 8px), transparent 100%) !important;
     mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 8px), transparent 100%) !important;
   }
@@ -1378,14 +1417,8 @@ const lightweightSidebarCss = `
 
 
 
-  .eterx-sidebar-shell .eterx-sidebar-chat-content-working {
-    padding-right: 0 !important;
-  }
-
-
   .eterx-sidebar-shell .eterx-sidebar-chat-meta {
     min-width: 0;
-    height: 100%;
     color: var(--sidebar-time-text);
     font-size: 12.5px;
     font-weight: 560;
@@ -1441,28 +1474,77 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-shell .eterx-sidebar-unread-dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
     border-radius: 999px;
-    background: var(--sidebar-unread-dot);
-    box-shadow:
-      0 0 0 2px var(--sidebar-unread-dot-ring),
-      0 0 6px color-mix(in srgb, var(--sidebar-unread-dot) 40%, transparent);
+    background: var(--sidebar-unread-dot, #459df1);
+    box-shadow: 0 0 0 2px var(--sidebar-unread-dot-ring, transparent);
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-status:empty {
+    display: none;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-status {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    margin-bottom: 2px;
+    color: var(--sidebar-status-blue, #81baff);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+  }
+
+  .eterx-sidebar-shell :is(.eterx-sidebar-chat-progress, .eterx-sidebar-chat-input) {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-input {
+    padding: 0 6px;
+    border: 0;
+    border-radius: 5px;
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-input:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    background: color-mix(in srgb, currentColor 22%, transparent);
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-input:focus-visible {
+    outline: 1px solid currentColor;
+    outline-offset: -1px;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-time {
+    opacity: 1;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-row:is(:hover, :focus-within, [data-menu-open="true"]) .eterx-sidebar-chat-time {
+    opacity: 0;
   }
 
   .eterx-sidebar-shell .eterx-sidebar-running-indicator {
-    position: relative;
-    width: 16px;
-    height: 16px;
-    border-radius: 999px;
-    border: 2px solid var(--sidebar-running-track);
-    border-right-color: var(--sidebar-running-head);
-    animation: eterx-sidebar-spin 1.35s linear infinite;
-    box-shadow: none;
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 35deg, transparent 16%, color-mix(in srgb, currentColor 25%, transparent) 48%, currentColor 97%);
+    mask: radial-gradient(farthest-side, transparent calc(100% - 1.6px), #000 calc(100% - 1.1px));
+    animation: eterx-sidebar-spin 950ms linear infinite;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-running-indicator::after {
-    display: none;
+  @media (hover: none) {
+    .eterx-sidebar-shell .eterx-sidebar-chat-row .eterx-sidebar-chat-time {
+      opacity: 0;
+    }
+    .eterx-sidebar-shell .eterx-sidebar-chat-row .eterx-sidebar-chat-menu-button {
+      opacity: 1;
+    }
   }
 
   .eterx-sidebar-shell .eterx-sidebar-chat-working .eterx-sidebar-chat-title {
@@ -2868,7 +2950,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     const importProvider = chat.importOrigin?.provider === 'claude' ? 'anthropic'
                       : chat.importOrigin?.provider === 'codex' ? 'codex' : undefined;
                     const isWorking = focusMode ? focusChat?.group === 'working' : runningChats?.has(chat.id) ?? false;
-                    const hasUnread = !isActive && !isWorking && (unreadChats?.has(chat.id) ?? false);
+                    const hasUnread = !isWorking && (!focusMode || !isActive) && (unreadChats?.has(chat.id) ?? false);
                     const isMenuOpen = menuState?.id === chat.id;
                     const isSelected = selectedChatIds.has(chat.id);
                     const timeLabel = formatChatUpdatedAt(chat.updatedAt, now);
@@ -2944,10 +3026,9 @@ export const Sidebar = React.memo<SidebarProps>(
                         onMouseDown={focusMode ? undefined : (e) => triggerGlassClick(e, `chat-menu-${ chat.id }`)}
                         style={focusMode ? undefined : glassClickStyle(`chat-menu-${ chat.id }`)}
                         className={focusMode ? 'eterx-sidebar-focus-options'
-                          : `eterx-sidebar-click-surface eterx-sidebar-chat-menu-button ${ glassClickClass(`chat-menu-${ chat.id }`) } absolute inset-0 z-20 flex items-center justify-center rounded-[8px] transition-colors duration-150 ease-out focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] focus-visible:opacity-100 ${ isMenuOpen ? 'opacity-100 text-[var(--sidebar-active-text)]' : 'opacity-0 group-hover:opacity-100 text-[var(--sidebar-muted-text)]' }`}
+                          : `eterx-sidebar-click-surface eterx-sidebar-chat-menu-button ${ glassClickClass(`chat-menu-${ chat.id }`) } absolute inset-0 z-20 flex items-center justify-center rounded-[8px] transition-opacity duration-150 ease-out focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] ${ isMenuOpen ? 'opacity-100 text-[var(--sidebar-active-text)]' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 text-[var(--sidebar-muted-text)]' }`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!focusMode && isWorking) return;
                           if (isMenuOpen) {
                             setMenuState(null);
                           } else {
@@ -2966,7 +3047,8 @@ export const Sidebar = React.memo<SidebarProps>(
                         key={chat.id}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : isWorking ? ', agent working' : hasUnread ? ', unread agent update' : '' }`}
+                        aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : hasUnread ? ', unread agent update' : '' }`}
+                        aria-describedby={!focusMode && !isSelectMode ? `sidebar-chat-status-${chat.id}` : undefined}
                         aria-pressed={isSelectMode ? isSelected : undefined}
                         onPointerDown={(e) => {
                           if (!focusMode) triggerGlassClick(e, `chat-${ chat.id }`);
@@ -2985,7 +3067,6 @@ export const Sidebar = React.memo<SidebarProps>(
                         }}
                         onContextMenu={(e) => {
                           if (!e.currentTarget.contains(e.target as Node)) return;
-                          if (!focusMode && isWorking) return;
                           if (isSelectMode) {
                             e.preventDefault();
                             return;
@@ -3007,7 +3088,7 @@ export const Sidebar = React.memo<SidebarProps>(
                         }}
                         onKeyDown={(event) => {
                           if (event.target !== event.currentTarget) return;
-                          if (focusMode && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !isSelectMode) {
+                          if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && !isSelectMode) {
                             event.preventDefault();
                             chatMenuButtonRefs.current[chat.id]?.click();
                             return;
@@ -3053,31 +3134,27 @@ export const Sidebar = React.memo<SidebarProps>(
                           />
                         ) : (
                           <>
-                            <div className={`eterx-sidebar-chat-content ${ !isWorking && !isSelectMode && isMenuOpen ? 'eterx-sidebar-chat-content-menu-visible' : '' } ${ isWorking && !isSelectMode ? 'eterx-sidebar-chat-content-working' : '' } flex min-w-0 max-w-full flex-1 items-center overflow-hidden relative z-10 pl-0`}>
+                            <div className="eterx-sidebar-chat-content relative z-10 flex min-w-0 flex-1 flex-col py-1">
+                              {!isSelectMode && (
+                                <SidebarChatStatus chatId={chat.id} title={chat.title} working={isWorking}
+                                  ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
+                              )}
                               {chatTitle}
                             </div>
 
                             {!isSelectMode && (
                               <div className="eterx-sidebar-chat-meta ml-1.5 flex shrink-0 items-center justify-end relative z-10">
                                 {chat.importOrigin && <ImportOriginMark origin={chat.importOrigin} folder={chat.importFolder} />}
-                                {isWorking ? (
-                                  <span
-                                    className="eterx-sidebar-running-indicator eterx-splash-spinner"
-                                    aria-label="Agent working"
-                                  />
-                                ) : hasUnread ? (
-                                  <span className="eterx-sidebar-unread-dot" aria-label="Unread agent update" />
-                                ) : (
-                                  <div className="relative w-7 h-7 shrink-0 flex items-center justify-center">
-                                    {timeLabel && (
-                                      <span
-                                        className={`eterx-sidebar-chat-time tabular-nums transition-opacity duration-150 absolute inset-0 flex items-center justify-center pointer-events-none whitespace-nowrap ${ isMenuOpen ? 'opacity-0' : 'group-hover:opacity-0' }`}
-                                        title={updatedTime}
-                                      >{timeLabel}</span>
-                                    )}
-                                    {chatOptionsButton}
-                                  </div>
-                                )}
+                                {hasUnread && <span className="eterx-sidebar-unread-dot" title="Unread agent update" aria-hidden="true" />}
+                                <div className="relative w-7 h-7 shrink-0 flex items-center justify-center">
+                                  {!isWorking && !hasUnread && timeLabel && (
+                                    <span
+                                      className="eterx-sidebar-chat-time tabular-nums transition-opacity duration-150 absolute inset-0 flex items-center justify-center pointer-events-none whitespace-nowrap"
+                                      title={updatedTime}
+                                    >{timeLabel}</span>
+                                  )}
+                                  {chatOptionsButton}
+                                </div>
                               </div>
                             )}
                           </>
@@ -3307,7 +3384,7 @@ export const Sidebar = React.memo<SidebarProps>(
               <button
                 type="button"
                 role="menuitem"
-                disabled={chatActionPending || menuFocusChat?.group === 'working'}
+                disabled={chatActionPending || menuFocusChat?.group === 'working' || runningChats?.has(menuState.id)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setEditingChatId(menuState.id);

@@ -3029,6 +3029,19 @@ function DeepWorkUI() {
     activeViewRef.current === 'chat' &&
     isAppVisible()
   ), []);
+  const visibleChatFeeds = useMemo(() => {
+    const ids = new Set<string>();
+    if (activeView === 'chat' && !isUsageOpen) {
+      if (activeChatId && !activeSubAgentTab) ids.add(activeChatId);
+      if (workspaceControls.sideChatId) ids.add(workspaceControls.sideChatId);
+    }
+    return ids;
+  }, [activeChatId, activeSubAgentTab, activeView, isUsageOpen, workspaceControls.sideChatId]);
+  const visibleChatFeedsRef = useRef(visibleChatFeeds);
+  useLayoutEffect(() => {
+    visibleChatFeedsRef.current = visibleChatFeeds;
+  }, [visibleChatFeeds]);
+  const canSeeChatUpdates = useCallback(() => isAppVisible() && document.hasFocus(), []);
 
   const observeWorkPanelSpawns = (chatId: string, incoming: any[], previous: any[]) => {
     const view = workPanelView.current;
@@ -3062,14 +3075,14 @@ function DeepWorkUI() {
 
     // Record before checking visibility: a duplicate poll response must remain
     // seen even if it arrives after the user navigates away.
-    if (isChatCurrentlyVisible(chatId)) return;
+    if (canSeeChatUpdates() && visibleChatFeedsRef.current.has(chatId)) return;
     setUnreadChatIds(prev => {
       if (prev.has(chatId)) return prev;
       const next = new Set(prev);
       next.add(chatId);
       return next;
     });
-  }, [isChatCurrentlyVisible]);
+  }, [canSeeChatUpdates]);
 
   const claimTerminalAnnouncement = useCallback((chatId: string, status: 'completed' | 'failed' | 'stopped', runKey: string) => {
     if (!chatId || !status) return false;
@@ -3096,10 +3109,13 @@ function DeepWorkUI() {
   }, []);
 
   useEffect(() => {
-    if (activeChatId && activeView === 'chat') {
-      clearUnreadChat(activeChatId);
-    }
-  }, [activeChatId, activeView, clearUnreadChat]);
+    const markVisibleChatsRead = () => {
+      if (canSeeChatUpdates()) visibleChatFeeds.forEach(clearUnreadChat);
+    };
+    if (documentVisible) markVisibleChatsRead();
+    window.addEventListener('focus', markVisibleChatsRead);
+    return () => window.removeEventListener('focus', markVisibleChatsRead);
+  }, [canSeeChatUpdates, clearUnreadChat, documentVisible, visibleChatFeeds]);
 
   const revealNetworkBanner = useCallback(() => {
     // Connectivity is not an execution gate; this callback remains a no-op for
@@ -6466,7 +6482,6 @@ function DeepWorkUI() {
     };
     const handleVisibilityChange = () => {
       if (isAppVisible()) {
-        if (activeViewRef.current === 'chat') clearUnreadChat(activeChatIdRef.current);
         // Page just became visible — immediately trigger a catch-up for all running chats
         // so we deliver all accumulated traces smoothly rather than waiting for next timeout
         resume();
@@ -6485,7 +6500,7 @@ function DeepWorkUI() {
       window.removeEventListener('online', resume);
       unsubscribeResume?.();
     };
-  }, [clearUnreadChat]);
+  }, []);
 
 
   useEffect(() => {
@@ -6510,10 +6525,6 @@ function DeepWorkUI() {
     }
     document.title = "EterX";
   }, [activeChatId, chats]);
-
-  useEffect(() => {
-    if (activeView === 'chat' && activeChatId) clearUnreadChat(activeChatId);
-  }, [activeChatId, activeView, clearUnreadChat]);
 
   const AGENT_CONNECTION_NOTE_ID = 'eterx-agent-connection';
   const isAgentConnectionLog = (log: any) => {
@@ -7461,9 +7472,6 @@ function DeepWorkUI() {
       next.delete(chatId);
       return next;
     });
-    if (activeChatIdRef.current === chatId) {
-      clearUnreadChat(chatId);
-    }
     setPendingSteering(previous => previous.filter(message => message.chatId !== chatId));
   };
 
@@ -7688,7 +7696,6 @@ function DeepWorkUI() {
       if (!storedState) {
         updateComposerStateAtKey(id, () => appliedState);
       }
-      clearUnreadChat(id);
       if (window.innerWidth < 960) setSidebarOpen(false);
 
       // Clear buildingAgentId if we're not loading a builder chat
@@ -12970,7 +12977,6 @@ function DeepWorkUI() {
       return updated;
     });
 
-    if (!runOptionsOverride?.backgroundChat) clearUnreadChat(chatIdToUse);
 
     if (!runOptionsOverride?.backgroundChat && window.innerWidth < 960) setSidebarOpen(false);
 
@@ -13144,9 +13150,7 @@ function DeepWorkUI() {
           if (dataLines.length) handleDirectEvent(JSON.parse(dataLines.join('\n')));
         }
         if (!streamCompleted) throw new Error('Chat stream ended before completion.');
-        if (runOptionsOverride?.backgroundChat) {
-          markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:completed`);
-        }
+        markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:completed`);
         return true;
       } catch (error: any) {
         if (controller.signal.aborted || !ownsDirectRun() || error?.name === 'AbortError') {
@@ -13172,9 +13176,7 @@ function DeepWorkUI() {
         if (shouldRestoreComposer) {
           restoreComposerDraftIfEmpty(chatIdToUse, originalComposerInput, originalComposerAttachments);
         }
-        if (runOptionsOverride?.backgroundChat) {
-          markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:failed`);
-        }
+        markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:failed`);
         return false;
       } finally {
         if (directReader) {
@@ -14530,7 +14532,9 @@ function DeepWorkUI() {
       });
     },
     stop: id => stopChatAgent(id),
-    read: id => clearUnreadChat(id),
+    read: id => {
+      if (canSeeChatUpdates() && visibleChatFeedsRef.current.has(id)) clearUnreadChat(id);
+    },
     answer: answerChatQuestion,
     startLive: (id, settings) => {
       if (liveChatIdRef.current && liveChatIdRef.current !== id) stopLiveSession();
