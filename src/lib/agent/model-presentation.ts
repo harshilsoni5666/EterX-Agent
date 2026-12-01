@@ -31,3 +31,25 @@ export function groupModelsByProvider<T extends { provider: string }>(models: re
   }
   return Array.from(groups, ([provider, models]) => ({ provider: models[0].provider as T['provider'], models }));
 }
+
+const modelSearchText = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s:/_-]+/g, ' ').trim();
+
+/** Match every search term across the model name, raw ID, and serving provider. */
+export function filterModelGroups<Provider extends string, Model extends { label: string; modelName: string }>(
+  groups: { provider: Provider; models: Model[] }[],
+  query: string,
+  providerLabels: Readonly<Record<Provider, string>>,
+) {
+  if (!query.trim()) return groups;
+  const terms = modelSearchText(query).split(' ').filter(Boolean);
+  if (terms.length === 0) return [];
+
+  return groups.flatMap(({ provider, models }) => {
+    const providerText = modelSearchText(`${provider} ${providerLabels[provider]}`);
+    const matches = models.filter(model => {
+      const text = `${providerText} ${modelSearchText(`${model.label} ${model.modelName}`)}`;
+      return terms.every(term => text.includes(term));
+    });
+    return matches.length ? [{ provider, models: matches }] : [];
+  });
+}

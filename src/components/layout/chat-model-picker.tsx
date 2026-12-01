@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useIsPresent } from 'framer-motion';
-import { Check, ChevronRight, Search, Zap } from 'lucide-react';
-import { groupModelsByProvider } from '../../lib/agent/model-presentation';
+import { Check, ChevronRight, Search, X, Zap } from 'lucide-react';
+import { filterModelGroups, groupModelsByProvider } from '../../lib/agent/model-presentation';
 import type { MainAgentProvider, MainAgentThinkingLevel, ModelThinkingOption } from '../../lib/agent/model-routing';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
@@ -100,20 +100,19 @@ export function ChatModelPicker<Model extends PickerModel>({
   const [search, setSearch] = useState('');
   const [thinkingAnchor, setThinkingAnchor] = useState<{ key: string; button: HTMLButtonElement } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const thinkingRef = useRef<HTMLDivElement>(null);
   const dismissTimer = useRef<number>(undefined);
   const thinkingMenuId = useId();
   const isPresent = useIsPresent();
 
   const groups = useMemo(() => groupModelsByProvider(models), [models]);
-  const query = search.trim().toLowerCase();
-  const matchingGroups = useMemo(() => query
-    ? groupModelsByProvider(models.filter(model =>
-        `${model.label} ${providerLabels[model.provider]} ${model.modelName}`.toLowerCase().includes(query)))
-    : groups, [groups, models, providerLabels, query]);
-  const group = matchingGroups.find(item => item.provider === (browsedProvider ?? selectedModel?.provider))
-    ?? matchingGroups[0];
-  const thinkingModel = group?.models.find(model => model.optionKey === thinkingAnchor?.key);
+  const query = search.trim();
+  const matchingGroups = useMemo(() => filterModelGroups(groups, query, providerLabels), [groups, query, providerLabels]);
+  const matchCount = matchingGroups.reduce((count, item) => count + item.models.length, 0);
+  const group = groups.find(item => item.provider === (browsedProvider ?? selectedModel?.provider)) ?? groups[0];
+  const visibleGroups = query ? matchingGroups : group ? [group] : [];
+  const thinkingModel = thinkingAnchor && visibleGroups.flatMap(item => item.models).find(model => model.optionKey === thinkingAnchor.key);
   const thinkingOptions = thinkingModel ? getThinkingOptions(thinkingModel) : [];
   const selectedThinkingLevel = thinkingModel ? getThinkingLevel(thinkingModel) : null;
   const openThinking = isPresent && Boolean(thinkingOptions.length);
@@ -143,7 +142,7 @@ export function ChatModelPicker<Model extends PickerModel>({
       onClose();
     };
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       onClose();
       anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
     };
@@ -207,6 +206,88 @@ export function ChatModelPicker<Model extends PickerModel>({
     target?.focus({ preventScroll: true });
   };
 
+  const clearSearch = () => {
+    closeThinking();
+    setSearch('');
+    searchRef.current?.focus({ preventScroll: true });
+  };
+  const modelButtons = () => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[data-model-choice]:not(:disabled)') ?? []);
+  const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape' && search) {
+      event.preventDefault();
+      clearSearch();
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && (event.key !== 'Enter' || !query)) return;
+    const buttons = modelButtons();
+    if (!buttons.length) return;
+    event.preventDefault();
+    if (event.key === 'Enter' && buttons.length === 1) buttons[0].click();
+    else (event.key === 'ArrowUp' ? buttons.at(-1) : buttons[0])?.focus();
+  };
+  const onModelKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = modelButtons();
+    const current = buttons.indexOf(event.currentTarget);
+    if (event.key === 'ArrowUp' && current === 0) {
+      searchRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+      : current + (event.key === 'ArrowDown' ? 1 : -1);
+    buttons[next]?.focus();
+  };
+
+  const renderModel = (model: Model) => {
+    const unavailable = paused.has(model.provider);
+    const options = getThinkingOptions(model);
+    const fast = getFastMode(model);
+    const level = options.length ? options.find(option => option.id === getThinkingLevel(model)) : undefined;
+    const expanded = openThinking && thinkingAnchor?.key === model.optionKey;
+    return (
+      <div key={model.optionKey} className="eterx-model-picker-row" data-thinking-open={expanded || undefined} onMouseLeave={scheduleDismiss}>
+        <button type="button" className="eterx-model-picker-model" aria-pressed={model.optionKey === selectedModel?.optionKey}
+          data-model-choice disabled={unavailable} onKeyDown={onModelKeyDown}
+          title={unavailable ? 'Provider temporarily unavailable' : model.modelName} onClick={() => {
+            anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
+            if (query) {
+              scrollPositions.current.delete(model.provider);
+              scrollPositions.current.delete('providers');
+            }
+            onBrowseProvider(model.provider);
+            onSelectModel(model);
+          }}>
+          <span className="eterx-model-name-with-badges">
+            <span className="truncate">{model.label}</span>
+            {unavailable ? <span className="eterx-model-badge">Unavailable</span> : <ModelBadges provider={model.provider} modelId={model.modelName} />}
+          </span>
+        </button>
+        {!unavailable && fast !== null && (
+          <button type="button" className="eterx-model-picker-fast"
+            aria-label={`Fast mode for ${model.label}`} aria-pressed={fast}
+            title={`Fast ${fast ? 'on' : 'off'} · ${model.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}`}
+            onClick={() => { closeThinking(); onChangeFastMode(model, !fast); }}>
+            <Zap className="size-3.5" aria-hidden="true" />
+          </button>
+        )}
+        {!unavailable && options.length > 0 && (
+          <button type="button" className="eterx-model-picker-thinking-trigger"
+            aria-label={`Thinking level for ${model.label}${level ? `, current level ${level.label}` : ''}`}
+            aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? thinkingMenuId : undefined}
+            onClick={event => {
+              openFor(model.optionKey, event.currentTarget);
+              requestAnimationFrame(focusThinking);
+            }}>
+            <span>{level?.label}</span>
+            <ChevronRight className="size-3.5" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <>
       <AdaptiveMenu
@@ -224,79 +305,50 @@ export function ChatModelPicker<Model extends PickerModel>({
         <div className="eterx-model-menu-title">Model</div>
         <div className="eterx-model-search relative">
           <Search className="pointer-events-none absolute top-1/2 size-3.5 -translate-y-1/2" aria-hidden="true" />
-          <input autoFocus className="outline-hidden" aria-label="Search models and providers" placeholder="Search models / providers"
-            value={search} onChange={event => {
+          <input ref={searchRef} className="outline-hidden" aria-label="Search models and providers" placeholder="Search models or providers"
+            value={search} onKeyDown={onSearchKeyDown} onChange={event => {
               closeThinking();
               setSearch(event.target.value);
             }} />
+          {search && <button type="button" className="eterx-model-search-clear" onClick={clearSearch} aria-label="Clear model search">
+            <X className="size-3.5" aria-hidden="true" />
+          </button>}
         </div>
-        <div className="eterx-model-picker-columns">
-          <section className="eterx-model-picker-pane" aria-label="Providers">
-            <div className="eterx-model-picker-heading">Providers</div>
-            <PickerScrollPane resetKey={query} revealSelection={!query} scrollPositions={scrollPositions}
-              scrollKey={!query && matchingGroups.length > 0 ? 'providers' : undefined}>
-              {matchingGroups.map(({ provider }) => (
-                <button key={provider} type="button" className="eterx-model-picker-provider" aria-pressed={group?.provider === provider}
-                  title={providerLabels[provider]} onClick={() => {
-                    closeThinking();
-                    onBrowseProvider(provider);
-                  }}>
-                  <ModelProviderIconAsset provider={provider} className="eterx-model-provider-icon size-4" />
-                  <span className="min-w-0 truncate">{providerLabels[provider]}</span>
-                  {group?.provider === provider && <ChevronRight className="ml-auto size-3.5 shrink-0" aria-hidden="true" />}
-                </button>
-              ))}
-            </PickerScrollPane>
-          </section>
-          <section className="eterx-model-picker-pane" aria-label={group ? `${providerLabels[group.provider]} models` : 'Models'}>
-            <div className="eterx-model-picker-heading">{group ? providerLabels[group.provider] + ' models' : 'Models'}</div>
-            <PickerScrollPane key={group?.provider} resetKey={`${query}\n${selectedModel?.optionKey ?? ''}`} revealSelection={!query}
+        <div className="eterx-model-picker-columns" data-searching={Boolean(query) || undefined}>
+          {!query && (
+            <section className="eterx-model-picker-pane" aria-label="Providers">
+              <div className="eterx-model-picker-heading">Providers</div>
+              <PickerScrollPane resetKey="" revealSelection scrollPositions={scrollPositions} scrollKey={groups.length > 0 ? 'providers' : undefined}>
+                {groups.map(({ provider }) => (
+                  <button key={provider} type="button" className="eterx-model-picker-provider" aria-pressed={group?.provider === provider}
+                    title={providerLabels[provider]} onClick={() => {
+                      closeThinking();
+                      onBrowseProvider(provider);
+                    }}>
+                    <ModelProviderIconAsset provider={provider} className="eterx-model-provider-icon size-4" />
+                    <span className="min-w-0 truncate">{providerLabels[provider]}</span>
+                    {group?.provider === provider && <ChevronRight className="ml-auto size-3.5 shrink-0" aria-hidden="true" />}
+                  </button>
+                ))}
+              </PickerScrollPane>
+            </section>
+          )}
+          <section className="eterx-model-picker-pane" aria-label={query ? 'Search results' : group ? `${providerLabels[group.provider]} models` : 'Models'}>
+            <div className="eterx-model-picker-heading" role={query && matchCount ? 'status' : undefined}>
+              {query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : group ? `${providerLabels[group.provider]} models` : 'Models'}
+            </div>
+            <PickerScrollPane key={query ? 'results' : group?.provider} resetKey={`${query}\n${selectedModel?.optionKey ?? ''}`} revealSelection={!query}
               scrollPositions={scrollPositions} scrollKey={query ? undefined : group?.provider}
               onScroll={() => { if (thinkingAnchor) closeThinking(thinkingRef.current?.contains(document.activeElement)); }}>
-              {group ? group.models.map(model => {
-                const unavailable = paused.has(model.provider);
-                const options = getThinkingOptions(model);
-                const fast = getFastMode(model);
-                const level = options.length ? options.find(option => option.id === getThinkingLevel(model)) : undefined;
-                const expanded = openThinking && thinkingAnchor?.key === model.optionKey;
-                return (
-                  <div key={model.optionKey} className="eterx-model-picker-row"
-                    data-thinking-open={expanded || undefined}
-                    onMouseLeave={scheduleDismiss}>
-                    <button type="button" className="eterx-model-picker-model" aria-pressed={model.optionKey === selectedModel?.optionKey}
-                      disabled={unavailable}
-                      title={unavailable ? 'Provider temporarily unavailable' : model.label === model.modelName ? model.label : model.modelName} onClick={() => {
-                        anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
-                        onSelectModel(model);
-                      }}>
-                      <span className="eterx-model-name-with-badges">
-                        <span className="truncate">{model.label}</span>
-                        {unavailable ? <span className="eterx-model-badge">Unavailable</span> : <ModelBadges provider={model.provider} modelId={model.modelName} />}
-                      </span>
-                    </button>
-                    {!unavailable && fast !== null && (
-                      <button type="button" className="eterx-model-picker-fast"
-                        aria-label={`Fast mode for ${model.label}`} aria-pressed={fast}
-                        title={`Fast ${fast ? 'on' : 'off'} · ${model.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}`}
-                        onClick={() => { closeThinking(); onChangeFastMode(model, !fast); }}>
-                        <Zap className="size-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                    {!unavailable && options.length > 0 && (
-                      <button type="button" className="eterx-model-picker-thinking-trigger"
-                        aria-label={`Thinking level for ${model.label}${level ? `, current level ${level.label}` : ''}`}
-                        aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? thinkingMenuId : undefined}
-                        onClick={event => {
-                          openFor(model.optionKey, event.currentTarget);
-                          requestAnimationFrame(focusThinking);
-                        }}>
-                        <span>{level?.label}</span>
-                        <ChevronRight className="size-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+              {visibleGroups.length > 0 ? (query ? visibleGroups.map(({ provider, models: matches }) => (
+                <div key={provider} className="eterx-model-picker-result-group" role="group" aria-label={providerLabels[provider]}>
+                  <div className="eterx-model-picker-result-provider" aria-hidden="true">
+                    <ModelProviderIconAsset provider={provider} className="eterx-model-provider-icon size-3.5" />
+                    {providerLabels[provider]}
                   </div>
-                );
-              }) : (
+                  {matches.map(renderModel)}
+                </div>
+              )) : group?.models.map(renderModel)) : (
                 <div className="eterx-model-picker-empty">
                   <p role="status">{loading ? 'Loading models…' : query ? 'No matching models' : 'No models available'}</p>
                   {!query && !loading && (onOpenApiSettings || onOpenSubscriptionSettings || onOpenClaudeCodeSettings) && (

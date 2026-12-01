@@ -342,6 +342,10 @@
   min-height: 0;
 }
 
+:root .eterx-model-menu-popout[data-adaptive-menu="true"] > .eterx-model-picker-columns[data-searching] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .eterx-model-picker-pane {
   display: flex;
   min-width: 0;
@@ -353,7 +357,7 @@
   border-inline-start: 1px solid var(--composer-menu-line);
 }
 
-.eterx-model-picker-pane:first-child {
+.eterx-model-picker-pane:first-child:not(:only-child) {
   padding-inline-end: 5px;
 }
 
@@ -421,6 +425,27 @@
 .eterx-model-picker-choices {
   display: grid;
   gap: 2px;
+}
+
+.eterx-model-picker-result-group {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.eterx-model-picker-result-group + .eterx-model-picker-result-group {
+  margin-block-start: 4px;
+  border-block-start: 1px solid var(--composer-menu-line);
+}
+
+.eterx-model-picker-result-provider {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  color: var(--composer-menu-muted);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .eterx-model-picker-provider,
@@ -679,6 +704,27 @@
 :root .eterx-composer-shell .eterx-model-search > svg {
   left: 10px !important;
   color: var(--composer-menu-muted) !important;
+}
+
+:root .eterx-composer-shell .eterx-model-menu-popout .eterx-model-search:has(.eterx-model-search-clear) input {
+  padding-inline-end: 34px !important;
+}
+
+.eterx-model-search-clear {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  border-radius: 6px;
+  color: var(--composer-menu-muted);
+}
+
+.eterx-model-search-clear:is(:hover, :focus-visible) {
+  background: var(--composer-menu-selected);
+  color: var(--composer-menu-ink);
 }
 
 /* Composer rail: shared geometry prevents selector pills, tooltip wrappers,
