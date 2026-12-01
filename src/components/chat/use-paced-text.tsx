@@ -3,41 +3,48 @@
 import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isFeedTurnBoundary } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import {
+  createPlaybackHistory,
+  hasSeenPlaybackId,
+  matchesPreviouslyReadPlaybackText,
+  normalizePlaybackText,
+  rememberPlaybackRender,
+  rememberPlaybackSource,
+  type PlaybackEntry,
+  type PlaybackHistory,
+} from '../../lib/chat-playback-history';
 
 export const getTextPlaybackId = (log: any): string => {
   const id = log?._feedPresentationId ?? log?.traceId ?? log?.id ?? log?._traceIdx;
   return `${log?.type || 'text'}:${id ?? log?.startTime ?? log?.timestamp ?? ''}`;
 };
 
-type PlaybackText = { owner: string; text: string };
-type PlaybackHistory = { ids: Set<string>; texts: Map<string, PlaybackText>; rendered: Map<string, PlaybackText> };
 const PlaybackContext = createContext<{ history: PlaybackHistory; owners: Map<string, string> } | null>(null);
-const normalizePlaybackText = (text: string) => text.replace(/\r\n?/g, '\n').trim();
 
 /** The initial transcript and anything received while details were closed are
  * already read. Only text first mounted in its arrival commit can type in. */
 export function TextPlaybackScope({ logs, children }: { logs: any[]; children: React.ReactNode }) {
-  const entries = useMemo(() => {
+  const { entries, owners } = useMemo(() => {
     let owner = 'preamble';
     let turn = 0;
-    return logs.flatMap(log => {
-      if (isFeedTurnBoundary(log)) { owner = `turn:${++turn}`; return []; }
-      if (log?.type !== 'answer' && log?.type !== 'work_note') return [];
-      return [{ id: getTextPlaybackId(log), owner, text: String(log.text || '') }];
-    });
-  }, [logs]);
-  const [history] = useState<PlaybackHistory>(() => ({
-    ids: new Set(entries.map(entry => entry.id)),
-    texts: new Map(entries.filter(entry => entry.text.trim()).map(entry => [entry.id, { owner: entry.owner, text: normalizePlaybackText(entry.text) }])),
-    rendered: new Map(),
-  }));
-  const owners = useMemo(() => new Map(entries.map(entry => [entry.id, entry.owner])), [entries]);
-  useLayoutEffect(() => {
-    for (const entry of entries) {
-      history.ids.add(entry.id);
-      // Replace cumulative snapshots; retaining every prefix grows quadratically.
-      if (entry.text.trim()) history.texts.set(entry.id, { owner: entry.owner, text: normalizePlaybackText(entry.text) });
+    const entries: PlaybackEntry[] = [];
+    const owners = new Map<string, string>();
+    for (const log of logs) {
+      if (isFeedTurnBoundary(log)) {
+        owner = `turn:${++turn}`;
+        continue;
+      }
+      if (log?.type !== 'answer' && log?.type !== 'work_note') continue;
+      const id = getTextPlaybackId(log);
+      entries.push({ id, owner, text: String(log.text || '') });
+      owners.set(id, owner);
     }
+    return { entries, owners };
+  }, [logs]);
+  const [history] = useState<PlaybackHistory>(() => createPlaybackHistory(entries));
+  useLayoutEffect(() => {
+    // Replace cumulative snapshots; retaining every prefix grows quadratically.
+    for (const entry of entries) rememberPlaybackSource(history, entry);
   }, [entries, history]);
   const value = useMemo(() => ({ history, owners }), [history, owners]);
   return <PlaybackContext.Provider value={value}>{children}</PlaybackContext.Provider>;
@@ -98,29 +105,19 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
   const playback = useContext(PlaybackContext);
   const rootRef = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(() => {
-    if (!enabled || !playbackId || !playback || playback.history.ids.has(playbackId)) return text;
+    if (!enabled || !playbackId || !playback || hasSeenPlaybackId(playback.history, playbackId)) return text;
     const owner = playback.owners.get(playbackId) || 'preamble';
     const normalized = normalizePlaybackText(text);
-    for (const records of [playback.history.rendered, playback.history.texts]) {
-      for (const [id, previous] of records) {
-        if (previous.owner !== owner || !previous.text) continue;
-        if (previous.text === normalized) return text;
-        // A replacement ID may arrive with a newer/shorter cumulative snapshot.
-        // Only match disappeared events, so separate notes with similar openings
-        // still receive their own reveal.
-        if (!playback.owners.has(id) && Math.min(previous.text.length, normalized.length) >= 24
-          && (previous.text.startsWith(normalized) || normalized.startsWith(previous.text))) return text;
-      }
-    }
+    if (matchesPreviouslyReadPlaybackText(playback.history, owner, normalized, playback.owners)) return text;
     return text.slice(0, safePrefixEnd(text, Math.min(2, text.length)));
   });
   const owner = playbackId ? playback?.owners.get(playbackId) : undefined;
   const history = playback?.history;
   useLayoutEffect(() => {
-    if (enabled && history && playbackId && text.trim()) {
+    if (enabled && history && playbackId) {
       // Remember the actual renderer input too: normalization can make it
       // differ from the raw trace retained by the parent scope.
-      history.rendered.set(playbackId, { owner: owner || 'preamble', text: normalizePlaybackText(text) });
+      rememberPlaybackRender(history, playbackId, owner || 'preamble', text);
     }
   }, [enabled, history, playbackId, owner, text]);
   const state = useRef({ target: text, shown, revealed: shown, animate: live || shown !== text, visible: null as boolean | null, reduced: false, last: 0, carry: 0, rate: 200 });
