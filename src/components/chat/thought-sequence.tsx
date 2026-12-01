@@ -34,6 +34,7 @@ import { resolveToolTraceIcon } from './tool-trace-icons';
 import { TaskPlanCard } from './task-plan-card';
 import { Shimmer } from '../ui/shimmer';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
+import { useScrollFades } from '../ui/scroll-fades';
 import { canGroupThoughtStreams, isThoughtStreamOpen, shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { getControlToolSurface, type ActivitySurface } from '../../lib/control-tool-surface';
 import { getFeedActionToolName, mergeFeedTracePayload } from '../../lib/chat-feed-lifecycle';
@@ -854,6 +855,22 @@ const normalizeTerminalOutputForDisplay = (value: unknown): string => {
   return output;
 };
 
+function TerminalCommandPreview({ children, className, expanded = false }: {
+  children: React.ReactNode;
+  className: string;
+  expanded?: boolean;
+}) {
+  const viewportRef = useRef<HTMLSpanElement>(null);
+  const contentRef = useRef<HTMLSpanElement>(null);
+  useScrollFades(viewportRef, contentRef, true);
+
+  return (
+    <span ref={viewportRef} className={`eterx-command-preview ${className}`} data-expanded={expanded || undefined} dir="ltr">
+      <span ref={contentRef} className="eterx-command-preview-text">{children}</span>
+    </span>
+  );
+}
+
 const InlineConsole = ({ command, program, args, content, exitCode, status, durationMs, cwd, shell, pid, historical = false, flush = false }: { command: string, program?: string, args?: string[], content: string, exitCode?: number, status?: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown', durationMs?: number, cwd?: string, shell?: string, pid?: number, historical?: boolean, flush?: boolean }) => {
   const isRunning = status ? status === 'running' : exitCode === undefined;
   const isUnknown = status === 'unknown';
@@ -921,7 +938,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
             className="eterx-terminal-command-toggle"
           >
             <span className="eterx-terminal-prompt" aria-hidden="true">$</span>
-            <span className="eterx-terminal-console-command" data-expanded={commandExpanded}>{command}</span>
+            <TerminalCommandPreview className="eterx-terminal-console-command" expanded={commandExpanded}>{command}</TerminalCommandPreview>
             <ChevronDown className="eterx-terminal-command-chevron" aria-hidden="true" />
           </button>
           <div className="eterx-terminal-command-copy">
@@ -2475,24 +2492,6 @@ const getTimelineRowIdentity = (log: any, fallbackIndex: number) => {
 const ACTION_CARD_CLASS = "eterx-action-card w-full overflow-hidden rounded-[10px] border border-white/[0.07] bg-[#151514]/34 shadow-none";
 const ACTION_ROW_DIVIDER_CLASS = "eterx-action-row-divider border-t border-white/[0.052]";
 
-const formatTerminalSourcePreview = (value: unknown) => {
-  const source = String(value || '').trim();
-  if (!source) return '';
-  const lines = source.split(/\r?\n/);
-  const meaningfulIndex = lines.findIndex(line => {
-    const clean = line.trim();
-    if (!clean || /^(?:#|\/\/|import\s|from\s+\S+\s+import\s)/.test(clean)) return false;
-    if (/^(?:path|dataset_path|file_path|csv_path|csv_file|data_path|df)\s*=/i.test(clean)) return false;
-    return true;
-  });
-  const opening = lines.slice(0, Math.min(4, lines.length));
-  const meaningful = meaningfulIndex > 4
-    ? ['', '# ...', ...lines.slice(meaningfulIndex, meaningfulIndex + 8)]
-    : lines.slice(4, 12);
-  const preview = [...opening, ...meaningful].join('\n').slice(0, 1200).trim();
-  return preview.length < source.length ? `${ preview }\n...` : preview;
-};
-
 const getTerminalSourceValue = (log: any, preview?: any) => {
   const toolArgs = log?.toolArgs || log?.args || preview?.toolArgs || {};
   return [toolArgs.script, toolArgs.code, toolArgs.source]
@@ -2551,8 +2550,8 @@ const getTerminalCommandText = (log: any, preview?: any, fallback = '') => {
       if (commands.length) commandSource = commands.join(' ; ');
     } catch { /* Ordinary shell syntax can also start with a bracket. */ }
   }
-  const sourcePreview = formatTerminalSourcePreview(commandSource);
-  if (sourcePreview) return sourcePreview;
+  const source = String(commandSource || '').trim();
+  if (source) return source;
 
   const language = String(toolArgs.language || '').trim();
   return language ? `${ language } inline script` : '';
@@ -2807,9 +2806,9 @@ const TerminalTraceCard = ({
           {isExpanded ? title : compactTitle}
         </Shimmer>
         {!isExpanded && (
-          <span className="eterx-trace-command min-w-0 flex-1 truncate text-[13.5px] leading-tight select-text">
+          <TerminalCommandPreview className="eterx-trace-command text-[13.5px] leading-tight">
             {collapsedCommand || '(no command)'}
-          </span>
+          </TerminalCommandPreview>
         )}
         <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>
         <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-[#898176] transition-transform ${ isExpanded ? 'rotate-90 text-[#C8C1B8]' : '' }`} />
@@ -4157,6 +4156,16 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog);
   const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
   const showIcon = Boolean(iconLog?.type !== 'thought_stream' && (SummaryIcon || connectorId));
+  const headingLabel = (
+    <Shimmer
+      active={headingIsLive}
+      stableSweep
+      durationMs={3000}
+      className={fallbackHeading ? 'eterx-live-status-label block' : 'block'}
+    >
+      {heading}
+    </Shimmer>
+  );
 
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
@@ -4181,16 +4190,11 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
             ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
             : SummaryIcon && <SummaryIcon size={15} strokeWidth={1.8} />)}
         </span>
-        <span className="eterx-sequence-heading min-w-0 truncate select-none">
-          <Shimmer
-            active={headingIsLive}
-            stableSweep
-            durationMs={3000}
-            className={fallbackHeading ? 'eterx-live-status-label block' : 'block'}
-          >
-            {heading}
-          </Shimmer>
-        </span>
+        {commandHeading ? (
+          <TerminalCommandPreview className="eterx-sequence-heading select-none">{headingLabel}</TerminalCommandPreview>
+        ) : (
+          <span className="eterx-sequence-heading min-w-0 truncate select-none">{headingLabel}</span>
+        )}
         <span className="eterx-sequence-caret" aria-hidden="true">
           <ChevronDown className={`h-3.5 w-3.5 ${ open ? '' : '-rotate-90' }`} />
         </span>

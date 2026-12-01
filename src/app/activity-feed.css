@@ -7,6 +7,7 @@
   --activity-border: #2b2b2b;
   --activity-divider: #252525;
   --activity-hover: rgba(255, 255, 255, 0.025);
+  --activity-row-hover: rgba(255, 255, 255, 0.055);
   --activity-ink: #b8b6b2;
   --activity-muted: #8e8d89;
   --activity-detail: #a3a29e;
@@ -26,6 +27,7 @@
   --activity-border: #e4e4e2;
   --activity-divider: #ededeb;
   --activity-hover: rgba(0, 0, 0, 0.025);
+  --activity-row-hover: rgba(0, 0, 0, 0.05);
   --activity-ink: #53534f;
   --activity-muted: #74746e;
   --activity-detail: #62625e;
@@ -327,11 +329,25 @@
   line-height: 22px !important;
   letter-spacing: -0.01em !important;
   font-kerning: normal;
+  transition: background-color 140ms ease-out;
 }
 
-/* Expanded child rows retain the quiet hover surface until closed. */
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, [aria-expanded="true"]) {
+/* Keep the expanded row anchored while making pointer and keyboard focus distinct. */
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row)[aria-expanded="true"] {
   background: var(--activity-hover) !important;
+}
+
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, :has(:focus-visible)) {
+  background: var(--activity-row-hover) !important;
+}
+
+:is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row) > .eterx-action-icon {
+  border-radius: 4px;
+  transition: background-color 140ms ease-out !important;
+}
+
+:is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, :has(:focus-visible)) > .eterx-action-icon {
+  background-color: var(--activity-hover) !important;
 }
 
 :root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) .eterx-file-operation-notice[open] > summary {
@@ -378,6 +394,24 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.eterx-command-preview {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+
+.eterx-command-preview-text {
+  display: block;
+  flex: none;
+  inline-size: max-content;
+}
+
+.eterx-command-preview[data-fade-right]:not([data-expanded="true"]) {
+  mask-image: linear-gradient(to right, #000 calc(100% - min(32px, 28%)), transparent);
 }
 
 :root[data-theme] .eterx-activity-panel .eterx-terminal-trace-row > .eterx-trace-label {
@@ -472,11 +506,7 @@
 }
 
 .eterx-terminal-command-toggle .eterx-terminal-console-command {
-  display: block;
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
   font-size: 12px;
   line-height: 1.65;
 }
@@ -486,6 +516,10 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+.eterx-terminal-console-command[data-expanded="true"] > .eterx-command-preview-text {
+  inline-size: auto;
 }
 
 .eterx-terminal-prompt {
@@ -866,6 +900,9 @@
 
 @media (prefers-reduced-motion: reduce) {
   .eterx-activity-panel, .eterx-activity-panel * { scroll-behavior: auto !important; }
+  :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row, .eterx-action-icon) {
+    transition: none !important;
+  }
   :is(.eterx-activity-panel, .eterx-thinking-process-stack, .eterx-thought-block) :is(.eterx-thought-chevron, .eterx-sequence-caret svg, [aria-expanded] > svg:last-child) {
     transition-duration: 0s;
   }
@@ -877,6 +914,7 @@
     --activity-border: ButtonText;
     --activity-divider: GrayText;
     --activity-hover: Canvas;
+    --activity-row-hover: Canvas;
     --activity-ink: CanvasText;
     --activity-muted: CanvasText;
     --activity-detail: CanvasText;
@@ -884,4 +922,5 @@
     --activity-alert: CanvasText;
   }
   .eterx-activity-edge { display: none; }
+  .eterx-command-preview[data-fade-right]:not([data-expanded="true"]) { mask-image: none; }
 }
