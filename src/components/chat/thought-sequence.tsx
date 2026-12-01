@@ -4084,8 +4084,8 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     if (entry.summary) return entry.count > 1 ? entry.summary.plural : entry.summary.singular;
     const noun = category === 'edit' ? 'file' : 'command';
     const verb = category === 'edit' ? creationOnly ? 'Created' : 'Edited' : 'Ran';
-    if (entry.fileCountUnknown) return `${ verb } files`;
-    return `${ verb } ${ entry.count > 1 ? `${ entry.count } ${ noun }s` : `a ${ noun }` }`;
+    const plural = entry.fileCountUnknown || entry.count > 1;
+    return `${ verb } ${ plural ? `${ noun }s` : `a ${ noun }` }`;
   }).join(' · ');
   const currentAction = useMemo(() => isActive ? logs.findLast((log, index) => {
     if (!isLiveActionEvent(log)) return false;
