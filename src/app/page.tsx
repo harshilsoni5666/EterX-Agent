@@ -13388,6 +13388,7 @@ function DeepWorkUI() {
           body: JSON.stringify({
             agentId: runSelectedAgentId,
             chatId: chatIdToUse,
+            runId: clientRunId,
             messages: runnerMessages,
             mode: runAgentMode,
             model: runModelEntry?.modelId,
@@ -13450,6 +13451,10 @@ function DeepWorkUI() {
 
         const handleRunnerEvent = (event: any) => {
           if (!event || typeof event !== 'object') return;
+          if (event.type === 'thread_snooze') {
+            setChatLogsById(chatIdToUse!, previous => processServerTraces([event], previous, chatIdToUse!));
+            return;
+          }
           if (event.type === 'text') {
             pendingCustomText += String(event.text || '');
             if (pendingCustomText.trim()) setCustomAgentAnswer(pendingCustomText, true);

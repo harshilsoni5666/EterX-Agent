@@ -29,6 +29,7 @@ import { normalizeStreamTimestamp } from '../streaming-lifecycle';
 import { getEterxWorkspaceDir } from './storage-paths';
 import { delegationTelemetryFromTrace } from './delegation-evidence';
 import { filterLiveUserVisibleTraces, isLiveUserVisibleTrace } from './trace-visibility';
+import { registerSnoozableThreadRun, waitForThreadResume } from './thread-snooze';
 import { areLikelySameFeedActionLifecycle, createStoppedRunTrace, getFeedActionSingletonIdentity, getFeedTraceWorkerScope, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary } from '../chat-feed-lifecycle';
 import { getContextFabricForChat } from './context-fabric';
 import { formatUnknownError } from './error-format';
@@ -1675,6 +1676,14 @@ class AgentRegistry {
       }
     };
 
+    const finishSnoozableRun = registerSnoozableThreadRun(chatId, execution.runId, execution.abortController.signal, trace => {
+      this.appendTrace(execution, {
+        ...trace,
+        ownerChatId: chatId,
+        turnId: execution.activeTurnId,
+      }, !pinnedContext?.disableTaskStore);
+    });
+
     const preserveUndrainedHumanSteering = () => {
       const pending = execution.steeringQueue.splice(0);
       const humanMessages = pending.filter(item => item.metadata?._autonomyProxy !== true);
@@ -1715,6 +1724,7 @@ class AgentRegistry {
       execution.finalAnswer = text;
       execution.status = status;
       execution.completedAt = Date.now();
+      finishSnoozableRun?.();
       if (status === 'failed') execution.error = text;
       preserveUndrainedHumanSteering();
       const completedProxyTaskId = execution.launchSpec.pinnedContext?.autonomy?.proxyTaskId;
@@ -2033,6 +2043,7 @@ class AgentRegistry {
 
         // Execute the pipeline with per-chat API key
         // Pass uploadedImageParts as the media payload (replaces old imageBackupParts)
+        await waitForThreadResume({ chatId, runId: execution.runId, abortSignal: execution.abortController.signal });
         const projectId = pinnedContext?.telegram?.chatId
           ? `telegram-${ pinnedContext.telegram.chatId }`
           : chatId;

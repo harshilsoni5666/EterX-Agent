@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Link as LinkIcon, ListFilter, MessageCircleQuestionMark, RotateCcw, Users } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, Link as LinkIcon, ListFilter, MessageCircleQuestionMark, Play, RotateCcw, Users } from 'lucide-react';
 import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
 import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -12,8 +12,9 @@ import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
 import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
 import { getAskUserResponseKey } from '../../lib/ask-user';
-import type { LiveChatLedger } from '../../lib/live-chat-ledger';
-import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
+import { formatScheduledDateTime, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import type { ThreadSnoozeState } from '../../lib/agent/thread-snooze';
 import { FocusChatPreview, FocusRowContent, FocusTaskRow, formatFocusDate, shortFocusTaskTitle, useSidebarFocus } from './sidebar-focus';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
@@ -31,6 +32,7 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const CHAT_RENDER_BATCH = 160;
+const emptySidebarChatStatus = { responseKey: '', snooze: undefined as ThreadSnoozeState | undefined };
 
 function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }) {
   // The sidebar deliberately suppresses SVG transforms. Rotate a dedicated
@@ -51,11 +53,20 @@ function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, on
   onOpenQuestion: SidebarProps['onOpenFocusQuestion'];
 }) {
   const subscribe = React.useCallback((listener: () => void) => ledger.subscribeChat(chatId, listener), [chatId, ledger]);
-  const readQuestion = React.useCallback(() => {
-    const chat = ledger.getChat(chatId);
-    return chat ? getAskUserResponseKey(readFocusTrace(chat.traceLogs).question) : '';
+  const readStatus = React.useMemo(() => {
+    let snapshot = emptySidebarChatStatus;
+    return () => {
+      const chat = ledger.getChat(chatId);
+      const trace = chat && readFocusTrace(chat.traceLogs);
+      const responseKey = getAskUserResponseKey(trace?.question);
+      const snooze = trace?.threadSnooze;
+      if (snapshot.responseKey !== responseKey || snapshot.snooze?.wakeAt !== snooze?.wakeAt || snapshot.snooze?.phase !== snooze?.phase) {
+        snapshot = { responseKey, snooze };
+      }
+      return snapshot;
+    };
   }, [chatId, ledger]);
-  const responseKey = React.useSyncExternalStore(subscribe, readQuestion, () => '');
+  const { responseKey, snooze } = React.useSyncExternalStore(subscribe, readStatus, () => emptySidebarChatStatus);
 
   return (
     <div id={`sidebar-chat-status-${chatId}`} className="eterx-sidebar-chat-status">
@@ -74,6 +85,15 @@ function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, on
           <MessageCircleQuestionMark size={12} strokeWidth={1.9} aria-hidden="true" />
           Needs input
         </button>
+      ) : working && snooze ? (
+        <span className="eterx-sidebar-chat-progress eterx-sidebar-chat-snoozed"
+          title={`Resumes ${formatScheduledDateTime(snooze.wakeAt)}`}>
+          <Clock3 size={13} strokeWidth={1.75} aria-hidden="true" />
+          {snooze.phase === 'snoozing' ? 'Snoozing…' : 'Snoozed'}
+          {snooze.phase === 'snoozed' && (
+            <span className="eterx-sidebar-chat-snooze-time">{formatScheduledDateTime(snooze.wakeAt)}</span>
+          )}
+        </span>
       ) : working ? (
         <span className="eterx-sidebar-chat-progress">
           <span className="eterx-sidebar-running-indicator" aria-hidden="true" />
@@ -82,6 +102,39 @@ function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, on
       ) : null}
     </div>
   );
+}
+
+function getSnoozeOptions(now: number) {
+  const today = new Date(now);
+  const evening = new Date(today);
+  evening.setHours(18, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  const nextWeek = new Date(today);
+  const daysUntilMonday = (8 - today.getDay()) % 7 || 7;
+  nextWeek.setDate(today.getDate() + daysUntilMonday);
+  nextWeek.setHours(9, 0, 0, 0);
+  return [
+    { label: 'This evening', wakeAt: evening.getTime() },
+    { label: 'In 1 hour', wakeAt: now + HOUR_MS },
+    { label: 'In 3 hours', wakeAt: now + 3 * HOUR_MS },
+    { label: 'Tomorrow', wakeAt: tomorrow.getTime() },
+    { label: 'Next week', wakeAt: nextWeek.getTime() },
+  ].filter(option => option.wakeAt > now);
+}
+
+async function setThreadSnooze(chatId: string, runId: string, wakeAt: number | null) {
+  const response = await fetch('/api/agent/snooze', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chatId, runId, wakeAt }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(body?.error || 'Could not update the snooze time. Try again.');
+  }
 }
 
 function ImportOriginMark({ origin, folder }: { origin: ImportOrigin; folder?: string | null }) {
@@ -223,7 +276,8 @@ const ChatTitleMarquee = React.memo(({ title, isFavorite }: { title: string; isF
       className="eterx-sidebar-chat-title-wrap flex min-w-0 flex-1 items-center overflow-hidden relative z-10"
     >
       {isFavorite && <PremiumStar className="eterx-sidebar-favorite-icon w-3.5 h-3.5 text-yellow-500/90 mr-1.5 shrink-0" />}
-      <div ref={textViewportRef} className="eterx-sidebar-chat-title-viewport min-w-0 flex-1 overflow-hidden">
+      <div ref={textViewportRef} data-overflow={overflowDistance > 0 || undefined}
+        className="eterx-sidebar-chat-title-viewport min-w-0 flex-1 overflow-hidden">
         <motion.span
           ref={textRef}
           initial={false}
@@ -353,6 +407,18 @@ function useSidebarScrollFades() {
 }
 
 const lightweightSidebarCss = `
+  .eterx-sidebar-menu .eterx-sidebar-snooze-menu-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 34px;
+    gap: 9px;
+    padding: 6px 10px;
+    text-align: start;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
   :root .eterx-sidebar-menu.eterx-move-project-menu {
     border-radius: 12px !important;
     background: color-mix(in srgb, var(--background, #202020) 90%, var(--foreground, #fff) 10%) !important;
@@ -387,6 +453,7 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
     --sidebar-time-text: rgba(210, 206, 197, 0.56);
     --sidebar-status-blue: #9ccaff;
+    --sidebar-snooze-text: #e5b97d;
     background: var(--sidebar-bg) !important;
   }
 
@@ -408,6 +475,7 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot-ring: rgba(34, 139, 230, 0.16);
     --sidebar-time-text: rgba(75, 73, 69, 0.62);
     --sidebar-status-blue: #215d9a;
+    --sidebar-snooze-text: #86551f;
     background: linear-gradient(180deg, #FFFFFF 0%, var(--sidebar-bg) 72%, #F7F7F5 100%) !important;
     animation: none !important;
     will-change: auto;
@@ -1406,7 +1474,7 @@ const lightweightSidebarCss = `
     overflow: hidden !important;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-chat-title-viewport {
+  .eterx-sidebar-shell .eterx-sidebar-chat-title-viewport[data-overflow="true"] {
     -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 8px), transparent 100%) !important;
     mask-image: linear-gradient(90deg, #000 0%, #000 calc(100% - 8px), transparent 100%) !important;
   }
@@ -1518,6 +1586,16 @@ const lightweightSidebarCss = `
   .eterx-sidebar-shell .eterx-sidebar-chat-input:focus-visible {
     outline: 1px solid currentColor;
     outline-offset: -1px;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-snoozed {
+    color: var(--sidebar-snooze-text, #e5b97d);
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-snooze-time {
+    color: var(--sidebar-time-text);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
 
   .eterx-sidebar-shell .eterx-sidebar-chat-time {
@@ -1715,6 +1793,7 @@ interface SidebarProject {
 }
 
 const normalizeProjectPath = (value: unknown) => String(value || '').trim();
+type ChatActionKind = 'copy' | 'window' | 'snooze' | 'resume';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -1759,13 +1838,20 @@ export const Sidebar = React.memo<SidebarProps>(
     liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
 }) => {
   const reduceMotion = useReducedMotion();
-  const [menuState, setMenuState] = React.useState<{ id: string, x: number, y: number, dropUp: boolean, anchoredToButton?: boolean } | null>(null);
+  const [menuState, setMenuState] = React.useState<{
+    id: string;
+    x: number;
+    y: number;
+    dropUp: boolean;
+    anchoredToButton?: boolean;
+    snoozeRunId?: string;
+  } | null>(null);
   const [chatMenuPosition, setChatMenuPosition] = React.useState<{ id: string; left: number; top: number } | null>(null);
-  const [pendingChatAction, setPendingChatAction] = React.useState<{ id: string; kind: 'copy' | 'window' } | null>(null);
+  const [pendingChatAction, setPendingChatAction] = React.useState<{ id: string; kind: ChatActionKind } | null>(null);
   const chatActionPending = pendingChatAction !== null;
   const chatActionPendingRef = React.useRef(false);
-  const [chatActionError, setChatActionError] = React.useState<{ id: string; kind: 'copy' | 'window'; message: string } | null>(null);
-  const runChatAction = async (action: (id: string) => Promise<void>, id: string, kind: 'copy' | 'window') => {
+  const [chatActionError, setChatActionError] = React.useState<{ id: string; kind: ChatActionKind; message: string } | null>(null);
+  const runChatAction = async (action: (id: string) => Promise<void>, id: string, kind: ChatActionKind) => {
     if (chatActionPendingRef.current) return;
     chatActionPendingRef.current = true;
     setPendingChatAction({ id, kind });
@@ -1774,6 +1860,7 @@ export const Sidebar = React.memo<SidebarProps>(
     try {
       await action(id);
       setMenuState(current => current?.id === id ? null : current);
+      if (kind === 'snooze' || kind === 'resume') restoreChatMenuFocus(id);
     } catch (error) {
       setChatActionError({ id, kind, message: error instanceof Error ? error.message : 'Could not complete the action. Please try again.' });
     } finally {
@@ -1962,6 +2049,10 @@ export const Sidebar = React.memo<SidebarProps>(
   const displayedTasks = focusGroup ? unlinkedTasks[focusGroup] : [];
   const focusGroupButtons = React.useRef<Partial<Record<FocusGroup, HTMLButtonElement | null>>>({});
   const menuFocusChat = focusMode && menuState ? focusDetails.get(menuState.id) : undefined;
+  const showRunOptions = Boolean(!focusMode && menuState && runningChats?.has(menuState.id));
+  const liveMenuChat = useLiveChat(showRunOptions ? liveChatLedger : undefined, menuState?.id || '');
+  const menuRun = liveMenuChat ? readFocusTrace(liveMenuChat.traceLogs) : undefined;
+  const menuRunId = menuRun?.snoozableRunId;
   const [visibleChatCount, setVisibleChatCount] = React.useState(CHAT_RENDER_BATCH);
   const [recentScrollFades, updateRecentScrollFades] = useSidebarScrollFades();
   const visibleChats = React.useMemo(
@@ -3293,12 +3384,19 @@ export const Sidebar = React.memo<SidebarProps>(
               exit={reduceMotion ? undefined : { opacity: 0, scale: 0.95 }}
               transition={reduceMotion ? { duration: 0 } : { duration: 0.15, ease: "easeOut" }}
               role="menu"
-              aria-label={`Chat options for ${ chats.find(chat => chat.id === menuState.id)?.title || 'conversation' }`}
+              aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${ chats.find(chat => chat.id === menuState.id)?.title || 'conversation' }`}
               aria-busy={chatActionPending}
               aria-orientation="vertical"
               onKeyDown={(event) => {
+                if (menuState.snoozeRunId && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setMenuState({ ...menuState, snoozeRunId: undefined });
+                  return;
+                }
                 if (event.key === 'Escape') {
                   event.preventDefault();
+                  event.stopPropagation();
                   const chatId = menuState.id;
                   setMenuState(null);
                   restoreChatMenuFocus(chatId);
@@ -3321,12 +3419,61 @@ export const Sidebar = React.memo<SidebarProps>(
             >
               {chatActionError?.id === menuState.id && <div role="alert" className="mx-1 mb-1 rounded-lg bg-[var(--sidebar-hover-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--sidebar-muted-text)]">
                 <p>{chatActionError.message}</p>
-                <button type="button" role="menuitem" disabled={chatActionPending}
-                  onClick={(event) => { event.stopPropagation(); void runChatAction(chatActionError.kind === 'copy' ? copyChat : openChatWindow, menuState.id, chatActionError.kind); }}
-                  className="mt-1.5 inline-flex items-center gap-1.5 rounded-md py-1 text-[var(--sidebar-text)] hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]">
-                  <RefreshCw className="h-3 w-3" aria-hidden="true" /> Try again
-                </button>
+                {(chatActionError.kind === 'copy' || chatActionError.kind === 'window') && (
+                  <button type="button" role="menuitem" disabled={chatActionPending}
+                    onClick={(event) => { event.stopPropagation(); void runChatAction(chatActionError.kind === 'copy' ? copyChat : openChatWindow, menuState.id, chatActionError.kind); }}
+                    className="mt-1.5 inline-flex items-center gap-1.5 rounded-md py-1 text-[var(--sidebar-text)] hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]">
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" /> Try again
+                  </button>
+                )}
               </div>}
+              {menuState.snoozeRunId ? (
+                <>
+                  <button type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                    onClick={() => setMenuState({ ...menuState, snoozeRunId: undefined })}>
+                    <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" /> Chat options
+                  </button>
+                  {menuRunId === menuState.snoozeRunId ? getSnoozeOptions(Date.now()).map(({ label, wakeAt }) => (
+                    <button key={label} type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                      disabled={chatActionPending}
+                      onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, wakeAt), menuState.id, 'snooze')}>
+                      <span className="min-w-0 flex-1">{label}</span>
+                      <span className="shrink-0 tabular-nums opacity-70">{formatScheduledDateTime(wakeAt, false)}</span>
+                    </button>
+                  )) : <p role="status" className="px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">This run has ended.</p>}
+                  {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'snooze' && (
+                    <span role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
+                      <SidebarLoadingSpinner className="h-3 w-3" /> Setting snooze…
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+              {menuRunId && (
+                <>
+                  <button type="button" role="menuitem" disabled={chatActionPending}
+                    className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                    aria-haspopup="menu"
+                    onClick={() => setMenuState({ ...menuState, snoozeRunId: menuRunId })}
+                    onKeyDown={event => {
+                      if (event.key !== 'ArrowRight') return;
+                      event.preventDefault();
+                      setMenuState({ ...menuState, snoozeRunId: menuRunId });
+                    }}>
+                    <Clock3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
+                    <ChevronRight className="eterx-sidebar-menu-chevron h-4 w-4 shrink-0" aria-hidden="true" />
+                  </button>
+                  {menuRun?.threadSnooze && (
+                    <button type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item" disabled={chatActionPending}
+                      onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, null), menuState.id, 'resume')}>
+                      {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'resume' ? (
+                        <><SidebarLoadingSpinner className="h-4 w-4" /> <span role="status">Resuming…</span></>
+                      ) : <><Play className="h-4 w-4 shrink-0" aria-hidden="true" /> Resume now</>}
+                    </button>
+                  )}
+                </>
+              )}
               <button type="button" role="menuitem" disabled={chatActionPending}
                 onClick={(event) => { event.stopPropagation(); void runChatAction(copyChat, menuState.id, 'copy'); }}
                 className="eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 text-left disabled:opacity-50 disabled:cursor-wait">
@@ -3451,6 +3598,8 @@ export const Sidebar = React.memo<SidebarProps>(
               >
                 <PremiumTrash className="w-4 h-4 transition-colors duration-150" /> Delete
               </button>
+                </>
+              )}
             </motion.div>
           </AnimatePresence>
           {moveProjectMenu && (

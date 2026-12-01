@@ -175,6 +175,7 @@ import { createCodexSubscriptionClient } from './codex-subscription-runtime';
 import { runNativeProviderAgent } from './native-provider/turn';
 import { isNativeSessionProvider, type NativeSessionProvider } from '../native-provider-contract';
 import { waitForSubscriptionHandoff } from './subscription-handoff';
+import { waitForThreadResume } from './thread-snooze';
 import { withFastRequestTags } from './model-fast-mode';
 import { formatUnknownError } from './error-format';
 
@@ -260,8 +261,9 @@ function isRunCancelled(context: any): boolean {
 
 const activeSubAgentToolBatches = new WeakSet<object>();
 
-/** Hold agent work at safe boundaries during a user-approved account change. */
-async function awaitSubAgentControlBoundary(context: any): Promise<void> {
+/** Let in-flight calls finish before applying run controls at the next boundary. */
+async function awaitAgentControlBoundary(context: any): Promise<void> {
+  await waitForThreadResume(context);
   await waitForSubscriptionHandoff(context?.abortSignal);
   if (!context?.isSubAgent) return;
   const projectId = String(context?.projectId || context?.chatId || '').trim();
@@ -2442,7 +2444,7 @@ ${ message.text }
       return { error: 'Cancelled by user.' };
     }
 
-    await awaitSubAgentControlBoundary(context);
+    await awaitAgentControlBoundary(context);
 
     const canonicalToolName = normalizeRegistryToolName(name);
     const tool = globalToolRegistry.getTool(canonicalToolName);
@@ -2580,6 +2582,7 @@ ${ message.text }
     }
     const blockedTool = await requestToolApproval(canonicalToolName, effectiveArgs, context, { requireScope: requireApprovalScope });
     if (blockedTool) return recordRejectedTool(blockedTool);
+    await waitForThreadResume(context);
 
     const admittedTraceFields = buildToolTraceFields(canonicalToolName, effectiveArgs, label);
     publishedActionEvent = {
@@ -2989,7 +2992,7 @@ ${ message.text }
     for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
       let contextOverflowRecoveryAttempts = 0;
       cancelProvisionalAnswer();
-      await awaitSubAgentControlBoundary(context);
+      await awaitAgentControlBoundary(context);
       if (isRunCancelled(context)) throw new Error('CANCELLED_BY_USER');
 
       const questionReplies = context.askUserInbox?.takeReplies();
@@ -3168,7 +3171,7 @@ ${ message.text }
       const configuredRetries = this.getConfiguredApiRetries(context);
       const maxApiAttempts = usesCodexSubscription ? 1 : this.getProviderKeyCount(this.activeProvider) * (configuredRetries + 1);
       while (apiAttempts < maxApiAttempts) {
-        await waitForSubscriptionHandoff((context as any).abortSignal);
+        await awaitAgentControlBoundary(context);
         let accumulatedReasoning = '';
         let thoughtPhaseText = '';
         let accumulatedReasoningDetails: unknown[] = [];
@@ -3966,7 +3969,7 @@ ${ message.text }
     for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
       let contextOverflowRecoveryAttempts = 0;
       cancelProvisionalAnswer();
-      await awaitSubAgentControlBoundary(context);
+      await awaitAgentControlBoundary(context);
       if (isRunCancelled(context)) throw new Error('CANCELLED_BY_USER');
 
       const questionReplies = context.askUserInbox?.takeReplies();
@@ -4148,7 +4151,7 @@ ${ message.text }
       const configuredRetries = this.getConfiguredApiRetries(context);
       const maxApiAttempts = this.getProviderKeyCount('anthropic') * (configuredRetries + 1);
       while (apiAttempts < maxApiAttempts) {
-        await waitForSubscriptionHandoff((context as any).abortSignal);
+        await awaitAgentControlBoundary(context);
         let accumulatedThought = '';
         let thoughtId = '';
         let thoughtStartTime = 0;
@@ -6106,7 +6109,7 @@ OUTPUT CONTRACT
     execute: (call: any, index: number) => Promise<T>,
     context: ProjectContext,
   ): Promise<T[]> {
-    await awaitSubAgentControlBoundary(context);
+    await awaitAgentControlBoundary(context);
     const alreadyActive = activeSubAgentToolBatches.has(context);
     activeSubAgentToolBatches.add(context);
     try {
@@ -7053,7 +7056,7 @@ OUTPUT CONTRACT
 
     while (interactions < maxLoopIterations) {
       interactions++;
-      await awaitSubAgentControlBoundary(context);
+      await awaitAgentControlBoundary(context);
 
       this.refreshWorkingModes(context);
       const updatedDeclarations = this.buildFunctionDeclarations(isBuilder, context, message);
@@ -7348,7 +7351,7 @@ OUTPUT CONTRACT
       };
 
       while (streamAttempts < maxStreamAttempts) {
-        await waitForSubscriptionHandoff((context as any).abortSignal);
+        await awaitAgentControlBoundary(context);
         streamAttempts++;
         if (onTrace && lightweightTelegramMode && streamAttempts === 1) {
           onTrace({ type: 'progress', text: interactions === 1 ? 'Contacting model' : 'Continuing task' });
@@ -8107,7 +8110,7 @@ OUTPUT CONTRACT
             };
           }
 
-          await awaitSubAgentControlBoundary(context);
+          await awaitAgentControlBoundary(context);
 
           if (isRunCancelled(context) || isCancelled(subAgentProjectId, subAgentName, subAgentId || undefined)) {
             return {
@@ -8371,6 +8374,7 @@ OUTPUT CONTRACT
         );
         const blockedTool = toolEligible ? await requestToolApproval(canonicalToolName, effectiveArgs, context) : null;
         const actionAdmitted = toolEligible && !blockedTool;
+        if (actionAdmitted) await waitForThreadResume(context);
 
         // Plan-control tools emit a tracker-backed lifecycle from inside the
         // tool. It is the only user-visible identity for that operation.

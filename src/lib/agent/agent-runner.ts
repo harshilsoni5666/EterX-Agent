@@ -32,6 +32,7 @@ import { SOURCE_READING_POLICY } from './source-read-policy';
 import { WORKSPACE_EDIT_POLICY } from './workspace-edit-contract';
 import { schemaUsageDescription } from './tools/registry';
 import { randomUUID } from 'crypto';
+import { waitForThreadResume } from './thread-snooze';
 import { GoogleGenAI } from '@google/genai';
 import { apiKeyPool } from './api-key-pool';
 import {
@@ -775,6 +776,11 @@ Current date/time and per-run evidence are supplied with the latest request.`);
     const questionReceipts: AgentRunnerEvent[] = [];
     this.cancelController = runAbortController;
     const upstreamAbortSignal = config.pinnedContext?.abortSignal as AbortSignal | undefined;
+    const threadRun = {
+      ownerChatId: config.pinnedContext.ownerChatId || modeScope,
+      runId: config.pinnedContext.runId,
+      abortSignal: runAbortController.signal,
+    };
     const abortFromUpstream = () => runAbortController.abort();
     if (upstreamAbortSignal?.aborted) runAbortController.abort();
     else upstreamAbortSignal?.addEventListener('abort', abortFromUpstream, { once: true });
@@ -1241,6 +1247,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
             }),
           });
 
+          await waitForThreadResume(threadRun);
           modelRequestStarted = true;
           const thoughtRequestIdentityAt = Date.now();
           thoughtStartTime = 0;
@@ -1570,6 +1577,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
               let finished = false;
               let schedulerError: { reason: unknown } | undefined;
               const execution = executeParallelToolCalls(calls, async call => {
+                await waitForThreadResume(threadRun);
                 const run = startToolCall(call, notifyActivity);
                 running.add(run);
                 await run.promise;

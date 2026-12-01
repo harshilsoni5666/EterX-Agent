@@ -1,6 +1,7 @@
 import { isModelProvider, parseModelEntryKey, type ModelSelectorEntry } from './agent/model-selector-store';
 import { isConclusiveSettledAnswerTrace, isFeedTurnBoundary, isTerminalWorkTrace } from './chat-feed-lifecycle';
 import { getAskUserResponseKey, isAskUserPrompt, isPendingAskUser } from './ask-user';
+import type { ThreadSnoozeState } from './agent/thread-snooze';
 
 export interface ChatFocusDisposition {
   focusSettled?: boolean;
@@ -42,6 +43,8 @@ interface FocusTraceState {
   pendingQuestions: ReadonlyMap<string, any>;
   turnModel?: ModelSelectorEntry;
   previousModel?: ModelSelectorEntry;
+  snoozableRunId?: string;
+  threadSnooze?: ThreadSnoozeState;
 }
 
 const traceCache = new WeakMap<readonly unknown[], FocusTraceState>();
@@ -75,11 +78,18 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
   const mainLogs = turnLogs.filter(isMainTrace);
   const terminal = mainLogs.findLast(isTerminalWorkTrace);
   const answer = mainLogs.findLast(isConclusiveSettledAnswerTrace);
+  const snoozableRunId = !terminal && turn?.chatMode !== true && typeof runId === 'string' ? runId : undefined;
+  let threadSnooze: ThreadSnoozeState | undefined;
   const pendingQuestions = new Map<string, any>();
   if (!terminal) {
     // An agent can keep a question open across a live steering boundary.
     const questions = new Map<string, any>();
     logs.forEach((log, index) => {
+      // Steering can open a new visible turn without replacing the run.
+      if (snoozableRunId && log?.type === 'thread_snooze' && log.runId === snoozableRunId) {
+        threadSnooze = log.threadSnooze ?? undefined;
+        return;
+      }
       if (!isAskUserPrompt(log) ||
         !(belongsToRun(log) || index > boundary && (!runId || (!log.runId && !log.turnId)))) return;
       const key = getAskUserResponseKey(log);
@@ -101,7 +111,9 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
   const previousModel = turnModel || boundary < 0 ? undefined : readTraceModel(
     logs.slice(0, boundary).findLast(log => isMainTrace(log) && readTraceModel(log)),
   );
-  const state = { activityAt, status, question, pendingQuestions, turnModel, previousModel } satisfies FocusTraceState;
+  const state: FocusTraceState = {
+    activityAt, status, question, pendingQuestions, turnModel, previousModel, snoozableRunId, threadSnooze,
+  };
   traceCache.set(logs, state);
   return state;
 }

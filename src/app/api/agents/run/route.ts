@@ -24,12 +24,14 @@ import { runWithToolApprovals } from '../../../../lib/agent/tool-approval-runtim
 import { isChatPermissionMode, normalizeChatPermissionMode } from '../../../../lib/chat-permissions';
 import { beginTelemetryTurn } from '../../../../lib/telemetry/runtime';
 import { telemetryClientContext } from '../../../../lib/telemetry/client-context';
+import { registerSnoozableThreadRun } from '../../../../lib/agent/thread-snooze';
 import {
   attachAgentApiSessionCookie,
   cleanString,
   getOrCreateAgentApiSession,
   isSafeAgentId,
   isSafeChatId,
+  isSafeRunId,
   jsonError,
   normalizeRunnerMessages,
   readJsonObject,
@@ -67,6 +69,10 @@ export async function POST(req: NextRequest) {
     const ownerError = requireChatOwner(chatId, activeSession.sessionId);
     if (ownerError) return attachAgentApiSessionCookie(ownerError, session);
     const agentSessionId = activeSession.sessionId;
+    if (body.runId !== undefined && !isSafeRunId(body.runId)) {
+      return attachAgentApiSessionCookie(jsonError('Invalid run ID.', 400), session);
+    }
+    const runId = body.runId ?? (isSafeRunId(pinnedContext?.runId) ? pinnedContext.runId : crypto.randomUUID());
 
     const normalized = normalizeRunnerMessages(messages);
     if (normalized.error || !normalized.messages) {
@@ -166,8 +172,10 @@ export async function POST(req: NextRequest) {
         };
 
         req.signal.addEventListener('abort', abortRun);
+        const finishSnoozableRun = registerSnoozableThreadRun(chatId, runId, req.signal, writeEvent);
 
         try {
+          if (!finishSnoozableRun) throw new Error('This run is already active or was cancelled.');
           for await (const event of runner.run(normalized.messages!, {
             agentId,
             mode: geminiRunnerMode as any,
@@ -178,8 +186,9 @@ export async function POST(req: NextRequest) {
             chatId,
             agentSessionId,
             runLocation: typeof runLocation === 'string' ? runLocation : 'local',
-            pinnedContext,
+            pinnedContext: { ...pinnedContext, ownerChatId: chatId, runId, abortSignal: req.signal },
           })) {
+            if (event.type === 'done' || event.type === 'error') finishSnoozableRun();
             if (closed || req.signal.aborted) {
               runner.cancel();
               break;
@@ -199,6 +208,7 @@ export async function POST(req: NextRequest) {
             timestamp: Date.now(),
           });
         } finally {
+          finishSnoozableRun?.();
           telemetry.finish(req.signal.aborted || closed ? 'cancelled' : runFailed ? 'failed' : 'succeeded');
           if (!req.signal.aborted && resolveSelfImprovementEnabled(pinnedContext?.selfImprovementEnabled)) {
             const lastUserMessage = [...normalized.messages!].reverse().find(item => item.role === 'user')?.content || '';
