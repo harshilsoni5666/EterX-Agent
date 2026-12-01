@@ -62,7 +62,42 @@ async function testCommunicationReadsShareTheBatch(): Promise<void> {
   assert.deepEqual(await batch, [0, 1, 2, 3, 4], 'results should retain provider order');
 }
 
-void testCommunicationReadsShareTheBatch().then(() => {
+async function testGroupedWaitsKeepTaskOrder(): Promise<void> {
+  const calls = [
+    { name: 'workspace_run_command', args: { mode: 'wait', taskId: 'first' } },
+    { name: 'workspace_run_command', args: { mode: 'wait', tasks: [{ taskId: 'first' }, { taskId: 'second' }] } },
+    { name: 'workspace_run_command', args: { mode: 'check', taskId: 'second' } },
+    { name: 'workspace_run_command', args: { mode: 'check', taskId: 'independent' } },
+  ];
+  let finishFirst!: () => void;
+  let finishGroup!: () => void;
+  const firstPending = new Promise<void>(resolve => { finishFirst = resolve; });
+  const groupPending = new Promise<void>(resolve => { finishGroup = resolve; });
+  const started: number[] = [];
+  const batch = executeParallelToolCalls(calls, async (_call, index) => {
+    started.push(index);
+    if (index === 0) await firstPending;
+    if (index === 1) await groupPending;
+    return index;
+  });
+
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(started, [0, 3], 'unrelated reads can start while the earlier group waits for its slot');
+    finishFirst();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(started, [0, 3, 1], 'the grouped wait has the next turn for both tasks');
+    finishGroup();
+    assert.deepEqual(await batch, [0, 1, 2, 3]);
+    assert.deepEqual(started, [0, 3, 1, 2]);
+  } finally {
+    finishFirst();
+    finishGroup();
+    await batch;
+  }
+}
+
+void testCommunicationReadsShareTheBatch().then(testGroupedWaitsKeepTaskOrder).then(() => {
   console.log('Parallel tool-call scheduling checks passed.');
 }).catch(error => {
   console.error(error);

@@ -178,7 +178,10 @@ export async function executeParallelToolCalls<TCall extends ParallelToolCallLik
     if (isParallelSafeToolCall(calls[cursor])) {
       while (end < calls.length && isParallelSafeToolCall(calls[end])) end++;
     }
-    const queue = Array.from({ length: end - cursor }, (_, index) => cursor + index);
+    const queue = Array.from({ length: end - cursor }, (_, offset) => {
+      const index = cursor + offset;
+      return { index, resources: parallelReadResources(calls[index]) };
+    });
     const active = new Set<Promise<void>>();
     const resources = new Set<string>();
     const failures: Array<{ index: number; reason: unknown }> = [];
@@ -186,15 +189,19 @@ export async function executeParallelToolCalls<TCall extends ParallelToolCallLik
     try {
       while (queue.length > 0 || active.size > 0) {
         stopped ||= options.shouldStop?.() === true;
-        while (!stopped && failures.length === 0 && active.size < limit && queue.length > 0) {
-          // A second wait/check of one process stays behind its first poll;
-          // unrelated reads can still occupy the other available slots.
-          const ready = queue.findIndex(index => {
-            return parallelReadResources(calls[index]).every(resource => !resources.has(resource));
-          });
-          if (ready < 0) break;
-          const [index] = queue.splice(ready, 1);
-          const callResources = parallelReadResources(calls[index]);
+        const earlierResources = new Set(resources);
+        let next = 0;
+        while (!stopped && failures.length === 0 && active.size < limit && next < queue.length) {
+          // A queued group also has priority on its free tasks. Later polls
+          // for those tasks must wait, while unrelated reads can pass it.
+          const { index, resources: callResources } = queue[next];
+          const blocked = callResources.some(resource => earlierResources.has(resource));
+          callResources.forEach(resource => earlierResources.add(resource));
+          if (blocked) {
+            next++;
+            continue;
+          }
+          queue.splice(next, 1);
           callResources.forEach(resource => resources.add(resource));
           const pending: Promise<void> = Promise.resolve().then(async () => {
             // Cancellation can arrive between reservation and execution.
@@ -225,7 +232,7 @@ export async function executeParallelToolCalls<TCall extends ParallelToolCallLik
     }
     if (stopped) {
       if (!options.onSkipped) throw new Error('CANCELLED_BY_USER');
-      for (const index of queue) results[index] = options.onSkipped(calls[index], index);
+      for (const { index } of queue) results[index] = options.onSkipped(calls[index], index);
       for (let index = end; index < calls.length; index++) {
         results[index] = options.onSkipped(calls[index], index);
       }
