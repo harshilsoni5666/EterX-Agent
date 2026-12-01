@@ -224,7 +224,7 @@ export class ExecutionGovernor {
     return { allowed: true };
   }
 
-  public recordTool(toolName: string, args: Record<string, any> = {}, output: any): void {
+  public recordTool(toolName: string, args: Record<string, any> = {}, output: any): ObservationStamp | undefined {
     const normalizedName = String(toolName || '').trim();
     if (!normalizedName) return;
 
@@ -274,6 +274,7 @@ export class ExecutionGovernor {
     }
 
     if (isVerification && getToolResultOutcome(output) === 'completed') this.hasVerification = true;
+    return observation;
   }
 
   public buildGuidance(): string {

@@ -160,7 +160,12 @@ export class RuntimeEvidenceLedger {
     this.observations = new ObservationProgressTracker(this.nodes);
   }
 
-  recordTool(toolName: string, args: Record<string, any> = {}, result: any = {}): RuntimeEvidenceNode {
+  recordTool(
+    toolName: string,
+    args: Record<string, any> = {},
+    result: any = {},
+    observationStamp?: ObservationStamp,
+  ): RuntimeEvidenceNode {
     const semantics = classifyToolSemantics(toolName, args);
     const outcome = getToolResultOutcome(result);
     const success = toolResultSucceeded(result);
@@ -195,7 +200,7 @@ export class RuntimeEvidenceLedger {
     const effect = verificationOrigin ? 'verification' : semantics.effect;
     const observedEpoch = verificationOrigin?.mutationEpoch ?? this.mutationEpoch;
     const observation = effect === 'observation' && outcome === 'completed'
-      ? stampObservation(toolName, args, result) : undefined;
+      ? observationStamp ?? stampObservation(toolName, args, result) : undefined;
     const repeatedObservation = !this.observations.record(observation, observedEpoch);
     const node: RuntimeEvidenceNode = {
       id: `${this.scopeId}-${Date.now()}-${++this.sequence}`,

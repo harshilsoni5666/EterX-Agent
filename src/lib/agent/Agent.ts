@@ -2453,8 +2453,8 @@ ${ message.text }
 
     let effectiveArgs = normalizeRegistryToolArgs(canonicalToolName, args);
     const recordRejectedTool = (output: any) => {
-      executionGovernor?.recordTool(canonicalToolName, effectiveArgs, output);
-      evidenceLedger?.recordTool(canonicalToolName, effectiveArgs, output);
+      const observation = executionGovernor?.recordTool(canonicalToolName, effectiveArgs, output);
+      evidenceLedger?.recordTool(canonicalToolName, effectiveArgs, output, observation);
       if (canonicalToolName !== 'context_memory') {
         contextFabric?.recordTool(canonicalToolName, effectiveArgs, output);
       }
@@ -2540,8 +2540,8 @@ ${ message.text }
     };
     const recordOutcome = (output: any, rawOutput: any = output) => {
       settlePublishedAction(rawOutput);
-      executionGovernor?.recordTool(canonicalToolName, effectiveArgs, rawOutput);
-      evidenceLedger?.recordTool(canonicalToolName, effectiveArgs, rawOutput);
+      const observation = executionGovernor?.recordTool(canonicalToolName, effectiveArgs, rawOutput);
+      evidenceLedger?.recordTool(canonicalToolName, effectiveArgs, rawOutput, observation);
       const exactPageRef = canonicalToolName !== 'context_memory'
         ? contextFabric?.recordTool(canonicalToolName, effectiveArgs, output, rawOutput)
         : undefined;
@@ -8686,10 +8686,11 @@ OUTPUT CONTRACT
         try {
           const needsArgumentsResult = Boolean(toolOutput?.needsArguments === true || toolOutput?.result?.needsArguments === true);
           if (!argumentRequest && !needsArgumentsResult) {
-            if (!(governorDecision && !governorDecision.allowed)) {
-              executionGovernor.recordTool(canonicalToolName, effectiveArgs || {}, rawToolOutput ?? toolOutput);
-            }
-            const evidenceNode = evidenceLedger.recordTool(canonicalToolName, effectiveArgs || {}, rawToolOutput ?? toolOutput);
+            const evidenceArgs = effectiveArgs || {};
+            const evidenceResult = rawToolOutput ?? toolOutput;
+            const observation = governorDecision?.allowed === false
+              ? undefined : executionGovernor.recordTool(canonicalToolName, evidenceArgs, evidenceResult);
+            const evidenceNode = evidenceLedger.recordTool(canonicalToolName, evidenceArgs, evidenceResult, observation);
             if (canonicalToolName !== 'context_memory') {
               const exactPageRef = contextFabric.recordTool(
                 contextObservationToolName,
