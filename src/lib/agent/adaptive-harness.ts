@@ -321,7 +321,7 @@ export class AdaptiveHarness {
     return this.trajectoryCache;
   }
 
-  getOpenObligations(): HarnessObligation[] {
+  getOpenObligations(portfolio: readonly StrategyCandidate[] = this.getStrategyPortfolio()): HarnessObligation[] {
     const obligations: HarnessObligation[] = [];
     const nodes = this.evidence.list();
     const epoch = this.evidence.currentMutationEpoch();
@@ -427,7 +427,6 @@ export class AdaptiveHarness {
       });
     }
 
-    const portfolio = this.getStrategyPortfolio();
     const scored = portfolio.filter(candidate => candidate.score !== null);
     if (this.signals.targetScore !== null && scored.length > 0) {
       const best = Math.max(...scored.map(candidate => candidate.score as number));
@@ -499,10 +498,9 @@ export class AdaptiveHarness {
     });
   }
 
-  selectModes(): CognitiveMode[] {
+  selectModes(obligations: readonly HarnessObligation[] = this.getOpenObligations()): CognitiveMode[] {
     this.ingestEvidenceEvents();
     const nodes = this.evidence.list();
-    const obligations = this.getOpenObligations();
     const modes = new Set<CognitiveMode>();
     const unresolved = this.evidence.unresolvedFailures();
     const verificationFailures = nodes.filter(node => node.effect === 'verification' && !node.success).length;
@@ -535,9 +533,10 @@ export class AdaptiveHarness {
     return selected;
   }
 
-  rankOperatorFrontier(): CognitiveOperator[] {
-    const obligations = this.getOpenObligations();
-    const modes = this.selectModes();
+  rankOperatorFrontier(
+    obligations: readonly HarnessObligation[] = this.getOpenObligations(),
+    modes: readonly CognitiveMode[] = this.selectModes(obligations),
+  ): CognitiveOperator[] {
     const ranked: CognitiveOperator[] = [];
     const add = (...operators: CognitiveOperator[]) => {
       for (const operator of operators) if (!ranked.includes(operator)) ranked.push(operator);
@@ -547,10 +546,10 @@ export class AdaptiveHarness {
     if (trajectory.cycle) add('reduce_uncertainty', 'branch_strategy');
     if (trajectory.pending.length) add('observe_pending_work');
 
-    for (const obligation of obligations.sort((a, b) => {
-      const rank = { critical: 3, high: 2, medium: 1 };
-      return rank[b.priority] - rank[a.priority];
-    })) add(...obligation.suggestedOperators);
+    const priority = { critical: 3, high: 2, medium: 1 };
+    for (const obligation of [...obligations].sort((a, b) => priority[b.priority] - priority[a.priority])) {
+      add(...obligation.suggestedOperators);
+    }
 
     if (modes.includes('evolutionary_search')) add('branch_strategy');
     if (modes.includes('delegation')) add('delegate_independent_work');
@@ -563,11 +562,14 @@ export class AdaptiveHarness {
   }
 
   getDecisionSurface(): HarnessDecisionSurface {
+    const candidates = this.getStrategyPortfolio();
+    const obligations = this.getOpenObligations(candidates);
+    const modes = this.selectModes(obligations);
     return {
-      modes: this.selectModes(),
-      frontier: this.rankOperatorFrontier(),
-      obligations: this.getOpenObligations(),
-      candidates: this.getStrategyPortfolio(),
+      modes,
+      frontier: this.rankOperatorFrontier(obligations, modes),
+      obligations,
+      candidates,
       mutationEpoch: this.evidence.currentMutationEpoch(),
       evidenceEvents: this.evidence.list().length,
       trajectory: this.getTrajectory(),
@@ -576,11 +578,7 @@ export class AdaptiveHarness {
 
   /** Compile only the live decision surface; the full event log stays outside model context. */
   compileContext(maxChars = 3200): string {
-    const modes = this.selectModes();
-    const obligations = this.getOpenObligations();
-    const frontier = this.rankOperatorFrontier();
-    const trajectory = this.getTrajectory();
-    const portfolio = this.getStrategyPortfolio();
+    const { modes, obligations, frontier, trajectory, candidates } = this.getDecisionSurface();
     // Every record fits on one line. Secondary context federation preserves
     // records instead of extracting attractive words from a machine contract.
     const lines = [
@@ -620,8 +618,8 @@ export class AdaptiveHarness {
       lines.push(`Goal ${facet.id} (${facet.kind}): ${JSON.stringify(facet.text)}`);
     }
     lines.push(`Active topology: ${modes.join(' + ') || 'direct reasoning'}`);
-    if (portfolio.length && (this.signals.optimizationTask || portfolio.length > 1)) {
-      for (const candidate of portfolio.slice(-3)) {
+    if (candidates.length && (this.signals.optimizationTask || candidates.length > 1)) {
+      for (const candidate of candidates.slice(-3)) {
         lines.push(`Candidate ${candidate.id}: ${candidate.status}, score=${candidate.score ?? 'unscored'}, targets=${JSON.stringify(candidate.targets.slice(0, 2))}. Preserve the best measured result.`);
       }
     }
@@ -695,6 +693,7 @@ export class AdaptiveHarness {
   }
 
   private ingestEvidenceEvents(): void {
+    if (this.lastEvidenceSequence === this.evidence.revision()) return;
     for (const node of this.evidence.list()) {
       if (node.sequence <= this.lastEvidenceSequence) continue;
       this.appendEvent('evidence_observed', `${node.success ? 'success' : 'failure'} ${node.effect}: ${node.summary}`, node.id);
