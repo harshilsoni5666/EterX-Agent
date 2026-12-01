@@ -14,7 +14,6 @@ type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | '
   minPreferredSpace?: number;
   portalAnchorRef?: React.RefObject<HTMLElement | null>;
   menuRef?: React.RefObject<HTMLDivElement | null>;
-  initialFocusRef?: React.RefObject<HTMLElement | null>;
   fade?: boolean;
 };
 
@@ -23,7 +22,7 @@ const MIN_PREFERRED_SPACE = 144;
 
 /** Fits menus to their pane by default. An explicit portal anchor lets a menu
  * use the viewport and escape clipping and stacking contexts in either chat. */
-export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false, minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, initialFocusRef, fade = false, ...props }: AdaptiveMenuProps) {
+export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false, minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, fade = false, ...props }: AdaptiveMenuProps) {
   const workspaceVisible = useWorkspacePaneVisible();
   const isPresent = useIsPresent();
   const reduceMotion = useReducedMotion();
@@ -190,15 +189,14 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
     // Portals follow the page in DOM tab order. Enter the menu when it opens
     // from its trigger, and restore focus only if it still owns focus on exit.
     if (anchor.contains(document.activeElement)) {
-      const target = initialFocusRef?.current ?? menu.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]');
-      target?.focus({ preventScroll: true });
+      menu.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]')?.focus({ preventScroll: true });
     }
     return () => {
       if (anchor.isConnected && !anchor.closest('[inert]') && menu.contains(document.activeElement)) {
         anchor.querySelector<HTMLElement>('button, [tabindex="0"]')?.focus({ preventScroll: true });
       }
     };
-  }, [initialFocusRef, isPresent, portalAnchorRef, workspaceVisible]);
+  }, [isPresent, portalAnchorRef, workspaceVisible]);
 
   const menu = fade
     ? <motion.div

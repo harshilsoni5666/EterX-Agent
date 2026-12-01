@@ -36,7 +36,7 @@ import type { DictationPhase } from '../../lib/microphone';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
-import { ChatModelPicker, type ModelPickerScrollPositions } from './chat-model-picker';
+import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerView } from './chat-model-picker';
 import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { ConnectorsModal } from './connectors-modal';
 import { AgentFace } from '../chat/agent-face';
@@ -1168,7 +1168,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const modelPickerDialogId = React.useId();
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
   const [modelPickerInstance, setModelPickerInstance] = useState(0);
-  const [modelPickerProvider, setModelPickerProvider] = useState<MainAgentProvider | null>(null);
+  const [modelPickerView, setModelPickerView] = useState<ModelPickerView | null>(null);
   const modelPickerScrollPositions = useRef<ModelPickerScrollPositions>(new Map());
   const closeModelPicker = useCallback(() => setShowModelMenu(false), []);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
@@ -4252,8 +4252,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         onOpenSettingsTab('subscription', 'claude-code');
                       } : undefined}
                       selectedModel={selectedModel}
-                      browsedProvider={modelPickerProvider}
-                      onBrowseProvider={setModelPickerProvider}
+                      browsedView={modelPickerView}
+                      onBrowseView={setModelPickerView}
                       scrollPositions={modelPickerScrollPositions}
                       providerLabels={MODEL_PROVIDER_LABEL}
                       getThinkingOptions={getThinkingLevelOptions}
