@@ -1165,6 +1165,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const activeComposerChatKey = activeChatId || 'new_chat';
   const isStopping = stoppingChatIds.has(activeComposerChatKey);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const modelPickerDialogId = React.useId();
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
   const [modelPickerInstance, setModelPickerInstance] = useState(0);
   const [modelPickerProvider, setModelPickerProvider] = useState<MainAgentProvider | null>(null);
@@ -4179,7 +4180,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   data-open={showModelMenu ? 'true' : undefined}
                   aria-expanded={showModelMenu}
                   aria-haspopup="dialog"
-                  aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : `Selected model: ${modelDisplayLabel}`}
+                  aria-controls={showModelMenu ? modelPickerDialogId : undefined}
+                  aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
                   className={`eterx-model-button ${ isCompressed ? 'mr-0 max-w-[160px] pl-2.5 pr-1' : 'mr-1 pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5"
@@ -4232,6 +4234,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   {showModelMenu && (
                     <ChatModelPicker
                       key={modelPickerInstance}
+                      id={modelPickerDialogId}
                       anchorRef={modelSelectorRef}
                       openBelow={isNewChatHome}
                       models={modelOptions}
