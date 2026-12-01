@@ -26,6 +26,7 @@ import { sameUserAdmission } from '../steering-delivery';
 import { contextUsageScopeKey, isPendingContextCompaction, mergeContextCompactionSnapshot, mergeContextUsageSnapshot, upsertContextUsageSnapshot } from '../context-usage-snapshot';
 import { reconcileModelUsageLogs, upsertModelUsageReceipt } from '../model-usage';
 import { taskPlanTraceIdentity } from '../task-plan-trace';
+import { trimTraceRowsWithBoundary } from '../trace-retention';
 
 /**
  * TaskStore — Persistent Server-Side Task State
@@ -265,52 +266,6 @@ function compactTraceEvent(traceEvent: any): any {
   }
 
   return traceEvent;
-}
-
-function trimTraceLedgerWithBoundary(traceLogs: any[], limit: number): any[] {
-  const source = Array.isArray(traceLogs) ? traceLogs : [];
-  if (source.length <= limit) return source;
-
-  const firstUserBoundaryIndex = source.findIndex(trace => trace?.type === 'user_action');
-  const retainedIndexes = new Set<number>();
-  if (firstUserBoundaryIndex >= 0) retainedIndexes.add(firstUserBoundaryIndex);
-
-  let remaining = Math.max(0, limit - retainedIndexes.size);
-  let segmentEnd = source.length - 1;
-
-  // Compact by query segment instead of taking an unstructured tail. Every
-  // retained action/note/answer must retain the user or steering boundary that
-  // owns it; otherwise rows from intermediate queries visually fall under the
-  // next surviving query after a reconnect.
-  while (segmentEnd >= 0 && remaining > 0) {
-    let boundaryIndex = -1;
-    for (let index = segmentEnd; index >= 0; index -= 1) {
-      if (isFeedTurnBoundary(source[index])) {
-        boundaryIndex = index;
-        break;
-      }
-    }
-
-    const contentStart = boundaryIndex >= 0 ? boundaryIndex + 1 : 0;
-    if (boundaryIndex >= 0 && !retainedIndexes.has(boundaryIndex)) {
-      retainedIndexes.add(boundaryIndex);
-      remaining -= 1;
-      if (remaining <= 0) break;
-    }
-
-    const availableContent = Math.max(0, segmentEnd - contentStart + 1);
-    const contentToKeep = Math.min(remaining, availableContent);
-    const retainedContentStart = segmentEnd - contentToKeep + 1;
-    for (let index = retainedContentStart; index <= segmentEnd; index += 1) {
-      retainedIndexes.add(index);
-    }
-    remaining -= contentToKeep;
-    segmentEnd = boundaryIndex >= 0 ? boundaryIndex - 1 : -1;
-  }
-
-  return [...retainedIndexes]
-    .sort((left, right) => left - right)
-    .map(index => source[index]);
 }
 
 function getConsoleTraceOutput(trace: any): string {
@@ -585,7 +540,7 @@ function trimTask(task: PersistedTask, compactAll = false, reconcileActions = tr
   const limit = task.status === 'running' ? MAX_RUNNING_TRACE_LOGS : MAX_COMPLETED_TRACE_LOGS;
   if (!Array.isArray(task.traceLogs)) task.traceLogs = [];
   if (reconcileActions || compactAll) task.traceLogs = canonicalizePersistedActionLogs(task.traceLogs);
-  if (task.traceLogs.length > limit) task.traceLogs = trimTraceLedgerWithBoundary(task.traceLogs, limit);
+  if (task.traceLogs.length > limit) task.traceLogs = trimTraceRowsWithBoundary(task.traceLogs, limit);
   if (compactAll) task.traceLogs = task.traceLogs.map(compactTraceEvent);
 }
 
@@ -1853,7 +1808,7 @@ export const taskStore = {
             data.finalAnswer = 'Task failed due to a system crash or timeout.';
             data.completedAt = lastRecordedTaskActivity(data);
             data.lastUpdatedAt = Date.now();
-            data.traceLogs = trimTraceLedgerWithBoundary(
+            data.traceLogs = trimTraceRowsWithBoundary(
               settleOrphanedLiveTraces(data.traceLogs, data.completedAt),
               MAX_COMPLETED_TRACE_LOGS,
             ).map(compactTraceEvent);

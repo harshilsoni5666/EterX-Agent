@@ -38,6 +38,7 @@ import { sameUserAdmission, normalizeAdmissionId } from '../steering-delivery';
 import { normalizeChatPermissionMode, type ChatPermissionMode } from '../chat-permissions';
 import { runWithToolApprovals } from './tool-approval-runtime';
 import { beginTelemetryTurn, recordTelemetry, updateTelemetryTurn } from '../telemetry/runtime';
+import { trimTraceRowsWithBoundary } from '../trace-retention';
 
 // Ensure tools are bootstrapped
 import './tools/index';
@@ -275,45 +276,6 @@ const COALESCIBLE_LIVE_TRACE_TYPES = new Set([
   'file_preview',
 ]);
 
-const trimTraceBufferWithBoundary = (traceBuffer: TraceEvent[], limit: number): TraceEvent[] => {
-  if (!Array.isArray(traceBuffer) || traceBuffer.length <= limit) return traceBuffer;
-  const firstUserBoundaryIndex = traceBuffer.findIndex(entry => entry?.data?.type === 'user_action');
-  const retainedIndexes = new Set<number>();
-  if (firstUserBoundaryIndex >= 0) retainedIndexes.add(firstUserBoundaryIndex);
-
-  let remaining = Math.max(0, limit - retainedIndexes.size);
-  let segmentEnd = traceBuffer.length - 1;
-  while (segmentEnd >= 0 && remaining > 0) {
-    let boundaryIndex = -1;
-    for (let index = segmentEnd; index >= 0; index -= 1) {
-      if (isFeedTurnBoundary(traceBuffer[index]?.data)) {
-        boundaryIndex = index;
-        break;
-      }
-    }
-
-    const contentStart = boundaryIndex >= 0 ? boundaryIndex + 1 : 0;
-    if (boundaryIndex >= 0 && !retainedIndexes.has(boundaryIndex)) {
-      retainedIndexes.add(boundaryIndex);
-      remaining -= 1;
-      if (remaining <= 0) break;
-    }
-
-    const availableContent = Math.max(0, segmentEnd - contentStart + 1);
-    const contentToKeep = Math.min(remaining, availableContent);
-    const retainedContentStart = segmentEnd - contentToKeep + 1;
-    for (let index = retainedContentStart; index <= segmentEnd; index += 1) {
-      retainedIndexes.add(index);
-    }
-    remaining -= contentToKeep;
-    segmentEnd = boundaryIndex >= 0 ? boundaryIndex - 1 : -1;
-  }
-
-  return [...retainedIndexes]
-    .sort((left, right) => left - right)
-    .map(index => traceBuffer[index]);
-};
-
 class AgentRegistry {
   private executions: Map<string, AgentExecution> = new Map();
   private archivedExecutions: Map<string, AgentExecution[]> = new Map();
@@ -474,9 +436,10 @@ class AgentRegistry {
 
     execution.prompt = execution.prompt.substring(0, 2000);
     execution.steeringQueue = [];
-    execution.traceBuffer = trimTraceBufferWithBoundary(
+    execution.traceBuffer = trimTraceRowsWithBoundary(
       execution.traceBuffer,
       MAX_COMPLETED_TRACE_BUFFER,
+      entry => entry.data,
     )
       .map(entry => ({
         ...entry,
@@ -1271,7 +1234,7 @@ class AgentRegistry {
     }
 
     if (execution.traceBuffer.length > MAX_TRACE_BUFFER) {
-      execution.traceBuffer = trimTraceBufferWithBoundary(execution.traceBuffer, MAX_TRACE_BUFFER);
+      execution.traceBuffer = trimTraceRowsWithBoundary(execution.traceBuffer, MAX_TRACE_BUFFER, entry => entry.data);
     }
 
     if (persistToTaskStore) {
