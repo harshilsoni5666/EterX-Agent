@@ -1,18 +1,30 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.56",
-  "summary": "Expanded scheduled work and improved provider workflows, Workbench, Settings, and desktop controls.",
+  "version": "0.1.57",
+  "summary": "Added Git issue and pull request workflows, scheduled work, persistent instructions, and image, video, and document tools while strengthening chat, agent, and cross-platform update reliability.",
   "sections": [
     {
       "kind": "new",
       "items": [
         {
-          "title": "Scheduled work",
-          "description": "Added scheduled work to chats and connected it to Tasks and Attention Needed. Times use a 24-hour format, such as 23:00. Hovering over or selecting a time now offers actions to run a task immediately, change its time, view it in Tasks, or cancel the schedule while keeping its history. Tasks can start a new chat or continue an existing one with the selected agent, a fresh sub-agent, or Swarm mode."
+          "title": "Git issues, worktrees, and pull requests",
+          "description": "Added issue tracking for GitHub, GitLab, Jira, and Linear, with project selection, search, discussion, and status updates. Started managed worktrees from issues with their context ready in chat, linked pull requests back to issues, and kept linked chats current as reviews, checks, comments, conflicts, and merge status changed. Added pull request and merge request creation, draft readiness, detail editing, line comments, reviews, close and reopen actions, merge confirmation, CI and pipeline logs, reruns, and independent reviews of published diffs."
         },
         {
-          "title": "Gateway MCP setup",
-          "description": "Removed the MCP entry and toggle from Settings. The gateway MCP bridge is now enabled whenever the gateway is running, with setup and connection details available in the Gateway MCP workspace. The gateway must be running for its endpoint to listen."
+          "title": "Scheduled work and persistent instructions",
+          "description": "Added scheduled tasks to the Work Panel with controls to run, reschedule, open, or cancel a task while retaining its history. Tasks use the chat’s saved workspace, run location, model, and pinned sources, and can start a fresh chat or continue an existing one. Added snooze and resume controls for working chats, pausing new model and tool calls at safe checkpoints. Added reusable chat instruction presets with a multi-select workspace picker, Markdown editor, slash commands, and retained instructions across follow-up turns and compaction."
+        },
+        {
+          "title": "Image and video generation in chat",
+          "description": "Added image generation for signed-in ChatGPT plan accounts through the local app server, with a selectable image route and connection check. Image batches now show requested counts and live previews as files arrive, preserve completed results after partial failures, and keep galleries available after generation. Added video generation with provider and job status, visible failures, saved chat copies, playback, and download controls."
+        },
+        {
+          "title": "PDF and Office previews",
+          "description": "Added an in-app PDF reader with page navigation, fit-to-width zoom, text search, and password prompts. Added local DOCX reading and paged previews for Word, spreadsheets, presentations, and OpenDocument files when a converter is available. Reused these viewers across Files, the IDE panel, and chat attachments, with clearer messages when a page layout could not be produced."
+        },
+        {
+          "title": "Saved model favorites",
+          "description": "Added provider-specific model favorites that remain saved across chats."
         }
       ]
     },
@@ -20,28 +32,24 @@
       "kind": "improved",
       "items": [
         {
-          "title": "Native provider workflows",
-          "description": "Updated Antigravity, Claude Code, Grok, and Cursor to use EterX tools and workflows."
+          "title": "Model picker and provider selection",
+          "description": "Improved search across model names, IDs, and provider names, with grouped results, keyboard navigation, and quick clearing. Added clearer current-model selection, provider-aware labels, compact tags, and a layout that remains usable in narrow windows. Refined thinking controls, focus return, and open and dismiss behavior."
         },
         {
-          "title": "Workbench navigation and layout",
-          "description": "Moved Workbench to the end of the side-panel launcher and add-tab menus when a service, run, selected device or VM, or shared window is available. It now uses the Browser row style, and a new tab opens the available activity. Refreshed the Workbench view with neutral colors, roomier service rows, and a scrollable add menu that fits shorter panels. Ctrl+Alt+W now opens Workbench directly while the side panel is open."
+          "title": "Work Panel and activity feed",
+          "description": "Refined Work Panel layout, theme colors, service rows, and sub-agent icons. Improved chat and task status groups, live arrival animations, action timestamps, terminal durations, hover previews, and scrolling. Expanded Focus chat access and kept long activity rows readable."
         },
         {
-          "title": "Updates page styling",
-          "description": "Added a subtle curved underline to What’s New and standard underlines to New, Improved, and Fixed."
+          "title": "Voice dictation and composer",
+          "description": "Improved local Whisper dictation by sizing decoding to the recorded audio, cancelling stale previews, splitting long recordings at pauses, and preserving complete phrases. Moved microphone capture and resampling to an audio worklet and flushed the final audio packet before transcription completed. Shared dictation behavior across chat and Proxy composers, and refined send preferences, multiline input, slash commands, dropdown placement, and composer scrolling."
         },
         {
-          "title": "Settings download recovery",
-          "description": "Settings now retries timed-out downloads automatically. If a retry fails, Try again and Reload app appear in Settings so the rest of the app remains usable."
+          "title": "Connectors and service accounts",
+          "description": "Added account management for GitHub, GitLab, Jira, and Linear, plus a searchable catalog of other connectors. Settings now show verified identity, API host, and last check, with controls to verify, replace, or remove accounts. Improved fallback provider configuration and connector cancellation, validation, UTF-8 handling, and MCP error reporting."
         },
         {
-          "title": "macOS title bar",
-          "description": "Updated the macOS title bar so hovering over the upper-left corner reveals the native window controls and slides EterX and the sidebar toggle to the right. They slide back when the pointer leaves the title bar, with consistent ordering whether the sidebar is open or closed."
-        },
-        {
-          "title": "Sidebar and chat controls",
-          "description": "When the sidebar is closed, API, Theme, Help, Updates, and Usage now have more space after the toggle, while open Theme and Help menus remain anchored. The scroll-to-bottom button follows the center of the chat input as the Work Panel opens, closes, or resizes. Changed the model picker’s Thinking menu background to charcoal (#171717)."
+          "title": "Workspace tools and performance",
+          "description": "Improved file tree refresh, Review selection and counts, terminal startup and output paging, and workspace tools in detached chats. Reduced repeated processing of tool results, hashes, request budgets, harness context, and chat streaming updates. Kept other chats responsive during queue reads and parallel work."
         }
       ]
     },
@@ -49,8 +57,20 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Scheduled task dispatch",
-          "description": "Fixed duplicate dispatch races and made task run outcomes persist in task history."
+          "title": "Chat history, attachments, and navigation",
+          "description": "Improved snapshot backups, recovery, profile isolation, and synchronization of edits and deletions across windows. Prevented stale windows from restoring deleted chats, routed attachment previews to their owning conversation, and preserved reading positions and turn navigation through late media updates and long histories."
+        },
+        {
+          "title": "Sub-agent and task reliability",
+          "description": "Fixed cancellation and ownership across nested workers, recovery of complete sub-agent answers, blocked Swarm status, and paginated reports. Preserved task outcomes and pending work through grouped terminal polls, and corrected early completion in Antigravity and completion notifications in Grok Build."
+        },
+        {
+          "title": "Windows, macOS, and Linux updates",
+          "description": "Improved update handoffs so user work is saved before restart. Windows now waits for the old process before installation and reopens the same installation afterward. macOS stages the replacement before shutdown and restores the previous app if startup fails. Linux AppImage replacement now uses fresh mount paths and restores the old image if the new one cannot start."
+        },
+        {
+          "title": "Search, tools, and notifications",
+          "description": "Improved search fallback timing and provider retries, explicit provider routing, connector cancellation, multi-file edit validation, and terminal task tracking. Fixed native notification identity and target-window screenshot capture, including fresh-image checks and cancellation."
         }
       ]
     }
