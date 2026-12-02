@@ -139,7 +139,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   ), [chat?.traceLogs, id]);
   const historyStatus = hasChat && !running && ownedLogs.length === 0 ? actions.getHistoryStatus(id) : 'ready';
   const historyLoading = historyStatus === 'loading';
-  const dictation = useLocalDictation({ getText: () => textRef.current, onText: setText, onError: setError });
+  const dictation = useLocalDictation({ getOwner: () => id, getText: () => textRef.current, onText: setText, onError: setError });
   const [sending, setSending] = useState(false);
   const [showBottom, setShowBottom] = useState(false);
   const handleFeedScroll = useCallback((node: HTMLDivElement) => {
@@ -189,7 +189,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   useEffect(() => { if (running) { submitLock.current = false; setSending(false); } }, [running]);
   const submit = () => {
     const current = { ...latest.current, text: textRef.current };
-    if (historyLoading || submitLock.current || (!current.text.trim() && !current.attachments.length)) return;
+    if (dictation.phase === 'finishing' || historyLoading || submitLock.current || (!current.text.trim() && !current.attachments.length)) return;
     dictation.stop();
     const sequence = ++submitSequence.current;
     submitLock.current = true; setSending(true); setError(''); setText(''); setAttachments([]);
@@ -296,6 +296,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       canStop={running}
       isRecording={dictation.isRecording}
       dictationPhase={dictation.phase}
+      dictationMessage={dictation.message}
       toggleSpeech={() => void dictation.toggle()}
       showVoiceControls
       showComposerControls

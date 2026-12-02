@@ -55,14 +55,11 @@ export function WorkspaceProxyControls({ chatId, controls, load, send, refreshRu
     if (alive.current) setDraft(next);
   };
   const dictation = useLocalDictation({
+    getOwner: () => open ? chatId : null,
     getText: () => draftRef.current.text,
     onText: text => saveDraft({ ...draftRef.current, text, requestId: undefined }),
     onError: setError,
   });
-  useEffect(() => {
-    if (!open) dictation.stop();
-  }, [open, dictation.stop]);
-
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -133,7 +130,7 @@ export function WorkspaceProxyControls({ chatId, controls, load, send, refreshRu
   }, [draft.text, expanded, open]);
 
   const submit = async () => {
-    if (pending.current || loading || processing || controls.paused || !controls.enabled || (!draft.text.trim() && !draft.attachments.length)) return;
+    if (dictation.phase === 'finishing' || pending.current || loading || processing || controls.paused || !controls.enabled || (!draftRef.current.text.trim() && !draftRef.current.attachments.length)) return;
     if (!controls.modelEntries.some(entry => modelEntryKey(entry.provider, entry.modelId) === controls.modelSelection)) {
       setError('Select a configured model for Proxy before sending this message.');
       return;
@@ -195,6 +192,7 @@ export function WorkspaceProxyControls({ chatId, controls, load, send, refreshRu
               entries={controls.modelEntries}
               onSelect={selection => { void controls.onModelSelectionChange(selection).catch(failure => { if (alive.current) setError(failure instanceof Error ? failure.message : 'Could not change the Proxy model.'); }); }}
               dictationPhase={dictation.phase}
+              dictationMessage={dictation.message}
               onDictation={() => void dictation.toggle()}
               busy={sending || processing}
               sendDisabled={loading || controls.paused || !controls.enabled || !controls.modelEntries.some(entry => modelEntryKey(entry.provider, entry.modelId) === controls.modelSelection) || (!draft.text.trim() && !draft.attachments.length)}

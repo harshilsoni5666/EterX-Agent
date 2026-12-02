@@ -94,7 +94,11 @@ export class ModelVoiceSession implements LiveSession {
               this.fail('Another microphone session took over local dictation. Restart Live when it is finished.');
             }
           });
-          this.capture = createDictationCapture(pcm => this.onLocalAudio(pcm), () => this.fail('The microphone disconnected. Reconnect it and restart Live.'));
+          this.capture = createDictationCapture(
+            pcm => this.onLocalAudio(pcm),
+            () => this.fail('The microphone disconnected. Reconnect it and restart Live.'),
+            message => this.fail(message),
+          );
           await this.capture.ready;
           const permission = await api.requestLiveMediaPermissions?.();
           if (!this.active || generation !== this.generation) return;

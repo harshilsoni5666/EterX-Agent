@@ -12,7 +12,7 @@ import { useImportSync, IMPORT_UPDATED_EVENT } from '../lib/imports/client';
 import type { ImportOrigin } from '../lib/imports/types';
 import { mergeChatWorkspaceSelection } from '../lib/imports/workspace';
 import { buildChatInstructionPrompt, mergeChatInstructions, normalizeChatInstructions, type ChatInstruction, type ChatInstructionMetadata } from '../lib/chat-instructions';
-import { createDictationCapture, DICTATION_FINISH_TIMEOUT_MS, type DictationPhase } from '../lib/microphone';
+import { useLocalDictation } from '../lib/use-local-dictation';
 import { useDesktopUpdates } from '../lib/desktop-updates';
 import { SubscriptionLimitAlert } from '../components/layout/subscription-limit-alerts';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../lib/app-visibility';
@@ -1739,18 +1739,6 @@ function DeepWorkUI() {
     };
 
     inputValueRef.current = value;
-    if (
-      dictationSessionRef.current !== null &&
-      dictationTargetRef.current === 'main' &&
-      lastDictationRenderRef.current !== null &&
-      value !== lastDictationRenderRef.current
-    ) {
-      dictationBaseTextRef.current = value;
-      dictationCommittedTextRef.current = '';
-      dictationRevisionRef.current += 1;
-      (window as any).electronAPI?.resetSpeechDictation?.(dictationSessionRef.current, dictationRevisionRef.current);
-      lastDictationRenderRef.current = value;
-    }
     locallyEditedComposerOwnersRef.current.add(ownerKey);
     composerStatesRef.current = {
       ...composerStatesRef.current,
@@ -2182,7 +2170,6 @@ function DeepWorkUI() {
   const [buildingAgentName, setBuildingAgentName] = useState<string | null>(null);
 
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
-  const [isRecording, setIsRecording] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarFocusGroup, setSidebarFocusGroup] = useState<FocusGroup | null>(null);
   const sidebarFocusGroupRef = useRef<FocusGroup | null>(null);
@@ -2272,7 +2259,12 @@ function DeepWorkUI() {
   const [proxyModelSelection, setProxyModelSelection] = useState('auto');
   const [proxyFollowChatModel, setProxyFollowChatModel] = useState(true);
   const [showProxyChat, setShowProxyChat] = useState(false);
-  const [proxyChatInput, setProxyChatInput] = useState('');
+  const [proxyChatInput, setProxyChatInputState] = useState('');
+  const proxyChatInputRef = useRef('');
+  const setProxyChatInput = useCallback((value: string) => {
+    proxyChatInputRef.current = value;
+    setProxyChatInputState(value);
+  }, []);
   const [proxyChatHistory, setProxyChatHistory] = useState<ProxyChatHistory | null>(null);
   const activeProxyHistory = proxyChatHistory?.chatId === activeChatId ? proxyChatHistory : null;
   const visibleProxyChatMessages = activeProxyHistory?.messages ?? emptyProxyChatMessages;
@@ -2965,6 +2957,29 @@ function DeepWorkUI() {
   const immediateChatFlushesRef = useRef<Set<string>>(new Set());
   // CRITICAL: Ref for activeChatId so polling closures always see the latest value
   const activeChatIdRef = useRef<string | null>(null);
+  const mainDictation = useLocalDictation({
+    getOwner: () => activeView === 'chat' && activeChatIdRef.current === activeChatId
+      ? composerStateKey(activeChatId, activeComposerSurfaceRef.current) : null,
+    getText: () => inputValueRef.current,
+    onText: updateInputValue,
+    onError: message => alert(message),
+  });
+  const proxyDictation = useLocalDictation({
+    getOwner: () => showProxyChat && activeView === 'chat' && activeChatIdRef.current === activeChatId ? activeChatId : null,
+    getText: () => proxyChatInputRef.current,
+    onText: setProxyChatInput,
+    onError: setProxyComposerError,
+  });
+  const { stop: stopMainDictation, reset: resetMainDictation } = mainDictation;
+  const { stop: stopProxyDictation, phase: proxyDictationPhase } = proxyDictation;
+  const stopSpeechDictation = useCallback(() => {
+    stopMainDictation();
+    stopProxyDictation();
+  }, [stopMainDictation, stopProxyDictation]);
+  const handleInputDraftChange = useCallback((value: string) => {
+    resetMainDictation(value);
+    updateInputValueDraft(value);
+  }, [resetMainDictation, updateInputValueDraft]);
   const durableSnapshotTimerRef = useRef<NodeJS.Timeout | null>(null);
   const pendingDurableSnapshotWrite = useRef(false);
   const chatStoreRevisionRef = useRef(0);
@@ -3543,7 +3558,7 @@ function DeepWorkUI() {
       return;
     }
     proxyDraftsRef.current.set(key, { text: proxyChatInput, attachments: proxyAttachments, pins: proxyPinnedItems });
-  }, [activeChatId, proxyChatInput, proxyAttachments, proxyPinnedItems]);
+  }, [activeChatId, proxyChatInput, proxyAttachments, proxyPinnedItems, setProxyChatInput]);
   useEffect(() => () => {
     const previews = new Set([...proxyDraftsRef.current.values()].flatMap(draft => draft.attachments.map(attachment => attachment.preview)));
     previews.forEach(preview => { if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview); });
@@ -3619,7 +3634,8 @@ function DeepWorkUI() {
   }, [activeChatId, proxyChatLoading, visibleProxyChatMessages.length, proxyLiveTurn?.events.length, showProxyChat]);
 
   const handleSendProxyMessage = useCallback(async () => {
-    const rawText = proxyChatInput.trim();
+    if (proxyDictationPhase === 'finishing') return;
+    const rawText = proxyChatInputRef.current.trim();
     const hasAttachments = proxyAttachments.length > 0 || proxyPinnedItems.length > 0;
     const ownerAtSend = activeChatIdRef.current || 'new_chat';
     const controlsAtSend = readStoredProxyControlSettings(ownerAtSend);
@@ -3649,7 +3665,7 @@ function DeepWorkUI() {
       paths: Array.from(new Set([workspacePath, ...(mainComposer?.pinnedItems || []).map(item => item.path)].filter((value): value is string => Boolean(value)))),
       runLocation: readChatRunLocation(chatsRef.current.find(chat => chat.id === requestChatId), mainComposer?.runLocation),
     };
-    if (dictationTargetRef.current === 'proxy') stopSpeechDictation();
+    stopProxyDictation();
     proxyLoadingChatIdsRef.current.add(requestChatId);
     setProxyChatLoading(true);
     setProxyComposerError('');
@@ -3797,7 +3813,7 @@ function DeepWorkUI() {
         setProxyChatLoading(false);
       }
     }
-  }, [activeChatId, activeWorkspacePath, terminalDraftId, proxyAttachments, proxyChatInput, proxyChatLoading, proxyModelEntries, proxyPinnedItems]);
+  }, [activeChatId, activeWorkspacePath, terminalDraftId, proxyAttachments, proxyChatLoading, proxyDictationPhase, proxyModelEntries, proxyPinnedItems, setProxyChatInput, stopProxyDictation]);
 
   const getProxyWindowBounds = useCallback(() => {
     const pane = conversationPaneRef.current;
@@ -4108,168 +4124,6 @@ function DeepWorkUI() {
   // Track notified chats to prevent duplicate popups (StrictMode/Overlapping Fetch fix)
   const notifiedChatIdsRef = useRef<Set<string>>(new Set());
   const gatewayReplyRunIdsRef = useRef<Set<string>>(new Set());
-
-  // Dictation stays live until the user turns it off. The desktop app captures
-  // clean PCM here and sends it to the bundled local whisper.cpp runtime.
-  const speechRecognitionRef = useRef<ReturnType<typeof createDictationCapture> | null>(null);
-  const dictationShouldRunRef = useRef(false);
-  const [dictationPhase, setDictationPhase] = useState<DictationPhase>('idle');
-  const dictationSessionRef = useRef<string | null>(null);
-  const dictationRevisionRef = useRef(0);
-  const dictationOwnerRef = useRef<string | null>(null);
-  const dictationTargetRef = useRef<'main' | 'proxy'>('main');
-  const getDictationOwner = () => dictationTargetRef.current === 'proxy'
-    ? `${activeChatIdRef.current || 'new_chat'}::proxy-manager`
-    : composerStateKey(activeChatIdRef.current || 'new_chat', activeComposerSurfaceRef.current);
-  const dictationFinishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const dictationBaseTextRef = useRef('');
-  const dictationCommittedTextRef = useRef('');
-  const lastDictationRenderRef = useRef<string | null>(null);
-  const dictationRenderedValuesRef = useRef<Set<string>>(new Set());
-  const rememberDictationRender = useCallback((value: string) => {
-    const renderedValues = dictationRenderedValuesRef.current;
-    renderedValues.add(value);
-    while (renderedValues.size > 12) {
-      const oldest = renderedValues.values().next().value;
-      if (typeof oldest !== 'string') break;
-      renderedValues.delete(oldest);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (dictationTargetRef.current !== 'main') return;
-    if (dictationRenderedValuesRef.current.delete(inputValue)) return;
-    if (
-      dictationSessionRef.current !== null &&
-      lastDictationRenderRef.current !== null &&
-      inputValue !== lastDictationRenderRef.current
-    ) {
-      // The user edited the composer while dictation was active. Make that
-      // exact draft the new base so a later speech event cannot restore an old
-      // value or erase the edit.
-      dictationBaseTextRef.current = inputValue;
-      dictationCommittedTextRef.current = '';
-      dictationRevisionRef.current += 1;
-      (window as any).electronAPI?.resetSpeechDictation?.(dictationSessionRef.current, dictationRevisionRef.current);
-      lastDictationRenderRef.current = inputValue;
-    }
-  }, [inputValue]);
-
-  useEffect(() => {
-    if (dictationTargetRef.current !== 'proxy' || !dictationSessionRef.current) return;
-    if (dictationRenderedValuesRef.current.delete(proxyChatInput)) return;
-    if (proxyChatInput === lastDictationRenderRef.current) return;
-    dictationBaseTextRef.current = proxyChatInput;
-    dictationCommittedTextRef.current = '';
-    dictationRevisionRef.current += 1;
-    (window as any).electronAPI?.resetSpeechDictation?.(dictationSessionRef.current, dictationRevisionRef.current);
-    lastDictationRenderRef.current = proxyChatInput;
-  }, [proxyChatInput]);
-
-  const stopSpeechDictation = useCallback((discard = true) => {
-    const sessionId = dictationSessionRef.current;
-    // A second stop must not resolve before the first drain and drop its text.
-    if (!discard && sessionId && !dictationShouldRunRef.current) return;
-    dictationShouldRunRef.current = false;
-    if (discard) dictationSessionRef.current = null;
-    if (dictationFinishTimerRef.current) {
-      clearTimeout(dictationFinishTimerRef.current);
-      dictationFinishTimerRef.current = null;
-    }
-    const recognition = speechRecognitionRef.current;
-    speechRecognitionRef.current = null;
-    try { recognition?.stop?.(); } catch { }
-    setIsRecording(false);
-    setDictationPhase('idle');
-    if (discard) {
-      lastDictationRenderRef.current = null;
-      dictationRenderedValuesRef.current.clear();
-    }
-    if (!sessionId) return;
-    if (!discard) {
-      dictationFinishTimerRef.current = setTimeout(() => {
-        if (dictationSessionRef.current !== sessionId) return;
-        dictationFinishTimerRef.current = null;
-        dictationSessionRef.current = null;
-        lastDictationRenderRef.current = null;
-        dictationRenderedValuesRef.current.clear();
-        setDictationPhase('idle');
-        void Promise.resolve((window as any).electronAPI?.stopSpeechDictation?.(sessionId, true)).catch(() => {});
-        alert('Transcription took too long. Your existing text is kept. Try the microphone again.');
-      }, DICTATION_FINISH_TIMEOUT_MS);
-    }
-    // Stopping via the mic drains the final audio. Sending, navigating or
-    // switching voice modes discards pending results before the draft changes.
-    void Promise.resolve((window as any).electronAPI?.stopSpeechDictation?.(sessionId, discard))
-      .catch(() => {
-        if (dictationSessionRef.current === sessionId) alert('Could not finish transcription. Your existing text is kept. Try the microphone again.');
-      })
-      .finally(() => {
-        if (dictationSessionRef.current !== sessionId) return;
-        if (dictationFinishTimerRef.current) clearTimeout(dictationFinishTimerRef.current);
-        dictationFinishTimerRef.current = null;
-        dictationSessionRef.current = null;
-        setDictationPhase('idle');
-        lastDictationRenderRef.current = null;
-        dictationRenderedValuesRef.current.clear();
-      });
-  }, []);
-
-  useEffect(() => () => stopSpeechDictation(), [stopSpeechDictation]);
-
-  useEffect(() => {
-    const owner = getDictationOwner();
-    if (dictationSessionRef.current && (dictationOwnerRef.current !== owner || (dictationTargetRef.current === 'proxy' && !showProxyChat))) stopSpeechDictation();
-  });
-
-  useEffect(() => {
-    const desktopApi = (window as any).electronAPI;
-    if (typeof desktopApi?.onSpeechDictationEvent !== 'function') return;
-    return desktopApi.onSpeechDictationEvent((event: any) => {
-      if (!dictationSessionRef.current || event?.sessionId !== dictationSessionRef.current) return;
-      const owner = getDictationOwner();
-      if (dictationOwnerRef.current !== owner) {
-        stopSpeechDictation();
-        return;
-      }
-      const type = String(event?.type || '');
-      const text = String(event?.text || '');
-      if (type === 'processing' && !dictationShouldRunRef.current) {
-        setDictationPhase('finishing');
-      } else if (type === 'capture-limit') {
-        stopSpeechDictation(false);
-      } else if (type === 'partial' || type === 'final') {
-        if (event.revision !== dictationRevisionRef.current) return;
-        // Native events are full snapshots, including revisions of the current
-        // audio window. Never concatenate two versions of the same utterance.
-        dictationCommittedTextRef.current = text;
-        const base = dictationBaseTextRef.current;
-        const nextText = text ? base + (base && !/\s$/.test(base) ? ' ' : '') + text : base;
-        lastDictationRenderRef.current = nextText;
-        rememberDictationRender(nextText);
-        if (dictationTargetRef.current === 'proxy') setProxyChatInput(nextText);
-        else {
-          inputValueRef.current = nextText;
-          updateInputValue(nextText);
-        }
-      } else if (type === 'error') {
-        stopSpeechDictation();
-        alert(text || 'Local voice dictation could not start. Check microphone permission and try again.');
-      } else if (type === 'stopped') {
-        if (dictationFinishTimerRef.current) clearTimeout(dictationFinishTimerRef.current);
-        dictationFinishTimerRef.current = null;
-        dictationShouldRunRef.current = false;
-        dictationSessionRef.current = null;
-        const recognition = speechRecognitionRef.current;
-        speechRecognitionRef.current = null;
-        try { recognition?.stop?.(); } catch { }
-        lastDictationRenderRef.current = null;
-        dictationRenderedValuesRef.current.clear();
-        setIsRecording(false);
-        setDictationPhase('idle');
-      }
-    });
-  }, [rememberDictationRender, stopSpeechDictation, updateInputValue]);
 
   // ═══════════════════════════════════════════════════════════════
   // AGENT LIVE — provider-specific realtime voice conversations
@@ -12026,87 +11880,18 @@ function DeepWorkUI() {
     await handleSend();
   };
 
-  const toggleSpeech = async (target: 'main' | 'proxy' = 'main') => {
-    if (dictationSessionRef.current && !dictationShouldRunRef.current && dictationTargetRef.current === target) return;
-    if (dictationShouldRunRef.current) {
-      const sameTarget = dictationTargetRef.current === target;
-      stopSpeechDictation(!sameTarget);
-      if (sameTarget) return;
-    }
-    if (dictationSessionRef.current) stopSpeechDictation();
-    if (liveSessionTokenRef.current || liveSessionRef.current) stopLiveSession();
-    const desktopApi = (window as any).electronAPI;
-    if (typeof desktopApi?.startSpeechDictation !== 'function' || typeof desktopApi?.pushSpeechDictationAudio !== 'function'
-      || typeof desktopApi?.stopSpeechDictation !== 'function' || typeof desktopApi?.onSpeechDictationEvent !== 'function') {
-      alert('Local whisper.cpp dictation is available in the EterX desktop app.');
-      return;
-    }
-
-    // Reserve ownership before the first permission await, so a second click
-    // cancels this startup rather than opening another microphone stream.
-    const sessionId = crypto.randomUUID();
-    dictationTargetRef.current = target;
-    dictationSessionRef.current = sessionId;
-    dictationOwnerRef.current = getDictationOwner();
-    dictationRevisionRef.current = 0;
-    dictationBaseTextRef.current = target === 'proxy' ? proxyChatInput : inputValueRef.current;
-    dictationCommittedTextRef.current = '';
-    lastDictationRenderRef.current = dictationBaseTextRef.current;
-    dictationRenderedValuesRef.current.clear();
-    dictationShouldRunRef.current = true;
-    setIsRecording(true);
-    setDictationPhase('starting');
-    const isCurrentRecording = () => dictationSessionRef.current === sessionId && dictationShouldRunRef.current &&
-      dictationOwnerRef.current === getDictationOwner();
-
-    let capture: ReturnType<typeof createDictationCapture> | null = null;
-    try {
-      capture = createDictationCapture(pcm => {
-        if (isCurrentRecording()) desktopApi.pushSpeechDictationAudio(pcm, sessionId, dictationRevisionRef.current);
-      }, () => { if (isCurrentRecording()) stopSpeechDictation(false); });
-      speechRecognitionRef.current = capture;
-      await capture.ready;
-      if (!isCurrentRecording()) { capture.stop(); return; }
-      const desktopPermission = await desktopApi.requestLiveMediaPermissions?.();
-      if (!isCurrentRecording()) return;
-      if (['denied', 'restricted'].includes(String(desktopPermission?.microphone || ''))) {
-        throw new Error('Microphone permission is blocked. Allow EterX to use the microphone in system settings.');
-      }
-      await appStorageReady;
-      if (!isCurrentRecording()) return;
-      let speechModel = 'large-v3-q5_0';
-      let speechLanguage = 'auto';
-      let microphoneDeviceId = 'default';
-      try {
-        const savedSettings = JSON.parse(appStorage.getItem(SETTINGS_STORAGE_KEY) || '{}');
-        if (typeof savedSettings.dictationModel === 'string' && savedSettings.dictationModel) speechModel = savedSettings.dictationModel;
-        if (typeof savedSettings.dictationLanguage === 'string') speechLanguage = savedSettings.dictationLanguage;
-        if (typeof savedSettings.microphoneDeviceId === 'string') microphoneDeviceId = savedSettings.microphoneDeviceId;
-      } catch {}
-      // Auto-detection remains the default; an explicit language comes from
-      // General settings, independently of the desktop's display language.
-      const nativeResult = await desktopApi.startSpeechDictation(speechLanguage, sessionId, speechModel);
-      if (!isCurrentRecording()) {
-        capture.stop();
-        void desktopApi.stopSpeechDictation(sessionId, true).catch(() => {});
-        return;
-      }
-      if (nativeResult?.cancelled) { stopSpeechDictation(); return; }
-      if (!nativeResult?.started) throw new Error(nativeResult?.error || 'Local whisper.cpp could not start.');
-      // Edits may have happened while the native engine was starting.
-      desktopApi.resetSpeechDictation?.(sessionId, dictationRevisionRef.current);
-      if (await capture.start(microphoneDeviceId) && isCurrentRecording()) setDictationPhase('listening');
-    } catch (error: any) {
-      capture?.stop();
-      if (dictationSessionRef.current !== sessionId) return;
-      stopSpeechDictation();
-      const message = formatAgentErrorDetail(error, 'Local voice dictation could not start.');
-      if (/permission|notallowed/i.test(message) && typeof desktopApi?.showMicrophonePermissionHelp === 'function') {
-        await desktopApi.showMicrophonePermissionHelp();
+  const toggleSpeech = (target: 'main' | 'proxy' = 'main') => {
+    const dictation = target === 'proxy' ? proxyDictation : mainDictation;
+    if (dictation.phase === 'idle') {
+      if (target === 'proxy') {
+        stopMainDictation();
+        setProxyComposerError('');
       } else {
-        alert(message);
+        stopProxyDictation();
       }
+      if (liveSessionTokenRef.current || liveSessionRef.current) stopLiveSession();
     }
+    void dictation.toggle();
   };
   const handleOpenAgentTeam = useCallback((agentNameOrId?: string | null) => {
     if (agentNameOrId === undefined) return;
@@ -12246,7 +12031,7 @@ function DeepWorkUI() {
     const admissionKey = `${ chatId }:direct:${ subAgentIdentity || agentName }`;
     if (subAgentSendAdmissionsRef.current.has(admissionKey)) return;
 
-    if (dictationSessionRef.current) stopSpeechDictation();
+    stopMainDictation();
     const currentInputValue = inputValueRef.current;
     if (!currentInputValue.trim() && attachments.length === 0) return;
     subAgentSendAdmissionsRef.current.add(admissionKey);
@@ -12402,7 +12187,7 @@ function DeepWorkUI() {
     } finally {
       subAgentSendAdmissionsRef.current.delete(admissionKey);
     }
-  }, [activeChatId, activeSubAgentTab, agentMode, attachments, isRecording, subAgentNextModelSelections, thinkingLevel, traceLogs, updateAttachments, updateInputValue]);
+  }, [activeChatId, activeSubAgentTab, agentMode, attachments, stopMainDictation, subAgentNextModelSelections, thinkingLevel, traceLogs, updateAttachments, updateInputValue]);
 
   const restoreComposerDraftIfEmpty = (
     targetChatId: string | null,
@@ -12446,7 +12231,7 @@ function DeepWorkUI() {
       onScheduledTaskDeferred?: () => void;
     },
   ): Promise<boolean> => {
-    if (dictationSessionRef.current && !runOptionsOverride?.backgroundChat) stopSpeechDictation();
+    if (!runOptionsOverride?.backgroundChat) stopMainDictation();
     const currentInputValue = inputValueRef.current;
     const promptText = (typeof overridePrompt === 'string' ? overridePrompt : currentInputValue).trim();
     const requestedAttachments = overrideAttachments ?? attachments;
@@ -17654,6 +17439,7 @@ function DeepWorkUI() {
                                     aria-label="Message the proxy agent"
                                     value={proxyChatInput}
                                     onChange={(e) => {
+                                      proxyDictation.reset(e.target.value);
                                       setProxyChatInput(e.target.value);
                                       if (!customInputHeight) {
                                         e.target.style.height = 'auto';
@@ -17719,8 +17505,9 @@ function DeepWorkUI() {
                                       selection={effectiveProxyModelSelection}
                                       entries={proxyModelEntries}
                                       onSelect={handleProxyModelSelectionChange}
-                                      dictationPhase={dictationTargetRef.current === 'proxy' ? dictationPhase : 'idle'}
-                                      onDictation={() => void toggleSpeech('proxy')}
+                                      dictationPhase={proxyDictation.phase}
+                                      dictationMessage={proxyDictation.message}
+                                      onDictation={() => toggleSpeech('proxy')}
                                       busy={proxyChatLoading}
                                       sendDisabled={!proxyEnabled || proxyPaused || !selectedModel || (!proxyChatInput.trim() && proxyAttachments.length === 0 && proxyPinnedItems.length === 0)}
                                     />
@@ -17851,16 +17638,17 @@ function DeepWorkUI() {
                       onCancelChatInstruction={activeChatId && !activeSubAgentTab ? id => cancelChatInstruction(activeChatId, id) : undefined}
                       inputValueRevision={inputValueRevision}
                       setInputValue={updateInputValue}
-                      onInputValueChange={updateInputValueDraft}
+                      onInputValueChange={handleInputDraftChange}
                       isThinking={composerIsThinking}
                       approvalRunActive={Boolean(isThinking || hasActiveSubAgentRuns)}
                       canStop={Boolean(canStopSelectedFeed)}
-                      isRecording={isRecording && dictationTargetRef.current === 'main'}
-                      dictationPhase={dictationTargetRef.current === 'main' ? dictationPhase : 'idle'}
+                      isRecording={mainDictation.isRecording}
+                      dictationPhase={mainDictation.phase}
+                      dictationMessage={mainDictation.message}
                       handleSend={activeSubAgentTab ? handleSendSubAgentMessage : handleSend}
                       handleStop={handleStopSelectedFeed}
                       handleSteer={activeSubAgentTab ? handleSendSubAgentMessage : handleSteer}
-                      toggleSpeech={() => void toggleSpeech()}
+                      toggleSpeech={() => toggleSpeech()}
                       attachments={attachments}
                       setAttachments={updateOwnedAttachments}
                       greeting={greeting}

@@ -1,8 +1,10 @@
 export type DictationPhase = 'idle' | 'starting' | 'listening' | 'finishing';
 
-// The desktop engine has a five-minute limit for draining buffered speech.
-// Allow time for its terminal event, then recover even if IPC is interrupted.
+// Leave time for the desktop engine's five-minute drain and its final IPC event.
 export const DICTATION_FINISH_TIMEOUT_MS = 315_000;
+
+const DICTATION_PROCESSOR_URL = '/audio/dictation-processor.js';
+const FLUSH_TIMEOUT_MS = 500;
 
 export function microphoneConstraints(deviceId?: string, extra: MediaTrackConstraints = {}): MediaTrackConstraints {
   return {
@@ -27,70 +29,88 @@ export async function captureMicrophone(deviceId?: string, extra: MediaTrackCons
   }
 }
 
-// Construct during the user's click so resuming audio is permitted, even if
-// preparing the selected local model takes time before capture begins.
-export function createDictationCapture(onAudio: (pcm: ArrayBuffer) => void, onEnded: () => void) {
-  let context: AudioContext;
-  try { context = new AudioContext({ sampleRate: 16000, latencyHint: 'interactive' }); }
-  catch { context = new AudioContext({ latencyHint: 'interactive' }); }
+// Resume during the click, before waiting for permission or model loading.
+export function createDictationCapture(
+  onAudio: (pcm: ArrayBuffer, revision: number) => void,
+  onEnded: () => void,
+  onError: (message: string) => void,
+) {
+  const context = new AudioContext({ latencyHint: 'interactive' });
   let stopped = false;
+  let revision = 0;
   let stream: MediaStream | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
-  let processor: ScriptProcessorNode | null = null;
-  let gain: GainNode | null = null;
-  const ready = context.resume();
+  let processor: AudioWorkletNode | null = null;
+  let completeFlush: (() => void) | null = null;
+  const ready = Promise.all([
+    context.resume(),
+    context.audioWorklet?.addModule(DICTATION_PROCESSOR_URL) ?? Promise.reject(new Error('Audio processing is unavailable in this app session.')),
+  ]);
+
   const stop = () => {
+    if (stopped) return;
     stopped = true;
-    if (processor) processor.onaudioprocess = null;
-    try { processor?.disconnect(); } catch {}
-    try { source?.disconnect(); } catch {}
-    try { gain?.disconnect(); } catch {}
+    completeFlush?.();
     stream?.getTracks().forEach(track => track.stop());
+    source?.disconnect();
+    processor?.disconnect();
+    processor?.port.close();
     if (context.state !== 'closed') void context.close().catch(() => {});
   };
+
   return {
     ready,
     stop,
+    reset(nextRevision: number) {
+      revision = nextRevision;
+      if (!stopped) processor?.port.postMessage({ type: 'reset', revision });
+    },
+    async finish() {
+      if (!processor || stopped) return;
+      const port = processor.port;
+      try {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(() => completeFlush?.(), FLUSH_TIMEOUT_MS);
+          completeFlush = () => {
+            clearTimeout(timer);
+            completeFlush = null;
+            resolve();
+          };
+          port.postMessage({ type: 'finish' });
+        });
+      } finally {
+        stop();
+      }
+    },
     async start(deviceId?: string) {
       if (stopped) return false;
       stream = await captureMicrophone(deviceId);
-      if (stopped) { stream.getTracks().forEach(track => track.stop()); return false; }
+      if (stopped) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
+      const tracks = stream.getAudioTracks();
+      if (!tracks.some(track => track.readyState === 'live')) throw new Error('The microphone disconnected. Reconnect it and try again.');
+      tracks.forEach(track => track.addEventListener('ended', () => { if (!stopped) onEnded(); }, { once: true }));
       source = context.createMediaStreamSource(stream);
-      processor = context.createScriptProcessor(1024, 1, 1);
-      gain = context.createGain();
-      gain.gain.value = 0;
-      let sum = 0;
-      let weight = 0;
-      const ratio = context.sampleRate / 16000;
-      processor.onaudioprocess = event => {
+      processor = new AudioWorkletNode(context, 'eterx-dictation', {
+        channelCount: 1,
+        channelCountMode: 'explicit',
+        outputChannelCount: [1],
+        processorOptions: { revision },
+      });
+      processor.onprocessorerror = () => {
+        if (!stopped) onError('Microphone audio processing stopped. Try the microphone again.');
+      };
+      processor.port.onmessage = ({ data }) => {
         if (stopped) return;
-        const input = event.inputBuffer.getChannelData(0);
-        const pcm = new Int16Array(Math.ceil(input.length / ratio) + 1);
-        let length = 0;
-        for (let index = 0; index < input.length; index++) {
-          const value = input[index];
-          let remaining = 1;
-          while (remaining > 1e-8) {
-            const portion = Math.min(remaining, ratio - weight);
-            sum += value * portion;
-            weight += portion;
-            remaining -= portion;
-            if (weight >= ratio - 1e-8) {
-              const sample = Math.max(-1, Math.min(1, sum / weight));
-              pcm[length++] = sample < 0 ? sample * 32768 : sample * 32767;
-              sum = 0;
-              weight = 0;
-            }
-          }
-        }
-        if (length) onAudio(pcm.slice(0, length).buffer as ArrayBuffer);
+        if (data.type === 'flushed') completeFlush?.();
+        else if (data.revision === revision) onAudio(data.pcm, data.revision);
       };
       source.connect(processor);
-      processor.connect(gain);
-      gain.connect(context.destination);
-      stream.getAudioTracks().forEach(track => track.addEventListener('ended', () => { if (!stopped) onEnded(); }, { once: true }));
-      await context.resume();
-      return !stopped;
+      // The worklet emits silence to the output and sends the captured PCM over its port.
+      processor.connect(context.destination);
+      return true;
     },
   };
 }

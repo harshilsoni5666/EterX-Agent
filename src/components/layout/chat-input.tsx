@@ -298,6 +298,7 @@ export interface ChatInputProps {
   canStop?: boolean;
   isRecording: boolean;
   dictationPhase?: DictationPhase;
+  dictationMessage?: string;
   handleSend: () => void;
   handleStop: () => void | Promise<boolean>;
   handleSteer?: () => void;  // Send live steering to running agent
@@ -1075,7 +1076,7 @@ const TaskTrackerDock = React.memo(({
 
 export const ChatInput: React.FC<ChatInputProps> = ({
   showVoiceControls = true,
-  inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, isRecording, dictationPhase = isRecording ? 'listening' : 'idle', handleSend, handleStop, handleSteer = () => { },
+  inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, isRecording, dictationPhase = isRecording ? 'listening' : 'idle', dictationMessage, handleSend, handleStop, handleSteer = () => { },
   approvalRunActive = isThinking,
   toggleSpeech, attachments, setAttachments, greeting, traceLogsLength,
   agentMode = 'think', onModeChange = () => { },
@@ -2247,14 +2248,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : hasComposerPayload || !showVoiceControls
         ? 'send'
         : 'live';
-  const composerActionLabel = composerAction === 'stop'
+  const finishingDictation = dictationPhase === 'finishing';
+  const waitForDictation = finishingDictation && (composerAction === 'send' || composerAction === 'live');
+  const composerActionLabel = waitForDictation ? 'Finishing transcription' : composerAction === 'stop'
     ? isStopping ? 'Stopping agent' : 'Stop agent'
     : composerAction === 'network-paused'
       ? 'Waiting for network'
       : composerAction === 'live'
         ? hasBackgroundLiveSession ? 'Move Live to this chat' : 'Start Live Conversation'
         : isAgentRunning ? 'Send follow-up' : 'Send message';
-  const composerActionTooltip = composerAction === 'send'
+  const composerActionTooltip = composerAction === 'send' && !waitForDictation
     ? !hasComposerPayload ? 'Type a message to send'
       : hasErroredAttachments ? 'Remove failed attachment'
         : hasPreparingAttachments ? 'Preparing media'
@@ -2355,7 +2358,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [activeChatId, chatMode, attachments.length, setPlanModeActive, replaceComposerDraft, taskTracker, onImplementPlan, implementPlan, isAgentRunning, handleSteer, withPreparedWorkspace, handleSend, ownsComposer]);
 
   useEffect(() => {
-    if (isLiveActive || isStopping || managedWorkspace.busy || queuedSendRef.current !== activeComposerChatKey || hasPreparingAttachments || hasErroredAttachments) return;
+    if (finishingDictation || isLiveActive || isStopping || managedWorkspace.busy || queuedSendRef.current !== activeComposerChatKey || hasPreparingAttachments || hasErroredAttachments) return;
     if (!latestInputValueRef.current.trim() && attachments.length === 0) {
       queuedSendRef.current = null;
       return;
@@ -2373,9 +2376,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     void dispatchPrompt();
-  }, [isLiveActive, isStopping, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isNetworkPaused, isAgentRunning, dispatchPrompt, showComposerNotice]);
+  }, [finishingDictation, isLiveActive, isStopping, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isNetworkPaused, isAgentRunning, dispatchPrompt, showComposerNotice]);
 
   const submitPrompt = useCallback(() => {
+    if (finishingDictation) return;
     if (modeRequestsRef.current.has(`${activeComposerChatKey}:plan`) || implementingPlan.current) return;
     if (isStopping && !isLiveActive) return;
     if (managedWorkspace.busy) {
@@ -2428,7 +2432,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     // when Enter is pressed while the UI is transitioning between states.
     if (!hasCurrentPayload) return;
     void dispatchPrompt();
-  }, [managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
+  }, [finishingDictation, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
 
   const slashMenuVisible = slashStart !== null && !slashPanel && liveState === 'idle';
   const isSlashCommandDisabled = useCallback((command: SlashCommand) => {
@@ -4265,16 +4269,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </AnimatePresence>}
               </div>
 
-              {showVoiceControls && <DictationButton phase={dictationPhase} onClick={toggleSpeech} />}
+              {showVoiceControls && <DictationButton phase={dictationPhase} message={dictationMessage} onClick={toggleSpeech} />}
 
               <div className="eterx-composer-action-slot">
                 <Tooltip text={composerActionTooltip} side="top">
                   <button
                     type="button"
                     onClick={composerAction === 'stop' ? handleStopClick : composerAction === 'network-paused' ? onNetworkPausedAction : composerAction === 'live' ? startLiveWithWorkspace : submitPrompt}
-                    disabled={isStopping || (composerAction === 'send' && !hasComposerPayload) || ((composerAction === 'send' || composerAction === 'live') && managedWorkspace.busy)}
+                    disabled={isStopping || waitForDictation || (composerAction === 'send' && !hasComposerPayload) || ((composerAction === 'send' || composerAction === 'live') && managedWorkspace.busy)}
                     aria-label={composerActionLabel}
-                    aria-busy={isStopping || composerAction === 'network-paused'}
+                    aria-busy={isStopping || waitForDictation || composerAction === 'network-paused'}
                     data-active={composerAction === 'live' && hasAnyLiveSession ? 'true' : undefined}
                     className={`eterx-control-button w-[38px] h-[38px] shrink-0 flex items-center justify-center rounded-full bg-[#292929] text-white shadow-none group relative overflow-hidden ${
                       composerAction === 'stop'
