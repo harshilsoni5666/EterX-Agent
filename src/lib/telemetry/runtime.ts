@@ -89,9 +89,9 @@ function localStore() {
   return state.store ??= openOutbox();
 }
 
-function withStore<T>(use: (store: ReturnType<typeof openOutbox>) => T): T | undefined {
+function withStore<T>(operation: (store: ReturnType<typeof openOutbox>) => T): T | undefined {
   if (state.retryStorageAt > Date.now()) return;
-  try { return use(localStore()); } catch {
+  try { return operation(localStore()); } catch {
     state.retryStorageAt = Date.now() + 5_000;
     console.warn('[Telemetry] Local outbox is temporarily unavailable.');
   }
