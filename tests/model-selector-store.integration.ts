@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { formatModelName, groupModelsByProvider } from '../src/lib/agent/model-presentation';
+import { filterModelGroups, formatModelName, groupModelsByProvider } from '../src/lib/agent/model-presentation';
 import {
   AUTO_MODEL_SELECTION,
   composeApiKeysForSelection,
@@ -38,6 +38,25 @@ assert.deepEqual(groupModelsByProvider(crossProviderModels), [
 assert.equal(crossProviderModels[0].modelId, 'vendor/new-model:free');
 assert.notEqual(modelEntryKey('openrouter', 'vendor/new-model'), modelEntryKey('groq', 'vendor/new-model'));
 assert.deepEqual(groupModelsByProvider([]), []);
+
+const searchableModels = crossProviderModels.map(({ provider, modelId }) => ({
+  provider,
+  label: formatModelName(modelId),
+  modelName: modelId,
+}));
+const searchableGroups = groupModelsByProvider(searchableModels);
+const providerLabels = { 'future-gateway': 'Future Gateway', 'direct-vendor': 'Direct Vendor' };
+assert.deepEqual(filterModelGroups(searchableGroups, 'NEW model', providerLabels), [
+  { provider: 'future-gateway', models: [searchableModels[0]] },
+  { provider: 'direct-vendor', models: [searchableModels[1]] },
+]);
+assert.deepEqual(filterModelGroups(searchableGroups, 'model:free Future', providerLabels), [
+  { provider: 'future-gateway', models: [searchableModels[0]] },
+]);
+assert.deepEqual(filterModelGroups(searchableGroups, 'future-gateway', providerLabels), [searchableGroups[0]]);
+assert.deepEqual(filterModelGroups(searchableGroups, 'direct vendor another', providerLabels), []);
+assert.deepEqual(filterModelGroups(searchableGroups, ' / ', providerLabels), []);
+assert.equal(filterModelGroups(searchableGroups, '  ', providerLabels), searchableGroups);
 
 const first = ensureModelSelectorEntry([], 'openrouter', 'openai/gpt-test-a');
 const multiple = ensureModelSelectorEntry(first, 'openrouter', 'anthropic/claude-test-b');

@@ -36,7 +36,7 @@ import type { DictationPhase } from '../../lib/microphone';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
-import { ChatModelPicker, type ModelPickerScrollPositions } from './chat-model-picker';
+import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerView } from './chat-model-picker';
 import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { ConnectorsModal } from './connectors-modal';
 import { AgentFace } from '../chat/agent-face';
@@ -1166,9 +1166,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const activeComposerChatKey = activeChatId || 'new_chat';
   const isStopping = stoppingChatIds.has(activeComposerChatKey);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const modelPickerDialogId = React.useId();
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
-  const [modelPickerInstance, setModelPickerInstance] = useState(0);
-  const [modelPickerProvider, setModelPickerProvider] = useState<MainAgentProvider | null>(null);
+  const [modelPickerView, setModelPickerView] = useState<ModelPickerView | null>(null);
   const modelPickerScrollPositions = useRef<ModelPickerScrollPositions>(new Map());
   const closeModelPicker = useCallback(() => setShowModelMenu(false), []);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
@@ -4176,14 +4176,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   onClick={() => {
                     if (!showModelMenu) {
                       setModelCatalogLoading(modelOptions.length === 0);
-                      setModelPickerInstance(instance => instance + 1);
                     }
-                    setShowModelMenu(!showModelMenu);
+                    setShowModelMenu(open => !open);
                   }}
                   data-open={showModelMenu ? 'true' : undefined}
                   aria-expanded={showModelMenu}
                   aria-haspopup="dialog"
-                  aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : `Selected model: ${modelDisplayLabel}`}
+                  aria-controls={showModelMenu ? modelPickerDialogId : undefined}
+                  aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
                   className={`eterx-model-button ${ isCompressed ? 'mr-0 max-w-[160px] pl-2.5 pr-1' : 'mr-1 pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5"
@@ -4228,14 +4228,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       )}
                   </div>
                   <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">
-                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-150 group-hover:text-white ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
+                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-[120ms] group-hover:text-white motion-reduce:transition-none ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
                   </span>
                 </button>
 
                 {workspaceVisible && <AnimatePresence initial={false}>
                   {showModelMenu && (
                     <ChatModelPicker
-                      key={modelPickerInstance}
+                      key="chat-model-picker"
+                      id={modelPickerDialogId}
                       anchorRef={modelSelectorRef}
                       openBelow={isNewChatHome}
                       models={modelOptions}
@@ -4253,8 +4254,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         onOpenSettingsTab('subscription', 'claude-code');
                       } : undefined}
                       selectedModel={selectedModel}
-                      browsedProvider={modelPickerProvider}
-                      onBrowseProvider={setModelPickerProvider}
+                      browsedView={modelPickerView}
+                      onBrowseView={setModelPickerView}
                       scrollPositions={modelPickerScrollPositions}
                       providerLabels={MODEL_PROVIDER_LABEL}
                       getThinkingOptions={getThinkingLevelOptions}

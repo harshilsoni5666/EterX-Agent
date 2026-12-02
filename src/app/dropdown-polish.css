@@ -206,19 +206,6 @@
   backdrop-filter: blur(22px) saturate(145%) !important;
 }
 
-/* Use the dark composer menu text color on the charcoal surface in both themes. */
-:root[data-theme] .eterx-model-thinking-popout.eterx-model-picker-thinking {
-  --composer-menu-ink: #e8e8e8;
-  --foreground: var(--composer-menu-ink);
-  --eterx-menu-hover: rgb(255 255 255 / 8%);
-  background: #171717 !important;
-  border-color: #404040 !important;
-}
-
-:root[data-theme] .eterx-model-thinking-popout.eterx-model-picker-thinking button[aria-checked="true"] {
-  --eterx-menu-hover: rgb(255 255 255 / 15%);
-}
-
 @media (prefers-reduced-motion: reduce) {
   :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-help-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-proxy-popout-item, .eterx-github-menu button, .eterx-github-submenu button) {
     transition: none !important;
