@@ -45,6 +45,7 @@ import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
 import type { RunLocation } from '../lib/managed-workspaces';
 import { SideWorkspace } from '../components/chat/side-workspace';
+import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
 import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
@@ -17276,6 +17277,7 @@ function DeepWorkUI() {
                     </AnimatePresence>
                   </div>
                 )}
+                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && activeChatId && <WorkspaceWorkbenchSync key={activeChatId} chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && (
                   <>

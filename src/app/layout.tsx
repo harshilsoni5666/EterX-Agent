@@ -14,6 +14,7 @@ import './conversation-layout.css';
 import './side-workspace.css';
 import './workspace-workbench.css';
 import './git-workspace.css';
+import './development-workspace.css';
 import './turn-changes.css';
 import './dropdown-polish.css';
 import './work-panel.css';

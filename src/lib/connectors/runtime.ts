@@ -73,6 +73,9 @@ function connectorBaseUrl(record: ConnectorRecord): string {
 
 function authHeaders(record: ConnectorRecord): Record<string, string> {
   const credentials = record.credentials || {};
+  if (record.id === 'jira' && credentials.email && credentials.apiToken) {
+    return { Authorization: `Basic ${Buffer.from(`${credentials.email}:${credentials.apiToken}`).toString('base64')}` };
+  }
   const token = credentials.token
     || credentials.apiKey
     || credentials.accessToken
@@ -110,6 +113,10 @@ function parseBody(response: Response, raw: string): unknown {
 
 type ConnectorApiInput = { method?: string; path?: string; query?: Record<string, string | number | boolean>; body?: unknown; headers?: Record<string, string> };
 
+export class ConnectorApiError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
 export async function callConnectorApi(
   connectorId: string,
   input: ConnectorApiInput,
@@ -120,7 +127,7 @@ export async function callConnectorApi(
   return requestConnectorApi(record, input, options.signal);
 }
 
-async function requestConnectorApi(record: ConnectorRecord, input: ConnectorApiInput, signal?: AbortSignal) {
+export async function requestConnectorApi(record: ConnectorRecord, input: ConnectorApiInput, signal?: AbortSignal) {
   const baseUrl = connectorBaseUrl(record);
   if (!baseUrl) throw new Error(`Connector ${record.id} needs an API base URL before the agent can call it.`);
   const url = assertSafeUrl(String(input.path || '/'), baseUrl);
@@ -141,7 +148,7 @@ async function requestConnectorApi(record: ConnectorRecord, input: ConnectorApiI
   const data = parseBody(response, raw);
   if (!response.ok) {
     const message = typeof data === 'object' && data ? (data as any).message || (data as any).error : data;
-    throw new Error(redactCredentialValues(`${record.id} API returned ${response.status}: ${String(message || raw || response.statusText).slice(0, 500)}`, record));
+    throw new ConnectorApiError(redactCredentialValues(`${record.id} API returned ${response.status}: ${String(message || raw || response.statusText).slice(0, 500)}`, record), response.status);
   }
   return {
     status: response.status,
@@ -163,7 +170,12 @@ export async function testConnectorRecord(record: ConnectorRecord, signal?: Abor
     healthPath = `/${record.credentials.phoneNumberId}`;
   }
   try {
-    const result = await requestConnectorApi(record, { method: 'GET', path: healthPath }, signal);
+    const result = await requestConnectorApi(record, record.id === 'linear'
+      ? { method: 'POST', path: healthPath, body: { query: '{ viewer { id } }' } }
+      : { method: 'GET', path: healthPath }, signal);
+    if (record.id === 'linear' && !asObject(asObject(result.data).data).viewer) {
+      return { ok: false, status: 422, message: 'Linear could not verify this account. Check the API credential and endpoint.' };
+    }
     const type = result.headers['content-type'] || '';
     if (/text\/html/i.test(type) || (typeof result.data === 'string' && /^\s*(?:<!doctype html|<html)/i.test(result.data))) return { ok: false, status: result.status, message: 'The endpoint returned a web page. Use an authenticated API identity endpoint.' };
     const payload = asObject(result.data);

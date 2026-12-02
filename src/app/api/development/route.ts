@@ -1,0 +1,64 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { rejectCrossOrigin } from '../agent/_shared';
+import { ConnectorApiError } from '@/lib/connectors/runtime';
+import { GitError } from '@/lib/git/server';
+import { readSchema, scopeSchema, submissionSchema } from '@/lib/development/protocol';
+import { listRepositoryIssues, readRepositoryIssue, writeRepositoryIssue } from '@/lib/development/repository-issues';
+import { listTrackerIssues, listTrackerProjects, readTrackerIssue, writeTrackerIssue } from '@/lib/development/tracker-issues';
+import { DevelopmentError, developmentContext, errorMessage, providerFailureStatus, resolveDevelopment } from '@/lib/development/server';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+const reply = (value: unknown, status = 200) => NextResponse.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
+
+function failure(error: unknown) {
+  const status = error instanceof DevelopmentError || error instanceof GitError ? error.status
+    : error instanceof ConnectorApiError ? providerFailureStatus(error) : 502;
+  return reply({ error: errorMessage(error) }, status);
+}
+
+export async function GET(request: NextRequest) {
+  const denied = rejectCrossOrigin(request);
+  if (denied) return denied;
+  const values = Object.fromEntries(request.nextUrl.searchParams);
+  const scope = scopeSchema.safeParse(values);
+  const input = readSchema.safeParse(values);
+  if (!scope.success || !input.success) return reply({ error: 'Choose a valid repository and item.' }, 400);
+  try {
+    const client = await resolveDevelopment(scope.data, request.signal);
+    if (values.targetKey && values.targetKey !== client.target.key) {
+      return reply({ error: 'The remote or account has changed. Reopen the item in its original project.' }, 409);
+    }
+    const repository = client.target.provider === 'github' || client.target.provider === 'gitlab';
+    switch (input.data.action) {
+      case 'context': return reply(await developmentContext(client));
+      case 'projects': return reply(await listTrackerProjects(client));
+      case 'issues': return reply(await (repository ? listRepositoryIssues : listTrackerIssues)(client, input.data));
+      case 'issue': return reply(await (repository ? readRepositoryIssue : readTrackerIssue)(client, input.data.id));
+    }
+  } catch (error) { return failure(error); }
+}
+
+export async function POST(request: NextRequest) {
+  const denied = rejectCrossOrigin(request);
+  if (denied) return denied;
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+    return reply({ error: 'Expected a JSON request.' }, 415);
+  }
+  const raw = await request.text();
+  if (raw.length > 200_000) return reply({ error: 'The request is too large.' }, 413);
+  let json: unknown;
+  try { json = JSON.parse(raw); } catch { return reply({ error: 'Invalid JSON request.' }, 400); }
+  const parsed = submissionSchema.safeParse(json);
+  if (!parsed.success) return reply({ error: 'Confirm the action and check the submitted values.' }, 400);
+  try {
+    const { scope, targetKey, connectionVersion, input } = parsed.data;
+    const client = await resolveDevelopment(scope, request.signal);
+    if (targetKey !== client.target.key || connectionVersion !== client.target.connectionVersion) {
+      return reply({ error: 'The remote or account changed. Refresh and confirm the action again.' }, 409);
+    }
+    const repository = client.target.provider === 'github' || client.target.provider === 'gitlab';
+    return reply(await (repository ? writeRepositoryIssue : writeTrackerIssue)(client, input));
+  } catch (error) { return failure(error); }
+}

@@ -167,6 +167,14 @@ export async function getGitStatus(input: unknown, includeStats = false): Promis
   }
 }
 
+export async function readGitRemote(input: string, remote: string) {
+  const root = await repository(await directory(input));
+  const remotes = (await git(root, ['remote'])).trim().split(/\r?\n/);
+  if (!remote || !remotes.includes(remote)) throw new GitError('Select a configured Git remote.', 404);
+  const url = (await git(root, ['remote', 'get-url', '--', remote])).trim();
+  return { root, url };
+}
+
 function relativeFile(input: unknown) {
   if (typeof input !== 'string' || !input || input.length > 8192 || input.includes('\0') || path.isAbsolute(input) || /^[a-z]:/i.test(input) || input.split(/[\\/]/).some(part => part === '..' || part.toLowerCase() === '.git')) throw new GitError('Choose a file inside this repository.');
   return input;

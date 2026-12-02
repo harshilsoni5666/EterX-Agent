@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
+import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
+import type { DevelopmentLink } from '../../lib/development/links';
+import { WorkspaceIssues } from './workspace-development/issues';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
@@ -17,7 +19,7 @@ import { Tooltip } from '../ui/tooltip';
 type Selection = { kind: 'file'; path: string; staged: boolean } | { kind: 'commit' | 'stash'; hash: string; title: string };
 type Confirmation = { title: string; detail: string; label: string; danger?: boolean; input: GitMutation };
 type Lists = { key: string; branches?: Branch[]; commits?: GitCommit[]; stashes?: GitStash[]; hasMore?: boolean };
-const views = [{ id: 'changes', title: 'Changes', icon: FileDiff }, { id: 'branches', title: 'Branches', icon: GitBranch }, { id: 'history', title: 'History', icon: History }, { id: 'stashes', title: 'Stashes', icon: Archive }] as const;
+const views = [{ id: 'changes', title: 'Changes', icon: FileDiff }, { id: 'branches', title: 'Branches', icon: GitBranch }, { id: 'history', title: 'History', icon: History }, { id: 'stashes', title: 'Stashes', icon: Archive }, { id: 'issues', title: 'Issues', icon: CircleDot }] as const;
 const basename = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() || value;
 const isStaged = (file: GitFile) => !file.untracked && !file.conflicted && file.index !== ' ';
 const isUnstaged = (file: GitFile) => !file.conflicted && (file.untracked || file.working !== ' ');
@@ -55,8 +57,8 @@ function DiffPreview({ diff, loading, error }: { diff: GitDiff | null; loading: 
   </>;
 }
 
-export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile }: {
-  owner: string; tab: WorkspaceTab; isActive: boolean; workspacePath?: string | null; roots: string[]; rootsLoading: boolean; rootError: string;
+export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile }: {
+  owner: string; chatId: string | null; tab: WorkspaceTab; isActive: boolean; workspacePath?: string | null; roots: string[]; rootsLoading: boolean; rootError: string;
   onAddFolder: (root: string) => void; onOpenFile: (path: string, root?: string) => void;
 }) {
   const preferences = useGitPreferences();
@@ -66,6 +68,8 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
   const root = workspacePath || selectedRoot || roots[0] || '';
   const rootRef = useRef(root); rootRef.current = root;
   const [view, setView] = useState<GitView>(tab.gitNavigation?.view || tab.git?.view || 'changes');
+  const [linkedItem, setLinkedItem] = useState<DevelopmentLink | undefined>(tab.gitNavigation?.item);
+  const [linkNavigation, setLinkNavigation] = useState(0);
   const focusCommit = useRef(false);
   const commitInput = useRef<HTMLTextAreaElement>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>(tab.git?.drafts || {});
@@ -123,6 +127,8 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
   useEffect(() => {
     if (!tab.gitNavigation || !isActive) return;
     setView(tab.gitNavigation.view);
+    setLinkedItem(tab.gitNavigation.item);
+    setLinkNavigation(value => value + 1);
     setFilter('');
     setSelection(null);
     focusCommit.current = Boolean(tab.gitNavigation.focusCommit);
@@ -186,7 +192,7 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
 
   useEffect(() => {
     const request = ++listRequest.current;
-    if (!enabled || !isActive || !visible || !current || view === 'changes') return;
+    if (!enabled || !isActive || !visible || !current || view === 'changes' || view === 'issues') return;
     const controller = new AbortController();
     let disposed = false;
     setListLoading(true); setListError('');
@@ -269,7 +275,7 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
     } catch (error) { if (mounted.current && rootRef.current === requestedRoot) setFeedback({ error: true, text: messageOf(error) }); }
     finally { if (mounted.current) setIdentityLoading(false); }
   };
-  const chooseView = (next: GitView) => { setView(next); setSelection(null); setFilter(''); setConfirmation(null); };
+  const chooseView = (next: GitView) => { setView(next); setSelection(null); setFilter(''); setConfirmation(null); setLinkedItem(undefined); };
   const confirm = (title: string, detail: string, label: string, input: GitMutation, danger = false) => setConfirmation({ title, detail, label, input: { ...input, confirmed: true }, danger });
   const pushBranch = () => {
     if (!current || locked || !remote) return;
@@ -360,7 +366,10 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
         </div>
         {addingRemote && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); void perform(action('add-remote', { remote: remoteName, url: remoteUrl }), 'Adding remote…'); }}><label>Remote name<input autoFocus value={remoteName} onChange={event => setRemoteName(event.target.value)} placeholder="origin" disabled={!!busy} required /></label><label>Repository URL<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} placeholder="https://host/owner/repository.git" disabled={!!busy} required /></label><p>Uses your system Git credentials. Adding a remote does not push files.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setAddingRemote(false)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !remoteName.trim() || !remoteUrl.trim()}>Add remote</button></div></form>}
         <div className="eterx-git-nav" role="tablist" aria-label="Git views">{views.map((item, index) => <button key={item.id} role="tab" tabIndex={view === item.id ? 0 : -1} aria-selected={view === item.id} onClick={() => chooseView(item.id)} onKeyDown={event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length; chooseView(views[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement)?.focus(); }}><item.icon size={14} /><span>{item.title}</span>{item.id === 'changes' && currentStatus.files.length > 0 && <small>{currentStatus.files.length}</small>}</button>)}</div>
-        <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
+        {view === 'issues' ? <WorkspaceIssues key={JSON.stringify([currentStatus.root, remote, linkNavigation, linkedItem?.scope])}
+          source={{ root: linkedItem?.scope.root || currentStatus.root, remote: linkedItem?.scope.remote ?? remote }}
+          active={isActive && visible} chatId={chatId} initial={linkedItem} />
+          : <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
           <div className="eterx-git-list-pane" role="tabpanel" aria-label={views.find(item => item.id === view)?.title}>
             <div className="eterx-git-filter"><Search size={14} /><input aria-label={`Filter ${view}`} placeholder={view === 'history' ? 'Filter loaded commits…' : `Filter ${view}…`} value={filter} onChange={event => setFilter(event.target.value)} />{filter && <button aria-label="Clear filter" onClick={() => setFilter('')}><X size={13} /></button>}</div>
             {listError && view !== 'changes' && <div role="alert" className="eterx-git-notice is-error"><span>{listError}</span><button onClick={refresh}>Retry</button></div>}
@@ -397,7 +406,7 @@ export function WorkspaceGit({ owner, tab, isActive, workspacePath, roots, roots
             <div className="eterx-git-preview-actions">{selection.kind === 'file' ? <><span>{selection.staged ? 'Staged' : 'Working tree'}</span><button onClick={() => onOpenFile(fullPath(currentStatus.root, selection.path), currentStatus.root)} aria-description="Open in Files"><ExternalLink size={13} />Open file</button><button onClick={() => openWorkspaceReview(owner, { scope: 'working', selected: fullPath(currentStatus.root, selection.path), filter: '' })}><FileDiff size={13} />Review working tree</button>{!selection.staged && diff?.token && !currentStatus.files.find(file => file.path === selection.path)?.conflicted && <button disabled={locked || diffLoading || /^Binary files /m.test(diff.text)} onClick={() => confirm('Discard unstaged changes?', `Restore ${selection.path} to its staged version. Its unstaged edits will be lost. Staged changes are kept.`, 'Discard changes', action('discard', { paths: [selection.path], token: diff.token }), true)}><RotateCcw size={13} />Discard</button>}</> : <><code>{selection.hash.slice(0, 8)}</code><button onClick={() => void copy(selection.hash, 'Commit ID')}><Copy size={13} />Copy ID</button></>}</div>
             <DiffPreview diff={diff} loading={diffLoading} error={diffError} />
           </section>}
-        </div>
+        </div>}
         <div className="eterx-git-footer"><span>{preferences.gitAutoDetect ? 'Auto-refresh on' : 'Manual refresh'} · {currentStatus.upstream ? 'Sync counts use last fetch' : 'Local repository'}</span><Tooltip text="Copy repository summary" side="top" showOnFocus><button aria-label="Copy repository summary" onClick={() => void copy(`${currentStatus.root}\nBranch: ${currentStatus.branch}\n${currentStatus.files.map(file => `${file.index}${file.working} ${file.path}`).join('\n')}`, 'Repository summary')}><Copy size={12} /></button></Tooltip></div>
       </>}
   </div>;

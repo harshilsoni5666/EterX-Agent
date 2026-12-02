@@ -1,0 +1,193 @@
+'use client';
+
+import { useEffect, useId, useRef, useState } from 'react';
+import { CircleDot, FolderGit2, MessageSquare, RefreshCw } from 'lucide-react';
+import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/client';
+import { refreshDevelopmentLink, type DevelopmentLink } from '../../../lib/development/links';
+import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
+import { AccountForm, BackToItems, ConfirmAction, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, WorkItemBrowser, type Confirmation } from './shared';
+
+export function WorkspaceIssues({ source, active, chatId, initial }: {
+  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink;
+}) {
+  const [tracker, setTracker] = useState<Tracker>(initial?.scope.tracker || 'repository');
+  const [projects, setProjects] = useState<Record<string, string>>({
+    jira: initial?.scope.tracker === 'jira' ? initial.scope.project || '' : '',
+    linear: initial?.scope.tracker === 'linear' ? initial.scope.project || '' : '',
+  });
+  const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
+  const project = projects[tracker] || '';
+  const scope = { ...source, tracker, ...(project ? { project } : {}) };
+  const hasTarget = tracker !== 'repository' || Boolean(source.remote);
+  const context = useDevelopmentRead<DevelopmentContext>(scope, hasTarget ? { action: 'context' } : null, active);
+  const choices = useDevelopmentRead<{ key: string; name: string }[]>({ ...source, tracker }, context.data?.target.connected && tracker !== 'repository' ? { action: 'projects' } : null, active);
+  const suggestions = useId();
+  const connected = context.data?.target.connected === true;
+
+  return <div className="eterx-dev" aria-label="Issues">
+    <div className="eterx-dev-scope">
+      <label>Issue tracker<select value={tracker} onChange={event => { setTracker(event.target.value as Tracker); setAccountSetup(null); }}>
+        <option value="repository">Git remote</option><option value="jira">Jira</option><option value="linear">Linear</option>
+      </select></label>
+      {tracker !== 'repository' && connected && <form key={tracker} className="eterx-dev-project" onSubmit={event => {
+        event.preventDefault();
+        const value = new FormData(event.currentTarget).get('project')?.toString().trim().toUpperCase() || '';
+        setProjects(current => ({ ...current, [tracker]: value }));
+      }}>
+        <label>{tracker === 'jira' ? 'Project key' : 'Team key'}<input name="project" list={suggestions} defaultValue={project} maxLength={32} placeholder={tracker === 'jira' ? 'PROJ' : 'ENG'} required /></label>
+        <datalist id={suggestions}>{choices.data?.map(option => <option key={option.key} value={option.key}>{option.name}</option>)}</datalist>
+        <button type="submit" className="eterx-git-button">Open</button>
+      </form>}
+    </div>
+    {!hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
+    {context.loading && !context.data && <Pending>Opening issue tracker…</Pending>}
+    {context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
+    {context.error && tracker === 'repository' && <div className="eterx-dev-actions">
+      <button className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
+      <button className="eterx-git-button" onClick={() => setAccountSetup('gitlab')}>Connect GitLab</button>
+    </div>}
+    {accountSetup && <AccountForm key={accountSetup} provider={accountSetup} onSaved={() => { setAccountSetup(null); context.refresh(); }} onCancel={() => setAccountSetup(null)} />}
+    {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
+    {connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
+    {connected && context.data?.target.project && <IssueWorkspace
+      key={context.data.target.key} scope={scope} context={context.data} active={active} chatId={chatId}
+      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''}
+    />}
+  </div>;
+}
+
+function IssueWorkspace({ scope, context, active, chatId, initialId }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; initialId: string;
+}) {
+  const [selected, setSelected] = useState(initialId);
+  const [version, setVersion] = useState(0);
+  const { target } = context;
+  const [feedback, setFeedback] = useState('');
+  const update = (message: string, id?: string) => {
+    setFeedback(message);
+    if (id) setSelected(id);
+    setVersion(current => current + 1);
+  };
+  return <>
+    {feedback && <div className="eterx-git-notice" role="status"><span>{feedback}</span><button type="button" onClick={() => setFeedback('')}>Dismiss</button></div>}
+    <div className={`eterx-dev-content${selected ? ' has-detail' : ''}`}>
+      <WorkItemBrowser<Issue> scope={scope} target={target} active={active} noun="issues" query="issues" selected={selected}
+        version={version} onSelect={setSelected} onCreate={() => setSelected('new')} />
+      {selected && <section className="eterx-dev-reader" aria-label={selected === 'new' ? 'New issue' : 'Issue details'}>
+        <BackToItems onClick={() => setSelected('')}>Issues</BackToItems>
+        {selected === 'new' ? <NewIssue context={context} scope={scope} onUpdated={update} />
+          : <SelectedIssue key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} />}
+      </section>}
+    </div>
+  </>;
+}
+
+function useIssueAction(scope: DevelopmentScope, context: DevelopmentContext, onUpdated: (message: string, id?: string) => void) {
+  const [confirmation, setConfirmation] = useState<Confirmation<IssueMutation> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const ask = (value: Confirmation<IssueMutation>) => { setError(''); setConfirmation(value); };
+  const submit = async () => {
+    if (!confirmation || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await mutateDevelopment(scope, context.target, confirmation.input);
+      if (!mounted.current) return;
+      setConfirmation(null);
+      onUpdated(result.message, result.item?.id);
+    } catch (reason) {
+      setConfirmation(null);
+      setError(reason instanceof Error ? reason.message : 'The provider could not complete the action.');
+    } finally { pending.current = false; setBusy(false); }
+  };
+  const prompt = confirmation && <ConfirmAction context={context} confirmation={confirmation} busy={busy} onConfirm={() => void submit()} onCancel={() => setConfirmation(null)} />;
+  return { ask, setError, error, busy, prompt, action: confirmation?.input.action };
+}
+
+function NewIssue({ context, scope, onUpdated }: {
+  context: DevelopmentContext; scope: DevelopmentScope; onUpdated: (message: string, id?: string) => void;
+}) {
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const action = useIssueAction(scope, context, onUpdated);
+  return <>
+    <h2>New issue</h2>
+    <form className="eterx-dev-form" onSubmit={event => {
+      event.preventDefault();
+      if (title.trim()) action.ask({ title: 'Create issue?', text: [title.trim(), body.trim()].filter(Boolean).join('\n\n'), input: { action: 'create-issue', title: title.trim(), body: body.trim() } });
+    }}>
+      <label>Title<input value={title} onChange={event => setTitle(event.target.value)} maxLength={255} required disabled={Boolean(action.prompt)} /></label>
+      <label>Description<textarea value={body} onChange={event => setBody(event.target.value)} rows={5} maxLength={30_000} disabled={Boolean(action.prompt)} /></label>
+      <button type="submit" className="eterx-git-button" disabled={!title.trim() || Boolean(action.prompt)}>Review issue</button>
+    </form>
+    {action.prompt}
+    {action.error && <ReadError>{action.error}</ReadError>}
+  </>;
+}
+
+function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number;
+  onUpdated: (message: string, id?: string) => void;
+}) {
+  const [comment, setComment] = useState('');
+  const [transition, setTransition] = useState('');
+  const { target } = context;
+  const result = useDevelopmentRead<IssueDetail>(scope, { action: 'issue', id, targetKey: target.key, revision: String(version) }, active);
+  const issue = result.data;
+  const action = useIssueAction(scope, context, (message, nextId) => {
+    setComment('');
+    setTransition('');
+    onUpdated(message, nextId);
+  });
+  useEffect(() => {
+    if (chatId && issue) refreshDevelopmentLink(chatId, { scope, target, item: issue });
+  }, [chatId, issue, scope.root, scope.remote, scope.project, scope.tracker, target]);
+
+  if (!issue) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <Pending>Loading issue…</Pending>;
+  const selectedTransition = issue.transitions.find(option => option.id === transition);
+  return <>
+    <div className="eterx-dev-detail-heading">
+      <span><code>{issue.label}</code><StatePill item={issue} /></span>
+      <button type="button" className="eterx-git-icon-button" aria-label="Refresh issue" disabled={result.loading} onClick={result.refresh}><RefreshCw size={14} /></button>
+      <ProviderLink url={issue.url} label={`Open issue in ${providerNames[target.provider]}`} />
+    </div>
+    <h2>{issue.title}</h2>
+    <p className="eterx-dev-meta">{[issue.author && `Opened by ${issue.author}`, dateText(issue.updatedAt) && `Updated ${dateText(issue.updatedAt)}`].filter(Boolean).join(' · ')}</p>
+    <div className="eterx-dev-actions"><LinkItemButton chatId={chatId} scope={scope} target={target} item={issue} onError={action.setError} /></div>
+    {issue.labels.length > 0 && <div className="eterx-dev-tags" aria-label="Issue labels">{issue.labels.map(label => <span key={label}>{label}</span>)}</div>}
+    {issue.assignees.length > 0 && <p className="eterx-dev-meta">Assigned to {issue.assignees.join(', ')}</p>}
+    {issue.description ? <ItemMarkdown>{issue.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
+    {issue.transitions.length > 0 && <form className="eterx-dev-transition" onSubmit={event => {
+      event.preventDefault();
+      if (selectedTransition) action.ask({ title: 'Change issue status?', text: `${issue.label} · ${issue.status} → ${selectedTransition.name}`, input: { action: 'transition-issue', id, transition } });
+    }}>
+      <select value={transition} aria-label="Issue status" disabled={Boolean(action.prompt)} onChange={event => setTransition(event.target.value)}><option value="">Change status</option>
+        {issue.transitions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
+      </select><button type="submit" className="eterx-git-button" disabled={!transition || Boolean(action.prompt)}>Review</button>
+    </form>}
+    {issue.transitionError && <p className="eterx-dev-meta">{issue.transitionError}</p>}
+    {action.action === 'transition-issue' && action.prompt}
+    {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
+    <div className="eterx-dev-section-title"><MessageSquare size={14} /><h3>Discussion</h3></div>
+    {issue.moreComments && <p className="eterx-dev-meta">Open this issue on {providerNames[target.provider]} to read the complete discussion.</p>}
+    {!issue.comments.length && <p className="eterx-dev-meta">No comments yet.</p>}
+    <div className="eterx-dev-comments">{issue.comments.map(item => <article key={item.id}>
+      <header><strong>{item.author || 'Unknown author'}</strong><time dateTime={item.createdAt}>{dateText(item.createdAt)}</time><ProviderLink url={item.url} label="Open comment" /></header>
+      <ItemMarkdown>{item.body}</ItemMarkdown>
+    </article>)}</div>
+    <form className="eterx-dev-form" onSubmit={event => {
+      event.preventDefault();
+      if (comment.trim()) action.ask({ title: `Post comment on ${issue.label}?`, text: comment.trim(), input: { action: 'comment-issue', id, body: comment.trim() } });
+    }}>
+      <label>Comment<textarea value={comment} onChange={event => setComment(event.target.value)} rows={3} maxLength={30_000} placeholder="Write a comment…" disabled={Boolean(action.prompt)} /></label>
+      <button type="submit" className="eterx-git-button" disabled={!comment.trim() || Boolean(action.prompt)}>Review comment</button>
+    </form>
+    {action.action === 'comment-issue' && action.prompt}
+    {action.error && <ReadError>{action.error}</ReadError>}
+  </>;
+}

@@ -1,0 +1,196 @@
+'use client';
+
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, CircleHelp, ExternalLink, GitMerge, GitPullRequest, Link2, Loader2, Plus, RefreshCw, Search, Unlink2, UserRound } from 'lucide-react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { useDevelopmentRead } from '../../../lib/development/client';
+import { saveDevelopmentLink, sameDevelopmentItem, useDevelopmentLinks } from '../../../lib/development/links';
+import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentScope, type DevelopmentTarget, type ItemPage, type Provider, type WorkItem } from '../../../lib/development/types';
+
+export type Confirmation<T> = { title: string; text?: string; input: T };
+
+export function ItemIcon({ item, size = 15 }: { item: WorkItem; size?: number }) {
+  const Icon = item.kind === 'issue' ? CircleDot : item.state === 'merged' ? GitMerge : GitPullRequest;
+  return <Icon size={size} aria-hidden="true" className={`eterx-dev-state is-${item.state}`} />;
+}
+
+export function StatePill({ item }: { item: WorkItem }) {
+  return <span className={`eterx-dev-status is-${item.state}`}><ItemIcon item={item} size={13} />{item.status}</span>;
+}
+
+export function ProviderLink({ url, label }: { url?: string; label: string }) {
+  if (!url || !/^https?:\/\//i.test(url)) return null;
+  return <a className="eterx-dev-link" href={url} target="_blank" rel="noreferrer" aria-label={label} title={label}><ExternalLink size={14} /></a>;
+}
+
+export function ItemMarkdown({ children }: { children: string }) {
+  return <div className="eterx-dev-markdown">
+    <Markdown skipHtml disallowedElements={['img']} remarkPlugins={[remarkGfm]} components={{
+      a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+        ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <span>{children}</span>,
+    }}>{children}</Markdown>
+  </div>;
+}
+
+export function dateText(value: string) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime()) ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
+}
+
+export function ReadError({ children, retry }: { children: ReactNode; retry?: () => void }) {
+  return <div className="eterx-git-notice is-error" role="alert"><CircleHelp size={15} /><span>{children}</span>{retry && <button type="button" onClick={retry}>Retry</button>}</div>;
+}
+
+export function Pending({ children = 'Loading…' }: { children?: ReactNode }) {
+  return <div className="eterx-dev-pending" role="status"><Loader2 size={16} className="animate-spin" />{children}</div>;
+}
+
+export function AccountForm({ provider, initialApiBase, onSaved, onCancel }: {
+  provider: Provider; initialApiBase?: string; onSaved: () => void; onCancel?: () => void;
+}) {
+  const [base, setBase] = useState(initialApiBase || providerEndpoints[provider]);
+  const [token, setToken] = useState('');
+  const [email, setEmail] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const guard = useRef(false);
+  const jira = provider === 'jira';
+  const providerName = providerNames[provider];
+  return <form className="eterx-git-form eterx-dev-account-form" onSubmit={async event => {
+    event.preventDefault();
+    if (guard.current) return;
+    guard.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const endpoint = new URL(base.trim());
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+        throw new Error('Use an HTTPS API URL without credentials, query parameters, or an anchor.');
+      }
+      const response = await fetch('/api/connectors/status', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: provider, baseUrl: endpoint.href.replace(/\/$/, ''), healthPath: '',
+          replaceCredentials: true, preserveOnFailure: true,
+          tokenPrefix: provider === 'linear' ? '' : provider === 'jira' ? 'Basic' : 'Bearer',
+          authHeader: 'Authorization',
+          credentials: jira ? { email: email.trim(), apiToken: token.trim() } : { token: token.trim() },
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.ok) throw new Error(result?.error || 'Could not verify this account.');
+      setToken('');
+      onSaved();
+    } catch (reason) {
+      setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : 'Check the API endpoint and try again.');
+    } finally { setBusy(false); guard.current = false; }
+  }}>
+    <strong>Connect {providerName}</strong>
+    <p>The account’s permissions control which projects and actions are available.</p>
+    <fieldset disabled={busy}>
+      <label>{jira ? 'Jira site URL' : 'API base URL'}<input type="url" value={base} onChange={event => setBase(event.target.value)} placeholder={jira ? 'https://your-team.atlassian.net' : providerEndpoints[provider]} required /></label>
+      {jira && <label>Atlassian account email<input value={email} onChange={event => setEmail(event.target.value)} type="email" autoComplete="username" required /></label>}
+      <label>{provider === 'linear' ? 'Personal API key' : 'API token'}<input type="password" value={token} onChange={event => setToken(event.target.value)} maxLength={10000} autoComplete="off" required /></label>
+    </fieldset>
+    {error && <ReadError>{error}</ReadError>}
+    <div className="eterx-git-form-actions">
+      {onCancel && <button type="button" onClick={onCancel} disabled={busy}>Cancel</button>}
+      <button type="submit" className="eterx-git-primary" disabled={busy || !token.trim() || !base.trim()}>{busy && <Loader2 size={14} className="animate-spin" />}{busy ? 'Verifying…' : 'Verify and connect'}</button>
+    </div>
+  </form>;
+}
+
+export function RepositoryAccount({ context, refresh }: { context: DevelopmentContext; refresh: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const { target, account } = context;
+  return <>
+    <div className="eterx-dev-account">
+      <UserRound size={16} aria-hidden="true" />
+      <span><strong>{target.project || providerNames[target.provider]}</strong>
+        <small>{[target.host, account?.handle || account?.name || (target.connected ? 'Connected account' : 'Account required')].filter(Boolean).join(' · ')}</small>
+      </span>
+      {target.connected && <button type="button" className="eterx-git-button" onClick={() => setEditing(current => !current)} aria-expanded={editing}>{editing ? 'Close' : 'Account'}</button>}
+    </div>
+    {context.accountError && <ReadError retry={refresh}>{context.accountError}</ReadError>}
+    {(!target.connected || editing) && <AccountForm key={target.provider + ':' + target.apiBase} provider={target.provider} initialApiBase={target.apiBase}
+      onSaved={() => { setEditing(false); refresh(); }} onCancel={editing ? () => setEditing(false) : undefined} />}
+  </>;
+}
+
+export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query, active, selected, onSelect, onCreate, version }: {
+  scope: DevelopmentScope; target: DevelopmentTarget; noun: string; query: 'issues'; active: boolean; selected: string; onSelect: (id: string) => void; onCreate: () => void; version: number;
+}) {
+  const [state, setState] = useState('open');
+  const [draft, setDraft] = useState('');
+  const [search, setSearch] = useState('');
+  const [pages, setPages] = useState(['']);
+  const page = pages.at(-1) || '';
+  const result = useDevelopmentRead<ItemPage<T>>(scope, { action: query, state, search, ...(page ? { cursor: page } : {}), targetKey: target.key, revision: String(version) }, active);
+  return <div className="eterx-dev-browser">
+    <div className="eterx-dev-controls">
+      <form className="eterx-dev-search" role="search" onSubmit={event => { event.preventDefault(); if (draft.trim() !== search) { setPages(['']); setSearch(draft.trim()); } }}>
+        <Search size={15} aria-hidden="true" />
+        <input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}…`} maxLength={150} value={draft} onChange={event => { setDraft(event.target.value); if (!event.target.value) { setSearch(''); setPages(['']); } }} />
+      </form>
+      <button type="button" className="eterx-git-icon-button" aria-label={`Refresh ${noun}`} disabled={result.loading} onClick={result.refresh}><RefreshCw size={15} /></button>
+      <button type="button" className="eterx-git-button" onClick={onCreate}><Plus size={15} />New</button>
+    </div>
+    <div className="eterx-dev-filters" role="group" aria-label={`Filter ${noun} by status`}>
+      {['open', 'closed', 'all'].map(choice => <button key={choice} type="button" aria-pressed={state === choice} onClick={() => { if (choice !== state) { setState(choice); setPages(['']); } }}>{choice[0].toUpperCase() + choice.slice(1)}</button>)}
+      {!!search && <span title={search}>Results for “{search}”</span>}
+    </div>
+    {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
+    {result.loading && !result.data && <Pending>Loading {noun}…</Pending>}
+    {result.data?.items.length === 0 && <div className="eterx-dev-empty"><Search size={25} /><strong>No {noun} found</strong><span>{search ? 'Try another search or status.' : 'Choose a different status to see more.'}</span></div>}
+    <ul className="eterx-dev-items" aria-label={noun} aria-busy={result.loading}>
+      {result.data?.items.map(item => <li key={item.id}>
+        <button type="button" className="eterx-dev-item" aria-current={selected === item.id ? 'true' : undefined} onClick={() => onSelect(item.id)}>
+          <ItemIcon item={item} />
+          <span><strong>{item.title}</strong><small>{[item.label, item.author, dateText(item.updatedAt)].filter(Boolean).join(' · ')}</small></span>
+          <small className={`eterx-dev-state is-${item.state}`}>{item.status}</small>
+        </button>
+      </li>)}
+    </ul>
+    {(pages.length > 1 || result.data?.next) && <div className="eterx-dev-pager">
+      <button type="button" aria-label="Previous page" disabled={pages.length < 2 || result.loading} onClick={() => setPages(value => value.slice(0, -1))}><ChevronLeft size={16} /></button>
+      <span>Page {pages.length}</span>
+      <button type="button" aria-label="Next page" disabled={!result.data?.next || result.loading} onClick={() => { if (result.data?.next) setPages(value => [...value, result.data!.next!]); }}><ChevronRight size={16} /></button>
+    </div>}
+  </div>;
+}
+
+export function BackToItems({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return <button type="button" className="eterx-dev-back" onClick={onClick}><ArrowLeft size={14} />{children}</button>;
+}
+
+export function LinkItemButton({ chatId, scope, target, item, onError }: {
+  chatId: string | null; scope: DevelopmentScope; target: DevelopmentTarget; item: WorkItem; onError: (error: string) => void;
+}) {
+  const links = useDevelopmentLinks(chatId);
+  const link = { scope, target, item };
+  const linked = links.some(existing => sameDevelopmentItem(existing, link));
+  const Icon = linked ? Unlink2 : Link2;
+  return <button type="button" className="eterx-git-button" disabled={!chatId} title={chatId ? undefined : 'Start a chat to link this item'} onClick={() => {
+    try { if (chatId) saveDevelopmentLink(chatId, link, !linked); }
+    catch (error) { onError(error instanceof Error ? error.message : 'Could not update the link.'); }
+  }}><Icon size={14} />{linked ? 'Unlink from chat' : 'Link to chat'}</button>;
+}
+
+export function ConfirmAction<T>({ context, confirmation, busy, onConfirm, onCancel }: {
+  context: DevelopmentContext; confirmation: Confirmation<T>; busy: boolean; onConfirm: () => void; onCancel: () => void;
+}) {
+  const id = useId();
+  const region = useRef<HTMLElement>(null);
+  useEffect(() => { region.current?.focus(); }, []);
+  const { target, account } = context;
+  return <section ref={region} tabIndex={-1} className="eterx-dev-confirm" aria-labelledby={id} aria-busy={busy}>
+    <strong id={id}>{confirmation.title}</strong>
+    <p>{providerNames[target.provider]} · {target.project} · {target.host}{account?.handle && ` · ${account.handle}`}</p>
+    {confirmation.text && <pre>{confirmation.text}</pre>}
+    <div className="eterx-git-form-actions">
+      <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+      <button type="button" className="eterx-git-primary" disabled={busy} onClick={onConfirm}>{busy && <Loader2 size={14} className="animate-spin" />}{busy ? 'Submitting…' : 'Confirm'}</button>
+    </div>
+  </section>;
+}

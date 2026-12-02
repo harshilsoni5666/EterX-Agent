@@ -55,9 +55,12 @@ export async function POST(request: NextRequest) {
       credentials,
       metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : undefined,
     };
-    saveConnectorRecord(record);
-    if (body.skipTest === true) return NextResponse.json({ ok: true, connector: redactConnector(record), message: 'Saved. API access has not been verified.' });
+    if (body.skipTest === true) {
+      saveConnectorRecord(record);
+      return NextResponse.json({ ok: true, connector: redactConnector(record), message: 'Saved. API access has not been verified.' });
+    }
     const tested = await testConnectorRecord(record);
+    if (!tested.ok && body.preserveOnFailure === true) return NextResponse.json({ ok: false, error: tested.message }, { status: 422 });
     const saved = saveConnectorRecord({
       ...record,
       connected: tested.ok,
