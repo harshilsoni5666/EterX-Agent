@@ -28,6 +28,7 @@ import dynamic from 'next/dynamic';
 import { createLazyPanel } from '../components/ui/lazy-panel';
 import { SettingsPanelLoader } from '../components/layout/settings-panel-loader';
 import { FeedbackDialog } from '../components/layout/feedback-dialog';
+import { FirstTaskPrompt, useFirstTaskPrompt } from '../components/layout/first-task-prompt';
 import { Sidebar } from '../components/layout/sidebar';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
 import { CommandPalette } from '../components/layout/command-palette';
@@ -599,6 +600,9 @@ const isInjectedProxyBoundary = (log: any) =>
   log?.type === 'user_action' &&
   (log.source === 'user_proxy' || log.source === 'proxy_manager') &&
   Boolean(log.steeringId || (Array.isArray(log.steeringIds) && log.steeringIds.length > 0));
+
+const isUserTask = (trace: { source?: unknown; scheduledTaskId?: unknown; delegatedBy?: unknown }) =>
+  trace.source === 'human' && !trace.scheduledTaskId && !trace.delegatedBy;
 
 const buildAgentHistory = (logs: any[]) => {
   const visibleLogs = normalizeBuilderUserActionLogs(logs);
@@ -2412,6 +2416,7 @@ function DeepWorkUI() {
   const [isHeaderGitRepo, setIsHeaderGitRepo] = useState(false);
   const [githubDropdownOpen, setGithubDropdownOpen] = useState(false);
   const githubDropdownRef = useRef<HTMLDivElement | null>(null);
+  const githubTriggerRef = useRef<HTMLButtonElement>(null);
   const [recentCommits, setRecentCommits] = useState<Array<{ hash: string; msg: string }>>([]);
   const [gitStatusList, setGitStatusList] = useState<Array<{ status: string; path: string }>>([]);
   const [hoveredSubmenu, setHoveredSubmenu] = useState<'branch' | 'commits' | 'status' | null>(null);
@@ -2469,6 +2474,15 @@ function DeepWorkUI() {
   const [petWidgetOpen, setPetWidgetOpen] = useState(false);
   const [nativePetAvailable, setNativePetAvailable] = useState(false);
   const canUseMonitor = activeView === 'chat' && !!activeChatId;
+  const [firstTaskSessionStartedAt] = useState(Date.now);
+  const { open: firstTaskPromptOpen, recordCompletion: recordFirstTaskCompletion, dismiss: dismissFirstTaskPrompt } = useFirstTaskPrompt(
+    startupReady && canUseMonitor && documentVisible && !workspaceControls.expanded
+      && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen,
+  );
+  const openFeedback = () => {
+    if (firstTaskPromptOpen) dismissFirstTaskPrompt();
+    setFeedbackOpen(true);
+  };
   const closedSidebarDragStartRef = useRef<number | null>(null);
   const closedSidebarDragOpenedRef = useRef(false);
   const dragConstraintsRef = useRef<HTMLDivElement>(null);
@@ -4645,6 +4659,7 @@ function DeepWorkUI() {
         }
         if (cleanModelText) {
           markChatUnreadIfBackground(currentChatId, `live:${liveTurnId}:answer`);
+          if (cleanUserText) recordFirstTaskCompletion();
         }
       };
 
@@ -5861,7 +5876,7 @@ function DeepWorkUI() {
         liveBootstrapAbortRef.current = null;
       }
     }
-  }, [activeChatId, discardEphemeralLiveRoom, readFreshWorkspacePath, revealNetworkBanner, stopSpeechDictation, syncLiveMissionTask, transferDraftWorkspace, updateComposerStateAtKey, updateLiveMission, upsertLiveMissionEntry]);
+  }, [activeChatId, discardEphemeralLiveRoom, readFreshWorkspacePath, recordFirstTaskCompletion, revealNetworkBanner, stopSpeechDictation, syncLiveMissionTask, transferDraftWorkspace, updateComposerStateAtKey, updateLiveMission, upsertLiveMissionEntry]);
 
   const stopLiveSession = useCallback(() => {
     liveBootstrapAbortRef.current?.abort();
@@ -9699,6 +9714,16 @@ function DeepWorkUI() {
     backgroundChatUpdatesRef.current.clear();
   }, []);
 
+  const recordCompletedAgentTask = (chatId: string, result: { status?: string; runId?: string; completedAt?: number }) => {
+    const { status, runId, completedAt } = result;
+    // A historical result can be replayed when a renderer reconnects.
+    if (status !== 'completed' || !runId || !completedAt || completedAt < firstTaskSessionStartedAt) return;
+    const logs = flushBackgroundChatUpdates(chatId).find(chat => chat.id === chatId)?.traceLogs;
+    if (logs?.some(log => log?.type === 'user_action' && log.runId === runId && isUserTask(log))) {
+      recordFirstTaskCompletion();
+    }
+  };
+
   /**
    * Start incremental polling for a specific chat.
    * Each chat has its own live request loop — fully independent.
@@ -10726,6 +10751,7 @@ function DeepWorkUI() {
               chatId,
             ));
             flushBackgroundChatUpdates();
+            recordCompletedAgentTask(chatId, data);
           }
           // The final answer/failure row above is queued through the same
           // lightweight commit path; flush it before a queued successor can
@@ -11024,6 +11050,7 @@ function DeepWorkUI() {
 
               startPolling(chatId, getPollCursor(data), data.startedAt, data.runId);
             } else if (isTerminalAgentStatus(data.status)) {
+              recordCompletedAgentTask(chatId, data);
               removeRunningChat(chatId);
               liveProgressAnnouncementAtRef.current.delete(chatId);
               if (data.status === 'completed' || data.status === 'failed' || data.status === 'stopped') {
@@ -12980,6 +13007,7 @@ function DeepWorkUI() {
         }
         if (!streamCompleted) throw new Error('Chat stream ended before completion.');
         markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:completed`);
+        if (isUserTask(userLog)) recordFirstTaskCompletion();
         return true;
       } catch (error: any) {
         if (controller.signal.aborted || !ownsDirectRun() || error?.name === 'AbortError') {
@@ -13478,6 +13506,7 @@ function DeepWorkUI() {
         if (customOutcome) {
           markChatUnreadIfBackground(chatIdToUse!, `custom:${clientRunId}:${customOutcome}`);
         }
+        if (customOutcome === 'completed' && isUserTask(userLog)) recordFirstTaskCompletion();
       }
       return customOutcome === 'completed';
     }
@@ -16473,7 +16502,7 @@ function DeepWorkUI() {
                     onSelect={(e) => {
                       e.preventDefault();
                       setActiveTopbarMenu(null);
-                      setFeedbackOpen(true);
+                      openFeedback();
                     }}
                   >
                     <button
@@ -16883,11 +16912,13 @@ function DeepWorkUI() {
                 {canUseMonitor && isHeaderGitRepo && (
                   <div className="relative group">
                     <button
+                      ref={githubTriggerRef}
                       type="button"
                       aria-label={`Git branch ${ currentBranch }`}
                       onMouseDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (firstTaskPromptOpen) dismissFirstTaskPrompt();
                         setGithubDropdownOpen(!githubDropdownOpen);
                         closeWorkPanel();
                       }}
@@ -17141,6 +17172,12 @@ function DeepWorkUI() {
                   </Tooltip>
                 )}
               </div>
+              <FirstTaskPrompt
+                open={firstTaskPromptOpen}
+                onDismiss={dismissFirstTaskPrompt}
+                onFeedback={openFeedback}
+                restoreFocus={() => (githubTriggerRef.current ?? workPanelTriggerRef.current)?.focus({ preventScroll: true })}
+              />
             </div>
 
             <div className={`eterx-chat-top-fade pointer-events-none absolute left-0 right-0 top-[var(--eterx-main-header-height)] z-40 h-[48px] ${ activeView === 'channels' || activeView === 'projects' ? 'hidden' : '' }`} />

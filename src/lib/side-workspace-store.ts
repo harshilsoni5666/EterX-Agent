@@ -77,16 +77,17 @@ export function addWorkspaceFolder(owner: string, path: string) {
 export function useSideWorkspace(owner: string) {
   return useSyncExternalStore(useCallback(fn => subscribe(owner, fn), [owner]), () => read(owner), () => empty);
 }
-const emptyControls = { open: false, sideChatId: null as string | null };
+const emptyControls = { open: false, expanded: false, sideChatId: null as string | null };
 const controls = new Map<string, typeof emptyControls>();
 export function useSideWorkspaceControls(owner: string) {
   return useSyncExternalStore(useCallback(fn => subscribe(owner, fn), [owner]), () => {
     const state = read(owner);
     const active = state.tabs.find(tab => tab.id === state.activeId);
     const sideChatId = state.open && active?.kind === 'chat' ? active.chatId || null : null;
+    const expanded = state.open && state.expanded;
     const previous = controls.get(owner) || emptyControls;
-    if (previous.open === state.open && previous.sideChatId === sideChatId) return previous;
-    const next = { open: state.open, sideChatId }; controls.set(owner, next); return next;
+    if (previous.open === state.open && previous.expanded === expanded && previous.sideChatId === sideChatId) return previous;
+    const next = { open: state.open, expanded, sideChatId }; controls.set(owner, next); return next;
   }, () => emptyControls);
 }
 export function toggleWorkspace(owner: string) { updateWorkspace(owner, { open: !read(owner).open }); }

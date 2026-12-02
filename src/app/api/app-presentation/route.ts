@@ -2,7 +2,7 @@ import { mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { NextRequest } from 'next/server';
 import { getEterxDataDir } from '../../../lib/agent/storage-paths';
-import { encodePresentation, isAnnouncementId, isRecord } from '../../../lib/app-presentation/contract';
+import { encodePresentation, FIRST_TASK_PROMPT_ID, isAnnouncementId, isRecord } from '../../../lib/app-presentation/contract';
 import { readAppPresentation } from '../../../lib/app-presentation/posthog';
 import { rejectCrossOrigin } from '../agent/_shared';
 
@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') {
     return Response.json({ claimed: false }, { status: 415, headers });
   }
-  // The receipt request is just a UUID. Bound the body before parsing it.
+  // The receipt request contains only a presentation ID. Bound the body before parsing it.
   const reader = request.body?.getReader();
   if (!reader) return Response.json({ claimed: false }, { status: 400, headers });
   const decoder = new TextDecoder();
@@ -44,12 +44,15 @@ export async function POST(request: NextRequest) {
     await reader.cancel().catch(() => {});
   }
   const id = isRecord(body) ? body.id : undefined;
-  if (!isAnnouncementId(id)) return Response.json({ claimed: false }, { status: 400, headers });
+  const isFirstTaskPrompt = id === FIRST_TASK_PROMPT_ID;
+  if (!isFirstTaskPrompt) {
+    if (!isAnnouncementId(id)) return Response.json({ claimed: false }, { status: 400, headers });
 
-  const { data } = await readAppPresentation();
-  if (data.announcement?.id !== id) return Response.json({ claimed: false }, { headers });
+    const { data } = await readAppPresentation();
+    if (data.announcement?.id !== id) return Response.json({ claimed: false }, { headers });
+  }
 
-  const folder = join(getEterxDataDir(), 'settings', 'seen-announcements');
+  const folder = join(getEterxDataDir(), 'settings', isFirstTaskPrompt ? 'seen-prompts' : 'seen-announcements');
   try {
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const receipt = await open(join(folder, id), 'wx', 0o600);

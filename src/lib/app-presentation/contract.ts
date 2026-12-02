@@ -2,6 +2,7 @@ import { isConcreteModelId, isEmbeddedModelLabel, isModelProvider, modelEntryKey
 import type { MainAgentProvider } from '../agent/model-routing';
 
 export const PRESENTATION_FLAG = 'eterx-app-presentation-v1';
+export const FIRST_TASK_PROMPT_ID = 'first-task-feedback';
 export const ANNOUNCEMENT_WIDTH = { min: 420, default: 620, max: 1_040 } as const;
 export const MAX_ANNOUNCEMENT_TITLE = 100;
 export const MAX_ANNOUNCEMENT_BODY = 180_000;
