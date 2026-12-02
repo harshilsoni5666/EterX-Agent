@@ -9,8 +9,14 @@ const { getModel, LANGUAGES, RUNTIME_REVISION } = require('./whisper-config');
 const { SpeechModelStore } = require('./speech-model-store');
 
 const SAMPLE_RATE = 16000;
-const INFERENCE_INTERVAL_SAMPLES = Math.round(SAMPLE_RATE * 1.2);
+const PREVIEW_INTERVAL_SAMPLES = Math.round(SAMPLE_RATE * 2.4);
+const LARGE_PREVIEW_INTERVAL_SAMPLES = SAMPLE_RATE * 4;
 const MAX_WINDOW_SAMPLES = SAMPLE_RATE * 14;
+const PAUSE_SAMPLES = Math.round(SAMPLE_RATE * 0.6);
+const SPEECH_FRAME_SAMPLES = Math.round(SAMPLE_RATE * 0.03);
+const LEAD_IN_SAMPLES = Math.round(SAMPLE_RATE * 0.15);
+const MIN_AUDIO_CONTEXT = 256;
+const AUDIO_CONTEXT_BLOCK = 32;
 const MIN_RMS = 0.006;
 const FINISH_TIMEOUT_MS = 300000;
 
@@ -43,10 +49,16 @@ function wavFromPcm16(samples) {
   return wav;
 }
 
-function multipartInferenceBody(wav, language, prompt) {
+function multipartInferenceBody(samples, language, prompt) {
+  const wav = wavFromPcm16(samples);
+  // Whisper's encoder has one position per 20 ms. Leave a block of padding
+  // on short clips without running its full 30-second encoder window.
+  const positions = samples.length / (SAMPLE_RATE / 50);
+  const audioContext = Math.max(MIN_AUDIO_CONTEXT, (Math.ceil(positions / AUDIO_CONTEXT_BLOCK) + 1) * AUDIO_CONTEXT_BLOCK);
   const boundary = `----eterx-whisper-${crypto.randomBytes(12).toString('hex')}`;
   const fields = [
     ['response_format', 'json'],
+    ['audio_ctx', String(audioContext)],
     ['temperature', '0.0'],
     ['temperature_inc', '0.2'],
     ['language', language],
@@ -85,23 +97,39 @@ async function serverReady(port, requestPath) {
   }
 }
 
-function samplesHaveSpeech(samples) {
-  if (!samples.length) return false;
-  // Measure short frames so a brief word is not diluted by a long pause.
-  const frameSize = Math.round(SAMPLE_RATE * 0.03);
-  let speechFrames = 0;
-  for (let start = 0; start < samples.length; start += frameSize) {
-    const end = Math.min(samples.length, start + frameSize);
-    let energy = 0;
-    for (let index = start; index < end; index++) {
-      const value = samples[index] / 32768;
-      energy += value * value;
-    }
-    if (Math.sqrt(energy / (end - start)) >= MIN_RMS) {
-      if (++speechFrames >= 2) return true;
-    } else speechFrames = 0;
+function hasSpeechEnergy(samples, start, end) {
+  let energy = 0;
+  for (let index = start; index < end; index++) {
+    const value = samples[index] / 32768;
+    energy += value * value;
   }
-  return false;
+  return energy / (end - start) >= MIN_RMS ** 2;
+}
+
+function firstSpeechSample(samples) {
+  // Measure short frames so a brief word is not diluted by a long pause.
+  let previousFrameWasVoiced = false;
+  for (let start = 0; start < samples.length; start += SPEECH_FRAME_SAMPLES) {
+    const end = Math.min(samples.length, start + SPEECH_FRAME_SAMPLES);
+    const voiced = hasSpeechEnergy(samples, start, end);
+    if (voiced && previousFrameWasVoiced) return start - SPEECH_FRAME_SAMPLES;
+    previousFrameWasVoiced = voiced;
+  }
+  return -1;
+}
+
+function findWindowEnd(samples) {
+  // At the window limit, prefer a short pause in the last three seconds.
+  let quietFrames = 0;
+  const earliest = samples.length - SAMPLE_RATE * 3;
+  for (let end = samples.length; end > earliest; end -= SPEECH_FRAME_SAMPLES) {
+    if (hasSpeechEnergy(samples, end - SPEECH_FRAME_SAMPLES, end)) {
+      quietFrames = 0;
+    } else if (++quietFrames === 6) {
+      return end + SPEECH_FRAME_SAMPLES * 2;
+    }
+  }
+  return samples.length;
 }
 
 class WhisperDictation {
@@ -113,6 +141,7 @@ class WhisperDictation {
     this.server = null;
     this.serverPort = 0;
     this.serverRequestPath = '';
+    this.serverHasAudioContext = false;
     this.serverStarting = null;
     this.session = null;
     this.drainingSessions = new Map();
@@ -178,6 +207,7 @@ class WhisperDictation {
     this.serverPort = 0;
     this.serverRequestPath = '';
     this.serverModel = null;
+    this.serverHasAudioContext = false;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     await new Promise(resolve => {
       const finish = () => { clearTimeout(timer); child.removeListener('exit', finish); resolve(); };
@@ -190,12 +220,13 @@ class WhisperDictation {
     });
   }
 
-  async launchServer(runtime, modelPath, model, cpuOnly) {
+  async launchServer(runtime, modelPath, model, cpuOnly, request) {
     const executable = path.join(runtime, process.platform === 'win32' ? 'whisper-server.exe' : 'whisper-server');
     if (/\.asar[\\/]/i.test(executable)) throw new Error('The speech engine must be installed outside the application archive. Reinstall EterX.');
     if (process.platform !== 'win32') fs.accessSync(executable, fs.constants.X_OK);
     const port = await findAvailablePort();
     if (this.closed) throw new Error('Local speech recognition is shutting down.');
+    if (this.pendingStart !== request) return;
     const requestPath = `/eterx-${crypto.randomBytes(18).toString('hex')}`;
     const cores = os.availableParallelism?.() || os.cpus().length || 1;
     const threadCount = Math.max(1, Math.min(8, Math.floor(cores * 0.75)));
@@ -232,22 +263,24 @@ class WhisperDictation {
       this.serverPort = 0;
       this.serverRequestPath = '';
       this.serverModel = null;
+      this.serverHasAudioContext = false;
       this.log(`[whisper.cpp] Server exited: ${code ?? signal ?? 'unknown'}`);
       for (const active of [this.session, ...this.drainingSessions.values()]) {
         if (!active) continue;
         this.emit(active, { type: 'error', code: 'whisper-exit', text: 'Local speech recognition stopped. Your existing text is kept. Try the microphone again, or choose the lightweight speech model in Settings → General.' });
         active.cancelled = true;
-        active.inferenceController?.abort();
+        active.inference?.controller.abort();
       }
       this.session = null;
     });
     const startedAt = Date.now();
     try {
-      while (true) {
+      while (this.pendingStart === request) {
         if (startupError) throw startupError;
         if (this.closed || child.exitCode !== null || child.signalCode !== null) throw new Error('The local speech engine could not load.');
         if (Date.now() - startedAt > 180000) throw new Error('The local speech engine took too long to load.');
         if (await serverReady(port, requestPath)) {
+          if (this.pendingStart !== request) break;
           if (this.closed || this.server !== child || child.exitCode !== null || child.signalCode !== null) throw new Error('The local speech engine stopped while loading.');
           this.serverPort = port;
           this.serverRequestPath = requestPath;
@@ -256,6 +289,7 @@ class WhisperDictation {
         }
         await delay(250);
       }
+      if (this.server === child) await this.terminateServer();
     } catch (error) {
       if (this.server === child) await this.terminateServer();
       this.log(`[whisper.cpp] Startup failed: ${error?.message || error}\n${diagnostics}`);
@@ -266,29 +300,31 @@ class WhisperDictation {
     }
   }
 
-  async ensureServer(model) {
+  async ensureServer(model, request) {
     if (this.closed) throw new Error('Local speech recognition is shutting down.');
+    if (this.pendingStart !== request) return;
     if (this.serverStarting) {
       await this.serverStarting.catch(() => {});
-      return this.ensureServer(model);
+      return this.ensureServer(model, request);
     }
     if (this.server && this.server.exitCode === null && this.server.signalCode === null && this.serverPort && this.serverModel === model.id) return;
     this.serverStarting = (async () => {
       await this.terminateServer();
       if (this.closed) throw new Error('Local speech recognition is shutting down.');
+      if (this.pendingStart !== request) return;
       const runtime = this.runtimeDirectory();
       if (!runtime) throw new Error(`The local speech runtime for ${process.platform}/${process.arch} is missing. Reinstall EterX to restore it.`);
       this.loading(`Preparing ${model.name}…`);
       const modelPath = await this.ensureModel(model);
       if (this.closed) throw new Error('Local speech recognition is shutting down.');
-      if (!this.pendingStart) return;
+      if (this.pendingStart !== request) return;
       this.loading(`Loading ${model.name}…`);
       try {
-        await this.launchServer(runtime, modelPath, model, process.platform !== 'darwin');
+        await this.launchServer(runtime, modelPath, model, process.platform !== 'darwin', request);
       } catch (error) {
-        if (process.platform !== 'darwin' || this.closed || !this.pendingStart) throw error;
+        if (process.platform !== 'darwin' || this.closed || this.pendingStart !== request) throw error;
         this.loading('Retrying local speech recognition on the CPU…');
-        await this.launchServer(runtime, modelPath, model, true);
+        await this.launchServer(runtime, modelPath, model, true, request);
       }
     })().finally(() => {
       this.serverStarting = null;
@@ -314,7 +350,7 @@ class WhisperDictation {
     await previousStop;
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
     try {
-      await this.ensureServer(model);
+      await this.ensureServer(model, request);
     } catch (error) {
       if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
       this.pendingStart = null;
@@ -322,12 +358,13 @@ class WhisperDictation {
     }
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
     this.pendingStart = null;
+    const previewInterval = /^(large|medium)/.test(model.family) ? LARGE_PREVIEW_INTERVAL_SAMPLES : PREVIEW_INTERVAL_SAMPLES;
     this.session = {
       owner, ownerId: owner.id, sessionId, revision: request.revision,
       modelId: model.id,
       language: model.englishOnly ? 'en' : selectedLanguage, chunks: [], sampleCount: 0,
-      samplesSinceInference: 0, inferenceRunning: false, inferencePending: false,
-      inferenceInterval: INFERENCE_INTERVAL_SAMPLES,
+      samplesSinceInference: 0, inference: null, inferencePending: false,
+      previewInterval, inferenceInterval: previewInterval,
       committedText: '', transcript: '', cachedWindow: null, stopping: false, cancelled: false,
     };
     this.emit(this.session, { type: 'ready' });
@@ -356,7 +393,7 @@ class WhisperDictation {
     active.transcript = '';
     active.cachedWindow = null;
     active.inferencePending = false;
-    active.inferenceController?.abort();
+    active.inference?.controller.abort();
   }
 
   push(owner, payload, sessionId, revision) {
@@ -364,9 +401,9 @@ class WhisperDictation {
     if (!active || active.cancelled || active.ownerId !== owner.id || active.stopping || active.sessionId !== sessionId || active.revision !== revision) return;
     if (!(payload instanceof ArrayBuffer) && !ArrayBuffer.isView(payload)) return;
     if (payload.byteLength > SAMPLE_RATE * 2 * 5) return;
-    const bytes = Buffer.from(payload instanceof ArrayBuffer ? new Uint8Array(payload) : payload || []);
-    if (bytes.length < 2) return;
-    const copy = new Int16Array(Math.floor(bytes.length / 2));
+    const bytes = payload instanceof ArrayBuffer ? Buffer.from(payload) : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    if (!bytes.length || bytes.length % 2 !== 0) return;
+    const copy = new Int16Array(bytes.length / 2);
     for (let index = 0; index < copy.length; index++) copy[index] = bytes.readInt16LE(index * 2);
     active.chunks.push(copy);
     active.sampleCount += copy.length;
@@ -412,18 +449,36 @@ class WhisperDictation {
     }
   }
 
+  async decode(samples, language, prompt, signal) {
+    const server = this.server;
+    if (!server || !this.serverPort) throw new Error('The local speech engine is unavailable.');
+    const multipart = multipartInferenceBody(samples, language, prompt);
+    const response = await fetch(
+      `http://127.0.0.1:${this.serverPort}${this.serverRequestPath}/inference`, {
+        method: 'POST', headers: { 'content-type': `multipart/form-data; boundary=${multipart.boundary}` },
+        body: multipart.body, signal,
+      });
+    if (!response.ok) throw new Error(`whisper.cpp inference failed (${response.status}).`);
+    const result = await response.json();
+    if (result?.error || typeof result?.text !== 'string') throw new Error('The local speech engine returned an invalid transcription.');
+    if (this.server === server) this.serverHasAudioContext = true;
+    return result.text.replace(/\s+/g, ' ').trim();
+  }
+
   async infer(active, final) {
     if (active.cancelled) return;
-    if (active.inferenceRunning) {
+    if (active.inference) {
       active.inferencePending = true;
       return;
     }
     const revision = active.revision;
-    const samples = this.flattenedSamples(active);
-    if (!samples.length) return;
-    const endsWithPause = samples.length >= INFERENCE_INTERVAL_SAMPLES
-      && !samplesHaveSpeech(samples.subarray(samples.length - Math.round(SAMPLE_RATE * 0.6)));
-    const commitWindow = final || samples.length >= MAX_WINDOW_SAMPLES || endsWithPause;
+    const window = this.flattenedSamples(active);
+    if (!window.length || (!final && window.length < active.previewInterval)) return;
+    const capped = window.length === MAX_WINDOW_SAMPLES;
+    const samples = capped ? window.subarray(0, findWindowEnd(window)) : window;
+    const endsWithPause = samples.length >= active.previewInterval
+      && firstSpeechSample(samples.subarray(samples.length - PAUSE_SAMPLES)) === -1;
+    const commitWindow = final || capped || endsWithPause;
     // A stopped microphone may leave exactly the window already shown live.
     // Commit that result without running the large model over it a second time.
     if (active.cachedWindow?.revision === revision && active.cachedWindow.samples === samples.length) {
@@ -434,29 +489,37 @@ class WhisperDictation {
       }
       return;
     }
-    if (samples.length < SAMPLE_RATE * 0.16 || !samplesHaveSpeech(samples)) {
+    const speechStart = firstSpeechSample(samples);
+    if (samples.length < SAMPLE_RATE * 0.16 || speechStart === -1) {
       if (commitWindow) this.consumeSamples(active, samples.length);
       return;
     }
     if (final) this.emit(active, { type: 'processing' });
-    active.inferenceRunning = true;
     const inferenceStarted = Date.now();
     const controller = new AbortController();
-    active.inferenceController = controller;
-    const timeout = setTimeout(() => controller.abort(), /^(large|medium)/.test(active.modelId) ? 300000 : 120000);
+    const inference = { controller, commitWindow, sampleCount: samples.length, warming: false, superseded: false };
+    active.inference = inference;
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, active.previewInterval === LARGE_PREVIEW_INTERVAL_SAMPLES ? 300000 : 120000);
     try {
-      const wav = wavFromPcm16(samples);
-      const multipart = multipartInferenceBody(wav, active.language, active.committedText);
-      const response = await fetch(
-        'http://127.0.0.1:' + this.serverPort + this.serverRequestPath + '/inference', {
-          method: 'POST', headers: { 'content-type': 'multipart/form-data; boundary=' + multipart.boundary },
-          body: multipart.body, signal: controller.signal,
-        });
-      if (!response.ok) throw new Error('whisper.cpp inference failed (' + response.status + ').');
-      const result = await response.json();
+      if (active.language === 'auto' && !this.serverHasAudioContext) {
+        // whisper.cpp detects language using its previous encoder context.
+        // Prime a short context once so the first detection can use it.
+        inference.warming = true;
+        await this.decode(new Int16Array(SAMPLE_RATE / 4), 'en', '', controller.signal);
+        inference.warming = false;
+        if (inference.superseded) return;
+      }
+      controller.signal.throwIfAborted();
+      // Keep a lead-in for word starts and give language detection speech
+      // near the beginning even if the user paused before speaking.
+      const audio = samples.subarray(Math.max(0, speechStart - LEAD_IN_SAMPLES));
+      const text = await this.decode(audio, active.language, active.committedText, controller.signal);
       if (active.cancelled || revision !== active.revision) return;
-      if (result?.error || typeof result?.text !== 'string') throw new Error('The local speech engine returned an invalid transcription. Try the microphone again.');
-      const text = String(result?.text || '').replace(/\s+/g, ' ').trim();
+      controller.signal.throwIfAborted();
       // Every event is a full snapshot. A revised partial replaces the current
       // window; only non-overlapping audio windows are committed permanently.
       active.transcript = [active.committedText, text].filter(Boolean).join(' ');
@@ -471,8 +534,8 @@ class WhisperDictation {
       }
       this.emit(active, { type: final ? 'final' : 'partial', text: active.transcript });
     } catch (error) {
-      if (!active.cancelled && revision === active.revision) {
-        const message = controller.signal.aborted
+      if (!active.cancelled && revision === active.revision && (timedOut || !controller.signal.aborted)) {
+        const message = timedOut
           ? 'Transcription took too long. Your existing text is kept. Try Whisper Small in Settings → General for faster CPU dictation.'
           : 'Local transcription failed. Your existing text is kept. Try the microphone again.';
         this.log(`[whisper.cpp] Inference failed: ${error?.message || error}`);
@@ -481,11 +544,13 @@ class WhisperDictation {
       }
     } finally {
       clearTimeout(timeout);
-      active.inferenceController = null;
-      active.inferenceRunning = false;
+      active.inference = null;
       // Slow CPUs should spend their time on new audio, rather than repeatedly
       // transcribing the same growing partial window on every audio interval.
-      active.inferenceInterval = Math.max(INFERENCE_INTERVAL_SAMPLES, Math.min(MAX_WINDOW_SAMPLES, Math.ceil((Date.now() - inferenceStarted) / 1000 * SAMPLE_RATE)));
+      if (!controller.signal.aborted && !inference.superseded) {
+        const elapsedSamples = Math.ceil((Date.now() - inferenceStarted) / 1000 * SAMPLE_RATE);
+        active.inferenceInterval = Math.max(active.previewInterval, Math.min(MAX_WINDOW_SAMPLES, elapsedSamples));
+      }
       if (active.inferencePending && !active.stopping && !active.cancelled) {
         active.inferencePending = false;
         void this.infer(active, false);
@@ -495,8 +560,10 @@ class WhisperDictation {
 
   async stop(owner = null, emitStopped = true, sessionId = null, discard = false) {
     const pending = this.pendingStart;
+    let stoppedPending = false;
     if (pending && (!owner || pending.ownerId === owner.id) && (!sessionId || pending.sessionId === sessionId)) {
       this.pendingStart = null;
+      stoppedPending = true;
       this.models.cancel(pending.modelId, { preserveBackground: true });
       if (emitStopped) this.emit(pending, { type: 'stopped' });
     }
@@ -504,30 +571,37 @@ class WhisperDictation {
       for (const draining of this.drainingSessions.values()) {
         if ((owner && draining.ownerId !== owner.id) || (sessionId && draining.sessionId !== sessionId)) continue;
         draining.cancelled = true;
-        draining.inferenceController?.abort();
+        draining.inference?.controller.abort();
       }
     }
     const active = sessionId ? (this.session?.sessionId === sessionId ? this.session : this.drainingSessions.get(sessionId)) : this.session;
-    if (!active || (owner && active.ownerId !== owner.id) || (sessionId && active.sessionId !== sessionId)) return false;
+    if (!active || (owner && active.ownerId !== owner.id) || (sessionId && active.sessionId !== sessionId)) return stoppedPending;
     if (this.session === active) this.session = null;
     active.stopping = true;
     if (discard) {
       active.cancelled = true;
-      active.inferenceController?.abort();
+      active.inference?.controller.abort();
       return true;
     }
     if (active.stopPromise) return active.stopPromise;
+    const decoding = active.inference;
+    if (decoding && !decoding.commitWindow && active.sampleCount > decoding.sampleCount) {
+      // The final decode needs the complete utterance. Keep a running warmup,
+      // but cancel a preview that would only transcribe the same audio twice.
+      decoding.superseded = true;
+      if (!decoding.warming) decoding.controller.abort();
+    }
     this.drainingSessions.set(active.sessionId, active);
     active.stopPromise = (async () => {
       const timeout = setTimeout(() => {
         if (active.cancelled) return;
         this.emit(active, { type: 'error', code: 'whisper-finish-timeout', text: 'Finishing transcription took too long. Your existing text is kept. Try a smaller Whisper model in Settings → General.' });
         active.cancelled = true;
-        active.inferenceController?.abort();
+        active.inference?.controller.abort();
       }, FINISH_TIMEOUT_MS);
       try {
-        if (active.inferenceRunning) this.emit(active, { type: 'processing' });
-        while (active.inferenceRunning && !active.cancelled) await delay(50);
+        if (active.inference) this.emit(active, { type: 'processing' });
+        while (active.inference && !active.cancelled) await delay(50);
         active.inferencePending = false;
         while (active.sampleCount > 0 && !active.cancelled) await this.infer(active, true);
         if (emitStopped) this.emit(active, { type: 'stopped' });
@@ -546,17 +620,18 @@ class WhisperDictation {
     this.pendingStart = null;
     for (const draining of this.drainingSessions.values()) {
       draining.cancelled = true;
-      draining.inferenceController?.abort();
+      draining.inference?.controller.abort();
     }
     if (this.session) {
       this.session.cancelled = true;
-      this.session.inferenceController?.abort();
+      this.session.inference?.controller.abort();
     }
     this.session = null;
     const child = this.server;
     this.server = null;
     this.serverPort = 0;
     this.serverRequestPath = '';
+    this.serverHasAudioContext = false;
     try { child?.kill(); } catch { }
   }
 }
