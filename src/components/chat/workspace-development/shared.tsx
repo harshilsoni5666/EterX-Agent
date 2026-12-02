@@ -5,6 +5,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, CircleHelp, ExternalLi
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/client';
+import { saveConnectorProfile } from '../../../lib/connectors/client';
 import { saveDevelopmentLink, sameDevelopmentItem, useDevelopmentLinks } from '../../../lib/development/links';
 import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentMutation, type DevelopmentResult, type DevelopmentScope, type DevelopmentTarget, type ItemPage, type Provider, type WorkItem } from '../../../lib/development/types';
 
@@ -46,8 +47,8 @@ export function Pending({ children = 'Loading…' }: { children?: ReactNode }) {
   return <div className="eterx-dev-pending" role="status"><Loader2 size={16} className="animate-spin" />{children}</div>;
 }
 
-export function AccountForm({ provider, initialApiBase, onSaved, onCancel }: {
-  provider: Provider; initialApiBase?: string; onSaved: () => void; onCancel?: () => void;
+export function AccountForm({ provider, initialApiBase, onSaved, onCancel, showTitle = true }: {
+  provider: Provider; initialApiBase?: string; onSaved: () => void; onCancel?: () => void; showTitle?: boolean;
 }) {
   const [base, setBase] = useState(initialApiBase || providerEndpoints[provider]);
   const [token, setToken] = useState('');
@@ -68,25 +69,19 @@ export function AccountForm({ provider, initialApiBase, onSaved, onCancel }: {
       if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
         throw new Error('Use an HTTPS API URL without credentials, query parameters, or an anchor.');
       }
-      const response = await fetch('/api/connectors/status', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: provider, baseUrl: endpoint.href.replace(/\/$/, ''), healthPath: '',
-          replaceCredentials: true, preserveOnFailure: true,
-          tokenPrefix: provider === 'linear' ? '' : provider === 'jira' ? 'Basic' : 'Bearer',
-          authHeader: 'Authorization',
-          credentials: jira ? { email: email.trim(), apiToken: token.trim() } : { token: token.trim() },
-        }),
+      await saveConnectorProfile({
+        id: provider, baseUrl: endpoint.href.replace(/\/$/, ''), healthPath: '',
+        replaceCredentials: true, tokenPrefix: provider === 'linear' ? '' : provider === 'jira' ? 'Basic' : 'Bearer',
+        authHeader: 'Authorization',
+        credentials: jira ? { email: email.trim(), apiToken: token.trim() } : { token: token.trim() },
       });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.ok) throw new Error(result?.error || 'Could not verify this account.');
       setToken('');
       onSaved();
     } catch (reason) {
       setError(reason instanceof Error && !(reason instanceof TypeError) ? reason.message : 'Check the API endpoint and try again.');
     } finally { setBusy(false); guard.current = false; }
   }}>
-    <strong>Connect {providerName}</strong>
+    {showTitle && <strong>Connect {providerName}</strong>}
     <p>The account’s permissions control which projects and actions are available.</p>
     <fieldset disabled={busy}>
       <label>{jira ? 'Jira site URL' : 'API base URL'}<input type="url" value={base} onChange={event => setBase(event.target.value)} placeholder={jira ? 'https://your-team.atlassian.net' : providerEndpoints[provider]} required /></label>

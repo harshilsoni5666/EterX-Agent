@@ -1,14 +1,21 @@
 'use client';
-import React, { useDeferredValue, useMemo, useState, useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
-import { motion, AnimatePresence } from 'framer-motion';
-import { X, Search, Check, ChevronRight } from 'lucide-react';
+import { useDeferredValue, useState, useEffect, useRef, type ReactNode } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import Image from 'next/image';
+import { ArrowLeft, ChevronRight, ExternalLink, Link2, Loader2, RefreshCw, Search, X } from 'lucide-react';
+import { disconnectConnectorProfile, saveConnectorProfile, useConnectorProfiles, verifyConnectorProfile, type ConnectorProfile } from '../../lib/connectors/client';
+import { providers, type Provider } from '../../lib/development/types';
+import { AccountForm } from '../chat/workspace-development/shared';
+import styles from './connectors-modal.module.css';
 
 // Connector registry logos are local app SVGs in public/icons/connectors.
 const connectorLogo = (id: string, label: string) => (
-  <img
+  <Image
     src={`/icons/connectors/${id}.svg`}
     alt={`${label} logo`}
+    width={24}
+    height={24}
+    unoptimized
     className="eterx-connectors-logo-img h-6 w-6 object-contain"
     draggable={false}
   />
@@ -58,225 +65,187 @@ export const CONNECTORS = [
 ];
 
 // ── Connector icon helper (used by thought sequence) ─────────
-export const getConnectorIcon = (toolName: string): React.ReactNode | null => {
-  const map: Record<string, React.ReactNode> = {
+export const getConnectorIcon = (toolName: string): ReactNode | null => {
+  const map: Record<string, ReactNode> = {
     github_connector: connectorLogo('github', 'GitHub'),
     gmail_connector: connectorLogo('gmail', 'Gmail'),
   };
   return map[toolName] || null;
 };
 // ── Main Modal ───────────────────────────────────────────────
-interface ConnectorsModalProps {
-  open: boolean;
-  onClose: () => void;
-  connectedApps: Record<string, boolean>;
-  onConnect: (id: string) => void;
-  onDisconnect: (id: string) => void;
+type Connector = typeof CONNECTORS[number];
+const isDevelopmentProvider = (id: string): id is Provider => providers.some(provider => provider === id);
+
+function profileHost(profile?: ConnectorProfile) {
+  try { return profile?.baseUrl ? new URL(profile.baseUrl).host : ''; }
+  catch { return ''; }
 }
 
-export const ConnectorsModal: React.FC<ConnectorsModalProps> = ({ open, onClose, connectedApps, onConnect, onDisconnect }) => {
-  const [search, setSearch] = useState('');
-  const [activeCategory, setActiveCategory] = useState('All');
-  const ref = useRef<HTMLDivElement>(null);
-  const deferredSearch = useDeferredValue(search);
+function startSlackOAuth() {
+  const url = new URL('https://slack.com/oauth/v2/authorize');
+  url.searchParams.set('client_id', process.env.NEXT_PUBLIC_SLACK_CLIENT_ID || '10978886718263.11022632946720');
+  url.searchParams.set('redirect_uri', 'http://localhost:3000/api/auth/callback/slack');
+  url.searchParams.set('user_scope', 'channels:read,channels:history,chat:write,users:read,files:write,reactions:write,im:read,im:write,im:history,groups:read,groups:history');
+  const desktop = (window as typeof window & { electronAPI?: { openExternal: (url: string) => void } }).electronAPI;
+  if (desktop?.openExternal) desktop.openExternal(url.href);
+  else window.open(url.href, 'slack_oauth', 'noopener,width=620,height=700');
+}
 
-  const categories = useMemo(() => ['All', ...Array.from(new Set(CONNECTORS.map(c => c.category)))], []);
-  const filtered = useMemo(() => {
-    const query = deferredSearch.trim().toLowerCase();
-    return CONNECTORS.filter(c => {
-      const matchSearch = !query || c.name.toLowerCase().includes(query) || c.desc.toLowerCase().includes(query);
-      const matchCat = activeCategory === 'All' || c.category === activeCategory;
-      return matchSearch && matchCat;
-    });
-  }, [activeCategory, deferredSearch]);
+export function ConnectorStatus({ profile }: { profile?: ConnectorProfile }) {
+  const state = profile?.connected ? 'connected' : profile?.lastError ? 'attention' : 'disconnected';
+  return <small className={styles.status} data-state={state}><i aria-hidden="true" />
+    {state === 'connected' ? 'Connected' : state === 'attention' ? 'Needs attention' : 'Not connected'}
+  </small>;
+}
 
-  useEffect(() => {
-    const handler = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) onClose(); };
-    if (open) document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [open, onClose]);
-
-  const [mounted, setMounted] = useState(false);
-  const [setupConnector, setSetupConnector] = useState<typeof CONNECTORS[number] | null>(null);
-  const [baseUrl, setBaseUrl] = useState('');
-  const [token, setToken] = useState('');
-  const [healthPath, setHealthPath] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [setupError, setSetupError] = useState('');
-  useEffect(() => setMounted(true), []);
-
-  const openSetup = (connector: typeof CONNECTORS[number]) => {
-    if (connector.id === 'slack') {
-      onConnect(connector.id);
-      return;
-    }
-    setSetupConnector(connector);
-    setBaseUrl('');
-    setToken('');
-    setHealthPath('');
-    setSetupError('');
-  };
-
-  const saveSetup = async () => {
-    if (!setupConnector) return;
-    setSaving(true);
-    setSetupError('');
+function GenericSetup({ connector, profile, defaults, onSaved, onCancel }: {
+  connector: Connector; profile?: ConnectorProfile; defaults?: { baseUrl: string; healthPath: string }; onSaved: () => void; onCancel?: () => void;
+}) {
+  const [base, setBase] = useState(profile?.baseUrl || defaults?.baseUrl || '');
+  const [credential, setCredential] = useState('');
+  const [health, setHealth] = useState(profile?.healthPath || defaults?.healthPath || '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const guard = useRef(false);
+  return <form className={styles.genericSetup} onSubmit={async event => {
+    event.preventDefault();
+    if (guard.current) return;
+    guard.current = true;
+    setBusy(true);
+    setError('');
     try {
-      const response = await fetch('/api/connectors/status', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: setupConnector.id, baseUrl, token, healthPath }),
+      const endpoint = new URL(base.trim());
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error('Enter an HTTPS API endpoint without credentials or query parameters.');
+      if (health && !health.trim().startsWith('/')) throw new Error('The verification path should start with /. Use a path on this API.');
+      await saveConnectorProfile({
+        id: connector.id, baseUrl: endpoint.href.replace(/\/$/, ''), healthPath: health.trim(),
+        replaceCredentials: true, credentials: credential.trim() ? { token: credential.trim() } : {},
       });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Connection verification failed.');
-      onConnect(setupConnector.id);
-      setSetupConnector(null);
+      setCredential('');
+      onSaved();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not verify this connection.'); }
+    finally { guard.current = false; setBusy(false); }
+  }}>
+    <fieldset disabled={busy}>
+      <label>API base URL<input type="url" required value={base} onChange={event => setBase(event.target.value)} placeholder="https://api.example.com" /></label>
+      <label>API token<input type="password" value={credential} onChange={event => setCredential(event.target.value)} autoComplete="off" maxLength={10_000} /></label>
+      <label>Verification path<input value={health} onChange={event => setHealth(event.target.value)} placeholder="/user or /v1/me" maxLength={2048} /></label>
+    </fieldset>
+    {error && <p className={styles.error} role="alert">{error}</p>}
+    <div className={styles.actions}>
+      {onCancel && <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>}
+      <button type="submit" className={styles.primary} disabled={busy || !base.trim()}>{busy && <Loader2 size={14} className="animate-spin" />}{busy ? 'Verifying…' : 'Verify and connect'}</button>
+    </div>
+  </form>;
+}
+
+function ConnectorDetails({ connector, profile, defaults, onRefresh }: {
+  connector: Connector; profile?: ConnectorProfile; defaults?: { baseUrl: string; healthPath: string }; onRefresh: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
+  const native = connector.id === 'slack' && (!profile || profile.kind !== 'rest');
+  const showForm = !native && (editing || !profile);
+  const run = async (action: 'verify' | 'disconnect') => {
+    if (busy) return;
+    setBusy(action);
+    setFeedback(undefined);
+    try {
+      if (action === 'verify') await verifyConnectorProfile(connector.id);
+      else await disconnectConnectorProfile(connector.id);
+      setConfirm(false);
+      setEditing(false);
+      setFeedback({ error: false, text: action === 'verify' ? 'Connection verified.' : 'Connection removed.' });
     } catch (error) {
-      setSetupError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setSaving(false);
-    }
+      setFeedback({ error: true, text: error instanceof Error ? error.message : 'Could not update this connection.' });
+    } finally { setBusy(''); }
   };
+  const updated = () => {
+    setEditing(false);
+    setFeedback({ error: false, text: 'Connection verified.' });
+    onRefresh();
+  };
+  const identity = profile?.identity?.handle || profile?.identity?.name;
+  return <div className={styles.detail}>
+    <div className={styles.detailCard}>
+      <span className={styles.logo}>{connector.logo}</span>
+      <span><strong>{connector.name}</strong><small>{connector.desc}</small></span>
+      <ConnectorStatus profile={profile} />
+    </div>
+    {profile && <dl className={styles.profileFacts}>
+      {identity && <div><dt>Account</dt><dd>{identity}</dd></div>}
+      {profileHost(profile) && <div><dt>API host</dt><dd>{profileHost(profile)}</dd></div>}
+      {profile.lastCheckedAt && <div><dt>Last checked</dt><dd>{new Date(profile.lastCheckedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</dd></div>}
+    </dl>}
+    {profile?.lastError && <p className={styles.error} role="alert">{profile.lastError}</p>}
+    {feedback && <p className={feedback.error ? styles.error : styles.feedback} role={feedback.error ? 'alert' : 'status'}>{feedback.text}</p>}
+    {!showForm && <div className={styles.actions}>
+      {native && !profile?.connected && <button type="button" className={styles.primary} onClick={() => {
+        startSlackOAuth(); setFeedback({ error: false, text: 'Complete sign-in in Slack, then refresh this connection.' });
+      }}>Connect Slack <ExternalLink size={14} /></button>}
+      {native && <button type="button" onClick={onRefresh}><RefreshCw size={14} />Refresh</button>}
+      {profile?.kind === 'rest' && <button type="button" onClick={() => void run('verify')} disabled={Boolean(busy) || confirm}><RefreshCw size={14} className={busy === 'verify' ? 'animate-spin' : ''} />Verify</button>}
+      {profile && !native && <button type="button" onClick={() => { setConfirm(false); setEditing(true); }} disabled={Boolean(busy)}>Replace credential</button>}
+      {profile && <button type="button" className={styles.danger} onClick={() => setConfirm(true)} disabled={Boolean(busy) || confirm}>Disconnect</button>}
+    </div>}
+    {confirm && <div className={styles.confirm}>
+      <p>Remove the saved {connector.name} connection from EterX?</p>
+      <div className={styles.actions}>
+        <button type="button" onClick={() => setConfirm(false)} disabled={Boolean(busy)}>Cancel</button>
+        <button type="button" className={styles.danger} disabled={Boolean(busy)} onClick={() => void run('disconnect')}>{busy === 'disconnect' ? 'Disconnecting…' : 'Disconnect'}</button>
+      </div>
+    </div>}
+    {showForm && (isDevelopmentProvider(connector.id) ? <div className={styles.accountForm}>
+      <div className="eterx-git"><AccountForm provider={connector.id} initialApiBase={profile?.baseUrl || defaults?.baseUrl}
+        showTitle={false} onSaved={updated} onCancel={editing ? () => setEditing(false) : undefined} /></div>
+    </div> : <GenericSetup connector={connector} profile={profile} defaults={defaults} onSaved={updated} onCancel={editing ? () => setEditing(false) : undefined} />)}
+  </div>;
+}
 
-  if (!mounted) return null;
-
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          className="eterx-connectors-overlay fixed inset-0 left-0 top-0 w-screen h-screen z-[9999] flex items-center justify-center overflow-hidden"
-          style={{ background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(12px)' }}
-        >
-          <motion.div
-            ref={ref}
-            initial={{ opacity: 0, scale: 0.95, y: 20 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 20 }}
-            transition={{ type: 'spring', damping: 30, stiffness: 350 }}
-            className="eterx-connectors-panel relative w-[780px] max-w-[95vw] h-[640px] max-h-[85vh] flex flex-col rounded-2xl overflow-hidden"
-            style={{ background: '#141414', border: '1px solid rgba(255,255,255,0.1)', boxShadow: 'none' }}
-          >
-            {/* Header */}
-            <div className="eterx-connectors-header flex items-center justify-between px-7 pt-6 pb-4 border-b border-white/[0.07] shrink-0">
-              <div>
-                <h2 className="eterx-connectors-title text-white text-[20px] font-semibold tracking-tight">Connectors</h2>
-                <p className="text-[#6B6966] text-[13px] mt-0.5">{Object.values(connectedApps).filter(Boolean).length} connected · {CONNECTORS.length} available</p>
-              </div>
-              <div className="flex items-center gap-3">
-                {/* Search */}
-                <div className="eterx-connectors-search relative">
-                  <Search className="eterx-connectors-search-icon absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#555]" />
-                  <input
-                    value={search}
-                    onChange={e => setSearch(e.target.value)}
-                    placeholder="Search connectors..."
-                    className="eterx-connectors-search-input pl-9 pr-4 py-2 rounded-xl text-[13px] text-white placeholder-[#555] outline-hidden w-[200px]"
-                    style={{ background: '#1E1E1E', border: '1px solid rgba(255,255,255,0.08)' }}
-                  />
-                </div>
-                <button onClick={onClose} className="eterx-connectors-close w-8 h-8 rounded-lg flex items-center justify-center text-[#555] hover:text-white hover:bg-white/10 transition-colors">
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Category tabs */}
-            <div className="eterx-connectors-tabs eterx-scrollbar flex items-center gap-1 px-7 py-3 border-b border-white/[0.05] shrink-0 overflow-x-auto">
-              {categories.map(cat => (
-                <button
-                  key={cat}
-                  onClick={() => setActiveCategory(cat)}
-                  data-active={activeCategory === cat ? 'true' : undefined}
-                  className={`eterx-connectors-tab px-3 py-1.5 rounded-lg text-[12px] font-medium whitespace-nowrap transition-all ${activeCategory === cat ? 'bg-white/10 text-white' : 'text-[#666] hover:text-[#999] hover:bg-white/5'}`}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-
-            {/* Grid */}
-            <div className="eterx-connectors-grid flex-1 overflow-y-auto p-6 grid grid-cols-2 gap-3 content-start eterx-scrollbar">
-              {filtered.map(connector => {
-                const isConnected = !!connectedApps[connector.id];
-                return (
-                  <motion.div
-                    key={connector.id}
-                    data-connected={isConnected ? 'true' : undefined}
-                    data-functional={connector.functional ? 'true' : undefined}
-                    className="eterx-connectors-card relative flex items-center gap-4 p-4 rounded-xl cursor-pointer group transition-colors"
-                    style={{ background: '#1A1A1A', border: `1px solid ${isConnected ? 'rgba(52,211,153,0.25)' : 'rgba(255,255,255,0.06)'}` }}
-                    whileHover={{ scale: 1.01 }}
-                    transition={{ duration: 0.15 }}
-                  >
-                    {/* Logo */}
-                    <div
-                      className="eterx-connectors-logo w-11 h-11 rounded-xl flex items-center justify-center shrink-0 text-2xl"
-                      style={{ background: '#FFFFFF', border: `1px solid ${connector.color}33` }}
-                    >
-                      {connector.logo}
-                    </div>
-
-                    {/* Info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="eterx-connectors-name text-[14px] font-medium text-white truncate">{connector.name}</span>
-                        {connector.id === 'slack' && <span className="eterx-connectors-live px-1.5 py-0.5 rounded-sm text-[9px] font-bold tracking-wide" style={{ background: '#34D39922', color: '#34D399', border: '1px solid #34D39933' }}>OAUTH</span>}
-                      </div>
-                      <p className="eterx-connectors-desc text-[12px] text-[#555] mt-0.5 truncate">{connector.desc}</p>
-                    </div>
-
-                    {/* Action */}
-                    {isConnected ? (
-                      <button
-                        onClick={() => onDisconnect(connector.id)}
-                        className="eterx-connectors-action eterx-connectors-action-connected flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all text-emerald-400 hover:text-red-400 hover:bg-red-400/10"
-                        style={{ border: '1px solid rgba(52,211,153,0.3)' }}
-                      >
-                        <Check className="w-3 h-3" />
-                        <span className="group-hover:hidden">Connected</span>
-                        <span className="hidden group-hover:inline">Disconnect</span>
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => openSetup(connector)}
-                        className="eterx-connectors-action px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all text-white hover:bg-white/10"
-                        style={{ border: '1px solid rgba(255,255,255,0.1)' }}
-                        title="Connect and verify"
-                      >
-                        Connect
-                      </button>
-                    )}
-                  </motion.div>
-                );
-              })}
-            </div>
-            <AnimatePresence>
-              {setupConnector && (
-                <motion.div className="absolute inset-0 z-10 flex items-center justify-center bg-black/70 p-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                  <motion.div className="w-full max-w-[460px] rounded-2xl border border-white/10 bg-[#1b1b1b] p-6 shadow-none" initial={{ scale: 0.96, y: 10 }} animate={{ scale: 1, y: 0 }}>
-                    <div className="flex items-start justify-between gap-4">
-                      <div><h3 className="text-[18px] font-semibold text-white">Connect {setupConnector.name}</h3><p className="mt-1 text-[12px] leading-5 text-[#888]">Enter the API origin and credential. EterX verifies the connection before the agent can use it.</p></div>
-                      <button type="button" onClick={() => setSetupConnector(null)} className="rounded-lg p-1 text-[#777] hover:bg-white/10 hover:text-white"><X className="h-4 w-4" /></button>
-                    </div>
-                    <label className="mt-5 block text-[12px] font-medium text-[#bbb]">API base URL<span className="ml-1 text-[#777]">(optional when EterX has a default)</span><input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder="https://api.example.com" className="mt-1.5 h-10 w-full rounded-lg border border-white/10 bg-black/20 px-3 text-[13px] text-white outline-hidden focus:border-[#5aaeff]" /></label>
-                    <label className="mt-3 block text-[12px] font-medium text-[#bbb]">API key / access token<input type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Stored encrypted on this device" className="mt-1.5 h-10 w-full rounded-lg border border-white/10 bg-black/20 px-3 text-[13px] text-white outline-hidden focus:border-[#5aaeff]" /></label>
-                    <label className="mt-3 block text-[12px] font-medium text-[#bbb]">Health-check path<span className="ml-1 text-[#777]">(optional)</span><input value={healthPath} onChange={(event) => setHealthPath(event.target.value)} placeholder="/user or /v1/me" className="mt-1.5 h-10 w-full rounded-lg border border-white/10 bg-black/20 px-3 text-[13px] text-white outline-hidden focus:border-[#5aaeff]" /></label>
-                    {setupError && <div className="mt-3 rounded-lg border border-red-400/20 bg-red-400/10 px-3 py-2 text-[12px] leading-5 text-red-200">{setupError}</div>}
-                    <div className="mt-5 flex items-center justify-end gap-2"><button type="button" onClick={() => setSetupConnector(null)} className="rounded-lg border border-white/10 px-3 py-2 text-[12px] text-[#aaa]">Cancel</button><button type="button" disabled={saving} onClick={() => void saveSetup()} className="rounded-lg bg-white px-3.5 py-2 text-[12px] font-semibold text-black disabled:opacity-50">{saving ? 'Verifying…' : 'Verify and connect'}</button></div>
-                  </motion.div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>,
-    document.body
-  );
-};
-
-export default ConnectorsModal;
-// End of connector modal module.
+export function ConnectorsModal({ open, onClose, initialConnectorId }: { open: boolean; onClose: () => void; initialConnectorId?: string }) {
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('All');
+  const [selected, setSelected] = useState(initialConnectorId || '');
+  const deferred = useDeferredValue(search.trim().toLowerCase());
+  const catalog = useConnectorProfiles(open);
+  const connector = CONNECTORS.find(item => item.id === selected);
+  const connectedCount = Object.values(catalog.connectors).filter(item => item.connected).length;
+  const categories = ['All', 'Connected', ...new Set(CONNECTORS.map(item => item.category))];
+  const visible = CONNECTORS.filter(item => (
+    category === 'All' || (category === 'Connected' ? catalog.connectors[item.id]?.connected : category === item.category)
+  ) && (!deferred || (item.name + ' ' + item.desc).toLowerCase().includes(deferred)));
+  useEffect(() => {
+    if (open) { setSelected(initialConnectorId || ''); setSearch(''); setCategory('All'); }
+  }, [open, initialConnectorId]);
+  const initialLoad = catalog.loading && !Object.keys(catalog.defaults).length;
+  return <Dialog.Root open={open} onOpenChange={value => { if (!value) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className={styles.overlay} />
+      <Dialog.Content className={styles.panel}>
+        <header className={styles.header}>
+          {connector && <button type="button" className={styles.icon} aria-label="Back to connectors" onClick={() => setSelected('')}><ArrowLeft size={18} /></button>}
+          <div><Dialog.Title>{connector ? connector.name : 'Connectors'}</Dialog.Title>
+            <Dialog.Description>{connector ? 'Manage access for this service.' : `${connectedCount} connected · Choose a service to manage access.`}</Dialog.Description></div>
+          <Dialog.Close className={styles.icon} aria-label="Close connectors"><X size={19} /></Dialog.Close>
+        </header>
+        {catalog.error && <div className={styles.loadError} role="alert">{catalog.error}<button type="button" onClick={catalog.refresh}>Retry</button></div>}
+        {initialLoad && <p className={styles.empty} role="status"><Loader2 size={15} className="animate-spin" />Loading connections…</p>}
+        {!initialLoad && (connector ? <ConnectorDetails key={connector.id} connector={connector} profile={catalog.connectors[connector.id]} defaults={catalog.defaults[connector.id]} onRefresh={catalog.refresh} />
+          : <div className={styles.catalog}>
+            <label className={styles.search}><Search size={16} /><input value={search} type="search" onChange={event => setSearch(event.target.value)} placeholder="Search connectors…" aria-label="Search connectors" /></label>
+            <div className={styles.filters} role="group" aria-label="Connector categories">{categories.map(name => <button key={name} type="button" aria-pressed={category === name}
+              onClick={() => setCategory(name)}>{name}</button>)}</div>
+            {!visible.length && <div className={styles.empty}><Link2 size={24} />{category === 'Connected' && !deferred ? 'No connected services' : 'No connectors match this search'}</div>}
+            <div className={styles.grid}>{visible.map(item => {
+              const profile = catalog.connectors[item.id];
+              return <button className={styles.card} key={item.id} type="button" onClick={() => setSelected(item.id)}>
+                <span className={styles.logo}>{item.logo}</span><span className={styles.cardLabel}><strong>{item.name}</strong><small>{item.desc}</small><ConnectorStatus profile={profile} /></span><ChevronRight size={15} />
+              </button>;
+            })}</div>
+          </div>)}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}

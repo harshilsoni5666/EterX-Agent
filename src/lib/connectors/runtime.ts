@@ -10,6 +10,7 @@ import {
   getMcpServerRecord,
   listMcpServerRecords,
   redactConnector,
+  type ConnectorIdentity,
   type McpServerRecord,
 } from './store';
 
@@ -211,7 +212,7 @@ export async function requestConnectorLog(record: ConnectorRecord, pathname: str
   throw new ConnectorApiError('Open the job on the provider to view its log.', 422);
 }
 
-export async function testConnectorRecord(record: ConnectorRecord, signal?: AbortSignal): Promise<{ ok: boolean; status: number; message: string }> {
+export async function testConnectorRecord(record: ConnectorRecord, signal?: AbortSignal): Promise<{ ok: boolean; status: number; message: string; identity?: ConnectorIdentity }> {
   const baseUrl = connectorBaseUrl(record);
   if (!baseUrl) return { ok: false, status: 0, message: 'An API base URL is required for this connector.' };
   const defaults = connectorDefaults(record.id);
@@ -225,7 +226,7 @@ export async function testConnectorRecord(record: ConnectorRecord, signal?: Abor
   }
   try {
     const result = await requestConnectorApi(record, record.id === 'linear'
-      ? { method: 'POST', path: healthPath, body: { query: '{ viewer { id } }' } }
+      ? { method: 'POST', path: healthPath, body: { query: '{ viewer { id name email } }' } }
       : { method: 'GET', path: healthPath }, signal);
     if (record.id === 'linear' && !asObject(asObject(result.data).data).viewer) {
       return { ok: false, status: 422, message: 'Linear could not verify this account. Check the API credential and endpoint.' };
@@ -234,7 +235,15 @@ export async function testConnectorRecord(record: ConnectorRecord, signal?: Abor
     if (/text\/html/i.test(type) || (typeof result.data === 'string' && /^\s*(?:<!doctype html|<html)/i.test(result.data))) return { ok: false, status: result.status, message: 'The endpoint returned a web page. Use an authenticated API identity endpoint.' };
     const payload = asObject(result.data);
     if (payload.ok === false || payload.success === false || payload.error || (Array.isArray(payload.errors) ? payload.errors.length > 0 : payload.errors)) return { ok: false, status: result.status, message: 'The API rejected the request. Review the credential and identity endpoint.' };
-    return { ok: true, status: result.status, message: 'Connection verified.' };
+    const profile = record.id === 'linear' ? asObject(asObject(payload.data).viewer) : payload;
+    const name = profile.name || profile.displayName || profile.login || profile.username;
+    const handle = profile.login || profile.username || profile.email || profile.emailAddress;
+    const identity = ['github', 'gitlab', 'jira', 'linear'].includes(record.id) && (typeof name === 'string' || typeof handle === 'string')
+      ? {
+        name: typeof name === 'string' && name ? redactCredentialValues(name, record, 160) : '',
+        handle: typeof handle === 'string' && handle ? redactCredentialValues(handle, record, 160) : '',
+      } : undefined;
+    return { ok: true, status: result.status, message: 'Connection verified.', identity };
   } catch (error) {
     signal?.throwIfAborted();
     return {

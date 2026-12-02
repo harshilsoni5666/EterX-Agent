@@ -4,6 +4,7 @@ import path from 'node:path';
 import { getEterxDataDir, getEterxWorkspaceDir } from '../agent/storage-paths';
 
 export type ConnectorKind = 'rest' | 'oauth' | 'native';
+export type ConnectorIdentity = { name: string; handle: string };
 
 export type ConnectorRecord = {
   id: string;
@@ -11,6 +12,7 @@ export type ConnectorRecord = {
   connected: boolean;
   baseUrl?: string;
   healthPath?: string;
+  identity?: ConnectorIdentity;
   authHeader?: string;
   tokenPrefix?: string;
   credentials?: Record<string, string>;
@@ -209,6 +211,16 @@ export function redactConnector(record: ConnectorRecord | McpServerRecord): Reco
   delete value.credentials;
   delete value.headers;
   delete value.env;
+  if (typeof value.baseUrl === 'string') {
+    try {
+      const url = new URL(value.baseUrl);
+      url.username = '';
+      url.password = '';
+      url.search = '';
+      url.hash = '';
+      value.baseUrl = url.href.replace(/\/$/, '');
+    } catch { delete value.baseUrl; }
+  }
   if (value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata)) {
     value.metadata = Object.fromEntries(
       Object.entries(value.metadata as Record<string, unknown>)

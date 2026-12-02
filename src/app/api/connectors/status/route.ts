@@ -23,8 +23,10 @@ function cleanCredentials(value: unknown): Record<string, string> {
 }
 
 /** Returns redacted status only. Raw tokens never leave the server. */
-export async function GET() {
-  return NextResponse.json({ connectors: publicStatus(), defaults: DEFAULT_CONNECTOR_ENDPOINTS });
+export async function GET(request: NextRequest) {
+  const originError = rejectCrossOrigin(request);
+  if (originError) return originError;
+  return NextResponse.json({ connectors: publicStatus(), defaults: DEFAULT_CONNECTOR_ENDPOINTS }, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 /** Save and verify a connector profile. A profile is connected only after its health request succeeds. */
@@ -59,11 +61,12 @@ export async function POST(request: NextRequest) {
       saveConnectorRecord(record);
       return NextResponse.json({ ok: true, connector: redactConnector(record), message: 'Saved. API access has not been verified.' });
     }
-    const tested = await testConnectorRecord(record);
+    const tested = await testConnectorRecord(record, request.signal);
     if (!tested.ok && body.preserveOnFailure === true) return NextResponse.json({ ok: false, error: tested.message }, { status: 422 });
     const saved = saveConnectorRecord({
       ...record,
       connected: tested.ok,
+      identity: tested.identity,
       connectedAt: tested.ok ? Date.now() : undefined,
       lastCheckedAt: Date.now(),
       lastError: tested.ok ? undefined : tested.message,
@@ -73,6 +76,26 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
+}
+
+export async function PATCH(request: NextRequest) {
+  const originError = rejectCrossOrigin(request);
+  if (originError) return originError;
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body.id !== 'string' || !/^[a-z0-9][a-z0-9_.-]{0,80}$/.test(body.id)) return NextResponse.json({ error: 'Select a connector.' }, { status: 400 });
+  try {
+    const previous = getConnectorRecord(body.id);
+    if (!previous || previous.kind !== 'rest') return NextResponse.json({ error: 'This connector does not have a saved API profile.' }, { status: 404 });
+    const tested = await testConnectorRecord(previous, request.signal);
+    if (JSON.stringify(previous) !== JSON.stringify(getConnectorRecord(body.id))) return NextResponse.json({ error: 'The profile changed while it was being verified. Refresh and try again.' }, { status: 409 });
+    const now = Date.now();
+    const connector = saveConnectorRecord({
+      ...previous, connected: tested.ok, identity: tested.identity || previous.identity,
+      lastCheckedAt: now, connectedAt: tested.ok ? previous.connectedAt || now : undefined,
+      lastError: tested.ok ? undefined : tested.message,
+    });
+    return NextResponse.json({ ok: tested.ok, connector: redactConnector(connector), error: tested.ok ? undefined : tested.message }, { status: tested.ok ? 200 : 422 });
+  } catch { return NextResponse.json({ error: 'Could not verify the saved connection.' }, { status: 502 }); }
 }
 
 /** Disconnect and remove the encrypted credential profile. */

@@ -9,6 +9,7 @@ import {
 } from '../../lib/workbench/contracts';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import styles from './connections-settings.module.css';
+import { ServiceConnectorSettings } from './service-connector-settings';
 
 type Change =
   | { action: 'save'; id?: string; profile: DeviceHostInput }
@@ -143,6 +144,7 @@ export function ConnectionsSettings({ onOpenDevices }: { onOpenDevices?: () => v
     ? (window as typeof window & { electronAPI?: { workbenchChooseFile?: (kind: 'ssh-key') => Promise<string | null> } }).electronAPI?.workbenchChooseFile
     : undefined;
   return <div className={styles.root}>
+    <ServiceConnectorSettings />
     <div className={styles.intro}>
       <p>Use devices on this computer or connect another computer to run its simulators in the Workbench.</p>
       {onOpenDevices && data?.hosts.some(host => host.state === 'ready') && <button type="button" className={styles.secondary} onClick={onOpenDevices}>Open Devices <ArrowUpRight size={14} /></button>}

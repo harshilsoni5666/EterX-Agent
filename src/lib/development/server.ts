@@ -140,7 +140,7 @@ export async function developmentContext(client: DevelopmentClient): Promise<Dev
   const account = user.status === 'fulfilled' ? {
     name: string(user.value.name || user.value.displayName || user.value.login || user.value.username),
     handle: string(user.value.login || user.value.username || user.value.email || user.value.emailAddress),
-  } : undefined;
+  } : client.requireConnection().identity;
   const accountError = user.status === 'rejected' ? errorMessage(user.reason) : undefined;
   const defaultBranch = repository.status === 'fulfilled' ? string(object(repository.value).default_branch) || undefined : undefined;
   return { target, account, accountError, defaultBranch };

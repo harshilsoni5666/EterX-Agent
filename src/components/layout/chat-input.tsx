@@ -38,7 +38,6 @@ import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerView } from './chat-model-picker';
 import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
-import { ConnectorsModal } from './connectors-modal';
 import { AgentFace } from '../chat/agent-face';
 import { notifyAgentFaceFiles, notifyAgentFaceInputChange, notifyAgentFaceSend } from '../chat/agent-face-controller';
 import {
@@ -201,67 +200,6 @@ const writeStoredAgentMode = (mode: MainAgentMode) => {
   } catch { }
 };
 
-// ─── Connector State Hook ────────────────────────────────
-const useConnectors = () => {
-  const [connectedApps, setConnectedApps] = useState<Record<string, boolean>>({});
-  const [open, setOpen] = useState(false);
-
-  const fetchStatus = useCallback(async () => {
-    try {
-      const res = await fetch('/api/connectors/status');
-      if (res.ok) {
-        const data = await res.json();
-        const apps: Record<string, boolean> = {};
-        // API returns { connectors: { slack: { connected: bool, ... } } }
-        const conns = data.connectors || data;
-        Object.entries(conns).forEach(([k, v]: [string, any]) => {
-          if (v?.connected) apps[k] = true;
-        });
-        setConnectedApps(apps);
-      }
-    } catch { }
-  }, []);
-
-  useEffect(() => { fetchStatus(); }, [fetchStatus]);
-  useEffect(() => {
-    let t: NodeJS.Timeout;
-    if (open) t = setInterval(fetchStatus, 15000); // Connector status rarely changes — 15s is enough
-    return () => clearInterval(t);
-  }, [open, fetchStatus]);
-
-  const handleConnect = (id: string) => {
-    if (id === 'slack') {
-      const clientId = process.env.NEXT_PUBLIC_SLACK_CLIENT_ID || '10978886718263.11022632946720';
-      const redirectUri = encodeURIComponent('http://localhost:3000/api/auth/callback/slack');
-      const userScopes = encodeURIComponent('channels:read,channels:history,chat:write,users:read,files:write,reactions:write,im:read,im:write,im:history,groups:read,groups:history');
-      const url = `https://slack.com/oauth/v2/authorize?client_id=${ clientId }&user_scope=${ userScopes }&redirect_uri=${ redirectUri }`;
-      if ((window as any).electronAPI?.openExternal) {
-        (window as any).electronAPI.openExternal(url);
-      } else {
-        window.open(url, 'slack_oauth', 'width=620,height=700');
-      }
-      return;
-    }
-    // Non-OAuth connectors are verified and persisted by the modal. Keep the
-    // renderer state in sync after that API call succeeds.
-    setConnectedApps(prev => ({ ...prev, [id]: true }));
-  };
-
-  const handleDisconnect = async (id: string) => {
-    try {
-      // Optimistic update immediately
-      setConnectedApps(prev => ({ ...prev, [id]: false }));
-      // API expects { platform } in JSON body
-      await fetch('/api/connectors/status', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ platform: id }),
-      });
-    } catch { }
-  };
-
-  return { open, setOpen, connectedApps, handleConnect, handleDisconnect, fetchStatus };
-};
 
 
 interface Attachment {
@@ -1437,7 +1375,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     );
     return exists ? entry : null;
   }, [propChatModelSelection, storedModelSettings.chatModelSelection, storedModelSettings.modelEntries]);
-  const connectors = useConnectors();
   const [localRunLocation, setLocalRunLocation] = useState<RunLocation>('local');
   const runLocation = propRunLocation !== undefined ? propRunLocation : localRunLocation;
   const [localWorkspacePath, setLocalWorkspacePath] = useState<string | null>(null);
@@ -4415,13 +4352,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
       {workspaceVisible && <AttachmentTextPreviewHost composerRef={composerDockRef} />}
       {workspaceVisible && <AttachmentDocumentPreviewHost composerRef={composerDockRef} />}
-      {workspaceVisible && <ConnectorsModal
-        open={connectors.open}
-        onClose={() => connectors.setOpen(false)}
-        connectedApps={connectors.connectedApps}
-        onConnect={connectors.handleConnect}
-        onDisconnect={connectors.handleDisconnect}
-      />}
       {/* Lightbox Preview Modal */}
       {workspaceVisible && composerNotice && typeof window !== 'undefined' && createPortal(
         <div className={`pointer-events-none inset-x-0 top-3 z-[11000] flex justify-center px-4 ${composerNoticeTarget ? 'absolute' : 'fixed'}`}>

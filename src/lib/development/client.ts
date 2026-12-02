@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { subscribeConnectorProfiles } from '../connectors/client';
 import type { DevelopmentMutation, DevelopmentResult, DevelopmentScope, DevelopmentTarget } from './types';
 
 async function decode<T>(response: Response): Promise<T> {
@@ -31,9 +32,11 @@ export async function mutateDevelopment(scope: DevelopmentScope, target: Develop
 
 export function useDevelopmentRead<T>(scope: DevelopmentScope, values: Record<string, string> | null, enabled = true) {
   const key = values ? JSON.stringify([scope, values]) : '';
+  const readsAccount = values?.action === 'context';
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<{ key: string; data?: T; error?: string; revision: number }>();
   const refresh = useCallback(() => setRevision(current => current + 1), []);
+  useEffect(() => enabled && readsAccount ? subscribeConnectorProfiles(refresh) : undefined, [enabled, readsAccount, refresh]);
   useEffect(() => {
     if (!key || !enabled) return;
     const controller = new AbortController();
