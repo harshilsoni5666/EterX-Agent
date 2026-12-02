@@ -2,7 +2,17 @@ import nextCoreWebVitals from 'eslint-config-next/core-web-vitals';
 
 export default [
   {
-    ignores: ['**/.next/**', '**/.next-dev-*/**', '**/.temp/**', '**/dist/**', '**/build/**', '**/desktop-runtime/**', '**/*.cts', '**/*.mts'],
+    ignores: [
+      '**/.workspaces/',
+      '**/.next/**',
+      '**/.next-dev-*/**',
+      '**/.temp/**',
+      '**/dist/**',
+      '**/build/**',
+      '**/desktop-runtime/**',
+      '**/*.cts',
+      '**/*.mts',
+    ],
   },
   ...nextCoreWebVitals,
   {
