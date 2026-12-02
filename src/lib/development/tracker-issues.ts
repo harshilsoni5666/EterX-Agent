@@ -126,6 +126,14 @@ async function linearResource(client: DevelopmentClient, id: string) {
   return row;
 }
 
+export async function readTrackerIssueStatus(client: DevelopmentClient, id: string) {
+  if (client.target.provider === 'jira') return jiraIssue((await jiraResource(client, id)).row, client);
+  const data = await linearQuery(client, `query($id: String!) { issue(id: $id) { ${linearFields} } }`, { id });
+  const row = object(data.issue);
+  if (object(row.team).key !== projectKey(client)) throw new DevelopmentError('This issue does not belong to the selected Linear team.', 404);
+  return linearIssue(row);
+}
+
 export async function readTrackerIssue(client: DevelopmentClient, id: string): Promise<IssueDetail> {
   if (client.target.provider === 'jira') {
     const { path, row } = await jiraResource(client, id);

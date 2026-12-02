@@ -170,7 +170,7 @@ function list(chatId) {
   });
 }
 
-async function create({ chatId, kind, sourcePath, days }) {
+async function create({ chatId, kind, sourcePath, days, branchHint }) {
   if (!owner(chatId) || owner(chatId).length > 160 || chatId === 'terminal-draft-initial') throw new Error('The chat is still opening. Try again in a moment.');
   if (!['sandbox', 'worktree'].includes(kind)) throw new Error('Choose a worktree or scratch workspace.');
   let source = null;
@@ -195,7 +195,9 @@ async function create({ chatId, kind, sourcePath, days }) {
       throw new Error('This workspace could not finish preparing. Select the option again to create a fresh workspace.');
     }
     const createdAt = Date.now();
-    const entry = { id, chatId: owner(chatId), kind, path: directoryFor(id), sourcePath: source || sourcePath || null, branch: kind === 'worktree' ? `worktree/task-${id.slice(0, 12)}` : null, createdAt, expiresAt: kind === 'sandbox' ? createdAt + normalizeDays(days ?? retentionDays()) * DAY : null, status: 'ready' };
+    const hint = typeof branchHint === 'string' ? branchHint.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) : '';
+    const branch = kind === 'worktree' ? `worktree/${hint || 'task'}-${id.slice(0, 12)}` : null;
+    const entry = { id, chatId: owner(chatId), kind, path: directoryFor(id), sourcePath: source || sourcePath || null, branch, createdAt, expiresAt: kind === 'sandbox' ? createdAt + normalizeDays(days ?? retentionDays()) * DAY : null, status: 'ready' };
     write({ ...entry, status: 'creating' });
     try {
     if (kind === 'worktree') {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
 import type { DevelopmentLink } from '../../lib/development/links';
+import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree-context';
 import { WorkspaceIssues } from './workspace-development/issues';
 import { WorkspacePullRequests } from './workspace-development/pull-requests';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, useGitPreferences } from '../../lib/git/client';
@@ -65,9 +66,10 @@ function DiffPreview({ diff, loading, error }: { diff: GitDiff | null; loading: 
   </>;
 }
 
-export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile }: {
+export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile, development }: {
   owner: string; chatId: string | null; tab: WorkspaceTab; isActive: boolean; workspacePath?: string | null; roots: string[]; rootsLoading: boolean; rootError: string;
   onAddFolder: (root: string) => void; onOpenFile: (path: string, root?: string) => void;
+  development: DevelopmentWorkspaceActions;
 }) {
   const preferences = useGitPreferences();
   const visible = useAppVisibility();
@@ -116,11 +118,15 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   const [fileLimit, setFileLimit] = useState(150);
   const currentStatus = status?.key === root ? status.data : null;
   const current = currentStatus?.available ? currentStatus : null;
+  const repositoryRoot = current?.root || '';
+  const repositoryRevision = current?.revision || '';
   const draftKey = current?.root || root;
   const commitMessage = drafts[draftKey] || '';
   const remote = !current ? '' : current.remotes.includes(remoteChoice) ? remoteChoice : current.remotes.find(name => current.upstream.startsWith(name + '/')) || (current.remotes.includes('origin') ? 'origin' : current.remotes[0]) || '';
   const remoteView = view === 'issues' || view === 'pull-requests';
-  const developmentScope = { root: linkedItem?.scope.root || current?.root || root, remote: linkedItem?.scope.remote ?? remote };
+  const developmentScope = useMemo(() => ({
+    root: linkedItem?.scope.root || repositoryRoot || root, remote: linkedItem?.scope.remote ?? remote,
+  }), [linkedItem?.scope.root, linkedItem?.scope.remote, repositoryRoot, root, remote]);
   const developmentViewKey = JSON.stringify([current?.root, remote, linkNavigation, linkedItem?.scope]);
   const listKey = JSON.stringify([current?.root, view]);
   const list = lists?.key === listKey ? lists : null;
@@ -203,11 +209,11 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
 
   useEffect(() => {
     const request = ++listRequest.current;
-    if (!enabled || !isActive || !visible || !current || view === 'changes' || remoteView) return;
+    if (!enabled || !isActive || !visible || !repositoryRoot || view === 'changes' || remoteView) return;
     const controller = new AbortController();
     let disposed = false;
     setListLoading(true); setListError('');
-    void readGit<Omit<Lists, 'key'>>(current.root, view, {}, controller.signal).then(data => {
+    void readGit<Omit<Lists, 'key'>>(repositoryRoot, view, {}, controller.signal).then(data => {
       if (!disposed && listRequest.current === request) setLists(previous => {
         // Keep already loaded history pages when the branch tip is unchanged.
         if (view === 'history' && data.commits?.length && previous && previous.key === listKey && previous.commits && previous.commits.length > data.commits.length && previous.commits[0]?.hash === data.commits[0].hash) {
@@ -217,7 +223,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
       });
     }).catch(error => { if (!disposed && listRequest.current === request) setListError(messageOf(error)); }).finally(() => { if (!disposed && listRequest.current === request) setListLoading(false); });
     return () => { disposed = true; controller.abort(); };
-  }, [enabled, isActive, visible, current?.root, current?.revision, view, remoteView, listKey, nonce]);
+  }, [enabled, isActive, visible, repositoryRoot, repositoryRevision, view, remoteView, listKey, nonce]);
 
   useEffect(() => {
     if (selection?.kind !== 'file' || !current) return;
@@ -226,16 +232,16 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   }, [current, selection]);
 
   useEffect(() => {
-    if (!enabled || !isActive || !visible || !current || !selection) return;
+    if (!enabled || !isActive || !visible || !repositoryRoot || !selection) return;
     const controller = new AbortController();
     let disposed = false;
     setDiffLoading(true); setDiffError('');
     const options: Record<string, string> = selection.kind === 'file' ? { path: selection.path, staged: String(selection.staged) } : { hash: selection.hash };
-    void readGit<GitDiff>(current.root, selection.kind === 'file' ? 'diff' : selection.kind, options, controller.signal).then(data => {
+    void readGit<GitDiff>(repositoryRoot, selection.kind === 'file' ? 'diff' : selection.kind, options, controller.signal).then(data => {
       if (!disposed) setDiffState({ key: selectionKey, data });
     }).catch(error => { if (!disposed) setDiffError(messageOf(error)); }).finally(() => { if (!disposed) setDiffLoading(false); });
     return () => { disposed = true; controller.abort(); };
-  }, [enabled, isActive, visible, selectionKey, current?.root]);
+  }, [enabled, isActive, visible, selectionKey, selection, repositoryRoot]);
 
   const perform = async (input: GitMutation, label: string) => {
     if (pending.current || !enabled) return;
@@ -364,12 +370,12 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
             <div className="eterx-git-remote-picker">
               <WorkspaceMenu key={currentStatus.root} label={`Select remote, current: ${remote}`} disabled={!!busy} align="start" trigger={<><span aria-description={remote}>{remote}</span><ChevronDown size={12} aria-hidden="true" /></>}>
                 <div className="eterx-workspace-menu-heading" role="presentation">Remotes</div>
-                {currentStatus.remotes.map(name => <button key={name} type="button" role="menuitemradio" aria-checked={name === remote} aria-description={name} onClick={() => setRemoteChoice(name)}><span>{name}</span><Check size={14} aria-hidden="true" /></button>)}
+                {currentStatus.remotes.map(name => <button key={name} type="button" role="menuitemradio" aria-checked={name === remote} onClick={() => { setRemoteChoice(name); setLinkedItem(undefined); }}><span>{name}</span><Check size={14} aria-hidden="true" /></button>)}
               </WorkspaceMenu>
             </div>
             <div className="eterx-git-remote-actions">
-              <button disabled={locked} aria-description="Update remote references without changing your files" onClick={() => void perform(action('fetch', { remote }), 'Fetching…')}><RefreshCw size={13} />Fetch</button>
-              <button disabled={locked || !currentStatus.upstream.startsWith(remote + '/') || !!currentStatus.files.length || !!currentStatus.operation || currentStatus.detached} aria-description="Fast-forward from the tracking branch; requires a clean working tree" onClick={() => void perform(action('pull', { remote }), 'Pulling…')}><ArrowDown size={13} />Pull</button>
+              <button disabled={locked} title="Update remote references without changing your files" onClick={() => void perform(action('fetch', { remote }), 'Fetching…')}><RefreshCw size={13} />Fetch</button>
+              <button disabled={locked || !currentStatus.upstream.startsWith(remote + '/') || !!currentStatus.files.length || !!currentStatus.operation || currentStatus.detached} title="Fast-forward from the tracking branch; requires a clean working tree" onClick={() => void perform(action('pull', { remote }), 'Pulling…')}><ArrowDown size={13} />Pull</button>
               <button disabled={locked || !currentStatus.head || currentStatus.detached || !!currentStatus.operation} onClick={pushBranch}><ArrowUp size={13} />{currentStatus.upstream ? 'Push' : 'Publish'}</button>
               <Tooltip text="Add another remote" showOnFocus><button className="eterx-git-icon-button" aria-label="Add another remote" disabled={locked} onClick={() => setAddingRemote(value => !value)}><Plus size={13} /></button></Tooltip>
             </div>
@@ -377,9 +383,10 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
         </div>
         {addingRemote && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); void perform(action('add-remote', { remote: remoteName, url: remoteUrl }), 'Adding remote…'); }}><label>Remote name<input autoFocus value={remoteName} onChange={event => setRemoteName(event.target.value)} placeholder="origin" disabled={!!busy} required /></label><label>Repository URL<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} placeholder="https://host/owner/repository.git" disabled={!!busy} required /></label><p>Uses your system Git credentials. Adding a remote does not push files.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setAddingRemote(false)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !remoteName.trim() || !remoteUrl.trim()}>Add remote</button></div></form>}
         <div className="eterx-git-nav" role="tablist" aria-label="Git views">{views.map((item, index) => <button key={item.id} role="tab" tabIndex={view === item.id ? 0 : -1} aria-selected={view === item.id} onClick={() => chooseView(item.id)} onKeyDown={event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length; chooseView(views[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement)?.focus(); }}><item.icon size={14} /><span>{item.title}</span>{item.id === 'changes' && currentStatus.files.length > 0 && <small>{currentStatus.files.length}</small>}</button>)}</div>
-        {view === 'issues' ? <WorkspaceIssues key={developmentViewKey} source={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem} />
+        {view === 'issues' ? <WorkspaceIssues key={developmentViewKey} source={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem} onStart={development.startIssueWork} />
           : view === 'pull-requests' ? <WorkspacePullRequests key={developmentViewKey} scope={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem}
-            branch={!currentStatus.detached && currentStatus.root === developmentScope.root ? currentStatus.branch : ''} />
+            branch={!currentStatus.detached && currentStatus.root === developmentScope.root ? currentStatus.branch : ''}
+            localHead={currentStatus.root === developmentScope.root ? currentStatus.head : ''} reviewModel={development.reviewModel} onDraftFix={development.draftReviewFix} />
           : <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
           <div className="eterx-git-list-pane" role="tabpanel" aria-label={views.find(item => item.id === view)?.title}>
             <div className="eterx-git-filter"><Search size={14} /><input aria-label={`Filter ${view}`} placeholder={view === 'history' ? 'Filter loaded commits…' : `Filter ${view}…`} value={filter} onChange={event => setFilter(event.target.value)} />{filter && <button aria-label="Clear filter" onClick={() => setFilter('')}><X size={13} /></button>}</div>
@@ -414,7 +421,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
           </div>
           {selection && <section className="eterx-git-preview" aria-label="Selected diff">
             <div className="eterx-git-preview-heading"><FileDiff size={15} /><strong aria-description={selection.kind === 'file' ? selection.path : selection.title}>{selection.kind === 'file' ? basename(selection.path) : selection.title}</strong><button className="eterx-git-icon-button" aria-label="Close diff preview" onClick={() => setSelection(null)}><X size={15} /></button></div>
-            <div className="eterx-git-preview-actions">{selection.kind === 'file' ? <><span>{selection.staged ? 'Staged' : 'Working tree'}</span><button onClick={() => onOpenFile(fullPath(currentStatus.root, selection.path), currentStatus.root)} aria-description="Open in Files"><ExternalLink size={13} />Open file</button><button onClick={() => openWorkspaceReview(owner, { scope: 'working', selected: fullPath(currentStatus.root, selection.path), filter: '' })}><FileDiff size={13} />Review working tree</button>{!selection.staged && diff?.token && !currentStatus.files.find(file => file.path === selection.path)?.conflicted && <button disabled={locked || diffLoading || /^Binary files /m.test(diff.text)} onClick={() => confirm('Discard unstaged changes?', `Restore ${selection.path} to its staged version. Its unstaged edits will be lost. Staged changes are kept.`, 'Discard changes', action('discard', { paths: [selection.path], token: diff.token }), true)}><RotateCcw size={13} />Discard</button>}</> : <><code>{selection.hash.slice(0, 8)}</code><button onClick={() => void copy(selection.hash, 'Commit ID')}><Copy size={13} />Copy ID</button></>}</div>
+            <div className="eterx-git-preview-actions">{selection.kind === 'file' ? <><span>{selection.staged ? 'Staged' : 'Working tree'}</span><button onClick={() => onOpenFile(fullPath(currentStatus.root, selection.path), currentStatus.root)} title="Open in Files"><ExternalLink size={13} />Open file</button><button onClick={() => openWorkspaceReview(owner, { scope: 'working', selected: fullPath(currentStatus.root, selection.path), filter: '' })}><FileDiff size={13} />Review working tree</button>{!selection.staged && diff?.token && !currentStatus.files.find(file => file.path === selection.path)?.conflicted && <button disabled={locked || diffLoading || /^Binary files /m.test(diff.text)} onClick={() => confirm('Discard unstaged changes?', `Restore ${selection.path} to its staged version. Its unstaged edits will be lost. Staged changes are kept.`, 'Discard changes', action('discard', { paths: [selection.path], token: diff.token }), true)}><RotateCcw size={13} />Discard</button>}</> : <><code>{selection.hash.slice(0, 8)}</code><button onClick={() => void copy(selection.hash, 'Commit ID')}><Copy size={13} />Copy ID</button></>}</div>
             <DiffPreview diff={diff} loading={diffLoading} error={diffError} />
           </section>}
         </div>}

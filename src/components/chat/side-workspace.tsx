@@ -20,6 +20,7 @@ import { WorkspaceSideChat as SideChat } from './workspace-side-chat';
 import { WorkspaceSubAgents, type WorkspaceSubAgentsProps } from './workspace-sub-agents';
 import { WorkspaceReview } from './workspace-review';
 import { useGitPreferences } from '../../lib/git/client';
+import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree-context';
 import { WorkspaceTurnChanges } from './turn-changes';
 import { collectWorkspaceReviewFiles, isWorkspaceReviewTrace } from '../../lib/workspace-review-data';
 import { useTraceSelection } from '../../lib/use-trace-selection';
@@ -55,7 +56,7 @@ const Git = dynamic(() => import('./workspace-git').then(module => module.Worksp
 });
 const emptyFolders: string[] = [];
 
-export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void }) {
+export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void; development: DevelopmentWorkspaceActions }) {
   const state = useSideWorkspace(owner);
   const gitPreferences = useGitPreferences();
   const gitEnabled = gitPreferences.ready && gitPreferences.gitIntegration && gitPreferences.gitWorkspaceEnabled;
@@ -325,7 +326,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         : active.kind === 'subagents' ? <WorkspaceSubAgents key={active.id} {...agentNavigation} onSelect={agentId => { agentNavigation.onSelect(agentId); if (state.expanded) updateWorkspace(owner, { expanded: false }); }} />
         : active.kind === 'chat' ? <SideChat key={active.id} owner={owner} tab={active} chats={chats} liveChatLedger={liveChatLedger} mainChatId={mainChatId} runningChats={runningChats} historyStatus={historyStatus} retryHistory={retryHistory} actions={actions} /> : null}
       {state.tabs.filter(tab => tab.kind === 'files' || tab.kind === 'review' || tab.kind === 'changes' || tab.kind === 'git').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>
-        {tab.kind === 'git' ? <Git owner={owner} chatId={mainChatId} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} /> : tab.kind === 'changes' ? <WorkspaceTurnChanges key={tab.changes?.id || tab.id} owner={owner} tab={tab} isActive={tab.id === state.activeId} /> : tab.kind === 'files' ? <Files owner={owner} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />
+        {tab.kind === 'git' ? <Git development={development} owner={owner} chatId={mainChatId} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} /> : tab.kind === 'changes' ? <WorkspaceTurnChanges key={tab.changes?.id || tab.id} owner={owner} tab={tab} isActive={tab.id === state.activeId} /> : tab.kind === 'files' ? <Files owner={owner} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />
           : <Review owner={owner} tab={tab} isActive={tab.id === state.activeId} files={reviewFiles} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />}
       </div>)}
       {state.tabs.filter(tab => tab.kind === 'workbench').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>

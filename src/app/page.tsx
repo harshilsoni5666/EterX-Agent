@@ -43,13 +43,16 @@ import { ChatTerminalDock } from '../components/chat/chat-terminal-dock';
 import { WorkPanel } from '../components/chat/work-panel';
 import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
-import type { RunLocation } from '../lib/managed-workspaces';
+import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
+import { saveDevelopmentLink } from '../lib/development/links';
+import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
+import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
 import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
 import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -176,7 +179,7 @@ import {
 import { PollingConcurrencyGate } from '../lib/agent/polling-coordinator';
 import { LiveChatLedger, projectChatMetadata } from '../lib/live-chat-ledger';
 import { mergeChatFocusDisposition, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget } from '../lib/chat-focus';
-import { CHAT_GIT_COMMIT_EVENT } from '../lib/git/client';
+import { CHAT_GIT_COMMIT_EVENT, useGitPreferences } from '../lib/git/client';
 import { mergeChatCommitReceipts, type ChatCommitReceipt } from '../lib/git/chat-commits';
 import { yieldToMainThread } from '../lib/yield-to-main';
 import { useEventCallback } from '../lib/use-event-callback';
@@ -2157,6 +2160,9 @@ function DeepWorkUI() {
   terminalOwnerRef.current = terminalChatId;
   const terminalState = useChatTerminalControls(terminalChatId);
   const workspaceControls = useSideWorkspaceControls(terminalChatId);
+  const developmentGit = useGitPreferences();
+  const developmentEnabled = developmentGit.ready && developmentGit.gitIntegration && developmentGit.gitWorkspaceEnabled;
+  useDevelopmentWatch(chats, activeChatId, developmentEnabled);
   const sideTerminalVisible = workspaceControls.open;
   const sideVisibleChatIds = useMemo(() => new Set(workspaceControls.sideChatId ? [workspaceControls.sideChatId] : []), [workspaceControls.sideChatId]);
   useLayoutEffect(() => {
@@ -7750,6 +7756,43 @@ function DeepWorkUI() {
     updateComposerStateAtKey('new_chat', state => ({ ...state, runLocation }));
     syncProjectScope(path);
     return true;
+  });
+
+  const startIssueWork = useEventCallback(async ({ issue, link, requestId }: StartIssueWork) => {
+    const sourceOwner = terminalOwnerRef.current;
+    const existing = chatsRef.current.find(chat => chat.id === requestId);
+    if (existing) { loadChat(existing.id); return; }
+    const workspace = await requestWorkspace({
+      action: 'create', chatId: requestId, kind: 'worktree', sourcePath: link.scope.root,
+      branchHint: issue.label.replace(/^#/, link.target.provider + '-') + '-' + issue.title,
+    });
+    if (!workspace || workspace.kind !== 'worktree' || workspace.status !== 'ready') throw new Error('Could not prepare the issue worktree.');
+    const at = Date.now();
+    const chat: ChatSession = {
+      id: requestId, title: `${issue.label} ${issue.title}`.slice(0, 180), titleState: 'manual', titleUpdatedAt: at,
+      updatedAt: at, traceLogs: [], workspacePath: workspace.path, workspaceSelectionUpdatedAt: at, runLocation: 'worktree',
+    };
+    const nextLink = { ...link, scope: { ...link.scope, root: workspace.path } };
+    saveDevelopmentLink(chat.id, nextLink, true);
+    updateComposerStateAtKey(chat.id, current => ({ ...current, inputValue: issueWorkPrompt(issue, link), runLocation: 'worktree', selectedAgent: { ...current.selectedAgent, chatMode: false } }));
+    workspaceSelectionsRef.current.set(chat.id, workspace.path);
+    hydratedChatIdsRef.current.add(chat.id);
+    setChats(previous => sortChats([chat, ...previous.filter(item => item.id !== chat.id)]));
+    void persistChats();
+    if (terminalOwnerRef.current === sourceOwner) {
+      loadChat(chat.id);
+      openWorkspaceDevelopment(chat.id, nextLink);
+    }
+  });
+
+  const draftReviewFix = useEventCallback((prompt: string) => {
+    const id = activeChatIdRef.current;
+    if (!id) return;
+    if (activeComposerSurfaceRef.current === 'main') {
+      updateInputValue(previous => [previous.trim(), prompt].filter(Boolean).join('\n\n'));
+    } else {
+      updateComposerStateAtKey(id, state => ({ ...state, inputValue: [state.inputValue.trim(), prompt].filter(Boolean).join('\n\n') }));
+    }
   });
 
   const selectDraftInstruction = useEventCallback((owner: string, instruction: ChatInstruction, enabled: boolean) => {
@@ -17062,7 +17105,7 @@ function DeepWorkUI() {
                     </AnimatePresence>
                   </div>
                 )}
-                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} />}
+                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} />}
                 {canUseMonitor && activeChatId && <WorkspaceWorkbenchSync key={activeChatId} chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && (
                   <>
@@ -17799,6 +17842,7 @@ function DeepWorkUI() {
                         }}
                         onCapture={attachBrowserCapture}
                         onOpenConnections={() => openSettingsWindow('connections')}
+                        development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
                       />,
                       workspaceMainPanelRef.current,
                     )}

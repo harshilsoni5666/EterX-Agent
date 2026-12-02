@@ -103,6 +103,8 @@ export type DirectChatRequest = ChatInstructionMetadata & {
   useChatInstructions?: boolean;
   runId?: string;
   runtimeSettings?: ScopedRuntimeSettings | null;
+  /** Internal review requests are isolated from search and ordinary chat instructions. */
+  referenceInstruction?: string;
 };
 
 export type DirectChatTraceHandler = (trace: Record<string, unknown>) => void;
@@ -1256,7 +1258,7 @@ export async function streamDirectChat(
   const thinking = resolveDirectThinking(request, provider, model);
   let history = flattenHistory(request.history || []);
   const continuity = await prepareDirectContinuity(request, history);
-  const baseSystemInstruction = buildDirectSystemInstruction();
+  const baseSystemInstruction = request.referenceInstruction || buildDirectSystemInstruction();
   const readInstructions = await openPinnedChatInstructions(
     request.chatId, request.chatInstructions, request.useChatInstructions === true || Boolean(request.chatInstructions?.length),
   );
@@ -1319,7 +1321,7 @@ export async function streamDirectChat(
   };
   let thinkingNoteId = `direct_thinking_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-  if (isBuiltinToolEnabled('chat', 'web_search') && shouldUseDirectSearch(prompt)) {
+  if (!request.referenceInstruction && isBuiltinToolEnabled('chat', 'web_search') && shouldUseDirectSearch(prompt)) {
     const searchStartedAt = Date.now();
     const toolCallId = `direct_web_search_${searchStartedAt}_${Math.random().toString(36).slice(2, 8)}`;
     const toolArgs: SearchExecutionInput = {

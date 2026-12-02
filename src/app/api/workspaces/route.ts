@@ -22,7 +22,10 @@ export async function POST(request: NextRequest) {
       return reply({ workspace });
     }
     if (body.action === 'create') {
-      const workspace = await managedWorkspaces.create({ chatId, kind: body.kind, sourcePath: body.sourcePath, days: body.days });
+      const workspace = await managedWorkspaces.create({
+        chatId, kind: body.kind, sourcePath: body.sourcePath, days: body.days,
+        branchHint: typeof body.branchHint === 'string' ? body.branchHint.slice(0, 120) : undefined,
+      });
       return reply({ workspace });
     }
     const workspace = managedWorkspaces.list(chatId).find(item => item.id === body.id);

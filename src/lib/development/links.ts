@@ -3,15 +3,20 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { appStorage, subscribeAppStorageKeys } from '../client-storage';
 import type { DevelopmentScope, DevelopmentTarget, WorkItem } from './types';
+import { pullActivity, type PullStatus, type PullWatch } from './activity';
 
 export type DevelopmentLink = {
   scope: DevelopmentScope;
   target: DevelopmentTarget;
   item: WorkItem;
+  watch?: PullWatch;
+  relatedIssue?: { targetKey: string; id: string };
 };
 
-const storageKey = (chatId: string) => 'eterx_development_links_' + chatId;
+const linkPrefix = 'eterx_development_links_';
+const storageKey = (chatId: string) => linkPrefix + chatId;
 const empty = '[]';
+export const WATCH_CHANGED_EVENT = 'eterx-development-watch-changed';
 
 function decode(raw: string): DevelopmentLink[] {
   try {
@@ -56,4 +61,37 @@ export function saveDevelopmentLink(chatId: string, link: DevelopmentLink, linke
 export function refreshDevelopmentLink(chatId: string, link: DevelopmentLink) {
   const stored = readDevelopmentLinks(chatId).find(item => sameDevelopmentItem(item, link));
   if (stored) saveDevelopmentLink(chatId, { ...stored, item: link.item }, true);
+}
+
+export function readWatchedPulls(chatIds: ReadonlySet<string>) {
+  return appStorage.entries(linkPrefix).flatMap(([key, raw]) => {
+    const chatId = key.slice(linkPrefix.length);
+    if (!chatIds.has(chatId)) return [];
+    return decode(raw).filter(link => link.item.kind === 'pull-request' && link.watch?.enabled).map(link => ({ chatId, link }));
+  });
+}
+
+export function setPullWatch(chatId: string, link: DevelopmentLink, enabled: boolean) {
+  const stored = readDevelopmentLinks(chatId).find(item => sameDevelopmentItem(item, link));
+  if (!stored && !enabled) return;
+  saveDevelopmentLink(chatId, {
+    ...link, watch: { ...stored?.watch, enabled, checkedAt: 0, events: stored?.watch?.events || [], error: undefined },
+  }, true);
+  window.dispatchEvent(new Event(WATCH_CHANGED_EVENT));
+}
+
+export function recordPullStatus(chatId: string, link: DevelopmentLink, snapshot: PullStatus | null, error?: string) {
+  const stored = readDevelopmentLinks(chatId).find(item => sameDevelopmentItem(item, link));
+  if (!stored?.watch?.enabled) return;
+  const now = Date.now();
+  const previous = stored.watch.last;
+  const latest = snapshot && previous ? {
+    ...snapshot, reviews: snapshot.reviews || previous.reviews,
+  } : snapshot;
+  const events = latest && previous ? pullActivity(previous, latest).map(text => ({ at: now, text })) : [];
+  saveDevelopmentLink(chatId, {
+    ...stored, item: latest?.item || stored.item, watch: {
+      enabled: true, checkedAt: now, last: latest || previous, error, events: [...events, ...stored.watch.events].slice(0, 12),
+    },
+  }, true);
 }

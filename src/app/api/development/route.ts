@@ -3,10 +3,11 @@ import { rejectCrossOrigin } from '../agent/_shared';
 import { ConnectorApiError } from '@/lib/connectors/runtime';
 import { GitError } from '@/lib/git/server';
 import { readSchema, scopeSchema, submissionSchema } from '@/lib/development/protocol';
-import { listRepositoryIssues, readRepositoryIssue, writeRepositoryIssue } from '@/lib/development/repository-issues';
-import { listTrackerIssues, listTrackerProjects, readTrackerIssue, writeTrackerIssue } from '@/lib/development/tracker-issues';
+import { listRepositoryIssues, readRepositoryIssue, readRepositoryIssueStatus, writeRepositoryIssue } from '@/lib/development/repository-issues';
+import { listTrackerIssues, listTrackerProjects, readTrackerIssue, readTrackerIssueStatus, writeTrackerIssue } from '@/lib/development/tracker-issues';
 import { listPulls, readPull, readPullDiscussion, readPullFiles, writePull } from '@/lib/development/pull-requests';
 import { readPullChecks, readPullJobs, readPullLog, rerunPullChecks } from '@/lib/development/checks';
+import { readPullStatus } from '@/lib/development/watch-server';
 import { DevelopmentError, developmentContext, errorMessage, providerFailureStatus, resolveDevelopment } from '@/lib/development/server';
 
 export const runtime = 'nodejs';
@@ -38,8 +39,10 @@ export async function GET(request: NextRequest) {
       case 'projects': return reply(await listTrackerProjects(client));
       case 'issues': return reply(await (repository ? listRepositoryIssues : listTrackerIssues)(client, input.data));
       case 'issue': return reply(await (repository ? readRepositoryIssue : readTrackerIssue)(client, input.data.id));
+      case 'issue-status': return reply(await (repository ? readRepositoryIssueStatus : readTrackerIssueStatus)(client, input.data.id));
       case 'pulls': return reply(await listPulls(client, input.data));
       case 'pull': return reply(await readPull(client, input.data.id));
+      case 'pull-status': return reply(await readPullStatus(client, input.data.id));
       case 'pull-files': return reply(await readPullFiles(client, input.data.id, input.data.head, input.data.cursor));
       case 'pull-discussion': return reply(await readPullDiscussion(client, input.data.id));
       case 'pull-checks': return reply(await readPullChecks(client, input.data.id, input.data.head));

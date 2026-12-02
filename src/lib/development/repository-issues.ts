@@ -50,6 +50,11 @@ async function issueResource(client: DevelopmentClient, id: string) {
   return { path, row };
 }
 
+export async function readRepositoryIssueStatus(client: DevelopmentClient, id: string) {
+  const { row } = await issueResource(client, id);
+  return issueFromRow(row, client.target.provider === 'github');
+}
+
 export async function readRepositoryIssue(client: DevelopmentClient, id: string): Promise<IssueDetail> {
   const github = client.target.provider === 'github';
   const { path, row } = await issueResource(client, id);

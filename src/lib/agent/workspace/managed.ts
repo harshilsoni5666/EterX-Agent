@@ -1,7 +1,7 @@
 import type { ManagedWorkspace } from '../../managed-workspaces';
 
 export const managedWorkspaces = require('../../../../electron/managed-workspaces') as {
-  create(options: { chatId: string; kind: 'sandbox' | 'worktree'; sourcePath?: string | null; days?: number }): Promise<ManagedWorkspace>;
+  create(options: { chatId: string; kind: 'sandbox' | 'worktree'; sourcePath?: string | null; days?: number; branchHint?: string }): Promise<ManagedWorkspace>;
   inspect(path: string): Promise<ManagedWorkspace | null>;
   list(chatId?: string): ManagedWorkspace[];
   findByPath(path: string): ManagedWorkspace | null;

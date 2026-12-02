@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useId, useState } from 'react';
-import { CircleDot, FolderGit2, MessageSquare, RefreshCw } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { CircleDot, FolderGit2, GitBranch, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
-import { refreshDevelopmentLink, type DevelopmentLink } from '../../../lib/development/links';
+import { refreshDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
+import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
-import { AccountForm, BackToItems, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
+import type { StartIssueWork } from '../../../lib/development/worktree-context';
+import { AccountForm, BackToItems, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
 
-export function WorkspaceIssues({ source, active, chatId, initial }: {
-  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink;
+export function WorkspaceIssues({ source, active, chatId, initial, onStart }: {
+  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink; onStart: (input: StartIssueWork) => Promise<void>;
 }) {
   const [tracker, setTracker] = useState<Tracker>(initial?.scope.tracker || 'repository');
   const [projects, setProjects] = useState<Record<string, string>>({
@@ -17,7 +19,8 @@ export function WorkspaceIssues({ source, active, chatId, initial }: {
   });
   const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
   const project = projects[tracker] || '';
-  const scope = { ...source, tracker, ...(project ? { project } : {}) };
+  const { root, remote } = source;
+  const scope = useMemo(() => ({ root, remote, tracker, ...(project ? { project } : {}) }), [root, remote, tracker, project]);
   const hasTarget = tracker !== 'repository' || Boolean(source.remote);
   const context = useDevelopmentRead<DevelopmentContext>(scope, hasTarget ? { action: 'context' } : null, active);
   const choices = useDevelopmentRead<{ key: string; name: string }[]>({ ...source, tracker }, context.data?.target.connected && tracker !== 'repository' ? { action: 'projects' } : null, active);
@@ -51,13 +54,13 @@ export function WorkspaceIssues({ source, active, chatId, initial }: {
     {connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
     {connected && context.data?.target.project && <IssueWorkspace
       key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope} context={context.data} active={active} chatId={chatId}
-      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''}
+      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} onStart={onStart}
     />}
   </div>;
 }
 
-function IssueWorkspace({ scope, context, active, chatId, initialId }: {
-  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; initialId: string;
+function IssueWorkspace({ scope, context, active, chatId, initialId, onStart }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; initialId: string; onStart: (input: StartIssueWork) => Promise<void>;
 }) {
   const [selected, setSelected] = useState(initialId);
   const [version, setVersion] = useState(0);
@@ -76,7 +79,7 @@ function IssueWorkspace({ scope, context, active, chatId, initialId }: {
       {selected && <section className="eterx-dev-reader" aria-label={selected === 'new' ? 'New issue' : 'Issue details'}>
         <BackToItems onClick={() => setSelected('')}>Issues</BackToItems>
         {selected === 'new' ? <NewIssue context={context} scope={scope} onUpdated={update} />
-          : <SelectedIssue key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} />}
+          : <SelectedIssue key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} onStart={onStart} />}
       </section>}
     </div>
   </>;
@@ -103,14 +106,18 @@ function NewIssue({ context, scope, onUpdated }: {
   </>;
 }
 
-function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated }: {
+function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated, onStart }: {
   scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number;
-  onUpdated: (message: string, id?: string) => void;
+  onUpdated: (message: string, id?: string) => void; onStart: (input: StartIssueWork) => Promise<void>;
 }) {
   const [comment, setComment] = useState('');
   const [transition, setTransition] = useState('');
+  const [starting, setStarting] = useState(false);
+  const preparing = useRef(false);
+  const requestId = useRef('');
   const { target } = context;
   const result = useDevelopmentRead<IssueDetail>(scope, { action: 'issue', id, targetKey: target.key, revision: String(version) }, active);
+  const linkedPulls = useDevelopmentLinks(chatId).filter(link => link.item.kind === 'pull-request' && link.relatedIssue?.targetKey === target.key && link.relatedIssue.id === id);
   const issue = result.data;
   const action = useConfirmedAction<IssueMutation>(scope, context, result => {
     setComment('');
@@ -119,7 +126,7 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated 
   });
   useEffect(() => {
     if (chatId && issue) refreshDevelopmentLink(chatId, { scope, target, item: issue });
-  }, [chatId, issue, scope.root, scope.remote, scope.project, scope.tracker, target]);
+  }, [chatId, issue, scope, target]);
 
   if (!issue) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <Pending>Loading issue…</Pending>;
   const selectedTransition = issue.transitions.find(option => option.id === transition);
@@ -131,10 +138,30 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated 
     </div>
     <h2>{issue.title}</h2>
     <p className="eterx-dev-meta">{[issue.author && `Opened by ${issue.author}`, dateText(issue.updatedAt) && `Updated ${dateText(issue.updatedAt)}`].filter(Boolean).join(' · ')}</p>
-    <div className="eterx-dev-actions"><LinkItemButton chatId={chatId} scope={scope} target={target} item={issue} onError={action.setError} /></div>
+    <div className="eterx-dev-actions">
+      <button type="button" className="eterx-git-button" disabled={starting || !scope.root} onClick={async () => {
+        if (preparing.current) return;
+        preparing.current = true;
+        setStarting(true);
+        action.setError('');
+        requestId.current ||= crypto.randomUUID();
+        try {
+          await onStart({ issue, link: { scope, target, item: issue }, requestId: requestId.current });
+          requestId.current = '';
+        } catch (error) { action.setError(error instanceof Error ? error.message : 'Could not start work on this issue.'); }
+        finally { preparing.current = false; setStarting(false); }
+      }}>{starting ? <Loader2 size={14} className="animate-spin" /> : <GitBranch size={14} />}{starting ? 'Preparing worktree…' : 'Start in worktree'}</button>
+      <LinkItemButton chatId={chatId} scope={scope} target={target} item={issue} onError={action.setError} />
+    </div>
     {issue.labels.length > 0 && <div className="eterx-dev-tags" aria-label="Issue labels">{issue.labels.map(label => <span key={label}>{label}</span>)}</div>}
     {issue.assignees.length > 0 && <p className="eterx-dev-meta">Assigned to {issue.assignees.join(', ')}</p>}
     {issue.description ? <ItemMarkdown>{issue.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
+    {chatId && linkedPulls.length > 0 && <div className="eterx-dev-related" aria-label="Related pull requests">
+      <h3>Related pull requests</h3>
+      {linkedPulls.map(link => <button type="button" className="eterx-dev-item" key={link.target.key + link.item.id} onClick={() => openWorkspaceDevelopment(chatId, link)}>
+        <ItemIcon item={link.item} /><span><strong>{link.item.title}</strong><small>{link.item.label} · {link.target.project} · {link.item.status}</small></span>
+      </button>)}
+    </div>}
     {issue.transitions.length > 0 && <form className="eterx-dev-transition" onSubmit={event => {
       event.preventDefault();
       if (selectedTransition) action.ask({ title: 'Change issue status?', text: `${issue.label} · ${issue.status} → ${selectedTransition.name}`, input: { action: 'transition-issue', id, transition } });

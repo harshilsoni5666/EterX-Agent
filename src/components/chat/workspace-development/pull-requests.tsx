@@ -1,15 +1,20 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, RefreshCw, ScanLine, ShieldCheck } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
-import { refreshDevelopmentLink, saveDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
+import { refreshDevelopmentLink, setPullWatch, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
+import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type MergeMethod, type Provider, type PullDiscussion, type PullMutation, type PullRequest } from '../../../lib/development/types';
 import { PullDiff } from './pull-diff';
 import { PullChecksSection } from './pull-checks';
+import { PullReviewPanel } from './pull-review';
+import { PullWatchActivity, PullWatchButton } from './pull-watch';
 import { AccountForm, BackToItems, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
 
-export function WorkspacePullRequests({ scope, active, chatId, branch, initial }: {
+type ReviewControls = { localHead: string; reviewModel: string; onDraftFix: (prompt: string) => void };
+
+export function WorkspacePullRequests({ scope, active, chatId, branch, initial, ...review }: ReviewControls & {
   scope: DevelopmentScope; active: boolean; chatId: string | null; branch: string; initial?: DevelopmentLink;
 }) {
   const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
@@ -27,12 +32,12 @@ export function WorkspacePullRequests({ scope, active, chatId, branch, initial }
     {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
     {context.data?.target.connected && <PullWorkspace key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope}
       context={context.data} active={active} chatId={chatId} branch={branch} noun={noun}
-      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} />}
+      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} review={review} />}
   </div>;
 }
 
-function PullWorkspace({ scope, context, active, chatId, branch, noun, initialId }: {
-  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; branch: string; noun: string; initialId: string;
+function PullWorkspace({ scope, context, active, chatId, branch, noun, initialId, review }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; branch: string; noun: string; initialId: string; review: ReviewControls;
 }) {
   const [selected, setSelected] = useState(initialId);
   const [version, setVersion] = useState(0);
@@ -46,7 +51,7 @@ function PullWorkspace({ scope, context, active, chatId, branch, noun, initialId
       {selected && <section className="eterx-dev-reader" aria-label={selected === 'new' ? 'New request' : 'Request details'}>
         <BackToItems onClick={() => setSelected('')}>{noun[0].toUpperCase() + noun.slice(1)}</BackToItems>
         {selected === 'new' ? <NewPull scope={scope} context={context} branch={branch} chatId={chatId} onUpdated={update} />
-          : <SelectedPull key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} />}
+          : <SelectedPull key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} review={review} />}
       </section>}
     </div>
   </>;
@@ -65,7 +70,8 @@ function NewPull({ scope, context, branch, chatId, onUpdated }: {
   const action = useConfirmedAction<PullMutation>(scope, context, result => {
     let message = result.message;
     if (chatId && result.item?.id) {
-      try { saveDevelopmentLink(chatId, { scope, target: context.target, item: result.item }, true); }
+      const issue = issues.find(link => link.item.url === related);
+      try { setPullWatch(chatId, { scope, target: context.target, item: result.item, relatedIssue: issue ? { targetKey: issue.target.key, id: issue.item.id } : undefined }, true); }
       catch { message += ' Link it to this chat from the request details.'; }
     }
     onUpdated(message, result.item?.id);
@@ -106,18 +112,25 @@ function NewPull({ scope, context, branch, chatId, onUpdated }: {
   </>;
 }
 
-function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }: {
-  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number; onUpdated: (message: string) => void;
+function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, review }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number;
+  onUpdated: (message: string) => void; review: ReviewControls;
 }) {
-  const [tab, setTab] = useState<'overview' | 'files' | 'checks' | 'discussion'>('overview');
+  const [tab, setTab] = useState<'overview' | 'files' | 'checks' | 'discussion' | 'agent-review'>('overview');
   const [mode, setMode] = useState<'review' | 'merge'>();
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const [verdict, setVerdict] = useState<'approve' | 'request-changes' | 'comment'>('comment');
   const [method, setMethod] = useState<MergeMethod>('squash');
   const { target } = context;
-  const resource = useDevelopmentRead<PullRequest>(scope, { action: 'pull', id, targetKey: target.key, revision: String(version) }, active);
-  const discussion = useDevelopmentRead<PullDiscussion>(scope, { action: 'pull-discussion', id, targetKey: target.key, revision: String(version) }, active && Boolean(resource.data));
+  const links = useDevelopmentLinks(chatId);
+  const linked = links.find(link => link.target.key === target.key && link.item.kind === 'pull-request' && link.item.id === id);
+  const watch = linked?.watch;
+  const related = linked?.relatedIssue;
+  const relatedIssue = related && links.find(link => link.item.kind === 'issue' && link.item.id === related.id && link.target.key === related.targetKey);
+  const revisionKey = JSON.stringify([version, watch?.last?.head, watch?.last?.base, watch?.last?.item.updatedAt, watch?.last?.item.state, watch?.last?.comments, watch?.last?.reviews]);
+  const resource = useDevelopmentRead<PullRequest>(scope, { action: 'pull', id, targetKey: target.key, revision: revisionKey }, active);
+  const discussion = useDevelopmentRead<PullDiscussion>(scope, { action: 'pull-discussion', id, targetKey: target.key, revision: revisionKey }, active && Boolean(resource.data));
   const pull = resource.data;
   const action = useConfirmedAction<PullMutation>(scope, context, (result, input) => {
     if (input.action === 'comment-pull') setNote('');
@@ -127,13 +140,14 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }
   });
   useEffect(() => {
     if (chatId && pull) refreshDevelopmentLink(chatId, { scope, target, item: pull });
-  }, [chatId, pull, scope.root, scope.remote, target]);
+  }, [chatId, pull, scope, target]);
   if (!pull) return resource.error ? <ReadError retry={resource.refresh}>{resource.error}</ReadError> : <Pending>Loading request…</Pending>;
   const isOpen = pull.state === 'open' || pull.state === 'draft';
   const reviewAllowed = isOpen && Boolean(pull.headSha && pull.base);
   const mergeAllowed = pull.state === 'open' && pull.mergeability !== 'conflict' && Boolean(pull.headSha && pull.base);
   const reviewLabel = verdict === 'request-changes' ? 'Request changes' : verdict === 'approve' ? 'Approve' : 'Comment';
   const revision = { id, expectedHead: pull.headSha, expectedBase: pull.base };
+  const link = { scope, target, item: pull };
   return <>
     <div className="eterx-dev-detail-heading">
       <span><code>{pull.label}</code><StatePill item={pull} /></span>
@@ -149,6 +163,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }
     </div>
     <div className="eterx-dev-actions">
       <LinkItemButton chatId={chatId} scope={scope} target={target} item={pull} onError={action.setError} />
+      {(isOpen || watch?.enabled) && <PullWatchButton chatId={chatId} link={link} onError={action.setError} />}
       {reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'review'}
         onClick={() => { setMode(mode === 'review' ? undefined : 'review'); setTab('overview'); }}><ShieldCheck size={14} />Review</button>}
       {mergeAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'merge'}
@@ -184,6 +199,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }
       <button type="button" aria-pressed={tab === 'files'} disabled={Boolean(action.prompt)} onClick={() => setTab('files')}><FileDiff size={14} />Files{pull.fileCount !== undefined && <small>{pull.fileCount}</small>}</button>
       <button type="button" aria-pressed={tab === 'checks'} disabled={Boolean(action.prompt)} onClick={() => setTab('checks')}><ShieldCheck size={14} />Checks</button>
       <button type="button" aria-pressed={tab === 'discussion'} disabled={Boolean(action.prompt)} onClick={() => setTab('discussion')}><MessageSquare size={14} />Discussion{pull.commentCount > 0 && <small>{pull.commentCount}</small>}</button>
+      {chatId && <button type="button" aria-pressed={tab === 'agent-review'} disabled={Boolean(action.prompt)} onClick={() => setTab('agent-review')}><ScanLine size={14} />Agent review</button>}
     </div>
     {tab === 'overview' && <>
       {isOpen && <div className="eterx-dev-overview-meta">
@@ -192,9 +208,18 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }
         {pull.additions !== undefined && <span><small className="is-added">+{pull.additions}</small><small className="is-removed">−{pull.deletions}</small></span>}
       </div>}
       {pull.description ? <ItemMarkdown>{pull.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
+      {chatId && relatedIssue && <div className="eterx-dev-related">
+        <h3>Related issue</h3>
+        <button type="button" className="eterx-dev-item" onClick={() => openWorkspaceDevelopment(chatId, relatedIssue)}>
+          <span><strong>{relatedIssue.item.title}</strong><small>{relatedIssue.item.label} · {relatedIssue.item.status}</small></span>
+        </button>
+      </div>}
+      <PullWatchActivity chatId={chatId} link={link} />
     </>}
     {tab === 'files' && <PullDiff key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} comments={discussion.data?.comments || []} onPosted={onUpdated} />}
     {tab === 'checks' && <PullChecksSection key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} onUpdated={onUpdated} />}
+    {tab === 'agent-review' && chatId && <PullReviewPanel request={{ scope, targetKey: target.key, id, head: pull.headSha, base: pull.base, chatId, modelSelection: review.reviewModel }}
+      localHead={review.localHead} onDraft={review.onDraftFix} />}
     {tab === 'discussion' && <>
       {discussion.loading && !discussion.data && <Pending>Loading discussion…</Pending>}
       {discussion.error && <ReadError retry={discussion.refresh}>{discussion.error}</ReadError>}
