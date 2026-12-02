@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, RefreshCw, ScanLine, ShieldCheck } from 'lucide-react';
+import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, MoreHorizontal, RefreshCw, ScanLine, ShieldCheck } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, setPullWatch, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
 import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
@@ -13,6 +13,7 @@ import { PullWatchActivity, PullWatchButton } from './pull-watch';
 import { AccountForm, BackToItems, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
 
 type ReviewControls = { localHead: string; reviewModel: string; onDraftFix: (prompt: string) => void };
+const mergeLabels: Record<MergeMethod, string> = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
 
 export function WorkspacePullRequests({ scope, active, chatId, branch, initial, ...review }: ReviewControls & {
   scope: DevelopmentScope; active: boolean; chatId: string | null; branch: string; initial?: DevelopmentLink;
@@ -117,11 +118,14 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   onUpdated: (message: string) => void; review: ReviewControls;
 }) {
   const [tab, setTab] = useState<'overview' | 'files' | 'checks' | 'discussion' | 'agent-review'>('overview');
-  const [mode, setMode] = useState<'review' | 'merge'>();
+  const [mode, setMode] = useState<'review' | 'merge' | 'manage'>();
+  const [details, setDetails] = useState({ title: '', body: '' });
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const [verdict, setVerdict] = useState<'approve' | 'request-changes' | 'comment'>('comment');
-  const [method, setMethod] = useState<MergeMethod>('squash');
+  const methods = context.mergeMethods || ['squash', 'merge'] as const;
+  const [preferredMethod, setMethod] = useState<MergeMethod>('squash');
+  const method = methods.find(item => item === preferredMethod) || methods[0];
   const { target } = context;
   const links = useDevelopmentLinks(chatId);
   const linked = links.find(link => link.target.key === target.key && link.item.kind === 'pull-request' && link.item.id === id);
@@ -135,6 +139,11 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   const action = useConfirmedAction<PullMutation>(scope, context, (result, input) => {
     if (input.action === 'comment-pull') setNote('');
     if (input.action === 'review-pull') setText('');
+    if (chatId && result.item?.id) {
+      const updated = { scope, target, item: result.item };
+      if (watch?.enabled) setPullWatch(chatId, updated, true);
+      else refreshDevelopmentLink(chatId, updated);
+    }
     setMode(undefined);
     onUpdated(result.message);
   });
@@ -144,10 +153,15 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   if (!pull) return resource.error ? <ReadError retry={resource.refresh}>{resource.error}</ReadError> : <Pending>Loading request…</Pending>;
   const isOpen = pull.state === 'open' || pull.state === 'draft';
   const reviewAllowed = isOpen && Boolean(pull.headSha && pull.base);
-  const mergeAllowed = pull.state === 'open' && pull.mergeability !== 'conflict' && Boolean(pull.headSha && pull.base);
+  const mergeAllowed = pull.state === 'open' && pull.mergeability !== 'conflict' && Boolean(pull.headSha && pull.base && method);
   const reviewLabel = verdict === 'request-changes' ? 'Request changes' : verdict === 'approve' ? 'Approve' : 'Comment';
   const revision = { id, expectedHead: pull.headSha, expectedBase: pull.base };
   const link = { scope, target, item: pull };
+  const requestState = (state: 'ready' | 'draft' | 'close' | 'reopen', title: string) => action.ask({
+    title: `${title} ${pull.label}?`,
+    text: `${pull.title}\n${pull.head} → ${pull.base} · ${pull.headSha.slice(0, 8)}${state === 'ready' ? '\nThe provider can notify requested reviewers.' : ''}`,
+    input: { ...revision, action: 'set-pull-state', state },
+  });
   return <>
     <div className="eterx-dev-detail-heading">
       <span><code>{pull.label}</code><StatePill item={pull} /></span>
@@ -168,7 +182,35 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         onClick={() => { setMode(mode === 'review' ? undefined : 'review'); setTab('overview'); }}><ShieldCheck size={14} />Review</button>}
       {mergeAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'merge'}
         onClick={() => { setMode(mode === 'merge' ? undefined : 'merge'); setTab('overview'); }}><GitMerge size={14} />Merge</button>}
+      {pull.state === 'draft' && reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)}
+        onClick={() => { setMode(undefined); requestState('ready', 'Mark ready for review'); }}>Ready for review</button>}
+      {pull.headSha && pull.base && <button type="button" className="eterx-git-icon-button" aria-label="Manage request" title="Manage request"
+        disabled={Boolean(action.prompt)} aria-expanded={mode === 'manage'} onClick={() => {
+          if (mode === 'manage') { setMode(undefined); return; }
+          setDetails({ title: pull.title, body: pull.description });
+          setMode('manage');
+          setTab('overview');
+        }}><MoreHorizontal size={17} /></button>}
     </div>
+    {mode === 'manage' && <section className="eterx-dev-assessment" aria-label="Manage request">
+      <form className="eterx-dev-form" onSubmit={event => {
+        event.preventDefault();
+        if (details.title.trim()) action.ask({
+          title: `Update ${pull.label}?`, text: [details.title.trim(), details.body.trim()].filter(Boolean).join('\n\n'),
+          input: { ...revision, action: 'update-pull', title: details.title.trim(), body: details.body.trim() },
+        });
+      }}>
+        <label>Title<input value={details.title} onChange={event => setDetails({ ...details, title: event.target.value })} maxLength={255} disabled={Boolean(action.prompt)} required /></label>
+        <label>Description<textarea value={details.body} onChange={event => setDetails({ ...details, body: event.target.value })} rows={4} maxLength={30_000} disabled={Boolean(action.prompt)} /></label>
+        <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || !details.title.trim() ||
+          (details.title.trim() === pull.title && details.body.trim() === pull.description)}>Review edits</button>
+      </form>
+      <div className="eterx-dev-actions">
+        {pull.state === 'open' && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} onClick={() => requestState('draft', 'Move to draft')}>Move to draft</button>}
+        {isOpen && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} onClick={() => requestState('close', 'Close')}>Close request</button>}
+        {pull.state === 'closed' && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} onClick={() => requestState('reopen', 'Reopen')}>Reopen request</button>}
+      </div>
+    </section>}
     {mode === 'review' && <form className="eterx-dev-form eterx-dev-assessment" onSubmit={event => {
       event.preventDefault();
       action.ask({ title: `Submit review on ${pull.label}?`, text: `${reviewLabel} · ${pull.headSha.slice(0, 8)}${text.trim() ? `\n\n${text.trim()}` : ''}`, input: { ...revision, action: 'review-pull', verdict, body: text.trim() } });
@@ -179,16 +221,15 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
       <label>Review notes<textarea rows={4} value={text} onChange={event => setText(event.target.value)} disabled={Boolean(action.prompt)} maxLength={30_000} required={verdict !== 'approve'} /></label>
       <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || (verdict !== 'approve' && !text.trim())}>Review submission</button>
     </form>}
-    {mode === 'merge' && <form className="eterx-dev-form eterx-dev-assessment" onSubmit={event => {
+    {mode === 'merge' && method && <form className="eterx-dev-form eterx-dev-assessment" onSubmit={event => {
       event.preventDefault();
       action.ask({
-        title: `Merge ${pull.label} into ${pull.base}?`, text: `${pull.head} → ${pull.base} · ${pull.headSha.slice(0, 8)}\n${method === 'squash' ? 'Squash and merge' : method === 'rebase' ? 'Rebase and merge' : 'Merge commits'}`,
+        title: `Merge ${pull.label} into ${pull.base}?`, text: `${pull.head} → ${pull.base} · ${pull.headSha.slice(0, 8)}\n${target.provider === 'gitlab' && method === 'merge' ? 'Project merge method' : mergeLabels[method]}`,
         input: { ...revision, action: 'merge-pull', method },
       });
     }}>
       <label>Merge method<select value={method} disabled={Boolean(action.prompt)} onChange={event => setMethod(event.target.value as MergeMethod)}>
-        <option value="squash">Squash and merge</option><option value="merge">{target.provider === 'gitlab' ? 'Project default' : 'Create a merge commit'}</option>
-        {target.provider === 'github' && <option value="rebase">Rebase and merge</option>}
+        {methods.map(option => <option key={option} value={option}>{target.provider === 'gitlab' && option === 'merge' ? 'Project merge method' : mergeLabels[option]}</option>)}
       </select></label>
       <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt)}>Review merge</button>
     </form>}

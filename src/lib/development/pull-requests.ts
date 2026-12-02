@@ -1,10 +1,11 @@
 import { searchPhrase } from './repository-issues';
 import { DevelopmentError, identifier, nextPage, numericId, object, PAGE_SIZE, positivePage, rows, string, webUrl, type DevelopmentClient } from './server';
-import { itemStateLabel, type DiffLocation, type ItemComment, type ItemFilter, type ItemPage, type PullDiscussion, type PullFile, type PullMutation, type PullRequest } from './types';
+import { itemStateLabel, type DevelopmentResult, type DiffLocation, type ItemComment, type ItemFilter, type ItemPage, type PullDiscussion, type PullFile, type PullMutation, type PullRequest } from './types';
 
 const DIFF_PAGE_SIZE = 20;
 const MAX_PATCH_LENGTH = 60_000;
 const count = (value: unknown) => typeof value === 'number' && value >= 0 ? value : undefined;
+const draftPrefix = /^(?:(?:draft|wip):|\[(?:draft|wip)\]|\((?:draft|wip)\))\s*/i;
 type Row = Record<string, unknown>;
 
 export function pullPath(client: DevelopmentClient, id?: string) {
@@ -40,6 +41,7 @@ function pullRequest(row: Row, github: boolean): PullRequest {
     commentCount: (count(row.comments) ?? count(row.user_notes_count) ?? 0) + (count(row.review_comments) ?? 0),
     revisionStart: string(refs.start_sha) || undefined, revisionBase: string(refs.base_sha) || undefined,
     pipelineId: identifier(object(row.head_pipeline).id) || undefined,
+    providerId: string(row.node_id) || undefined,
   };
 }
 
@@ -178,13 +180,45 @@ export async function readPullDiscussion(client: DevelopmentClient, id: string):
 
 const sortComments = (comments: ItemComment[]) => comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
-export async function writePull(client: DevelopmentClient, input: PullMutation) {
+async function updatePullState(client: DevelopmentClient, item: PullRequest, path: string, state: 'ready' | 'draft' | 'close' | 'reopen'): Promise<DevelopmentResult> {
+  const github = client.target.provider === 'github';
+  const valid = { ready: ['draft'], draft: ['open'], close: ['open', 'draft'], reopen: ['closed'] };
+  if (!valid[state].includes(item.state)) throw new DevelopmentError('The request is no longer in a state that allows this action.', 409);
+  if (state === 'close' || state === 'reopen') {
+    const { data } = await client.request(path, { method: github ? 'PATCH' : 'PUT', body: github ? { state: state === 'close' ? 'closed' : 'open' } : { state_event: state } });
+    return { message: state === 'close' ? 'Request closed.' : 'Request reopened.', item: pullRequest(object(data), github) };
+  }
+  if (!github) {
+    const title = state === 'draft' ? 'Draft: ' + item.title : item.title.replace(draftPrefix, '').trim();
+    if (!title || title.length > 255) throw new DevelopmentError('Edit the title before changing the draft status.', 422);
+    const { data } = await client.request(path, { method: 'PUT', body: { title } });
+    return { message: state === 'draft' ? 'Moved to draft.' : 'Ready for review.', item: pullRequest(object(data), false) };
+  }
+  if (!item.providerId) throw new DevelopmentError('GitHub did not return the identifier needed to change draft status.', 422);
+  const operation = state === 'draft' ? 'convertPullRequestToDraft' : 'markPullRequestReadyForReview';
+  const graphqlPath = client.target.host === 'github.com' ? '/graphql' : client.webOrigin + '/api/graphql';
+  const { data } = await client.request(graphqlPath, {
+    method: 'POST', body: {
+      query: `mutation($id: ID!) { ${operation}(input: { pullRequestId: $id }) { pullRequest { isDraft } } }`,
+      variables: { id: item.providerId },
+    },
+  });
+  const response = object(data);
+  const draft = object(object(object(response.data)[operation]).pullRequest).isDraft;
+  if (rows(response.errors).length || typeof draft !== 'boolean' || draft !== (state === 'draft')) {
+    throw new DevelopmentError('GitHub could not change draft status. Check the account’s pull request permissions.', 422);
+  }
+  const next = draft ? 'draft' : 'open';
+  return { message: draft ? 'Moved to draft.' : 'Ready for review.', item: { ...item, state: next, status: itemStateLabel(next) } };
+}
+
+export async function writePull(client: DevelopmentClient, input: PullMutation): Promise<DevelopmentResult> {
   const github = client.target.provider === 'github';
   if (input.action === 'create-pull') {
     if (input.head === input.base) throw new DevelopmentError('Choose different source and target branches.');
     const response = await client.request(pullPath(client), { method: 'POST', body: github
       ? { head: input.head, base: input.base, title: input.title, body: input.body, draft: input.draft }
-      : { source_branch: input.head, target_branch: input.base, title: input.draft && !/^draft:/i.test(input.title) ? 'Draft: ' + input.title : input.title, description: input.body } });
+      : { source_branch: input.head, target_branch: input.base, title: input.draft && !draftPrefix.test(input.title) ? 'Draft: ' + input.title : input.title, description: input.body } });
     return { message: github ? 'Pull request created.' : 'Merge request created.', item: pullRequest(object(response.data), github) };
   }
   const path = pullPath(client, input.id);
@@ -195,6 +229,13 @@ export async function writePull(client: DevelopmentClient, input: PullMutation) 
     return { message: 'Comment posted.' };
   }
   const item = await readPullAtRevision(client, input.id, input.expectedHead, input.expectedBase);
+  if (input.action === 'set-pull-state') return updatePullState(client, item, path, input.state);
+  if (input.action === 'update-pull') {
+    const title = !github && item.state === 'draft' && !draftPrefix.test(input.title) ? 'Draft: ' + input.title : input.title;
+    if (title.length > 255) throw new DevelopmentError('Shorten the title to fit the provider’s draft prefix.', 422);
+    const { data } = await client.request(path, { method: github ? 'PATCH' : 'PUT', body: { title, [github ? 'body' : 'description']: input.body } });
+    return { message: 'Request details updated.', item: pullRequest(object(data), github) };
+  }
   if (input.action === 'comment-pull-line') {
     const { location } = input;
     if (github) {

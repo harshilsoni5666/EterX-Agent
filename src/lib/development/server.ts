@@ -1,7 +1,7 @@
 import { getConnectorRecord } from '../connectors/store';
 import { connectorBaseUrl, requestConnectorApi, ConnectorApiError } from '../connectors/runtime';
 import { readGitRemote } from '../git/server';
-import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentScope, type DevelopmentTarget, type Provider } from './types';
+import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentScope, type DevelopmentTarget, type MergeMethod, type Provider } from './types';
 
 export class DevelopmentError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -142,8 +142,16 @@ export async function developmentContext(client: DevelopmentClient): Promise<Dev
     handle: string(user.value.login || user.value.username || user.value.email || user.value.emailAddress),
   } : client.requireConnection().identity;
   const accountError = user.status === 'rejected' ? errorMessage(user.reason) : undefined;
-  const defaultBranch = repository.status === 'fulfilled' ? string(object(repository.value).default_branch) || undefined : undefined;
-  return { target, account, accountError, defaultBranch };
+  const project = repository.status === 'fulfilled' ? object(repository.value) : {};
+  const defaultBranch = string(project.default_branch) || undefined;
+  let mergeMethods: MergeMethod[] | undefined;
+  if (target.provider === 'github') {
+    const modes = [['squash', project.allow_squash_merge], ['merge', project.allow_merge_commit], ['rebase', project.allow_rebase_merge]] as const;
+    mergeMethods = modes.filter(([, allowed]) => allowed !== false).map(([method]) => method);
+  } else if (target.provider === 'gitlab') {
+    mergeMethods = project.squash_option === 'always' ? ['squash'] : project.squash_option === 'never' ? ['merge'] : ['squash', 'merge'];
+  }
+  return { target, account, accountError, defaultBranch, mergeMethods };
 }
 
 export function errorMessage(error: unknown) {

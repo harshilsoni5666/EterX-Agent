@@ -24,7 +24,13 @@ export type DevelopmentTarget = {
 };
 
 export type DevelopmentAccount = { name: string; handle: string };
-export type DevelopmentContext = { target: DevelopmentTarget; account?: DevelopmentAccount; accountError?: string; defaultBranch?: string };
+export type DevelopmentContext = {
+  target: DevelopmentTarget;
+  account?: DevelopmentAccount;
+  accountError?: string;
+  defaultBranch?: string;
+  mergeMethods?: MergeMethod[];
+};
 export type ItemKind = 'issue' | 'pull-request';
 export type ItemState = 'open' | 'closed' | 'draft' | 'merged';
 export type WorkItem = {
@@ -78,6 +84,7 @@ export type PullRequest = WorkItem & {
   revisionStart?: string;
   revisionBase?: string;
   pipelineId?: string;
+  providerId?: string;
 };
 export type PullFile = {
   path: string;
@@ -110,6 +117,8 @@ export type PullLog = { text: string; truncated: boolean };
 type PullRevision = { id: string; expectedHead: string; expectedBase: string };
 export type PullMutation =
   | { action: 'create-pull'; title: string; body: string; head: string; base: string; draft: boolean }
+  | ({ action: 'update-pull'; title: string; body: string } & PullRevision)
+  | ({ action: 'set-pull-state'; state: 'ready' | 'draft' | 'close' | 'reopen' } & PullRevision)
   | { action: 'comment-pull'; id: string; body: string }
   | ({ action: 'comment-pull-line'; body: string; location: DiffLocation } & PullRevision)
   | ({ action: 'review-pull'; body: string; verdict: 'approve' | 'request-changes' | 'comment' } & PullRevision)

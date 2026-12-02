@@ -9,6 +9,7 @@ import type { PullStatus } from './activity';
 import type { Issue } from './types';
 
 const PULL_INTERVAL = 60_000;
+const CLOSED_PULL_INTERVAL = 5 * 60_000;
 const ISSUE_INTERVAL = 180_000;
 const POLL_INTERVAL = 25_000;
 const LOCAL_LINK_LIMIT = 4;
@@ -27,8 +28,9 @@ export function useDevelopmentWatch(chats: readonly { id: string }[], activeChat
       const ids = new Set(selection.current.chats.map(chat => chat.id));
       const pulls = readWatchedPulls(ids).filter(({ link }) => {
         const watch = link.watch;
-        return watch && startedAt - watch.checkedAt >= PULL_INTERVAL &&
-          (!watch.last || !watch.checkedAt || watch.last.item.state === 'open' || watch.last.item.state === 'draft');
+        const state = watch?.last?.item.state;
+        const interval = state === 'closed' ? CLOSED_PULL_INTERVAL : PULL_INTERVAL;
+        return watch && startedAt - watch.checkedAt >= interval && (!watch.checkedAt || state !== 'merged');
       }).sort((left, right) => (left.link.watch?.checkedAt || 0) - (right.link.watch?.checkedAt || 0));
       const groups = new Map<string, typeof pulls>();
       for (const pull of pulls) {

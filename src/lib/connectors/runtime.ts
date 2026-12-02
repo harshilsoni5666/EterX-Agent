@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { URL } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import appPackage from '../../../package.json';
@@ -207,7 +208,7 @@ export async function requestConnectorLog(record: ConnectorRecord, pathname: str
       }
       body += decoder.decode();
     } finally { reader.releaseLock(); }
-    return { text: body ? redactCredentialValues(body, record, limit) : '', truncated };
+    return { text: body ? redactCredentialValues(stripVTControlCharacters(body), record, limit) : '', truncated };
   }
   throw new ConnectorApiError('Open the job on the provider to view its log.', 422);
 }

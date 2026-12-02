@@ -120,6 +120,12 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [pages, setPages] = useState(['']);
+  useEffect(() => {
+    const text = draft.trim();
+    if (text === search) return;
+    const timer = window.setTimeout(() => { setSearch(text); setPages(['']); }, 450);
+    return () => window.clearTimeout(timer);
+  }, [draft, search]);
   const page = pages.at(-1) || '';
   const result = useDevelopmentRead<ItemPage<T>>(scope, { action: query, state, search, ...(page ? { cursor: page } : {}), targetKey: target.key, revision: String(version) }, active);
   return <div className="eterx-dev-browser">

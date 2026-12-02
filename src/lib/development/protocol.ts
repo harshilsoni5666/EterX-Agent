@@ -39,6 +39,8 @@ export const mutationSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('comment-issue'), id: identifier, body: body.min(1) }),
   z.object({ action: z.literal('transition-issue'), id: identifier, transition: identifier }),
   z.object({ action: z.literal('create-pull'), title, body, head: branch, base: branch, draft: z.boolean() }),
+  z.object({ action: z.literal('update-pull'), ...pullRevision, title, body }),
+  z.object({ action: z.literal('set-pull-state'), ...pullRevision, state: z.enum(['ready', 'draft', 'close', 'reopen']) }),
   z.object({ action: z.literal('comment-pull'), id: identifier, body: body.min(1) }),
   z.object({ action: z.literal('comment-pull-line'), ...pullRevision, body: body.min(1), location: z.object({
     path: file, previousPath: file, line, side: z.enum(['left', 'right']), contextLine: line.optional(),
