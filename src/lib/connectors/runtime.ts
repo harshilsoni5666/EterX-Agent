@@ -93,14 +93,14 @@ function authHeaders(record: ConnectorRecord): Record<string, string> {
   return { [header]: prefix ? `${prefix} ${token}` : token };
 }
 
-function redactCredentialValues(message: string, record: ConnectorRecord): string {
+function redactCredentialValues(message: string, record: ConnectorRecord, limit = 1000): string {
   let redacted = String(message || 'Connector request failed.');
   const secrets = Object.values(record.credentials || {})
     .map(value => String(value || '').trim())
     .filter(value => value.length >= 4)
     .sort((left, right) => right.length - left.length);
   for (const secret of secrets) redacted = redacted.split(secret).join('[redacted]');
-  return redacted.slice(0, 1000);
+  return redacted.slice(0, limit);
 }
 
 function parseBody(response: Response, raw: string): unknown {
@@ -155,6 +155,60 @@ export async function requestConnectorApi(record: ConnectorRecord, input: Connec
     headers: Object.fromEntries(response.headers.entries()),
     data,
   };
+}
+
+export async function requestConnectorLog(record: ConnectorRecord, pathname: string, signal?: AbortSignal) {
+  const baseUrl = connectorBaseUrl(record);
+  const initial = assertSafeUrl(pathname, baseUrl);
+  const deadline = connectorRequestSignal(signal);
+  const limit = 256 * 1024;
+  let url = initial;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const response = await fetch(url, {
+      headers: { accept: 'text/plain, application/octet-stream, */*', ...(url.origin === initial.origin ? authHeaders(record) : {}) },
+      redirect: 'manual', signal: deadline,
+    });
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location) break;
+      const next = new URL(location, url);
+      const githubStorage = record.id === 'github' && next.protocol === 'https:' && !next.port &&
+        (next.hostname.endsWith('.actions.githubusercontent.com') || next.hostname.endsWith('.blob.core.windows.net') || next.hostname === 'objects.githubusercontent.com');
+      if (next.username || next.password || (next.origin !== initial.origin && !githubStorage)) {
+        throw new ConnectorApiError('Open the job on the provider to view its log.', 422);
+      }
+      url = next;
+      continue;
+    }
+    if (!response.ok || !response.body || /text\/html/i.test(response.headers.get('content-type') || '')) {
+      await response.body?.cancel();
+      throw new ConnectorApiError(`The provider could not return this job log (${response.status}).`, response.ok ? 422 : response.status);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let body = '';
+    let bytes = 0;
+    let truncated = false;
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const remaining = limit - bytes;
+        if (chunk.value.length > remaining) {
+          body += decoder.decode(chunk.value.subarray(0, remaining), { stream: true });
+          truncated = true;
+          await reader.cancel();
+          break;
+        }
+        body += decoder.decode(chunk.value, { stream: true });
+        bytes += chunk.value.length;
+      }
+      body += decoder.decode();
+    } finally { reader.releaseLock(); }
+    return { text: body ? redactCredentialValues(body, record, limit) : '', truncated };
+  }
+  throw new ConnectorApiError('Open the job on the provider to view its log.', 422);
 }
 
 export async function testConnectorRecord(record: ConnectorRecord, signal?: AbortSignal): Promise<{ ok: boolean; status: number; message: string }> {

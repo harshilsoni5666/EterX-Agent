@@ -1,9 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
+import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
 import type { DevelopmentLink } from '../../lib/development/links';
 import { WorkspaceIssues } from './workspace-development/issues';
+import { WorkspacePullRequests } from './workspace-development/pull-requests';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
@@ -19,7 +20,14 @@ import { Tooltip } from '../ui/tooltip';
 type Selection = { kind: 'file'; path: string; staged: boolean } | { kind: 'commit' | 'stash'; hash: string; title: string };
 type Confirmation = { title: string; detail: string; label: string; danger?: boolean; input: GitMutation };
 type Lists = { key: string; branches?: Branch[]; commits?: GitCommit[]; stashes?: GitStash[]; hasMore?: boolean };
-const views = [{ id: 'changes', title: 'Changes', icon: FileDiff }, { id: 'branches', title: 'Branches', icon: GitBranch }, { id: 'history', title: 'History', icon: History }, { id: 'stashes', title: 'Stashes', icon: Archive }, { id: 'issues', title: 'Issues', icon: CircleDot }] as const;
+const views = [
+  { id: 'changes', title: 'Changes', icon: FileDiff },
+  { id: 'issues', title: 'Issues', icon: CircleDot },
+  { id: 'pull-requests', title: 'Pull requests', icon: GitPullRequest },
+  { id: 'branches', title: 'Branches', icon: GitBranch },
+  { id: 'history', title: 'History', icon: History },
+  { id: 'stashes', title: 'Stashes', icon: Archive },
+] as const;
 const basename = (value: string) => value.split(/[\\/]/).filter(Boolean).pop() || value;
 const isStaged = (file: GitFile) => !file.untracked && !file.conflicted && file.index !== ' ';
 const isUnstaged = (file: GitFile) => !file.conflicted && (file.untracked || file.working !== ' ');
@@ -111,6 +119,9 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   const draftKey = current?.root || root;
   const commitMessage = drafts[draftKey] || '';
   const remote = !current ? '' : current.remotes.includes(remoteChoice) ? remoteChoice : current.remotes.find(name => current.upstream.startsWith(name + '/')) || (current.remotes.includes('origin') ? 'origin' : current.remotes[0]) || '';
+  const remoteView = view === 'issues' || view === 'pull-requests';
+  const developmentScope = { root: linkedItem?.scope.root || current?.root || root, remote: linkedItem?.scope.remote ?? remote };
+  const developmentViewKey = JSON.stringify([current?.root, remote, linkNavigation, linkedItem?.scope]);
   const listKey = JSON.stringify([current?.root, view]);
   const list = lists?.key === listKey ? lists : null;
   const selectionKey = JSON.stringify([root, selection, current?.revision, nonce]);
@@ -192,7 +203,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
 
   useEffect(() => {
     const request = ++listRequest.current;
-    if (!enabled || !isActive || !visible || !current || view === 'changes' || view === 'issues') return;
+    if (!enabled || !isActive || !visible || !current || view === 'changes' || remoteView) return;
     const controller = new AbortController();
     let disposed = false;
     setListLoading(true); setListError('');
@@ -206,7 +217,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
       });
     }).catch(error => { if (!disposed && listRequest.current === request) setListError(messageOf(error)); }).finally(() => { if (!disposed && listRequest.current === request) setListLoading(false); });
     return () => { disposed = true; controller.abort(); };
-  }, [enabled, isActive, visible, current?.root, current?.revision, view, listKey, nonce]);
+  }, [enabled, isActive, visible, current?.root, current?.revision, view, remoteView, listKey, nonce]);
 
   useEffect(() => {
     if (selection?.kind !== 'file' || !current) return;
@@ -366,9 +377,9 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
         </div>
         {addingRemote && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); void perform(action('add-remote', { remote: remoteName, url: remoteUrl }), 'Adding remote…'); }}><label>Remote name<input autoFocus value={remoteName} onChange={event => setRemoteName(event.target.value)} placeholder="origin" disabled={!!busy} required /></label><label>Repository URL<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} placeholder="https://host/owner/repository.git" disabled={!!busy} required /></label><p>Uses your system Git credentials. Adding a remote does not push files.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setAddingRemote(false)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !remoteName.trim() || !remoteUrl.trim()}>Add remote</button></div></form>}
         <div className="eterx-git-nav" role="tablist" aria-label="Git views">{views.map((item, index) => <button key={item.id} role="tab" tabIndex={view === item.id ? 0 : -1} aria-selected={view === item.id} onClick={() => chooseView(item.id)} onKeyDown={event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length; chooseView(views[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement)?.focus(); }}><item.icon size={14} /><span>{item.title}</span>{item.id === 'changes' && currentStatus.files.length > 0 && <small>{currentStatus.files.length}</small>}</button>)}</div>
-        {view === 'issues' ? <WorkspaceIssues key={JSON.stringify([currentStatus.root, remote, linkNavigation, linkedItem?.scope])}
-          source={{ root: linkedItem?.scope.root || currentStatus.root, remote: linkedItem?.scope.remote ?? remote }}
-          active={isActive && visible} chatId={chatId} initial={linkedItem} />
+        {view === 'issues' ? <WorkspaceIssues key={developmentViewKey} source={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem} />
+          : view === 'pull-requests' ? <WorkspacePullRequests key={developmentViewKey} scope={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem}
+            branch={!currentStatus.detached && currentStatus.root === developmentScope.root ? currentStatus.branch : ''} />
           : <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
           <div className="eterx-git-list-pane" role="tabpanel" aria-label={views.find(item => item.id === view)?.title}>
             <div className="eterx-git-filter"><Search size={14} /><input aria-label={`Filter ${view}`} placeholder={view === 'history' ? 'Filter loaded commits…' : `Filter ${view}…`} value={filter} onChange={event => setFilter(event.target.value)} />{filter && <button aria-label="Clear filter" onClick={() => setFilter('')}><X size={13} /></button>}</div>

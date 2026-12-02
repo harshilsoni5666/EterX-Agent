@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { CircleDot, FolderGit2, MessageSquare, RefreshCw } from 'lucide-react';
-import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/client';
+import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, type DevelopmentLink } from '../../../lib/development/links';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
-import { AccountForm, BackToItems, ConfirmAction, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, WorkItemBrowser, type Confirmation } from './shared';
+import { AccountForm, BackToItems, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
 
 export function WorkspaceIssues({ source, active, chatId, initial }: {
   source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink;
@@ -50,7 +50,7 @@ export function WorkspaceIssues({ source, active, chatId, initial }: {
     {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
     {connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
     {connected && context.data?.target.project && <IssueWorkspace
-      key={context.data.target.key} scope={scope} context={context.data} active={active} chatId={chatId}
+      key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope} context={context.data} active={active} chatId={chatId}
       initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''}
     />}
   </div>;
@@ -82,39 +82,12 @@ function IssueWorkspace({ scope, context, active, chatId, initialId }: {
   </>;
 }
 
-function useIssueAction(scope: DevelopmentScope, context: DevelopmentContext, onUpdated: (message: string, id?: string) => void) {
-  const [confirmation, setConfirmation] = useState<Confirmation<IssueMutation> | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const pending = useRef(false);
-  const mounted = useRef(false);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const ask = (value: Confirmation<IssueMutation>) => { setError(''); setConfirmation(value); };
-  const submit = async () => {
-    if (!confirmation || pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const result = await mutateDevelopment(scope, context.target, confirmation.input);
-      if (!mounted.current) return;
-      setConfirmation(null);
-      onUpdated(result.message, result.item?.id);
-    } catch (reason) {
-      setConfirmation(null);
-      setError(reason instanceof Error ? reason.message : 'The provider could not complete the action.');
-    } finally { pending.current = false; setBusy(false); }
-  };
-  const prompt = confirmation && <ConfirmAction context={context} confirmation={confirmation} busy={busy} onConfirm={() => void submit()} onCancel={() => setConfirmation(null)} />;
-  return { ask, setError, error, busy, prompt, action: confirmation?.input.action };
-}
-
 function NewIssue({ context, scope, onUpdated }: {
   context: DevelopmentContext; scope: DevelopmentScope; onUpdated: (message: string, id?: string) => void;
 }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const action = useIssueAction(scope, context, onUpdated);
+  const action = useConfirmedAction<IssueMutation>(scope, context, result => onUpdated(result.message, result.item?.id));
   return <>
     <h2>New issue</h2>
     <form className="eterx-dev-form" onSubmit={event => {
@@ -139,10 +112,10 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated 
   const { target } = context;
   const result = useDevelopmentRead<IssueDetail>(scope, { action: 'issue', id, targetKey: target.key, revision: String(version) }, active);
   const issue = result.data;
-  const action = useIssueAction(scope, context, (message, nextId) => {
+  const action = useConfirmedAction<IssueMutation>(scope, context, result => {
     setComment('');
     setTransition('');
-    onUpdated(message, nextId);
+    onUpdated(result.message, result.item?.id);
   });
   useEffect(() => {
     if (chatId && issue) refreshDevelopmentLink(chatId, { scope, target, item: issue });

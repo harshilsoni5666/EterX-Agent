@@ -1,6 +1,6 @@
 import type { ChatCommitReceipt } from './chat-commits';
 
-export type GitView = 'changes' | 'branches' | 'history' | 'stashes' | 'issues';
+export type GitView = 'changes' | 'branches' | 'history' | 'stashes' | 'issues' | 'pull-requests';
 export type GitFileStats = { added: number; removed: number; binary: boolean };
 export type GitFile = {
   path: string;

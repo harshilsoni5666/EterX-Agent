@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import type { DevelopmentResult, DevelopmentScope, DevelopmentTarget, IssueMutation } from './types';
+import type { DevelopmentMutation, DevelopmentResult, DevelopmentScope, DevelopmentTarget } from './types';
 
 async function decode<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => null);
@@ -17,7 +17,7 @@ export async function readDevelopment<T>(scope: DevelopmentScope, values: Record
   return decode<T>(await fetch('/api/development?' + query, { cache: 'no-store', signal }));
 }
 
-export async function mutateDevelopment(scope: DevelopmentScope, target: DevelopmentTarget, input: IssueMutation) {
+export async function mutateDevelopment(scope: DevelopmentScope, target: DevelopmentTarget, input: DevelopmentMutation) {
   try {
     return await decode<DevelopmentResult>(await fetch('/api/development', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

@@ -104,6 +104,62 @@
 .eterx-dev-confirm pre { padding: 7px; background: var(--ws-bg); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: inherit; }
 .eterx-dev :is(button, select):disabled { opacity: .55; }
 
+.eterx-dev-form fieldset { display: grid; gap: 9px; min-width: 0; }
+.eterx-dev-form select, .eterx-dev-file-picker select { min-height: 31px; padding: 4px 7px; border: 1px solid var(--ws-border); }
+.eterx-dev-form .eterx-dev-check { display: flex; align-items: center; gap: 7px; color: var(--ws-muted); }
+.eterx-dev-branches-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr)); gap: 8px; }
+.eterx-dev-branch-flow { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; color: var(--ws-muted); margin-block: 9px; }
+.eterx-dev-branch-flow code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 87%; padding: 3px 6px; border-radius: 5px; background: var(--ws-surface); color: var(--ws-text); }
+.eterx-dev-branch-flow small { margin-left: auto; font: 10px var(--font-mono); }
+.eterx-dev-detail-tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-block: 12px 10px; border-bottom: 1px solid var(--ws-border); }
+.eterx-dev-detail-tabs button { padding: 6px 8px 8px; color: var(--ws-muted); border-radius: 6px 6px 0 0; white-space: nowrap; }
+.eterx-dev-detail-tabs button[aria-pressed="true"] { color: var(--ws-text); box-shadow: inset 0 -2px currentColor; }
+.eterx-dev-detail-tabs small { background: var(--ws-surface); color: var(--ws-muted); border-radius: 4px; padding: 1px 4px; font-size: 10px; }
+.eterx-dev-overview-meta { display: flex; flex-wrap: wrap; gap: 7px; margin-block: 8px 12px; }
+.eterx-dev-overview-meta > span { display: flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid var(--ws-border); border-radius: 6px; color: var(--ws-muted); }
+.eterx-dev-assessment { border-radius: 8px; background: var(--ws-surface); padding: 11px; }
+.eterx-dev-file-picker { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin-bottom: 10px; }
+.eterx-dev-file-picker label { display: grid; gap: 4px; min-width: 0; flex: 1; color: var(--ws-muted); }
+.eterx-dev-file-picker select { width: 100%; }
+.eterx-dev-file-picker .eterx-dev-pager { border: 0; padding: 0; }
+.eterx-dev-diff-heading { display: flex; align-items: center; gap: 6px; padding: 7px 8px; border: 1px solid var(--ws-border); background: var(--ws-surface); border-radius: 7px; }
+.eterx-dev-diff-heading > code { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eterx-dev-diff-heading > :is(small, span) { font-size: 10px; color: var(--ws-muted); }
+.eterx-dev :is(.eterx-dev-diff-heading, .eterx-dev-overview-meta) .is-added { color: var(--ws-added); }
+.eterx-dev :is(.eterx-dev-diff-heading, .eterx-dev-overview-meta) .is-removed { color: var(--ws-removed); }
+.eterx-dev-patch { overflow: auto; max-height: min(55vh, 640px); border: 1px solid var(--ws-border); border-radius: 7px; tab-size: 4; }
+.eterx-dev-patch-line { display: grid; grid-template-columns: 4ch 4ch auto; width: max-content; min-width: 100%; line-height: 1.6; font: 11px/1.6 var(--font-mono); }
+.eterx-dev-patch-line > code { padding-inline: 6px; white-space: pre; }
+.eterx-dev-patch-line > :is(button, span) { display: flex; align-items: center; justify-content: flex-end; padding-inline: 3px; color: var(--ws-muted); border-radius: 0; user-select: none; }
+.eterx-dev-patch-line > button[data-has-comment="true"] { font-weight: 650; text-decoration: underline; }
+.eterx-dev-patch-line > button[aria-pressed="true"] { background: var(--ws-hover); outline: 1px solid var(--ws-muted); outline-offset: -1px; }
+.eterx-dev-patch-line.is-added { background: color-mix(in srgb, var(--ws-added) 12%, var(--ws-bg)); }
+.eterx-dev-patch-line.is-removed { background: color-mix(in srgb, var(--ws-removed) 12%, var(--ws-bg)); }
+.eterx-dev-patch-line.is-header { color: var(--ws-muted); background: var(--ws-surface); }
+.eterx-dev-line-comment { align-self: stretch; background: var(--ws-surface); padding: 8px 10px; margin-top: 8px; border-radius: 8px; }
+.eterx-dev-line-comment .eterx-dev-actions { justify-content: flex-end; margin-block: 0; }
+
+.eterx-dev-check-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.eterx-dev-check-heading .eterx-dev-overview-meta { margin-block: 4px; }
+.eterx-dev-checks section > h3 { margin-block: 12px 6px; font-size: 12px; font-weight: 600; }
+.eterx-dev-check-list { border: 1px solid var(--ws-border); border-radius: 8px; }
+.eterx-dev-check-list > * + *, .eterx-dev-check-jobs > .eterx-dev-check-row + .eterx-dev-check-row { border-top: 1px solid var(--ws-border); }
+.eterx-dev-check-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 7px 8px; }
+.eterx-dev-check-row > span { display: grid; flex: 1; min-width: 0; gap: 2px; }
+.eterx-dev-check-row strong { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eterx-dev-check-row small { font-size: 10px; color: var(--ws-muted); }
+.eterx-dev-check-row svg { flex-shrink: 0; }
+.eterx-dev-check-state.is-passed { color: var(--ws-added, #26804d); }
+.eterx-dev-check-state.is-failed { color: var(--ws-removed, #ac4d57); }
+.eterx-dev-check-state.is-pending { color: var(--ws-warning, #b88136); }
+.eterx-dev-check-state.is-skipped { color: var(--ws-muted, #888); }
+.eterx-dev-check-jobs { background: var(--ws-surface); border-top: 1px solid var(--ws-border); padding: 4px 8px 8px; }
+.eterx-dev-job-log { border: 1px solid var(--ws-border); border-radius: 8px; overflow: hidden; margin-block: 8px; }
+.eterx-dev-job-log header { display: flex; align-items: center; gap: 7px; padding: 5px 7px; }
+.eterx-dev-job-log header strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.eterx-dev-job-log pre { overflow: auto; max-height: 390px; padding: 8px; background: var(--ws-bg); font-size: 11px; line-height: 1.55; }
+.eterx-dev-job-log .eterx-dev-meta { padding-inline: 7px; }
+
 .eterx-chat-development-links { display: flex; min-width: 0; max-width: min(22vw, 220px); gap: 5px; overflow: auto hidden; scrollbar-width: none; -webkit-app-region: no-drag; }
 .eterx-chat-development-links button { display: flex; flex-shrink: 0; gap: 5px; align-items: center; padding: 5px 7px; border-radius: 7px; border: 1px solid var(--border); font-size: 11px; line-height: 1.3; }
 .eterx-chat-development-links button:hover { background: var(--sidebar-toggle-hover-bg); }

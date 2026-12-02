@@ -4,9 +4,9 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, CircleHelp, ExternalLink, GitMerge, GitPullRequest, Link2, Loader2, Plus, RefreshCw, Search, Unlink2, UserRound } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { useDevelopmentRead } from '../../../lib/development/client';
+import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/client';
 import { saveDevelopmentLink, sameDevelopmentItem, useDevelopmentLinks } from '../../../lib/development/links';
-import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentScope, type DevelopmentTarget, type ItemPage, type Provider, type WorkItem } from '../../../lib/development/types';
+import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentMutation, type DevelopmentResult, type DevelopmentScope, type DevelopmentTarget, type ItemPage, type Provider, type WorkItem } from '../../../lib/development/types';
 
 export type Confirmation<T> = { title: string; text?: string; input: T };
 
@@ -119,7 +119,7 @@ export function RepositoryAccount({ context, refresh }: { context: DevelopmentCo
 }
 
 export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query, active, selected, onSelect, onCreate, version }: {
-  scope: DevelopmentScope; target: DevelopmentTarget; noun: string; query: 'issues'; active: boolean; selected: string; onSelect: (id: string) => void; onCreate: () => void; version: number;
+  scope: DevelopmentScope; target: DevelopmentTarget; noun: string; query: 'issues' | 'pulls'; active: boolean; selected: string; onSelect: (id: string) => void; onCreate: () => void; version: number;
 }) {
   const [state, setState] = useState('open');
   const [draft, setDraft] = useState('');
@@ -137,7 +137,7 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
       <button type="button" className="eterx-git-button" onClick={onCreate}><Plus size={15} />New</button>
     </div>
     <div className="eterx-dev-filters" role="group" aria-label={`Filter ${noun} by status`}>
-      {['open', 'closed', 'all'].map(choice => <button key={choice} type="button" aria-pressed={state === choice} onClick={() => { if (choice !== state) { setState(choice); setPages(['']); } }}>{choice[0].toUpperCase() + choice.slice(1)}</button>)}
+      {(query === 'pulls' ? ['open', 'merged', 'closed', 'all'] : ['open', 'closed', 'all']).map(choice => <button key={choice} type="button" aria-pressed={state === choice} onClick={() => { if (choice !== state) { setState(choice); setPages(['']); } }}>{choice[0].toUpperCase() + choice.slice(1)}</button>)}
       {!!search && <span title={search}>Results for “{search}”</span>}
     </div>
     {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
@@ -193,4 +193,42 @@ export function ConfirmAction<T>({ context, confirmation, busy, onConfirm, onCan
       <button type="button" className="eterx-git-primary" disabled={busy} onClick={onConfirm}>{busy && <Loader2 size={14} className="animate-spin" />}{busy ? 'Submitting…' : 'Confirm'}</button>
     </div>
   </section>;
+}
+
+export function useConfirmedAction<T extends DevelopmentMutation>(
+  scope: DevelopmentScope,
+  context: DevelopmentContext,
+  onApplied: (result: DevelopmentResult, input: T) => void,
+) {
+  const [confirmation, setConfirmation] = useState<Confirmation<T> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const ask = (value: Confirmation<T>) => {
+    if (!pending.current) { setError(''); setConfirmation(value); }
+  };
+  const submit = async () => {
+    if (!confirmation || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await mutateDevelopment(scope, context.target, confirmation.input);
+      if (!mounted.current) return;
+      setConfirmation(null);
+      onApplied(result, confirmation.input);
+    } catch (reason) {
+      if (mounted.current) {
+        setConfirmation(null);
+        setError(reason instanceof Error ? reason.message : 'The provider could not complete the action.');
+      }
+    } finally {
+      pending.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  };
+  const prompt = confirmation && <ConfirmAction context={context} confirmation={confirmation} busy={busy} onConfirm={() => void submit()} onCancel={() => setConfirmation(null)} />;
+  return { ask, setError, error, busy, prompt, action: confirmation?.input.action };
 }

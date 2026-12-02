@@ -182,7 +182,8 @@ export function openWorkspaceGit(owner: string, root: string, view: import('./gi
   return addWorkspaceTab(owner, 'git', { root, gitNavigation: { view, focusCommit } });
 }
 export function openWorkspaceDevelopment(owner: string, item: import('./development/links').DevelopmentLink) {
-  return addWorkspaceTab(owner, 'git', { root: item.scope.root, gitNavigation: { view: 'issues', item } });
+  const view = item.item.kind === 'issue' ? 'issues' : 'pull-requests';
+  return addWorkspaceTab(owner, 'git', { root: item.scope.root, gitNavigation: { view, item } });
 }
 export function closeWorkspaceTab(owner: string, id: string) {
   recordedBrowserPages.delete(id);

@@ -39,7 +39,8 @@ export type WorkItem = {
   updatedAt: string;
 };
 
-export type ItemComment = { id: string; author: string; body: string; createdAt: string; url?: string; status?: string };
+export type DiffLocation = { path: string; previousPath: string; line: number; side: 'left' | 'right'; contextLine?: number };
+export type ItemComment = { id: string; author: string; body: string; createdAt: string; url?: string; status?: string; location?: DiffLocation };
 export type Issue = WorkItem & {
   kind: 'issue';
   description: string;
@@ -53,13 +54,69 @@ export type IssueDetail = Issue & {
   transitionError?: string;
 };
 export type ItemPage<T> = { items: T[]; next?: string };
-export type ItemFilter = { state: 'open' | 'closed' | 'all'; search: string; cursor?: string };
+export type ItemFilter = { state: 'open' | 'closed' | 'merged' | 'all'; search: string; cursor?: string };
 
 export type IssueMutation =
   | { action: 'create-issue'; title: string; body: string }
   | { action: 'comment-issue'; id: string; body: string }
   | { action: 'transition-issue'; id: string; transition: string };
 
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
+export type PullRequest = WorkItem & {
+  kind: 'pull-request';
+  description: string;
+  head: string;
+  base: string;
+  headSha: string;
+  fork: string;
+  mergeability: 'ready' | 'conflict' | 'blocked' | 'unknown';
+  reviewStatus?: string;
+  fileCount?: number;
+  additions?: number;
+  deletions?: number;
+  commentCount: number;
+  revisionStart?: string;
+  revisionBase?: string;
+  pipelineId?: string;
+};
+export type PullFile = {
+  path: string;
+  previousPath: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+  truncated: boolean;
+};
+export type PullDiscussion = { comments: ItemComment[]; more: boolean; currentApproval: string };
+
+export type CheckState = 'passed' | 'failed' | 'pending' | 'skipped';
+export type PullCheck = {
+  id: string;
+  name: string;
+  status: string;
+  state: CheckState;
+  url: string;
+  startedAt?: string;
+};
+export type PullChecks = {
+  checks: PullCheck[];
+  runs: PullCheck[];
+  warnings: string[];
+  counts: Record<CheckState, number>;
+};
+export type PullLog = { text: string; truncated: boolean };
+
+type PullRevision = { id: string; expectedHead: string; expectedBase: string };
+export type PullMutation =
+  | { action: 'create-pull'; title: string; body: string; head: string; base: string; draft: boolean }
+  | { action: 'comment-pull'; id: string; body: string }
+  | ({ action: 'comment-pull-line'; body: string; location: DiffLocation } & PullRevision)
+  | ({ action: 'review-pull'; body: string; verdict: 'approve' | 'request-changes' | 'comment' } & PullRevision)
+  | ({ action: 'merge-pull'; method: MergeMethod } & PullRevision);
+
+export type CheckMutation = { action: 'rerun-pull-checks'; run: string; failedOnly: boolean } & PullRevision;
+export type DevelopmentMutation = IssueMutation | PullMutation | CheckMutation;
 export type DevelopmentResult = { message: string; item?: WorkItem };
 
 export function itemStateLabel(state: ItemState) {

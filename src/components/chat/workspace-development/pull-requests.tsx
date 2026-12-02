@@ -1,0 +1,220 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, RefreshCw, ShieldCheck } from 'lucide-react';
+import { useDevelopmentRead } from '../../../lib/development/client';
+import { refreshDevelopmentLink, saveDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
+import { providerNames, type DevelopmentContext, type DevelopmentScope, type MergeMethod, type Provider, type PullDiscussion, type PullMutation, type PullRequest } from '../../../lib/development/types';
+import { PullDiff } from './pull-diff';
+import { PullChecksSection } from './pull-checks';
+import { AccountForm, BackToItems, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
+
+export function WorkspacePullRequests({ scope, active, chatId, branch, initial }: {
+  scope: DevelopmentScope; active: boolean; chatId: string | null; branch: string; initial?: DevelopmentLink;
+}) {
+  const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
+  const context = useDevelopmentRead<DevelopmentContext>(scope, scope.remote ? { action: 'context' } : null, active);
+  if (!scope.remote) return <div className="eterx-dev"><div className="eterx-dev-empty"><GitPullRequest size={26} /><strong>Add a Git remote</strong><span>Pull requests belong to a GitHub or GitLab repository.</span></div></div>;
+  const noun = context.data?.target.provider === 'gitlab' ? 'merge requests' : 'pull requests';
+  return <div className="eterx-dev" aria-label={noun}>
+    {context.loading && !context.data && <Pending>Opening repository…</Pending>}
+    {context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
+    {context.error && <div className="eterx-dev-actions">
+      <button type="button" className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
+      <button type="button" className="eterx-git-button" onClick={() => setAccountSetup('gitlab')}>Connect GitLab</button>
+    </div>}
+    {accountSetup && <AccountForm key={accountSetup} provider={accountSetup} onSaved={() => { setAccountSetup(null); context.refresh(); }} onCancel={() => setAccountSetup(null)} />}
+    {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
+    {context.data?.target.connected && <PullWorkspace key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope}
+      context={context.data} active={active} chatId={chatId} branch={branch} noun={noun}
+      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} />}
+  </div>;
+}
+
+function PullWorkspace({ scope, context, active, chatId, branch, noun, initialId }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; branch: string; noun: string; initialId: string;
+}) {
+  const [selected, setSelected] = useState(initialId);
+  const [version, setVersion] = useState(0);
+  const [feedback, setFeedback] = useState('');
+  const update = (message: string, id?: string) => { setFeedback(message); if (id) setSelected(id); setVersion(value => value + 1); };
+  return <>
+    {feedback && <div className="eterx-git-notice" role="status"><span>{feedback}</span><button type="button" onClick={() => setFeedback('')}>Dismiss</button></div>}
+    <div className={`eterx-dev-content${selected ? ' has-detail' : ''}`}>
+      <WorkItemBrowser<PullRequest> scope={scope} target={context.target} noun={noun} query="pulls" active={active} selected={selected}
+        onSelect={setSelected} onCreate={() => setSelected('new')} version={version} />
+      {selected && <section className="eterx-dev-reader" aria-label={selected === 'new' ? 'New request' : 'Request details'}>
+        <BackToItems onClick={() => setSelected('')}>{noun[0].toUpperCase() + noun.slice(1)}</BackToItems>
+        {selected === 'new' ? <NewPull scope={scope} context={context} branch={branch} chatId={chatId} onUpdated={update} />
+          : <SelectedPull key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} />}
+      </section>}
+    </div>
+  </>;
+}
+
+function NewPull({ scope, context, branch, chatId, onUpdated }: {
+  scope: DevelopmentScope; context: DevelopmentContext; branch: string; chatId: string | null; onUpdated: (message: string, id?: string) => void;
+}) {
+  const issues = useDevelopmentLinks(chatId).filter(link => link.item.kind === 'issue');
+  const [related, setRelated] = useState(issues[0]?.item.url || '');
+  const [head, setHead] = useState(branch);
+  const [base, setBase] = useState(context.defaultBranch || '');
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [draft, setDraft] = useState(true);
+  const action = useConfirmedAction<PullMutation>(scope, context, result => {
+    let message = result.message;
+    if (chatId && result.item?.id) {
+      try { saveDevelopmentLink(chatId, { scope, target: context.target, item: result.item }, true); }
+      catch { message += ' Link it to this chat from the request details.'; }
+    }
+    onUpdated(message, result.item?.id);
+  });
+  const kind = context.target.provider === 'gitlab' ? 'merge request' : 'pull request';
+  const canPreview = !!head.trim() && !!base.trim() && head.trim() !== base.trim() && !!title.trim() && !action.prompt;
+  return <>
+    <h2>New {kind}</h2>
+    <p className="eterx-dev-meta">Push the source branch from the Git toolbar before opening the request.</p>
+    <form className="eterx-dev-form" onSubmit={event => {
+      event.preventDefault();
+      if (!canPreview) return;
+      const issue = issues.find(link => link.item.url === related);
+      const reference = issue && issue.item.url ? 'Refs ' + (issue.target.key === context.target.key ? issue.item.label : issue.item.url) : '';
+      const body = [description.trim(), reference].filter(Boolean).join('\n\n');
+      action.ask({
+        title: `Create ${draft ? 'draft ' : ''}${kind}?`,
+        text: `${head.trim()} → ${base.trim()}\n\n${title.trim()}${body ? `\n\n${body}` : ''}`,
+        input: { action: 'create-pull', title: title.trim(), body, head: head.trim(), base: base.trim(), draft },
+      });
+    }}>
+      <fieldset disabled={Boolean(action.prompt)}>
+        <div className="eterx-dev-branches-form">
+          <label>Source branch<input value={head} onChange={event => setHead(event.target.value)} required maxLength={240} placeholder="feature/branch" /></label>
+          <label>Target branch<input value={base} onChange={event => setBase(event.target.value)} required maxLength={240} placeholder="main" /></label>
+        </div>
+        <label>Title<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={255} /></label>
+        <label>Description<textarea rows={5} value={description} onChange={event => setDescription(event.target.value)} maxLength={28_000} /></label>
+        {!!issues.length && <label>Related issue<select value={related} onChange={event => setRelated(event.target.value)}>
+          <option value="">No related issue</option>{issues.filter(link => link.item.url).map(link => <option key={link.target.key + link.item.id} value={link.item.url}>{link.item.label} · {link.item.title}</option>)}
+        </select></label>}
+        <label className="eterx-dev-check"><input type="checkbox" checked={draft} onChange={event => setDraft(event.target.checked)} />Open as draft</label>
+      </fieldset>
+      <button type="submit" className="eterx-git-button" disabled={!canPreview}>Review request</button>
+    </form>
+    {action.prompt}
+    {action.error && <ReadError>{action.error}</ReadError>}
+  </>;
+}
+
+function SelectedPull({ scope, context, active, id, chatId, version, onUpdated }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number; onUpdated: (message: string) => void;
+}) {
+  const [tab, setTab] = useState<'overview' | 'files' | 'checks' | 'discussion'>('overview');
+  const [mode, setMode] = useState<'review' | 'merge'>();
+  const [text, setText] = useState('');
+  const [note, setNote] = useState('');
+  const [verdict, setVerdict] = useState<'approve' | 'request-changes' | 'comment'>('comment');
+  const [method, setMethod] = useState<MergeMethod>('squash');
+  const { target } = context;
+  const resource = useDevelopmentRead<PullRequest>(scope, { action: 'pull', id, targetKey: target.key, revision: String(version) }, active);
+  const discussion = useDevelopmentRead<PullDiscussion>(scope, { action: 'pull-discussion', id, targetKey: target.key, revision: String(version) }, active && Boolean(resource.data));
+  const pull = resource.data;
+  const action = useConfirmedAction<PullMutation>(scope, context, (result, input) => {
+    if (input.action === 'comment-pull') setNote('');
+    if (input.action === 'review-pull') setText('');
+    setMode(undefined);
+    onUpdated(result.message);
+  });
+  useEffect(() => {
+    if (chatId && pull) refreshDevelopmentLink(chatId, { scope, target, item: pull });
+  }, [chatId, pull, scope.root, scope.remote, target]);
+  if (!pull) return resource.error ? <ReadError retry={resource.refresh}>{resource.error}</ReadError> : <Pending>Loading request…</Pending>;
+  const isOpen = pull.state === 'open' || pull.state === 'draft';
+  const reviewAllowed = isOpen && Boolean(pull.headSha && pull.base);
+  const mergeAllowed = pull.state === 'open' && pull.mergeability !== 'conflict' && Boolean(pull.headSha && pull.base);
+  const reviewLabel = verdict === 'request-changes' ? 'Request changes' : verdict === 'approve' ? 'Approve' : 'Comment';
+  const revision = { id, expectedHead: pull.headSha, expectedBase: pull.base };
+  return <>
+    <div className="eterx-dev-detail-heading">
+      <span><code>{pull.label}</code><StatePill item={pull} /></span>
+      <button type="button" className="eterx-git-icon-button" aria-label="Refresh request" disabled={resource.loading} onClick={() => { resource.refresh(); discussion.refresh(); }}><RefreshCw size={14} /></button>
+      <ProviderLink url={pull.url} label={`Open request in ${providerNames[target.provider]}`} />
+    </div>
+    <h2>{pull.title}</h2>
+    <p className="eterx-dev-meta">{[pull.author && `Opened by ${pull.author}`, dateText(pull.updatedAt) && `Updated ${dateText(pull.updatedAt)}`].filter(Boolean).join(' · ')}</p>
+    <div className="eterx-dev-branch-flow">
+      <GitBranch size={14} aria-hidden="true" /><code title={pull.fork ? pull.fork + ':' + pull.head : pull.head}>{pull.fork ? pull.fork + ':' : ''}{pull.head}</code>
+      <ArrowRight size={13} aria-label="into" /><code title={pull.base}>{pull.base}</code>
+      {pull.headSha && <small title={pull.headSha}>{pull.headSha.slice(0, 8)}</small>}
+    </div>
+    <div className="eterx-dev-actions">
+      <LinkItemButton chatId={chatId} scope={scope} target={target} item={pull} onError={action.setError} />
+      {reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'review'}
+        onClick={() => { setMode(mode === 'review' ? undefined : 'review'); setTab('overview'); }}><ShieldCheck size={14} />Review</button>}
+      {mergeAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'merge'}
+        onClick={() => { setMode(mode === 'merge' ? undefined : 'merge'); setTab('overview'); }}><GitMerge size={14} />Merge</button>}
+    </div>
+    {mode === 'review' && <form className="eterx-dev-form eterx-dev-assessment" onSubmit={event => {
+      event.preventDefault();
+      action.ask({ title: `Submit review on ${pull.label}?`, text: `${reviewLabel} · ${pull.headSha.slice(0, 8)}${text.trim() ? `\n\n${text.trim()}` : ''}`, input: { ...revision, action: 'review-pull', verdict, body: text.trim() } });
+    }}>
+      <label>Verdict<select value={verdict} disabled={Boolean(action.prompt)} onChange={event => setVerdict(event.target.value as typeof verdict)}>
+        <option value="comment">Comment</option><option value="approve">Approve</option>{target.provider === 'github' && <option value="request-changes">Request changes</option>}
+      </select></label>
+      <label>Review notes<textarea rows={4} value={text} onChange={event => setText(event.target.value)} disabled={Boolean(action.prompt)} maxLength={30_000} required={verdict !== 'approve'} /></label>
+      <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || (verdict !== 'approve' && !text.trim())}>Review submission</button>
+    </form>}
+    {mode === 'merge' && <form className="eterx-dev-form eterx-dev-assessment" onSubmit={event => {
+      event.preventDefault();
+      action.ask({
+        title: `Merge ${pull.label} into ${pull.base}?`, text: `${pull.head} → ${pull.base} · ${pull.headSha.slice(0, 8)}\n${method === 'squash' ? 'Squash and merge' : method === 'rebase' ? 'Rebase and merge' : 'Merge commits'}`,
+        input: { ...revision, action: 'merge-pull', method },
+      });
+    }}>
+      <label>Merge method<select value={method} disabled={Boolean(action.prompt)} onChange={event => setMethod(event.target.value as MergeMethod)}>
+        <option value="squash">Squash and merge</option><option value="merge">{target.provider === 'gitlab' ? 'Project default' : 'Create a merge commit'}</option>
+        {target.provider === 'github' && <option value="rebase">Rebase and merge</option>}
+      </select></label>
+      <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt)}>Review merge</button>
+    </form>}
+    {action.action !== 'comment-pull' && action.prompt}
+    {resource.error && <ReadError retry={resource.refresh}>{resource.error}</ReadError>}
+    <div className="eterx-dev-detail-tabs" aria-label="Request sections" role="group">
+      <button type="button" aria-pressed={tab === 'overview'} disabled={Boolean(action.prompt)} onClick={() => setTab('overview')}>Overview</button>
+      <button type="button" aria-pressed={tab === 'files'} disabled={Boolean(action.prompt)} onClick={() => setTab('files')}><FileDiff size={14} />Files{pull.fileCount !== undefined && <small>{pull.fileCount}</small>}</button>
+      <button type="button" aria-pressed={tab === 'checks'} disabled={Boolean(action.prompt)} onClick={() => setTab('checks')}><ShieldCheck size={14} />Checks</button>
+      <button type="button" aria-pressed={tab === 'discussion'} disabled={Boolean(action.prompt)} onClick={() => setTab('discussion')}><MessageSquare size={14} />Discussion{pull.commentCount > 0 && <small>{pull.commentCount}</small>}</button>
+    </div>
+    {tab === 'overview' && <>
+      {isOpen && <div className="eterx-dev-overview-meta">
+        <span><GitMerge size={14} />{pull.mergeability === 'conflict' ? 'Merge conflicts' : pull.mergeability === 'blocked' ? 'Merge blocked' : pull.mergeability === 'ready' ? 'No merge conflicts reported' : 'Merge status pending'}</span>
+        {discussion.data?.currentApproval && <span><ShieldCheck size={14} />{discussion.data.currentApproval}</span>}
+        {pull.additions !== undefined && <span><small className="is-added">+{pull.additions}</small><small className="is-removed">−{pull.deletions}</small></span>}
+      </div>}
+      {pull.description ? <ItemMarkdown>{pull.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
+    </>}
+    {tab === 'files' && <PullDiff key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} comments={discussion.data?.comments || []} onPosted={onUpdated} />}
+    {tab === 'checks' && <PullChecksSection key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} onUpdated={onUpdated} />}
+    {tab === 'discussion' && <>
+      {discussion.loading && !discussion.data && <Pending>Loading discussion…</Pending>}
+      {discussion.error && <ReadError retry={discussion.refresh}>{discussion.error}</ReadError>}
+      {discussion.data?.more && <p className="eterx-dev-meta">Open this request on {providerNames[target.provider]} for the full discussion.</p>}
+      {discussion.data?.comments.length === 0 && <p className="eterx-dev-meta">No comments or reviews yet.</p>}
+      <div className="eterx-dev-comments">{discussion.data?.comments.map(comment => <article key={comment.id}>
+        <header><strong>{comment.author || 'Unknown author'}</strong>{comment.status && <small>{comment.status}</small>}
+          <time dateTime={comment.createdAt}>{dateText(comment.createdAt)}</time><ProviderLink url={comment.url} label="Open comment" /></header>
+        {comment.location && <p className="eterx-dev-meta"><code>{comment.location.path}:{comment.location.line}</code></p>}
+        {comment.body && <ItemMarkdown>{comment.body}</ItemMarkdown>}
+      </article>)}</div>
+      <form className="eterx-dev-form" onSubmit={event => {
+        event.preventDefault();
+        if (note.trim() && !action.prompt) action.ask({ title: `Post comment on ${pull.label}?`, text: note.trim(), input: { action: 'comment-pull', id, body: note.trim() } });
+      }}>
+        <label>Comment<textarea rows={3} value={note} onChange={event => setNote(event.target.value)} disabled={Boolean(action.prompt)} maxLength={30_000} placeholder="Write a comment…" /></label>
+        <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || !note.trim()}>Review comment</button>
+      </form>
+      {action.action === 'comment-pull' && action.prompt}
+    </>}
+    {action.error && <ReadError>{action.error}</ReadError>}
+  </>;
+}
