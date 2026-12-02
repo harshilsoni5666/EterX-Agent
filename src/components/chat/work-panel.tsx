@@ -578,7 +578,7 @@ export function WorkPanel({
           <button type="button" className="eterx-work-panel-row" disabled={workspaceLocked} title={workspacePath || 'Choose a workspace for this chat'}
             aria-label={`Workspace ${workspaceName}`} aria-haspopup="dialog" aria-expanded={projectOpen}
             onClick={() => { setProjectError(''); setOpenMenu(projectOpen ? null : 'project'); }}>
-            <span className="eterx-work-panel-row-icon"><FolderClosed size={17} strokeWidth={1.8} aria-hidden="true" /></span>
+            <FolderClosed size={16} aria-hidden="true" />
             <span className="eterx-work-panel-label">{workspaceName}</span>
             <ChevronDown size={14} data-open={projectOpen} aria-hidden="true" />
           </button>
@@ -722,7 +722,7 @@ export function WorkPanel({
     </div>
 
     {context && context.contextWindow > 0 && <div className="eterx-work-panel-context" title={`${context.usedTokens.toLocaleString()} of ${context.contextWindow.toLocaleString()} tokens used`}>
-      <Gauge size={14} aria-hidden="true" /><span>Context</span>
+      <Gauge size={16} aria-hidden="true" /><span>Context</span>
       <meter min={0} max={context.contextWindow} value={Math.min(context.usedTokens, context.contextWindow)} aria-label={context.isEstimated ? 'Estimated context usage' : 'Context usage'} />
       <span>{tokenCount.format(context.usedTokens)} / {tokenCount.format(context.contextWindow)}</span>
     </div>}
