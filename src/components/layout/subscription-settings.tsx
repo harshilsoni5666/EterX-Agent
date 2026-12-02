@@ -217,7 +217,7 @@ export function SubscriptionSettings() {
     }
   }
 
-  function useAccount(account: ChatGptAccount, mode: ChatGptSwitchMode = 'idle') {
+  function switchAccount(account: ChatGptAccount, mode: ChatGptSwitchMode = 'idle') {
     if (!desktop) return;
     if (mode !== 'idle') setDialog(null);
     void perform(async () => {
@@ -236,7 +236,7 @@ export function SubscriptionSettings() {
       case 'connect': void perform(() => desktop.signIn(shownDialog.account.id)); break;
       case 'disconnect': void perform(() => desktop.disconnect(shownDialog.account.id)); break;
       case 'remove': void perform(() => desktop.removeAccount(shownDialog.account.id)); break;
-      case 'change': useAccount(shownDialog.account, 'resume'); break;
+      case 'change': switchAccount(shownDialog.account, 'resume'); break;
     }
   }
 
@@ -274,7 +274,7 @@ export function SubscriptionSettings() {
               <ul className={styles.list} aria-label="Saved ChatGPT accounts">
                 {orderedAccounts.map(account => (
                   <AccountRow key={account.id} account={account} selected={account.id === state.activeAccountId}
-                    disabled={busy} onSwitch={() => useAccount(account)}
+                    disabled={busy} onSwitch={() => switchAccount(account)}
                     onAction={kind => setDialog({ kind, account })} />
                 ))}
               </ul>
@@ -347,7 +347,7 @@ export function SubscriptionSettings() {
                 )}
                 {shownDialog.kind === 'change' ? (
                   <>
-                    <button type="button" className={`${secondary} text-red-700 dark:text-red-300`} disabled={busy} onClick={() => useAccount(shownDialog.account, 'stop')}>Stop all and switch</button>
+                    <button type="button" className={`${secondary} text-red-700 dark:text-red-300`} disabled={busy} onClick={() => switchAccount(shownDialog.account, 'stop')}>Stop all and switch</button>
                     <button type="button" className={primary} disabled={busy} onClick={confirmDialog}>Change &amp; Resume</button>
                   </>
                 ) : isSignInDialog ? (

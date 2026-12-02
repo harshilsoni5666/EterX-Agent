@@ -143,7 +143,7 @@ export function AskUserPrompt(props: AskUserProps) {
     updateDraft({ selected, text: '' });
   };
 
-  const useSuggestion = (value: string) => {
+  const applySuggestion = (value: string) => {
     const parts = isChoice ? [value] : value.split(',').map(part => part.trim());
     const selected = parts.map(part => field.options.find(option => option.value === part || option.label === part)?.value);
     if (hasOptions && selected.every((option): option is string => option !== undefined) &&
@@ -288,7 +288,7 @@ export function AskUserPrompt(props: AskUserProps) {
 
         {!isConfirm && field.defaultValue && !draft.text && !draft.selected.length && (
           <button type="button" className="eterx-ask-suggestion" disabled={Boolean(busy)}
-            onClick={() => useSuggestion(field.defaultValue!)}>{'Use suggestion · ' + field.defaultValue}</button>
+            onClick={() => applySuggestion(field.defaultValue!)}>{'Use suggestion · ' + field.defaultValue}</button>
         )}
       </div>
 

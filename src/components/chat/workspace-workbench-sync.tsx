@@ -10,7 +10,9 @@ import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 const seen = new Map<string, string>();
 
 export function WorkspaceWorkbenchSync({ chatId, owner }: { chatId: string; owner: string }) {
-  const visible = useAppVisibility() && useWorkspacePaneVisible();
+  const appVisible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const visible = appVisible && paneVisible;
   useEffect(() => {
     if (!visible) return;
     const api = (window as any).electronAPI;
