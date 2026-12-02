@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Network, Pin, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Pin, UsersRound, X } from 'lucide-react';
 import type { readChatContextUsage } from '../../lib/chat-context-usage';
 import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
@@ -678,7 +678,7 @@ export function WorkPanel({
           {hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
             <div className="eterx-work-panel-agent-toolbar">
               <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
-                <Network size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
+                <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
                 {!showSwarm && <span className="eterx-work-panel-status" data-ready={running > 0}>{running} running</span>}
                 <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
               </button>
@@ -688,7 +688,7 @@ export function WorkPanel({
                     onClick={() => setOpenMenu(agentMenuOpen ? null : 'agents')}><MoreHorizontal size={17} aria-hidden="true" /></button>
                   {agentMenuOpen && <AdaptiveMenu portalAnchorRef={agentAnchor} menuRef={agentMenu} heightLimit={120}
                     className="eterx-composer-popout eterx-status-popout eterx-work-panel-agent-menu" role="dialog" aria-label="Sub-agent options">
-                    <button type="button" className="eterx-status-menu-item" onClick={openSideAgents}><Network className="eterx-status-menu-icon" aria-hidden="true" />Open Sub-Agents panel</button>
+                    <button type="button" className="eterx-status-menu-item" onClick={openSideAgents}><UsersRound className="eterx-status-menu-icon" aria-hidden="true" />Open Sub-Agents panel</button>
                   </AdaptiveMenu>}
                 </div>
               )}
