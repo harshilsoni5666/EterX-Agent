@@ -2,7 +2,7 @@
 
 import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
+import { motion, useIsPresent, useReducedMotion, type TargetAndTransition } from 'framer-motion';
 import { updateVerticalScrollFades } from './scroll-fades';
 import { useWorkspacePaneVisible } from './workspace-pane-visibility';
 
@@ -15,6 +15,7 @@ type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | '
   portalAnchorRef?: React.RefObject<HTMLElement | null>;
   menuRef?: React.RefObject<HTMLDivElement | null>;
   fade?: boolean;
+  animateFromAnchor?: boolean;
 };
 
 const MENU_SCROLL_REGION = '[data-menu-scroll-region]';
@@ -22,10 +23,16 @@ const MIN_PREFERRED_SPACE = 144;
 
 /** Fits menus to their pane by default. An explicit portal anchor lets a menu
  * use the viewport and escape clipping and stacking contexts in either chat. */
-export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false, minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, fade = false, ...props }: AdaptiveMenuProps) {
+export function AdaptiveMenu({
+  preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false,
+  minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, fade = false, animateFromAnchor = false, ...props
+}: AdaptiveMenuProps) {
   const workspaceVisible = useWorkspacePaneVisible();
   const isPresent = useIsPresent();
   const reduceMotion = useReducedMotion();
+  const anchoredMotion = animateFromAnchor && !!portalAnchorRef;
+  // Keep the last on-screen placement during the exit, even if the trigger changes size.
+  const trackAnchor = !anchoredMotion || isPresent;
   const ref = useRef<HTMLDivElement>(null);
   const setMenuRef = useCallback((menu: HTMLDivElement | null) => {
     ref.current = menu;
@@ -33,7 +40,7 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
   }, [menuRef]);
 
   useLayoutEffect(() => {
-    if (portalAnchorRef && !workspaceVisible) return;
+    if (!trackAnchor || (portalAnchorRef && !workspaceVisible)) return;
     const menu = ref.current;
     const anchor = portalAnchorRef ? portalAnchorRef.current : menu?.parentElement;
     if (!menu || !anchor) return;
@@ -81,7 +88,7 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
         set('bottom', 'auto');
         set('margin', '0px');
         set('transform', 'none');
-        set('translate', 'none');
+        set('translate', anchoredMotion ? 'var(--adaptive-menu-translate, none)' : 'none');
         scaleX = scaleY = menu.currentCSSZoom || 1;
       } else {
         // Inline menus keep their existing positioned ancestor and centering transform.
@@ -179,7 +186,7 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
       window.visualViewport?.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('scroll', schedule);
     };
-  }, [allowFlip, heightLimit, matchAnchorWidth, minPreferredSpace, portalAnchorRef, preferredSide, workspaceVisible]);
+  }, [allowFlip, anchoredMotion, heightLimit, matchAnchorWidth, minPreferredSpace, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);
 
   useLayoutEffect(() => {
     if (!portalAnchorRef || !workspaceVisible || !isPresent) return;
@@ -198,17 +205,19 @@ export function AdaptiveMenu({ preferredSide = 'bottom', heightLimit = 480, allo
     };
   }, [isPresent, portalAnchorRef, workspaceVisible]);
 
-  const menu = fade
+  const concealed: TargetAndTransition = anchoredMotion ? { opacity: 0, '--adaptive-menu-offset': '4px' } : { opacity: 0 };
+  const visible: TargetAndTransition = anchoredMotion ? { opacity: 1, '--adaptive-menu-offset': '0px' } : { opacity: 1 };
+  const menu = fade || anchoredMotion
     ? <motion.div
         {...props}
         ref={setMenuRef}
         data-adaptive-menu="true"
         inert={!isPresent || props.inert}
         aria-hidden={!isPresent || props['aria-hidden']}
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: reduceMotion ? 0 : 0.15, ease: 'easeOut' }}
+        initial={anchoredMotion && reduceMotion ? false : concealed}
+        animate={visible}
+        exit={anchoredMotion ? { ...concealed, transition: { duration: reduceMotion ? 0 : 0.09, ease: 'easeIn' } } : concealed}
+        transition={{ duration: reduceMotion ? 0 : anchoredMotion ? 0.13 : 0.15, ease: 'easeOut' }}
       />
     : <div {...props} ref={setMenuRef} data-adaptive-menu="true" />;
 

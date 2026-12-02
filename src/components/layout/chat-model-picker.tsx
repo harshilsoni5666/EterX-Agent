@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useIsPresent } from 'framer-motion';
 import { Check, ChevronDown, ChevronRight, LoaderCircle, Search, Star, X, Zap } from 'lucide-react';
 import { filterModelGroups, groupModelsByProvider } from '../../lib/agent/model-presentation';
@@ -144,6 +144,14 @@ export function ChatModelPicker<Model extends PickerModel>({
   const visibleRows = Math.min(8, groups.reduce((largest, item) => Math.max(largest, item.models.length), Math.max(3, groups.length)));
   const menuHeight = 120 + 39 * visibleRows;
 
+  const focusTrigger = useCallback(() => {
+    anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [anchorRef]);
+  const dismissFromKeyboard = useCallback(() => {
+    focusTrigger();
+    onClose();
+  }, [focusTrigger, onClose]);
+
   const closeThinking = (restoreFocus = false) => {
     if (restoreFocus && thinkingAnchor) {
       const target = thinkingAnchor.button.isConnected ? thinkingAnchor.button : searchRef.current;
@@ -161,8 +169,8 @@ export function ChatModelPicker<Model extends PickerModel>({
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      onClose();
-      anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
+      event.preventDefault();
+      dismissFromKeyboard();
     };
     document.addEventListener('pointerdown', handleOutside, true);
     document.addEventListener('focusin', handleOutside);
@@ -172,7 +180,7 @@ export function ChatModelPicker<Model extends PickerModel>({
       document.removeEventListener('focusin', handleOutside);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [anchorRef, isPresent, onClose]);
+  }, [anchorRef, dismissFromKeyboard, isPresent, onClose]);
 
   useLayoutEffect(() => {
     if (!thinkingAnchor || !isPresent) return;
@@ -239,6 +247,22 @@ export function ChatModelPicker<Model extends PickerModel>({
     }
   };
 
+  const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape' && thinkingAnchor) {
+      event.preventDefault();
+      closeThinking(Boolean(thinkingChoicesRef.current?.contains(document.activeElement)));
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button, select'));
+    if (!event.shiftKey) controls.reverse();
+    const edge = controls.find(element => element.tabIndex >= 0 && !element.matches(':disabled') && element.getClientRects().length > 0);
+    if (document.activeElement !== edge) return;
+    event.preventDefault();
+    dismissFromKeyboard();
+  };
+
   const toggleFavorite = (key: string, button: HTMLButtonElement) => {
     const favorite = favoriteKeys.has(key);
     if (showingFavorites && favorite) {
@@ -266,7 +290,7 @@ export function ChatModelPicker<Model extends PickerModel>({
           <button type="button" className="eterx-model-picker-model" aria-pressed={isSelected}
             data-model-choice data-reveal-choice disabled={unavailable} onKeyDown={onModelKeyDown}
             title={unavailable ? `${model.modelName} · Provider temporarily unavailable` : model.modelName} onClick={() => {
-              anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
+              focusTrigger();
               if (query) {
                 scrollPositions.current.delete(model.provider);
                 scrollPositions.current.delete('providers');
@@ -344,7 +368,7 @@ export function ChatModelPicker<Model extends PickerModel>({
 
   return (
     <AdaptiveMenu
-      fade
+      animateFromAnchor
       id={isPresent ? id : undefined}
       preferredSide={openBelow ? 'bottom' : 'top'}
       minPreferredSpace={216}
@@ -358,12 +382,7 @@ export function ChatModelPicker<Model extends PickerModel>({
       onClickCapture={event => {
         if (thinkingAnchor && !thinkingAnchor.button.closest('.eterx-model-picker-entry')?.contains(event.target as Node)) closeThinking();
       }}
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && thinkingAnchor) {
-          event.preventDefault();
-          closeThinking(Boolean(thinkingChoicesRef.current?.contains(document.activeElement)));
-        }
-      }}
+      onKeyDown={onDialogKeyDown}
     >
       <h2 id={titleId} className="eterx-model-picker-title">Model</h2>
       <div className="eterx-model-picker-search">

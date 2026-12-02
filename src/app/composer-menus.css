@@ -320,6 +320,7 @@
 }
 
 :root .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
+  --adaptive-menu-translate: 0 calc(var(--adaptive-menu-offset, 0px) * var(--model-picker-direction, -1));
   --model-picker-accent: #8bbdc4;
   container: chat-model-picker / inline-size;
   display: flex !important;
@@ -328,6 +329,14 @@
   width: 568px !important;
   padding: 10px !important;
   border-radius: 16px !important;
+}
+
+.eterx-chat-model-picker[data-side="top"] {
+  --model-picker-direction: 1;
+}
+
+:root .eterx-composer-menu-portal > .eterx-chat-model-picker[inert] {
+  pointer-events: none !important;
 }
 
 :root[data-theme="light"] .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
@@ -794,6 +803,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
+    --adaptive-menu-translate: none;
+  }
+
   .eterx-model-picker-fast,
   .eterx-model-picker-favorite-toggle,
   .eterx-model-picker-thinking-trigger { transition: none; }

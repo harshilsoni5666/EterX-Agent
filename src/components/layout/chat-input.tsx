@@ -1167,7 +1167,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const modelPickerDialogId = React.useId();
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
-  const [modelPickerInstance, setModelPickerInstance] = useState(0);
   const [modelPickerView, setModelPickerView] = useState<ModelPickerView | null>(null);
   const modelPickerScrollPositions = useRef<ModelPickerScrollPositions>(new Map());
   const closeModelPicker = useCallback(() => setShowModelMenu(false), []);
@@ -4173,9 +4172,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   onClick={() => {
                     if (!showModelMenu) {
                       setModelCatalogLoading(modelOptions.length === 0);
-                      setModelPickerInstance(instance => instance + 1);
                     }
-                    setShowModelMenu(!showModelMenu);
+                    setShowModelMenu(open => !open);
                   }}
                   data-open={showModelMenu ? 'true' : undefined}
                   aria-expanded={showModelMenu}
@@ -4226,14 +4224,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       )}
                   </div>
                   <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">
-                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-150 group-hover:text-white ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
+                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-[120ms] group-hover:text-white motion-reduce:transition-none ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
                   </span>
                 </button>
 
                 {workspaceVisible && <AnimatePresence initial={false}>
                   {showModelMenu && (
                     <ChatModelPicker
-                      key={modelPickerInstance}
+                      key="chat-model-picker"
                       id={modelPickerDialogId}
                       anchorRef={modelSelectorRef}
                       openBelow={isNewChatHome}
