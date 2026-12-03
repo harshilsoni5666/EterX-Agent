@@ -37,8 +37,6 @@
   --composer-control-surface: #eeece8;
 }
 
-/* Keep project and execution menus proportional to the composer controls.
-   AdaptiveMenu owns viewport fitting; the surface owns the only scrollbar. */
 :root .eterx-composer-shell .eterx-status-popout-project {
   width: 304px !important;
 }
@@ -137,7 +135,7 @@
   color: var(--composer-menu-ink);
 }
 
-/* Workspace picker: a quiet search header, readable choices and fixed actions. */
+/* Chat instruction chooser, which uses the status menu layout. */
 :root .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project {
   padding: 7px;
   gap: 2px;
@@ -288,7 +286,7 @@
   color: inherit !important;
 }
 
-:root .eterx-composer-shell [data-adaptive-menu="true"],
+:root .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker])),
 :root .eterx-model-thinking-popout {
   background: var(--composer-menu-surface) !important;
   color: var(--composer-menu-ink) !important;

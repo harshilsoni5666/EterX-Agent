@@ -1,13 +1,50 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import { Check, FolderClosed, FolderOpen, FolderPlus, Plus, Search, X } from 'lucide-react';
+import { Check, FolderClosed, FolderPlus, Plus, Search, X } from 'lucide-react';
 import { subscribeAppStorageKeys } from '../../lib/client-storage';
 import { isAbsolutePathLike, normalizePathForComparison } from '../../lib/path-utils';
-import { readRecentProjects, RECENT_PROJECTS_KEY, rememberProject, writeRecentProjects } from '../../lib/project-folders';
+import { labelProjectFolders, readRecentProjects, RECENT_PROJECTS_KEY, rememberProject, type ProjectFolderChoice } from '../../lib/project-folders';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
+import styles from './project-folder-picker.module.css';
 
 export { projectFolderName } from '../../lib/project-folders';
+
+export function ProjectPickerSearch({ value, onChange, autoFocus = false, placeholder = 'Search projects', label = placeholder }: {
+  value: string;
+  onChange: (value: string) => void;
+  autoFocus?: boolean;
+  placeholder?: string;
+  label?: string;
+}) {
+  return (
+    <label className={styles.search}>
+      <Search className={styles.icon} strokeWidth={1.7} aria-hidden="true" />
+      <input
+        autoFocus={autoFocus}
+        data-menu-autofocus
+        autoComplete="off"
+        spellCheck={false}
+        aria-label={label}
+        placeholder={placeholder}
+        value={value}
+        onChange={event => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+export function ProjectPickerLabel({ project }: { project: ProjectFolderChoice }) {
+  return (
+    <span className={styles.label}>
+      <span className={styles.labelLine}>
+        <span className={styles.name}>{project.name}</span>
+        {project.suffix !== undefined && <span className={styles.suffix}>({project.suffix})</span>}
+      </span>
+      {project.hasSameName && <small className={styles.detail} dir="auto">{project.path}</small>}
+    </span>
+  );
+}
 
 export function useProjectFolderBrowse(owner: string, workspacePath: string | null, locked: boolean, select: (path: string) => void, onError: () => void, acceptPath?: (path: string) => boolean) {
   const current = useRef({ owner, workspacePath, locked, select, onError, acceptPath });
@@ -56,24 +93,19 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
 }) {
   const [search, setSearch] = useState('');
   const [recentProjects, setRecentProjects] = useState(readRecentProjects);
+  const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => subscribeAppStorageKeys([RECENT_PROJECTS_KEY], () => setRecentProjects(readRecentProjects())), []);
 
   const pathKey = normalizePathForComparison(workspacePath || '');
   const query = search.trim().toLowerCase();
   const pastedPath = search.trim();
   const looksLikePath = appearance ? isAbsolutePathLike(pastedPath) : /[/\\]/.test(pastedPath);
-  const recentKeys = new Set(recentProjects.map(project => normalizePathForComparison(project.path)));
-  const seen = new Set<string>();
-  const projects = [
+  const folders = [
     ...(workspacePath ? [{ path: workspacePath, name: workspaceName }] : []),
     ...recentProjects,
-  ].filter(project => {
-    if (appearance && !isAbsolutePathLike(project.path)) return false;
-    const key = normalizePathForComparison(project.path);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return project.name.toLowerCase().includes(query) || project.path.toLowerCase().includes(query);
-  });
+  ];
+  const projects = labelProjectFolders(appearance ? folders.filter(folder => isAbsolutePathLike(folder.path)) : folders)
+    .filter(project => project.label.toLowerCase().includes(query) || project.path.toLowerCase().includes(query));
 
   const select = (path: string | null) => {
     if (locked) return;
@@ -85,7 +117,9 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === 'Escape') {
+      event.preventDefault();
       event.stopPropagation();
       const anchor = appearance ? null : portalAnchorRef?.current || event.currentTarget.parentElement;
       onClose();
@@ -93,9 +127,9 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    event.preventDefault();
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('.eterx-status-menu-item:not(:disabled)')];
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
     if (!items.length) return;
+    event.preventDefault();
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === 'ArrowDown' ? (index + 1) % items.length : (index <= 0 ? items.length - 1 : index - 1);
     items[next]?.focus();
@@ -103,54 +137,51 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
 
   const choices = (
     <>
-      <label className="eterx-status-search">
-        <Search className="h-4 w-4 shrink-0" aria-hidden="true" />
-        <input autoFocus aria-label="Search projects by name or path" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search projects or paste path..." className="min-w-0 flex-1 bg-transparent text-[12px] outline-hidden" />
-      </label>
-      <div data-menu-scroll-region className="eterx-status-menu-section flex-1 min-h-0 overflow-y-auto eterx-scrollbar eterx-composer-scroll-fade">
-        {looksLikePath && <button type="button" disabled={locked} className="eterx-status-menu-item" onClick={() => select(pastedPath)}>
-          <FolderPlus className="eterx-status-menu-icon" />
-          <span className="min-w-0 flex-1"><span className="block">Use pasted path</span><span className="block truncate text-[10px] opacity-65">{pastedPath}</span></span>
+      <ProjectPickerSearch
+        autoFocus
+        label="Search projects or paste a folder path"
+        value={search}
+        onChange={value => {
+          setSearch(value);
+          if (listRef.current) listRef.current.scrollTop = 0;
+        }}
+      />
+      <div ref={listRef} className={styles.list}>
+        {looksLikePath && <button type="button" disabled={locked} className={styles.row} title={pastedPath} onClick={() => select(pastedPath)}>
+          <FolderPlus className={styles.icon} aria-hidden="true" />
+          <span className={styles.label}>Use pasted path<small className={styles.detail} dir="auto">{pastedPath}</small></span>
         </button>}
         {projects.map(project => {
-          const key = normalizePathForComparison(project.path);
-          const selected = key === pathKey;
-          return <div key={key} className="eterx-project-picker-choice">
-            <button type="button" disabled={locked} title={project.path} aria-pressed={selected} className={`eterx-status-menu-item ${selected ? 'is-selected' : ''}`} onClick={() => select(project.path)}>
-              <FolderClosed className="eterx-status-menu-icon" strokeWidth={1.95} />
-              <span className="min-w-0 flex-1 truncate">{project.name}</span>
-              {selected && <Check className="eterx-project-selected-check h-4 w-4 shrink-0" strokeWidth={2.45} />}
+          const selected = project.key === pathKey;
+          return (
+            <button key={project.key} type="button" disabled={locked} title={project.path} aria-pressed={selected} className={styles.row} onClick={() => select(project.path)}>
+              <FolderClosed className={styles.icon} strokeWidth={1.8} aria-hidden="true" />
+              <ProjectPickerLabel project={project} />
+              {selected && <Check className={styles.check} strokeWidth={2} aria-hidden="true" />}
             </button>
-            {recentKeys.has(key) && <button type="button" disabled={locked} className="eterx-project-picker-remove" aria-label={`Remove ${project.name} from recent projects`} title="Remove from list" onClick={() => {
-              const next = readRecentProjects().filter(item => normalizePathForComparison(item.path) !== key);
-              writeRecentProjects(next);
-              setRecentProjects(next);
-            }}><X size={13} /></button>}
-          </div>;
+          );
         })}
-        {!projects.length && !looksLikePath && <div className="eterx-status-empty" role="status">
-          <FolderOpen className="mx-auto mb-2 h-5 w-5" strokeWidth={1.6} />
+        {!projects.length && !looksLikePath && <div className={styles.status} role="status">
           <p>{query ? 'No matching projects' : 'Choose your first project'}</p>
-          <p className="eterx-project-empty-hint">{query ? 'Try another name or paste a folder path.' : appearance ? 'Browse to choose a workspace folder.' : 'Open a folder to give this chat a workspace.'}</p>
+          <p>{query ? 'Try another name or paste a folder path.' : 'Browse or paste a folder path.'}</p>
         </div>}
       </div>
-      <div className="eterx-status-menu-rule" />
-      <button type="button" disabled={locked} className="eterx-status-menu-item eterx-project-action" onClick={() => { onClose(); onBrowse(); }}>
-        <Plus className="eterx-status-menu-icon" strokeWidth={1.95} /><span className="flex-1">{appearance ? 'Browse folders…' : 'New project'}</span>
-      </button>
-      {!appearance && <button type="button" disabled={locked} className="eterx-status-menu-item eterx-project-action" aria-pressed={!workspacePath} onClick={() => select(null)}>
-        <X className="eterx-status-menu-icon" strokeWidth={1.8} /><span className="flex-1">Don&apos;t work in a project</span>
-        {!workspacePath && <Check className="eterx-project-selected-check h-4 w-4 shrink-0" strokeWidth={2} />}
-      </button>}
+      <div className={styles.actions}>
+        <button type="button" disabled={locked} className={styles.row + ' ' + styles.action} onClick={() => { onClose(); onBrowse(); }}>
+          <Plus className={styles.icon} strokeWidth={1.8} aria-hidden="true" /><span>{appearance ? 'Browse folders…' : 'New project'}</span>
+        </button>
+        {!appearance && <button type="button" disabled={locked} className={styles.row + ' ' + styles.action} aria-pressed={!workspacePath} onClick={() => select(null)}>
+          <X className={styles.icon} strokeWidth={1.8} aria-hidden="true" /><span className={styles.label}>Don&apos;t work in a project</span>
+          {!workspacePath && <Check className={styles.check} strokeWidth={2} aria-hidden="true" />}
+        </button>}
+      </div>
     </>
   );
 
   if (appearance) {
     return (
-      <div className={`eterx-composer-shell ${className || ''}`}>
-        <div className="eterx-status-popout-project" role="group" aria-label="Workspace folder selector" onKeyDown={handleKeyDown}>
-          {choices}
-        </div>
+      <div className={[styles.surface, styles.inline, className].filter(Boolean).join(' ')} role="group" aria-label="Workspace folder selector" onKeyDown={handleKeyDown}>
+        {choices}
       </div>
     );
   }
@@ -158,8 +189,10 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
   return (
     <AdaptiveMenu
       fade
-      className="eterx-composer-popout eterx-status-popout eterx-status-popout-project"
-      heightLimit={420}
+      className={styles.surface + ' ' + styles.popover}
+      data-project-picker=""
+      heightLimit={360}
+      minPreferredSpace={160}
       portalAnchorRef={portalAnchorRef}
       menuRef={menuRef}
       role="dialog"

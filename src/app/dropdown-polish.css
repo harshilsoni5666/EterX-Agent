@@ -15,7 +15,7 @@
 
 /* Composer selectors and utility dropdowns share a softly tinted surface;
    chat-area menus keep their existing surface treatment. */
-:root .eterx-composer-shell [data-adaptive-menu="true"],
+:root .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker])),
 :root .eterx-composer-popout,
 :root .eterx-agent-popout,
 :root .eterx-model-menu-popout,
@@ -56,7 +56,7 @@
   background: linear-gradient(165deg, #22252B, #191B1F) !important;
 }
 
-:root .eterx-composer-shell [data-adaptive-menu="true"],
+:root .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker])),
 :root .eterx-composer-popout,
 :root .eterx-agent-popout,
 :root .eterx-model-menu-popout,

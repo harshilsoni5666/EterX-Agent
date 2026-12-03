@@ -327,15 +327,9 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
 .eterx-work-panel-context > meter::-webkit-meter-bar { block-size: 5px; border: 0; border-radius: 5px; background: var(--work-panel-line); }
 .eterx-work-panel-context > meter::-webkit-meter-optimum-value { border-radius: 5px; background: var(--work-panel-secondary); }
 
-.eterx-project-picker-choice { display: flex; gap: 2px; align-items: center; }
-.eterx-project-picker-choice > .eterx-status-menu-item { flex: 1 1 auto; min-inline-size: 0; }
-.eterx-project-picker-remove { display: grid; flex: 0 0 26px; block-size: 26px; place-items: center; border-radius: 6px; color: var(--eterx-status-popout-muted); opacity: 0; }
-.eterx-project-picker-choice:is(:hover, :focus-within) > .eterx-project-picker-remove { opacity: 1; }
-.eterx-project-picker-remove:is(:hover, :focus-visible) { background: var(--eterx-status-popout-hover); }
 .eterx-conversation-layout[data-work-panel-open="true"] > .eterx-proxy-dock[data-controls-open="true"] { z-index: 76; }
 .eterx-proxy-chat-window[data-work-panel-obscured="true"] { visibility: hidden; pointer-events: none; }
 
-@media (hover: none) { .eterx-project-picker-remove { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   :is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu)[data-adaptive-menu="true"] { animation: none; }
   .eterx-work-panel-toggle,

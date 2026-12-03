@@ -101,44 +101,8 @@
   font-size: 11px;
 }
 
-:global(:root) .folderMenu {
+.folderMenu {
   margin-top: 10px;
-  border-radius: 10px;
-  background: var(--settings-menu);
-}
-
-:global(:root .eterx-composer-shell).folderMenu > :global(.eterx-status-popout-project) {
-  display: flex;
-  flex-direction: column;
-  width: 100% !important;
-  min-width: 0;
-  max-width: none;
-  padding: 6px;
-}
-
-:global(:root .eterx-composer-shell).folderMenu > :global(.eterx-status-popout-project > .eterx-status-menu-section) {
-  max-height: 154px !important;
-}
-
-:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-popout-project .eterx-status-search) {
-  margin-inline: 0;
-  padding-inline: 9px;
-  border: 0 !important;
-  border-radius: 6px;
-  background: var(--settings-control) !important;
-}
-
-:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-search:focus-within) {
-  background: var(--settings-selected) !important;
-}
-
-:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-search):has(input:focus-visible) {
-  outline: 2px solid var(--settings-accent);
-  outline-offset: -2px;
-}
-
-:global(:root .eterx-composer-shell).folderMenu :global(.eterx-status-popout-project .eterx-status-menu-rule) {
-  background: transparent;
 }
 
 .error {

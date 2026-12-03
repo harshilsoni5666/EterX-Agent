@@ -424,7 +424,7 @@
 
 :root[data-theme="light"] .eterx-tooltip-card,
 :root[data-theme="light"] .eterx-work-menu,
-:root[data-theme="light"] .eterx-composer-shell [data-adaptive-menu="true"],
+:root[data-theme="light"] .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker])),
 :root[data-theme="light"] .eterx-model-thinking-popout {
   background: var(--light-canvas) !important;
   color: var(--light-body) !important;
