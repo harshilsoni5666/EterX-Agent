@@ -37,16 +37,52 @@
 }
 
 .trigger[data-mode='full'],
+.pickerStatus[data-mode='full'],
 .option[data-mode='full'] {
   --permission-icon-color: #edaa69;
 }
 
 :global(:root[data-theme='light']) .trigger[data-mode='full'],
+:global(:root[data-theme='light']) .pickerStatus[data-mode='full'],
 :global(:root[data-theme='light']) .option[data-mode='full'] {
   --permission-icon-color: #9a4b19;
 }
 
 .trigger[data-mode='full'] {
+  color: var(--permission-icon-color);
+}
+
+.pickerTrigger,
+.pickerStatus {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  min-width: 0;
+  min-height: 30px;
+  height: auto;
+  margin-inline-start: auto;
+  padding-inline: 8px;
+  border-radius: 7px;
+  color: var(--composer-menu-muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.pickerTrigger svg,
+.pickerStatus svg {
+  flex-shrink: 0;
+}
+
+.pickerTrigger span {
+  overflow: hidden;
+  color: var(--composer-menu-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerStatus[data-mode='full'] svg {
   color: var(--permission-icon-color);
 }
 

@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { Check, Hand, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useIsPresent } from 'framer-motion';
+import { Check, ChevronUp, Hand, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import {
   readChatPermissionPreference,
   readDefaultToFullAccess,
@@ -22,63 +23,86 @@ const MODES = {
 
 const MODE_ORDER: ChatPermissionMode[] = ['ask', 'review', 'full'];
 
-export function ComposerPermissionSelector({ chatId }: {
-  chatId?: string | null;
-}) {
-  const workspaceVisible = useWorkspacePaneVisible();
+export function useComposerPermissions(chatId?: string | null) {
   const defaultToFullAccess = useSyncExternalStore(
     subscribeChatPermissionPreference,
     readDefaultToFullAccess,
     () => false,
   );
-  const [open, setOpen] = useState(false);
-  useLayoutEffect(() => {
-    if (!workspaceVisible || defaultToFullAccess) setOpen(false);
-  }, [workspaceVisible, defaultToFullAccess]);
-
   const mode = useSyncExternalStore(subscribeChatPermissionPreference, () => readChatPermissionPreference(chatId), () => 'full' as const);
-  const savingRef = useRef(false);
-  const [saving, setSaving] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
-
-  if (defaultToFullAccess) return null;
-
-  const { Icon, label } = MODES[mode];
+  const requests = useRef(new Map<string, 'saving' | 'failed'>());
+  const [statusByChat, setStatusByChat] = useState<ReadonlyMap<string, 'saving' | 'failed'>>(() => new Map());
+  const status = chatId ? statusByChat.get(chatId) : undefined;
 
   const selectMode = async (nextMode: ChatPermissionMode) => {
-    if (savingRef.current) return;
-    setSaveFailed(false);
+    if (defaultToFullAccess || nextMode === mode) return;
     if (!chatId) {
       writeChatPermissionMode(chatId, nextMode);
       return;
     }
-    savingRef.current = true;
-    setSaving(true);
+    // The composer and picker share a request per chat, even if the user opens both controls in succession.
+    if (requests.current.get(chatId) === 'saving') return;
+    requests.current.set(chatId, 'saving');
+    setStatusByChat(new Map(requests.current));
     try {
-      const response = await requestJson('/api/agent/approval', {
+      const response = await requestJson(APPROVAL_ENDPOINT, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chatId, mode: nextMode }),
       }, 10_000);
       if (!response.ok) throw new Error('Permission update failed.');
       writeChatPermissionMode(chatId, nextMode);
+      requests.current.delete(chatId);
     } catch {
-      setSaveFailed(true);
+      requests.current.set(chatId, 'failed');
     } finally {
-      savingRef.current = false;
-      setSaving(false);
+      setStatusByChat(new Map(requests.current));
     }
   };
 
+  return { mode, defaultToFullAccess, saving: status === 'saving', saveFailed: status === 'failed', selectMode };
+}
+
+export type ComposerPermissionState = ReturnType<typeof useComposerPermissions>;
+
+export function ComposerPermissionSelector({ permission, variant = 'composer', menuRef }: {
+  permission: ComposerPermissionState;
+  variant?: 'composer' | 'model-picker';
+  menuRef?: Ref<HTMLDivElement>;
+}) {
+  const workspaceVisible = useWorkspacePaneVisible();
+  const isPresent = useIsPresent();
+  const { mode, defaultToFullAccess, saving, saveFailed, selectMode } = permission;
+  const [open, setOpen] = useState(false);
+  const visible = workspaceVisible && isPresent;
+  const picker = variant === 'model-picker';
+  const { Icon, label } = MODES[mode];
+
+  useLayoutEffect(() => {
+    if (!visible || defaultToFullAccess) setOpen(false);
+  }, [visible, defaultToFullAccess]);
+
+  if (defaultToFullAccess) {
+    return picker ? <span className={styles.pickerStatus} data-mode={mode} title="Applies to subsequent tool actions">
+      <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+      {label}
+    </span> : null;
+  }
+
   return (
-    <DropdownMenu.Root modal={false} open={workspaceVisible && open} onOpenChange={setOpen}>
+    <DropdownMenu.Root modal={false} open={visible && open} onOpenChange={setOpen}>
       <DropdownMenu.Trigger asChild>
-        <button type="button" aria-label={`Permissions, ${label}${saveFailed ? ', update failed' : ''}`} aria-busy={saving} title={saveFailed ? 'Permission update failed. Reopen to try again.' : `${label} · Applies to subsequent tool actions`} className={styles.trigger} data-mode={mode}>
+        <button type="button" aria-label={`Permissions, ${label}${saveFailed ? ', update failed' : ''}`} aria-busy={saving}
+          title={saveFailed ? 'Permission update failed. Reopen to try again.' : `${label} · Applies to subsequent tool actions`}
+          className={picker ? `${styles.trigger} ${styles.pickerTrigger}` : styles.trigger} data-mode={mode}>
           <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
+          {picker && <><span>{label}</span><ChevronUp size={12} strokeWidth={1.8} aria-hidden="true" /></>}
         </button>
       </DropdownMenu.Trigger>
-      {workspaceVisible && <DropdownMenu.Portal>
-        <DropdownMenu.Content aria-label="EterX permissions" side="top" align="start" sideOffset={10} collisionPadding={12} className={styles.menu}>
+      {visible && <DropdownMenu.Portal>
+        <DropdownMenu.Content ref={menuRef} aria-label="EterX permissions" side="top" align={picker ? 'end' : 'start'}
+          sideOffset={10} collisionPadding={12} className={styles.menu}
+          onCloseAutoFocus={event => { if (!visible) event.preventDefault(); }}>
           <div className={styles.menuHeading}>
             <DropdownMenu.Label className={styles.menuTitle}>Select Permission for this agent</DropdownMenu.Label>
           </div>

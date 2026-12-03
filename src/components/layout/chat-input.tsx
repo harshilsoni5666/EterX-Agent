@@ -24,7 +24,7 @@ import { createPortal } from 'react-dom';
 import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Lightbulb } from 'lucide-react';
 import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/coding-modes';
 import { CodingModeDetails } from './coding-mode-details';
-import { ComposerPermissionSelector, ComposerToolApprovals } from './composer-permissions';
+import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
 import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
 import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
@@ -1434,6 +1434,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // identity stays fixed, while choosing a model during its current response
   // is a valid request for the next continuation turn.
   const isModelLocked = isThinking && !allowModelSelectionWhileThinking;
+  const showComposerPermissions = showComposerControls && !isAgentBuilder && (!chatMode || approvalRunActive);
+  const composerPermissions = useComposerPermissions(activeChatId);
   const activeAgentDisplay = useMemo(() => {
     if (chatMode) {
       return {
@@ -4101,7 +4103,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </div>
               )}
 
-              {showComposerControls && !isAgentBuilder && (!chatMode || approvalRunActive) && <ComposerPermissionSelector key={activeComposerChatKey} chatId={activeChatId} />}
+              {showComposerPermissions && <ComposerPermissionSelector key={activeComposerChatKey} permission={composerPermissions} />}
 
               {/* The Agent Builder uses the same turn-scoped model selection as every
                   other agent chat. Keeping this control mounted lets a builder chat
@@ -4178,6 +4180,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       openBelow={isNewChatHome}
                       models={modelOptions}
                       loading={modelCatalogLoading}
+                      permission={showComposerPermissions ? composerPermissions : undefined}
                       onOpenApiSettings={onOpenSettingsTab && (() => {
                         closeModelPicker();
                         onOpenSettingsTab('api');

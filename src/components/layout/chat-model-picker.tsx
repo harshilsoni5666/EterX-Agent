@@ -9,6 +9,7 @@ import { setModelFavorite, useModelFavorites } from '../../lib/model-favorites';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { ModelBadges, usePausedProviders } from '../updates/model-badges';
+import { ComposerPermissionSelector, type ComposerPermissionState } from './composer-permissions';
 
 type PickerModel = {
   optionKey: string;
@@ -27,6 +28,7 @@ type ChatModelPickerProps<Model extends PickerModel> = {
   openBelow: boolean;
   models: Model[];
   loading: boolean;
+  permission?: ComposerPermissionState;
   onOpenApiSettings?: () => void;
   onOpenSubscriptionSettings?: () => void;
   onOpenClaudeCodeSettings?: () => void;
@@ -103,7 +105,7 @@ function listIndexForKey(key: string, current: number, length: number): number |
 const modelLabelKey = (model: PickerModel) => `${model.provider}:${model.label.toLowerCase()}`;
 
 export function ChatModelPicker<Model extends PickerModel>({
-  id, anchorRef, openBelow, models, loading, onOpenApiSettings, onOpenSubscriptionSettings, onOpenClaudeCodeSettings,
+  id, anchorRef, openBelow, models, loading, permission, onOpenApiSettings, onOpenSubscriptionSettings, onOpenClaudeCodeSettings,
   selectedModel, browsedView, onBrowseView, scrollPositions,
   providerLabels, getThinkingOptions, getThinkingLevel, getFastMode,
   onSelectModel, onSelectThinking, onChangeFastMode, onClose,
@@ -112,6 +114,7 @@ export function ChatModelPicker<Model extends PickerModel>({
   const favoriteKeys = useModelFavorites();
   const [search, setSearch] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
+  const permissionMenuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const providerListRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -158,11 +161,12 @@ export function ChatModelPicker<Model extends PickerModel>({
     if (!isPresent) return;
     const handleOutside = (event: Event) => {
       const path = event.composedPath();
-      if ([anchorRef.current, menuRef.current].some(node => node && path.includes(node))) return;
+      if ([anchorRef.current, menuRef.current, permissionMenuRef.current].some(node => node && path.includes(node))) return;
       onClose();
     };
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (permissionMenuRef.current && event.composedPath().includes(permissionMenuRef.current)) return;
       event.preventDefault();
       dismissFromKeyboard();
     };
@@ -243,6 +247,7 @@ export function ChatModelPicker<Model extends PickerModel>({
 
   const onDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (!event.currentTarget.contains(event.target as Node)) return;
     if (event.key !== 'Tab') return;
     const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input, button, select'));
     if (!event.shiftKey) controls.reverse();
@@ -412,15 +417,18 @@ export function ChatModelPicker<Model extends PickerModel>({
           </section>
         )}
       </div>
-      {activeModel && fast !== null && (
+      {(permission || (activeModel && fast !== null)) && (
         <footer className="eterx-model-picker-footer">
-          <div className="eterx-model-picker-speed" role="group" aria-label={`Speed for ${activeModel.label}`}>
-            <button type="button" aria-pressed={!fast} onClick={() => { if (fast) onChangeFastMode(activeModel, false); }}>Standard</button>
-            <button type="button" aria-pressed={fast} onClick={() => { if (!fast) onChangeFastMode(activeModel, true); }}
-              title={activeModel.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}>
-              <Zap className="size-3.5 shrink-0" aria-hidden="true" /> Fast
-            </button>
-          </div>
+          {activeModel && fast !== null && (
+            <div className="eterx-model-picker-speed" role="group" aria-label={`Speed for ${activeModel.label}`}>
+              <button type="button" aria-pressed={!fast} onClick={() => { if (fast) onChangeFastMode(activeModel, false); }}>Standard</button>
+              <button type="button" aria-pressed={fast} onClick={() => { if (!fast) onChangeFastMode(activeModel, true); }}
+                title={activeModel.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}>
+                <Zap className="size-3.5 shrink-0" aria-hidden="true" /> Fast
+              </button>
+            </div>
+          )}
+          {permission && <ComposerPermissionSelector permission={permission} variant="model-picker" menuRef={permissionMenuRef} />}
         </footer>
       )}
     </AdaptiveMenu>
