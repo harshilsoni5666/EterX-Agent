@@ -11,6 +11,7 @@ import {
 import { initializeCodexBridge } from '../codex-subscription-runtime';
 import { isConcreteModelId } from '../model-selector-store';
 import { getEterxDataDir } from '../storage-paths';
+import { cleanCliPath, findProviderCli } from './cli';
 import { cursorAdapter } from './cursor';
 import { grokBuildAdapter } from './grok';
 import { claudeCodeAdapter } from './claude';
@@ -24,7 +25,7 @@ type Action = { activity: NonNullable<NativeProviderStatus['activity']>; account
   authorizationUrl?: string; deviceCode?: string };
 type LiveAccount = { leases: number; turns: number; lastTurn?: { model: string; input: number | null; output: number | null };
   limits?: NativeUsageWindow[]; limitsUpdatedAt?: number; limit?: NativeLimitObservation };
-type Entry = { saved: Saved; version: string | null; live: Map<string, LiveAccount>; action?: Action; error?: string };
+type Entry = { saved: Saved; version: string | null; cliChecked: boolean; live: Map<string, LiveAccount>; action?: Action; error?: string };
 type AccountScope = { provider: NativeProvider; model?: string; id: string | null };
 type Runtime = {
   epoch: string; revision: number; usageRevision: number;
@@ -36,6 +37,7 @@ type Runtime = {
 const adapters: Record<NativeProvider, NativeAdapter> = {
   cursor: cursorAdapter, 'grok-build': grokBuildAdapter, 'claude-code': claudeCodeAdapter,
 };
+const cliNames = { cursor: null, 'grok-build': 'grok', 'claude-code': 'claude' } as const;
 const globalState = globalThis as typeof globalThis & { __eterxNativeProviders?: Runtime };
 const state = (): Runtime => globalState.__eterxNativeProviders ??= {
   epoch: randomUUID(), revision: 0, usageRevision: 0, entries: new Map(), subscribers: new Set(), scope: new AsyncLocalStorage(),
@@ -87,7 +89,7 @@ function read(provider: NativeProvider): Saved {
 function entry(runtime: Runtime, provider: NativeProvider) {
   let result = runtime.entries.get(provider);
   if (!result) {
-    result = { saved: read(provider), version: provider === 'cursor' ? '1.5.0' : null, live: new Map() };
+    result = { saved: read(provider), version: provider === 'cursor' ? '1.5.0' : null, cliChecked: provider === 'cursor', live: new Map() };
     runtime.entries.set(provider, result);
   }
   return result;
@@ -139,9 +141,9 @@ const running = (item?: LiveAccount) => item ? Math.max(item.leases, item.turns)
 function buildSnapshot(runtime: Runtime): NativeProviderSnapshot {
   const providers = {} as NativeProviderSnapshot['providers'];
   for (const provider of NATIVE_PROVIDERS) {
-    const { saved, version, live, action, error } = entry(runtime, provider);
+    const { saved, version, cliChecked, live, action, error } = entry(runtime, provider);
     providers[provider] = {
-      version, binaryPath: saved.binaryPath, activity: action?.activity ?? null, error,
+      version, binaryPath: saved.binaryPath, cliChecked, activity: action?.activity ?? null, error,
       authorizationUrl: action?.authorizationUrl, deviceCode: action?.deviceCode,
       activeAccountId: saved.activeAccountId,
       models: availableModels(provider, saved),
@@ -211,12 +213,16 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
     return buildSnapshot(runtime);
   }
   const requested = request.action;
+  const cliName = cliNames[provider];
+  const changesRuntime = requested === 'binary' || requested === 'detect';
+  if (changesRuntime && !cliName) throw new NativeProviderSetupError('Cursor’s runtime is included with EterX.');
   const linkCli = requested === 'link-cli';
   if (linkCli && (provider !== 'claude-code' || (request.accountId && account?.claudeConfigDir === undefined))) {
     throw new NativeProviderSetupError('Select an existing Claude Code CLI login.');
   }
-  const protectedAccounts = requested === 'clear' || requested === 'binary' ? saved.accounts : account ? [account] : [];
-  if (['clear', 'binary', 'sign-out'].includes(requested) && protectedAccounts.some(item => running(store.live.get(item.id)))) {
+  const protectedAccounts = requested === 'clear' || changesRuntime ? saved.accounts : account ? [account] : [];
+  const hasRunningTurns = () => protectedAccounts.some(item => running(store.live.get(item.id)));
+  if ((changesRuntime || requested === 'clear' || requested === 'sign-out') && hasRunningTurns()) {
     throw new NativeProviderSetupError('Wait for this provider’s active turns to finish.');
   }
   if (requested === 'sign-out' && !account) throw new NativeProviderSetupError('Select an account to sign out.');
@@ -229,7 +235,8 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   if (requested === 'sign-in' && target?.claudeConfigDir !== undefined) {
     throw new NativeProviderSetupError('Sign in through the installed Claude Code CLI, then connect it here.');
   }
-  const action: Action = { activity: requested === 'binary' || requested === 'link-cli' ? 'refresh' : requested,
+  const activity = requested === 'binary' || requested === 'detect' ? 'checking-cli' : linkCli ? 'refresh' : requested;
+  const action: Action = { activity,
     accountId: target?.id, controller: new AbortController() };
   const timeout = AbortSignal.timeout(requested === 'sign-in' ? 5 * 60_000 : requested === 'clear' ? 60_000 : 40_000);
   const signal = AbortSignal.any([action.controller.signal, timeout]);
@@ -238,17 +245,32 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   publish(runtime);
   void (async () => {
     try {
-      if (requested === 'binary') {
-        const binaryPath = request.binaryPath?.trim() || '';
-        if (provider === 'cursor' || (binaryPath && !path.isAbsolute(binaryPath))) {
+      if (changesRuntime && cliName) {
+        const manual = requested === 'binary' ? cleanCliPath(request.binaryPath || '') : '';
+        if (manual && !path.isAbsolute(manual)) {
           throw new NativeProviderSetupError('Enter an absolute path to the installed CLI executable.');
         }
-        const version = await adapter.version(binaryPath, signal);
-        if (!version && binaryPath) throw new NativeProviderSetupError('This path did not start the provider’s CLI.');
-        save(runtime, provider, { ...store.saved, binaryPath });
-        store.version = version;
+        const configured = requested === 'detect' ? saved.binaryPath : manual;
+        const cli = await findProviderCli(cliName, configured, signal) ??
+          (requested === 'detect' && configured ? await findProviderCli(cliName, '', signal) : null);
+        signal.throwIfAborted();
+        if (!cli && manual) throw new NativeProviderSetupError('This path did not start the ' + info(provider).name + ' CLI.');
+        if (cli && cli.path !== saved.binaryPath) {
+          if (hasRunningTurns()) throw new NativeProviderSetupError('Wait for this provider’s active turns to finish.');
+          save(runtime, provider, { ...store.saved, binaryPath: cli.path });
+        }
+        store.version = cli?.version ?? null;
+        store.cliChecked = true;
       } else if (requested === 'refresh' || requested === 'sign-in' || linkCli) {
-        store.version = await adapter.version(store.saved.binaryPath, signal);
+        const cli = cliName ? await findProviderCli(cliName, store.saved.binaryPath, signal) : null;
+        signal.throwIfAborted();
+        if (cliName) {
+          store.version = cli?.version ?? null;
+          store.cliChecked = true;
+          if (cli && cli.path !== store.saved.binaryPath) {
+            save(runtime, provider, { ...store.saved, binaryPath: cli.path });
+          }
+        }
         if (!store.version) {
           if (requested === 'sign-in' || linkCli) throw new NativeProviderSetupError('Install the provider’s CLI before connecting an account.');
           return;

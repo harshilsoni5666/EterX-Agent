@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   clearSecureRuntimeSettings: () => ipcRenderer.invoke('secure-runtime-settings-clear'),
   antigravityProvider: request => ipcRenderer.invoke('antigravity-provider', request),
   nativeProvider: request => ipcRenderer.invoke('native-provider', request),
+  selectSubscriptionCli: () => ipcRenderer.invoke('subscription-choose-cli'),
   chatGptSubscription: {
     getState: () => ipcRenderer.invoke('chatgpt-subscription-state'),
     signIn: profileId => ipcRenderer.invoke('chatgpt-subscription-sign-in', profileId ?? null),

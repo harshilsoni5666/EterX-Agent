@@ -49,7 +49,6 @@ export type SignIn = {
 };
 
 export type NativeAdapter = {
-  version(binaryPath: string, signal: AbortSignal): Promise<string | null>;
   signIn(profile: NativeProfile, options: SignIn): Promise<NativeInspection>;
   inspect(profile: NativeProfile, signal: AbortSignal): Promise<NativeInspection>;
   signOut(profile: NativeProfile, signal: AbortSignal): Promise<void>;

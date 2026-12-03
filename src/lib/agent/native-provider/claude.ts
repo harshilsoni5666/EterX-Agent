@@ -1,5 +1,5 @@
 import type { ModelInfo, Options, Query, SDKAssistantMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
-import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
+import { providerEnvironment, requireProviderCli, runProviderCli } from './cli';
 import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, waitForNative } from './shared';
 import { NativeProviderAuthError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
 import type { NativeUsageWindow } from '../../native-provider-contract';
@@ -81,7 +81,6 @@ async function inspect(profile: NativeProfile, signal: AbortSignal) {
 }
 
 export const claudeCodeAdapter: NativeAdapter = {
-  version: (configured, signal) => cliVersion('claude', configured, signal),
   async signIn(profile, { signal }) {
     // Let the installed, unmodified Claude Code CLI handle the browser, callbacks,
     // native credential storage, and any enterprise authentication policy.

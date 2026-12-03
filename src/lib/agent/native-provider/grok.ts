@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpPromptResult } from '../antigravity/acp';
 import { configOptions, sessionModels } from '../antigravity/session-config';
-import { cliVersion, providerEnvironment, requireProviderCli, runProviderCli } from './cli';
+import { providerEnvironment, requireProviderCli, runProviderCli } from './cli';
 import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
 import { NativeProviderAuthError, NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile, type NativeTurn } from './types';
 import { acpNativeMcp } from './tools';
@@ -131,7 +131,6 @@ async function inspect(profile: NativeProfile, signal: AbortSignal) {
 }
 
 export const grokBuildAdapter: NativeAdapter = {
-  version: (configured, signal) => cliVersion('grok', configured, signal),
   async signIn(profile, { signal, authorize }) {
     const { code } = await runProviderCli(requireProviderCli('grok', profile.binaryPath), ['login', '--device-auth'], {
       cwd: profile.directory, signal, env: providerEnvironment('grok', profile),

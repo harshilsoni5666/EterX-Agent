@@ -69,7 +69,6 @@ function cursorLimit(error: unknown): NativeLimitSignal | undefined {
 }
 
 export const cursorAdapter: NativeAdapter = {
-  async version() { return '1.5.0'; },
   async signIn(profile, { signal, apiKey, authorize }) {
     const { Cursor } = sdk();
     const result = apiKey ? { apiKey, apiKeyExpiresAtMs: undefined } : await Cursor.auth.login({

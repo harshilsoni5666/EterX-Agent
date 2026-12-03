@@ -52,7 +52,7 @@ export type NativeProviderAccount = {
   limit?: NativeLimitObservation;
 };
 
-export const NATIVE_PROVIDER_ACTIONS = ['watch', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
+export const NATIVE_PROVIDER_ACTIONS = ['watch', 'detect', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
 export type NativeProviderAction = typeof NATIVE_PROVIDER_ACTIONS[number];
 export type NativeProviderRequest = {
   action: NativeProviderAction;
@@ -70,7 +70,8 @@ export type NativeProviderStatus = {
   models: NativeProviderModel[];
   version: string | null;
   binaryPath: string;
-  activity: 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
+  cliChecked: boolean;
+  activity: 'checking-cli' | 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
   authorizationUrl?: string;
   deviceCode?: string;
   error?: string;

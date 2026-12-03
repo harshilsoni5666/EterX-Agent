@@ -1,48 +1,103 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { NativeProviderSetupError, type NativeProfile } from './types';
 
 const win = process.platform === 'win32';
 const executableName = (name: string) => name + (win ? '.exe' : '');
+export type ProviderCliName = 'grok' | 'claude' | 'antigravity';
+type ProviderCli = { path: string; version: string };
+const names: Record<ProviderCliName, string[]> = {
+  grok: ['grok'], claude: ['claude'], antigravity: ['agy', 'antigravity'],
+};
+const brand: Record<ProviderCliName, RegExp> = {
+  grok: /\bgrok\b/i, claude: /\bclaude(?: code)?\b/i, antigravity: /\b(?:agy|antigravity)\b/i,
+};
+export const CLI_VERSION = /^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/;
 export const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 
 function windowsClaudeExecutables(directory: string) {
+  const scope = path.join(directory, 'node_modules', '@anthropic-ai');
+  const nativePackage = 'claude-code-win32-' + process.arch;
   return [
-    path.join(directory, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'),
+    path.join(scope, 'claude-code', 'bin', 'claude.exe'),
+    path.join(scope, nativePackage, 'claude.exe'),
+    path.join(scope, 'claude-code', 'node_modules', '@anthropic-ai', nativePackage, 'claude.exe'),
     ...(path.basename(directory).toLowerCase() === 'links'
       ? [path.join(directory, '..', 'Packages', 'Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe', 'claude.exe')]
       : []),
   ];
 }
 
-export function resolveProviderCli(name: 'grok' | 'claude', configured = '') {
-  const filename = executableName(name);
-  const home = homedir();
+export function cleanCliPath(file: string) {
+  return file.trim().replace(/^"(.+)"$/, '$1');
+}
+
+function isLocalPath(file: string) {
+  return path.isAbsolute(file) && (!win || /^[a-z]:[\\/]/i.test(file));
+}
+
+export function isLocalCliExecutable(file: string) {
+  if (!isLocalPath(file) || (win && path.extname(file).toLowerCase() !== '.exe')) return false;
+  try {
+    accessSync(file, win ? constants.R_OK : constants.X_OK);
+    return statSync(file).isFile();
+  } catch { return false; }
+}
+
+function providerCliPaths(name: ProviderCliName, configured: string, extraDirectories: string[] = []) {
   const windowsClaude = win && name === 'claude';
-  const { APPDATA, LOCALAPPDATA } = process.env;
+  if (configured) {
+    const file = cleanCliPath(configured);
+    return [file, ...(windowsClaude && /[\\/]claude\.(?:cmd|bat|ps1)$/i.test(file)
+      ? windowsClaudeExecutables(path.dirname(file)) : [])];
+  }
+
+  const home = homedir();
+  const { APPDATA, LOCALAPPDATA, GROK_HOME, NPM_CONFIG_PREFIX } = process.env;
   const directories = [
-    ...String(process.env.PATH || '').split(path.delimiter), path.join(home, '.local', 'bin'),
-    path.join(home, '.' + name, 'bin'), ...(name === 'grok' && process.env.GROK_HOME ? [path.join(process.env.GROK_HOME, 'bin')] : []),
+    ...String(process.env.PATH || '').split(path.delimiter),
+    ...extraDirectories,
+    path.join(home, '.local', 'bin'), path.join(home, '.' + name, 'bin'),
+    ...(name === 'grok' && GROK_HOME ? [path.join(GROK_HOME, 'bin')] : []),
+    ...(name === 'claude' && NPM_CONFIG_PREFIX ? [win ? NPM_CONFIG_PREFIX : path.join(NPM_CONFIG_PREFIX, 'bin')] : []),
     ...(windowsClaude && APPDATA ? [path.join(APPDATA, 'npm')] : []),
-    ...(windowsClaude && LOCALAPPDATA ? [path.join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')] : []),
+    ...(win && LOCALAPPDATA ? [path.join(LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')] : []),
+    ...(!win ? ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'] : []),
   ];
-  const candidates = configured ? [configured, ...(windowsClaude && /[\\/]claude\.(?:cmd|bat|ps1)$/i.test(configured)
-    ? windowsClaudeExecutables(path.dirname(configured)) : [])] : directories.filter(directory => path.isAbsolute(directory))
-    .flatMap(directory => [path.join(directory, filename), ...(windowsClaude ? windowsClaudeExecutables(directory) : [])]);
-  return candidates.find(file => {
-    if (!path.isAbsolute(file) || /^\\\\/.test(file) || (win && path.extname(file).toLowerCase() !== '.exe')) return false;
+  return directories.map(cleanCliPath).filter(isLocalPath).flatMap(directory => [
+    ...names[name].map(command => path.join(directory, executableName(command))),
+    ...(windowsClaude ? windowsClaudeExecutables(directory) : []),
+  ]);
+}
+
+const executeFile = promisify(execFile);
+
+async function windowsPathUpdates(signal: AbortSignal) {
+  const root = process.env.SystemRoot;
+  if (!win || !root || !isLocalPath(root)) return [];
+  // Explorer and an already running desktop app may still have the PATH from before an install.
+  const values = await Promise.all([
+    'HKCU\\Environment',
+    'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+  ].map(async key => {
     try {
-      accessSync(file, win ? constants.R_OK : constants.X_OK);
-      return statSync(file).isFile();
-    } catch { return false; }
-  });
+      const { stdout } = await executeFile(path.join(root, 'System32', 'reg.exe'), ['query', key, '/v', 'Path'], {
+        signal, windowsHide: true, timeout: 2000, maxBuffer: 65536,
+      });
+      return stdout.match(/^\s*Path[ \t]+REG_(?:EXPAND_)?SZ[ \t]+(.*)$/im)?.[1] ?? '';
+    } catch { return ''; }
+  }));
+  signal.throwIfAborted();
+  return values.flatMap(value => value.split(path.delimiter).map(directory =>
+    directory.replace(/%([^%]+)%/g, (token, key: string) => process.env[key] ?? token)));
 }
 
 export function requireProviderCli(name: 'grok' | 'claude', configured?: string) {
-  const file = resolveProviderCli(name, configured);
-  if (!file) throw new NativeProviderSetupError('Install the provider’s official CLI and set its executable path in Subscription settings.');
+  const file = providerCliPaths(name, configured ?? '').find(isLocalCliExecutable);
+  if (!file) throw new NativeProviderSetupError('Find or install the provider’s official CLI in Settings → Subscription.');
   return file;
 }
 
@@ -89,9 +144,43 @@ export async function runProviderCli(
   });
 }
 
-export async function cliVersion(name: 'grok' | 'claude', configured: string, signal: AbortSignal) {
-  const command = resolveProviderCli(name, configured);
-  if (!command) return null;
-  const { code, stdout } = await runProviderCli(command, ['--version'], { signal });
-  return code === 0 ? stdout.match(/\b\d+\.\d+\.\d+(?:-[\w.-]+)?\b/)?.[0] ?? null : null;
+async function probeProviderCli(name: ProviderCliName, command: string, signal: AbortSignal): Promise<ProviderCli | null> {
+  const env = { ...providerCliEnvironment(), NO_COLOR: '1', DISABLE_AUTOUPDATER: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1' };
+  const run = (args: string[]) => runProviderCli(command, args, {
+    cwd: homedir(), env, signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+  });
+  try {
+    const { code, stdout } = await run(['--version']);
+    const version = stdout.trim().match(/\b\d+\.\d+\.\d+(?:[-+][\w.-]+)*/)?.[0];
+    if (code !== 0 || !version || (!brand[name].test(stdout) && !CLI_VERSION.test(stdout.trim()))) return null;
+    if (name === 'antigravity') {
+      const help = await run(['acp', '--help']);
+      if (help.code !== 0 || !help.stdout.includes('--login') || !help.stdout.includes('--gemini-dir') ||
+          !help.stdout.includes('--app-data-dir')) return null;
+    }
+    return { path: command, version };
+  } catch {
+    signal.throwIfAborted();
+    return null;
+  }
+}
+
+export async function findProviderCli(name: ProviderCliName, configured: string, signal: AbortSignal) {
+  const seen = new Set<string>();
+  async function search(candidates: string[]) {
+    for (const candidate of candidates) {
+      signal.throwIfAborted();
+      const command = path.normalize(candidate);
+      const key = win ? command.toLowerCase() : command;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (!isLocalCliExecutable(command)) continue;
+      const result = await probeProviderCli(name, command, signal);
+      if (result) return result;
+    }
+    return null;
+  }
+  const result = await search(providerCliPaths(name, configured));
+  if (result || configured || !win) return result;
+  return search(providerCliPaths(name, '', await windowsPathUpdates(signal)));
 }

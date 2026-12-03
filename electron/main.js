@@ -4178,7 +4178,21 @@ ipcMain.handle('antigravity-provider', (event, input) => {
   }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the Antigravity connection.');
 });
 
-const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
+ipcMain.handle('subscription-choose-cli', async event => {
+  if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return null;
+  const result = await dialog.showOpenDialog(window, {
+    title: 'Choose the provider CLI executable',
+    properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    ...(process.platform === 'win32' && {
+      filters: [{ name: 'CLI executables', extensions: ['exe', 'cmd', 'bat', 'ps1'] }],
+    }),
+  });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+
+const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'detect', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
 const NATIVE_PROVIDERS = new Set(['cursor', 'grok-build', 'claude-code']);
 ipcMain.handle('native-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;

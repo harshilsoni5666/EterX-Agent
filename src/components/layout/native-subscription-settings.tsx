@@ -1,10 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, CircleCheck, LoaderCircle, LogOut, RefreshCw, UserPlus } from 'lucide-react';
+import { ArrowUpRight, CircleCheck, Download, LoaderCircle, LogOut, RefreshCw, UserPlus } from 'lucide-react';
 import { desktopNativeProvider, requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
 import { NATIVE_PROVIDER_INFO, type NativeProvider, type NativeProviderRequest } from '../../lib/native-provider-contract';
 import { ProviderIconAsset } from '../ui/provider-icon';
+import { SubscriptionCliSetup } from './subscription-cli-setup';
 import styles from './subscription-providers.module.css';
 
 const button = styles.button;
@@ -21,7 +22,6 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
   const [label, setLabel] = useState('');
   const [method, setMethod] = useState<'browser' | 'api-key'>('browser');
   const [apiKey, setApiKey] = useState('');
-  const [binary, setBinary] = useState<string>();
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
   const watching = useRef(false);
@@ -29,12 +29,13 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
   const opened = useRef('');
   const connected = state?.accounts.filter(account => account.connected) ?? [];
   const busy = sending || Boolean(state?.activity);
+  const inUse = state?.accounts.some(account => account.runningTurns > 0);
 
   useEffect(() => {
-    if (!cli || !state || state.activity || state.version || watching.current) return;
+    if (!cli || !state || state.activity || state.version || inUse || watching.current) return;
     watching.current = true;
-    void requestNativeProvider({ action: 'refresh', provider }).catch(() => setError('Could not read the installed runtime.'));
-  }, [cli, provider, state]);
+    void requestNativeProvider({ action: 'detect', provider }).catch(() => setError('Could not check for the installed CLI.'));
+  }, [cli, inUse, provider, state]);
 
   useEffect(() => {
     const url = state?.authorizationUrl;
@@ -51,7 +52,6 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
       if (request.action === 'sign-in') { startedSignIn.current = true; opened.current = ''; }
       await requestNativeProvider({ ...request, provider });
       if (request.action === 'sign-in') { setConnecting(false); setLabel(''); setApiKey(''); }
-      if (request.action === 'binary') setBinary(undefined);
     } catch (reason) {
       const message = reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '') : 'Could not update the connection.';
       setError(message);
@@ -75,12 +75,13 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
         </div>
         <div className={styles.sectionCopy}>
           <h4 className={styles.sectionTitle}>{meta.name}</h4>
-          <p className={styles.sectionDescription}>{connected.length ? connected.length + (connected.length === 1 ? ' account connected' : ' accounts connected') : 'Connect an account to choose its models.'}</p>
+          <p className={styles.sectionDescription}>{connected.length ? connected.length + (connected.length === 1 ? ' account connected' : ' accounts connected')
+            : cli ? 'Connect an account to choose its models.' : 'Connect with your Cursor account or an API key.'}</p>
         </div>
         {runtimeAvailable && <div className="flex flex-wrap gap-1.5">
           {claudeCode && !state?.accounts.some(account => account.linkedCli) && <button type="button" className={button}
-            disabled={busy || connecting} onClick={() => void perform({ action: 'link-cli' })}>Use existing CLI login</button>}
-          <button type="button" className={button} disabled={busy || connecting} onClick={() => add()}>
+            disabled={busy || connecting} onClick={() => void perform({ action: 'link-cli' })}>Use existing sign-in</button>}
+          <button type="button" className={connected.length ? button : styles.primary} disabled={busy || connecting} onClick={() => add()}>
             <UserPlus size={14} aria-hidden="true" />{state?.accounts.length ? 'Add account' : 'Connect account'}
           </button>
         </div>}
@@ -88,25 +89,16 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
       {!desktopNativeProvider() ? <p className={`${styles.sectionBody} ${muted}`}>Open EterX desktop to connect this provider.</p>
         : !state ? <p role="status" className={`${styles.sectionBody} ${muted}`}>Loading provider settings…</p>
         : <>
-          {cli && <div className={`${styles.sectionBody} space-y-2`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className={styles.rowTitle}>Local runtime</p>
-                <p className={'mt-0.5 ' + muted}>{state.version ? 'Version ' + state.version : 'Install the official CLI to connect an account.'}</p>
-              </div>
-              {!state.version && <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={button}>
-                Installation guide<ArrowUpRight size={13} aria-hidden="true" />
-              </a>}
-            </div>
-            <form className="space-y-1.5" onSubmit={event => { event.preventDefault(); void perform({ action: 'binary', binaryPath: binary ?? state.binaryPath }); }}>
-              <label className={'block ' + muted} htmlFor={provider + '-binary'}>CLI executable path</label>
-              <div className="flex flex-wrap gap-2">
-                <input id={provider + '-binary'} className={field + ' basis-36'} value={binary ?? state.binaryPath} maxLength={1024}
-                  autoComplete="off" spellCheck={false} placeholder="Find automatically" onChange={event => setBinary(event.target.value)} />
-                <button className={button} disabled={busy} type="submit">{binary === undefined ? 'Refresh runtime' : 'Save path'}</button>
-              </div>
-            </form>
-          </div>}
+          {cli ? <SubscriptionCliSetup name={meta.name} version={state.version} executable={state.binaryPath}
+            checked={state.cliChecked || Boolean(error || state.error)} checking={state.activity === 'checking-cli'}
+            disabled={busy || Boolean(inUse)}
+            onFind={() => void perform({ action: 'detect' })}
+            onUsePath={binaryPath => void perform({ action: 'binary', binaryPath })}
+            installAction={!runtimeAvailable && state.activity !== 'checking-cli' && (state.cliChecked || error || state.error)
+              ? <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={styles.primary}>
+                <Download size={14} aria-hidden="true" />Get {meta.name}<ArrowUpRight size={12} aria-hidden="true" />
+              </a> : undefined}
+          /> : <p className={`${styles.sectionBody} ${muted}`}>The Cursor runtime is included with EterX.</p>}
           {connecting && <form className={`${styles.sectionBody} space-y-3`} onSubmit={event => {
             event.preventDefault();
             void perform({ action: 'sign-in', accountId, label: label.trim(), apiKey: method === 'api-key' ? apiKey.trim() : undefined });
@@ -126,13 +118,13 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
             </label>}
             {claudeCode && <p className={muted}>Your installed Claude Code CLI opens the browser and keeps your sign-in in its own profile.</p>}
             <div className="flex flex-wrap gap-2">
-              <button className={button} type="submit" disabled={busy || (method === 'api-key' && !apiKey.trim())}>
+              <button className={styles.primary} type="submit" disabled={busy || !runtimeAvailable || (method === 'api-key' && !apiKey.trim())}>
                 {method === 'api-key' ? 'Connect API key' : signinCopy}
               </button>
               <button className={button} type="button" onClick={() => { setConnecting(false); setApiKey(''); setLabel(''); }} disabled={sending}>Cancel</button>
             </div>
           </form>}
-          {state.activity && <div className={`${styles.sectionBody} space-y-2`}>
+          {state.activity && state.activity !== 'checking-cli' && <div className={`${styles.sectionBody} space-y-2`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={'flex items-center gap-2 ' + muted} role="status">
                 <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
@@ -167,7 +159,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
                     }}>Reconnect</button>}
                   {claudeCode && account.connected && !active && <button className={button} type="button" disabled={busy}
                     onClick={() => void perform({ action: 'switch', accountId: account.id })}>Use account</button>}
-                  {account.connected && <button className={button} type="button" disabled={busy}
+                  {account.connected && <button className={button} type="button" disabled={busy || !runtimeAvailable}
                     onClick={() => void perform({ action: 'refresh', accountId: account.id })}><RefreshCw size={13} aria-hidden="true" />Refresh models</button>}
                   {(account.connected || account.linkedCli) && <button className={button} type="button" disabled={busy || account.runningTurns > 0}
                     onClick={() => void perform({ action: 'sign-out', accountId: account.id })}><LogOut size={13} aria-hidden="true" />
