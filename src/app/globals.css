@@ -12954,13 +12954,13 @@ body.eterx-gateway-view section.mt-8 > main {
 
 /* Shared viewport-aware composer menus own their scroll area. Avoid fixed
    nested list heights that hide choices or compete with the outer scrollbar. */
-[data-adaptive-menu="true"] {
+[data-adaptive-menu="true"]:where(:not([data-project-picker])) {
   overflow-y: auto !important;
   overflow-x: hidden !important;
   overscroll-behavior: contain;
   box-sizing: border-box !important;
 }
-[data-adaptive-menu="true"] > * {
+[data-adaptive-menu="true"]:where(:not([data-project-picker])) > * {
   flex-shrink: 0 !important;
 }
 .eterx-composer-shell [data-adaptive-menu="true"] > .eterx-scrollbar {

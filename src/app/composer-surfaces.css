@@ -504,7 +504,7 @@
 }
 
 /* Restore the shared subtle transparency and blur across composer dropdowns. */
-:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project),
+:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project):where(:not([data-project-picker])),
 :root[data-theme] .eterx-model-thinking-popout {
   border: 0 !important;
   border-radius: 18px !important;
