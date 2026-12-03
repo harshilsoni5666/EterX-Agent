@@ -2613,7 +2613,7 @@ export const Sidebar = React.memo<SidebarProps>(
           )}
 
           {/* Navigation Actions */}
-          <nav aria-label="Primary navigation" className={`px-3 pb-1.5 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
+          <nav aria-label="Chat actions" className={`px-3 pb-1 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
             {isOpen ? (
               // Expanded "New Chat" Button
               <Tooltip text="Start a fresh conversation" side="right">
@@ -2656,7 +2656,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
           {/* Expanded Recents List */}
           {isOpen ? (
-            <div className="eterx-sidebar-recents min-h-0 flex-1 mt-0 ml-1 mr-1 mb-1 bg-transparent rounded-[16px] border border-transparent flex flex-col py-3 overflow-hidden relative">
+            <div className="eterx-sidebar-recents min-h-0 flex-1 mx-1 mb-1 bg-transparent rounded-[16px] border border-transparent flex flex-col pt-2 pb-3 overflow-hidden relative">
               <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-transparent" />
               <div className="flex items-center justify-between pl-3.5 pr-1.5 mb-1.5 min-h-[26px] relative z-30">
                 <div ref={projectMenuRef} className="relative flex min-w-0 flex-1">
