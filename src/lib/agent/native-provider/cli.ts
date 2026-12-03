@@ -146,17 +146,18 @@ export async function runProviderCli(
 
 async function probeProviderCli(name: ProviderCliName, command: string, signal: AbortSignal): Promise<ProviderCli | null> {
   const env = { ...providerCliEnvironment(), NO_COLOR: '1', DISABLE_AUTOUPDATER: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1' };
-  const run = (args: string[]) => runProviderCli(command, args, {
-    cwd: homedir(), env, signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+  const run = (args: string[], onOutput?: (output: string) => void) => runProviderCli(command, args, {
+    cwd: homedir(), env, onOutput, signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
   });
   try {
     const { code, stdout } = await run(['--version']);
     const version = stdout.trim().match(/\b\d+\.\d+\.\d+(?:[-+][\w.-]+)*/)?.[0];
     if (code !== 0 || !version || (!brand[name].test(stdout) && !CLI_VERSION.test(stdout.trim()))) return null;
     if (name === 'antigravity') {
-      const help = await run(['acp', '--help']);
-      if (help.code !== 0 || !help.stdout.includes('--login') || !help.stdout.includes('--gemini-dir') ||
-          !help.stdout.includes('--app-data-dir')) return null;
+      // Antigravity writes ACP help to stderr on some releases.
+      let help = '';
+      const result = await run(['acp', '--help'], output => { help = output; });
+      if (result.code !== 0 || !['--login', '--gemini-dir', '--app-data-dir'].every(flag => help.includes(flag))) return null;
     }
     return { path: command, version };
   } catch {

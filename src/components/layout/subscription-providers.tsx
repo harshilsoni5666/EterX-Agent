@@ -9,6 +9,7 @@ import type { SubscriptionProvider } from '../../lib/agent/model-selector-store'
 import { ProviderIconAsset } from '../ui/provider-icon';
 import { SubscriptionSettings } from './subscription-settings';
 import { NativeSubscriptionSettings } from './native-subscription-settings';
+import { SubscriptionCliSetup } from './subscription-cli-setup';
 import { SubscriptionLimitSettings } from './subscription-limit-alerts';
 import { useNativeProviders } from '../../lib/native-provider-client';
 import { SUBSCRIPTION_PROVIDER_NAMES, NATIVE_PROVIDERS } from '../../lib/native-provider-contract';
@@ -35,10 +36,19 @@ function AntigravitySettings() {
   const [label, setLabel] = useState('');
   const [browserAccount, setBrowserAccount] = useState<string | null>(null);
   const openedUrl = useRef('');
+  const checkedOnOpen = useRef(false);
   const [error, setError] = useState('');
   const busy = Boolean(state?.activity || action);
   const connected = state?.accounts.filter(account => account.connected) ?? [];
   const active = connected.find(account => account.id === state?.activeAccountId);
+  const inUse = state?.accounts.some(account => account.runningTurns > 0);
+  const checked = Boolean(state?.cliChecked || state?.error || error);
+
+  useEffect(() => {
+    if (!state?.supported || state.version || state.activity || inUse || checkedOnOpen.current) return;
+    checkedOnOpen.current = true;
+    void requestAntigravity('detect').catch(() => setError('Could not check for the installed Antigravity CLI.'));
+  }, [inUse, state]);
 
   useEffect(() => {
     const url = state?.authorizationUrl;
@@ -83,51 +93,52 @@ function AntigravitySettings() {
         </div>
         {state?.version && state.supported && (state.accounts.length > 0
           ? <button type="button" className={button} disabled={busy || adding} onClick={() => setAdding(true)}><UserPlus size={14} aria-hidden="true" />Add account</button>
-          : <button type="button" className={button} disabled={busy} onClick={() => void perform('sign-in')}>Sign in with Google</button>)}
+          : <button type="button" className={styles.primary} disabled={busy} onClick={() => void perform('sign-in')}>Sign in with Google</button>)}
       </div>
 
       {!available ? <p className={`${styles.sectionBody} ${body}`}>Open EterX desktop to connect Antigravity.</p>
         : !state ? <p className={`${styles.sectionBody} ${body}`} role="status">Loading the connection…</p>
         : !state.supported ? <p className={`${styles.sectionBody} ${body}`}>Antigravity is unavailable on this platform.</p>
-        : <div className={`${styles.sectionBody} space-y-3`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <p className={styles.rowTitle}>Antigravity runtime</p>
-              <p className={`mt-0.5 ${body}`}>{state.version ? `Version ${state.version}` : 'Install the Google runtime to continue.'}</p>
-            </div>
-            <button type="button" className={button} disabled={busy || state.accounts.some(account => account.runningTurns > 0)}
-              onClick={() => void perform('install')}><Download size={14} aria-hidden="true" />{state.version ? 'Update runtime' : 'Install'}</button>
+        : <>
+          <SubscriptionCliSetup name="Antigravity" version={state.version} executable={state.binaryPath}
+            checked={checked} checking={state.activity === 'checking-cli'} disabled={busy || Boolean(inUse)}
+            onFind={() => void perform('detect')} onUsePath={binaryPath => void perform('binary', { binaryPath })}
+            installAction={checked && <button type="button" className={state.version ? button : styles.primary} disabled={busy || inUse}
+              onClick={() => void perform('install')}>
+              <Download size={14} aria-hidden="true" />{state.managedCli ? 'Update CLI' : state.version ? 'Install for EterX' : 'Download CLI'}
+            </button>}
+          />
+          <div className={`${styles.sectionBody} space-y-3 empty:hidden`}>
+            {adding && <form className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3" onSubmit={event => { event.preventDefault(); void perform('sign-in', { label }); }}>
+              <label htmlFor="antigravity-account-label" className={`block ${body}`}>Account label (optional)</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input id="antigravity-account-label" value={label} onChange={event => setLabel(event.target.value)} autoComplete="off" maxLength={80}
+                  placeholder="Personal or work" className={`${styles.field} basis-40`} />
+                <button type="submit" disabled={busy || !state.version} className={button}>Sign in with Google</button>
+                <button type="button" disabled={busy} className={button} onClick={() => { setAdding(false); setLabel(''); }}>Cancel</button>
+              </div>
+            </form>}
+
+            {state.authorizationUrl && <form onSubmit={submit} className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h5 className={styles.rowTitle}>Finish Antigravity sign-in</h5>
+                <a href={state.authorizationUrl} className={button} target="_blank" rel="noreferrer">Open Antigravity sign-in<ArrowUpRight size={14} aria-hidden="true" /></a>
+              </div>
+              <label htmlFor="antigravity-sign-in-code" className={`block ${body}`}>Paste the code from the Antigravity sign-in page.</label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input id="antigravity-sign-in-code" value={code} onChange={event => setCode(event.target.value)} type="password"
+                  autoComplete="off" spellCheck={false} maxLength={8192} placeholder="Authorization code"
+                  className={`${styles.field} basis-40`} />
+                <button type="submit" className={button} disabled={Boolean(action) || !code.trim()}>Connect</button>
+              </div>
+            </form>}
+
+            {state.activity && state.activity !== 'checking-cli' && <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className={`flex items-center gap-2 ${body}`} role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />{activityText[state.activity]}</p>
+              {(state.activity === 'installing' || state.activity === 'signing-in') && <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel</button>}
+            </div>}
           </div>
-
-          {adding && <form className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3" onSubmit={event => { event.preventDefault(); void perform('sign-in', { label }); }}>
-            <label htmlFor="antigravity-account-label" className={`block ${body}`}>Account label (optional)</label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input id="antigravity-account-label" value={label} onChange={event => setLabel(event.target.value)} autoComplete="off" maxLength={80}
-                placeholder="Personal or work" className={`${styles.field} basis-40`} />
-              <button type="submit" disabled={busy} className={button}>Sign in with Google</button>
-              <button type="button" disabled={busy} className={button} onClick={() => { setAdding(false); setLabel(''); }}>Cancel</button>
-            </div>
-          </form>}
-
-          {state.authorizationUrl && <form onSubmit={submit} className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h5 className={styles.rowTitle}>Finish Antigravity sign-in</h5>
-              <a href={state.authorizationUrl} className={button} target="_blank" rel="noreferrer">Open Antigravity sign-in<ArrowUpRight size={14} aria-hidden="true" /></a>
-            </div>
-            <label htmlFor="antigravity-sign-in-code" className={`block ${body}`}>Paste the code from the Antigravity sign-in page.</label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input id="antigravity-sign-in-code" value={code} onChange={event => setCode(event.target.value)} type="password"
-                autoComplete="off" spellCheck={false} maxLength={8192} placeholder="Authorization code"
-                className={`${styles.field} basis-40`} />
-              <button type="submit" className={button} disabled={Boolean(action) || !code.trim()}>Connect</button>
-            </div>
-          </form>}
-
-          {state.activity && <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className={`flex items-center gap-2 ${body}`} role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />{activityText[state.activity]}</p>
-            {(state.activity === 'installing' || state.activity === 'signing-in') && <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel</button>}
-          </div>}
-        </div>}
+        </>}
       {state?.accounts.length ? <ul className={styles.list} aria-label="Saved Antigravity accounts">
         {state.accounts.map(account => {
           const isActive = active?.id === account.id;
@@ -155,7 +166,7 @@ function AntigravitySettings() {
       {(error || state?.error) && <p role="alert" className={`${styles.sectionBody} text-xs text-[var(--destructive)]`}>{error || state?.error}</p>}
     </section>
 
-    {connected.length > 0 && <section data-settings-search-target="antigravity-models" tabIndex={-1} className={styles.section}>
+    {state?.version && connected.length > 0 && <section data-settings-search-target="antigravity-models" tabIndex={-1} className={styles.section}>
       <div className={styles.sectionHeader}>
         <div>
           <h4 className={styles.sectionTitle}>Available models</h4>
@@ -179,8 +190,10 @@ export function SubscriptionProviders({ provider, onSelect }: { provider: Subscr
   const connectedAccounts = antigravity?.version ? antigravity.accounts.filter(account => account.connected).length : 0;
   const providers = [
     { id: 'codex', name: SUBSCRIPTION_PROVIDER_NAMES.codex, connected: codex?.status === 'connected', status: codex?.status === 'connected' ? 'ChatGPT connected' : 'Connect ChatGPT' },
-    { id: 'antigravity', name: SUBSCRIPTION_PROVIDER_NAMES.antigravity, connected: connectedAccounts > 0, status: connectedAccounts ? `${connectedAccounts} connected`
-      : antigravity?.activity === 'installing' ? 'Installing…' : antigravity?.version ? 'Sign in with Google' : 'Set up' },
+    { id: 'antigravity', name: SUBSCRIPTION_PROVIDER_NAMES.antigravity, connected: connectedAccounts > 0,
+      status: antigravity?.activity === 'checking-cli' ? 'Checking CLI…' : antigravity?.activity === 'installing' ? 'Downloading…'
+        : connectedAccounts ? `${connectedAccounts} connected` : antigravity?.version ? 'Ready to connect'
+          : antigravity?.cliChecked ? 'CLI required' : 'Set up' },
     ...NATIVE_PROVIDERS.map(id => {
       const status = native?.providers[id];
       const connected = status?.accounts.filter(account => account.connected).length ?? 0;

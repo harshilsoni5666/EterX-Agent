@@ -27,19 +27,22 @@ export type AntigravityState = {
   usageRevision: string;
   supported: boolean;
   version: string | null;
+  binaryPath: string;
+  cliChecked: boolean;
+  managedCli: boolean;
   connected: boolean;
   activeAccountId: string | null;
   accounts: AntigravityAccount[];
   models: AntigravityModel[];
   capabilities: { image: boolean; audio: boolean; embeddedContext: boolean };
-  activity: 'installing' | 'signing-in' | 'refreshing' | 'signing-out' | 'switching' | 'removing' | null;
+  activity: 'checking-cli' | 'installing' | 'signing-in' | 'refreshing' | 'signing-out' | 'switching' | 'removing' | null;
   activityAccountId: string | null;
   authorizationUrl: string | null;
   error: string | null;
 };
 
 export const ANTIGRAVITY_ACTIONS = [
-  'state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove',
+  'state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove',
 ] as const;
 
 export type AntigravityAction = typeof ANTIGRAVITY_ACTIONS[number];
@@ -49,5 +52,6 @@ export type AntigravityRequest = {
   accountId?: string;
   label?: string;
   code?: string;
+  binaryPath?: string;
   revision?: string;
 };

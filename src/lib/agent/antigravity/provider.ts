@@ -1,11 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
 import { readModelUsage } from '../../model-usage';
 import { observeSubscriptionConnections } from '../../telemetry/runtime';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
+import { cleanCliPath, findProviderCli } from '../native-provider/cli';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpHttpMcpServer, type AcpReadTextFile } from './acp';
 import { installAntigravity, supportsAntigravity } from './installation';
 import {
@@ -31,6 +33,7 @@ type AccountRuntime = {
 };
 type Runtime = {
   saved: SavedAntigravity;
+  cliChecked: boolean;
   accounts: Map<string, AccountRuntime>;
   operation?: Operation;
   error: string | null;
@@ -45,7 +48,7 @@ const globals = globalThis as typeof globalThis & { __eterxAntigravityProvider?:
 
 function runtime(): Runtime {
   return globals.__eterxAntigravityProvider ??= {
-    saved: readAntigravityProfiles(), accounts: new Map(), error: null, epoch: randomUUID(),
+    saved: readAntigravityProfiles(), cliChecked: false, accounts: new Map(), error: null, epoch: randomUUID(),
     revision: 0, usageRevision: 0, listeners: new Set(), scope: new AsyncLocalStorage(), writes: Promise.resolve(),
   };
 }
@@ -61,6 +64,7 @@ function accountRuntime(store: Runtime, id: string): AccountRuntime {
 const activeAccount = ({ saved }: Runtime) => saved.accounts.find(account => account.id === saved.activeAccountId && account.connected);
 const revision = (store: Runtime) => `${store.epoch}:${store.revision}`;
 const runningTurns = (account: AccountRuntime | undefined) => account ? Math.max(account.turns, account.leases) : 0;
+const changingRuntime = (operation: Operation | undefined) => operation?.activity === 'installing' || operation?.activity === 'checking-cli';
 const signingOut = (operation: Operation | undefined, id: string) => operation && (operation.accountId === id || operation.accountId === null) &&
   (operation.activity === 'signing-out' || operation.activity === 'removing');
 
@@ -75,6 +79,8 @@ function publicState(store: Runtime): AntigravityState {
   return {
     revision: revision(store), usageRevision: `${store.epoch}:${store.usageRevision}`,
     supported: supportsAntigravity, version: saved.version, connected: Boolean(active), activeAccountId: active?.id ?? null,
+    binaryPath: saved.version ? binary(saved.binaryPath) : saved.binaryPath ?? '', cliChecked: store.cliChecked || Boolean(saved.version),
+    managedCli: Boolean(saved.version && !saved.binaryPath),
     models: active?.models.map(model => ({ ...model, capabilities: active.capabilities })) ?? [],
     capabilities: active?.capabilities ?? NO_MEDIA,
     activity: operation?.activity ?? null, activityAccountId: operation?.accountId ?? null,
@@ -162,8 +168,8 @@ type TurnSetup = {
 };
 type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate'>;
 
-function createClient(id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
-  return new AntigravityAcpClient({ ...options, command: binary(),
+function createClient(store: Runtime, id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
+  return new AntigravityAcpClient({ ...options, command: binary(store.saved.binaryPath),
     args: ['acp', ...nativeProfileArgs(id), ...(turn ? ['--agent', ANTIGRAVITY_AGENT] : []),
       ...(turn?.mcpServers.length ? ['--process-per-session'] : [])],
     env: env(id),
@@ -199,7 +205,7 @@ async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(120_000)]);
   await prepareAntigravityProfile(id);
   requireProfileSignIn(id);
-  const client = createClient(id, { cwd: setupWorkspace(), signal });
+  const client = createClient(store, id, { cwd: setupWorkspace(), signal });
   try {
     const info = await authenticate(client, id);
     signal.throwIfAborted();
@@ -243,7 +249,7 @@ async function signIn(store: Runtime, id: string, operation: Operation) {
   await prepareAntigravityProfile(id);
   const signal = AbortSignal.any([operation.controller.signal, AbortSignal.timeout(10 * 60_000)]);
   signal.throwIfAborted();
-  const child = spawn(binary(), ['acp', ...nativeProfileArgs(id), '--login'], { cwd: setupWorkspace(), env: env(id), signal, windowsHide: true });
+  const child = spawn(binary(store.saved.binaryPath), ['acp', ...nativeProfileArgs(id), '--login'], { cwd: setupWorkspace(), env: env(id), signal, windowsHide: true });
   child.stderr.resume();
   child.stdin.on('error', () => undefined);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -294,10 +300,10 @@ async function markDisconnected(store: Runtime, id: string) {
   });
 }
 
-async function logout(id: string, signal: AbortSignal) {
+async function logout(store: Runtime, id: string, signal: AbortSignal) {
   if (!hasProfileSignIn(id)) return;
   await prepareAntigravityProfile(id);
-  const client = createClient(id, { cwd: setupWorkspace(), signal });
+  const client = createClient(store, id, { cwd: setupWorkspace(), signal });
   try {
     const info = await client.initialize();
     if (!info.agentCapabilities?.auth?.logout) throw new Error('This Antigravity runtime does not offer native sign-out.');
@@ -308,7 +314,8 @@ async function logout(id: string, signal: AbortSignal) {
 }
 
 const operationLabels = {
-  install: 'installing', 'sign-in': 'signing-in', refresh: 'refreshing', 'sign-out': 'signing-out', switch: 'switching', remove: 'removing',
+  detect: 'checking-cli', binary: 'checking-cli', install: 'installing',
+  'sign-in': 'signing-in', refresh: 'refreshing', 'sign-out': 'signing-out', switch: 'switching', remove: 'removing',
   'disconnect-all': 'signing-out',
 } as const;
 
@@ -328,20 +335,21 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
   }
   const accounts = store.saved.accounts;
   const reset = action === 'disconnect-all';
+  const runtimeAction = action === 'install' || action === 'detect' || action === 'binary';
   if (reset && !accounts.some(account => account.connected || hasProfileSignIn(account.id))) return publicState(store);
   if (!supportsAntigravity) throw new Error('Antigravity is unavailable on this desktop platform.');
-  if (action !== 'install' && !store.saved.version) throw new Error('Install Antigravity before continuing.');
+  if (!runtimeAction && !store.saved.version) throw new Error('Find or install the Antigravity CLI before continuing.');
 
   const account = accountId ? accounts.find(item => item.id === accountId) : activeAccount(store);
   if (store.operation) throw new Error('Another Antigravity account action is in progress.');
-  if (action === 'install' && accounts.some(item => runningTurns(store.accounts.get(item.id)))) {
-    throw new Error('Wait for Antigravity turns to finish before updating the runtime.');
+  if (runtimeAction && accounts.some(item => runningTurns(store.accounts.get(item.id)))) {
+    throw new Error('Wait for Antigravity turns to finish before checking or changing the runtime.');
   }
   const signingIn = action === 'sign-in';
-  const target = reset || action === 'install' ? undefined : signingIn && !accountId
+  const target = reset || runtimeAction ? undefined : signingIn && !accountId
     ? newAntigravityAccount(randomUUID(), label?.trim() || `Google account ${accounts.length + 1}`)
     : account;
-  if (action !== 'install' && !reset && !target) throw new Error('This Antigravity account is unavailable.');
+  if (!runtimeAction && !reset && !target) throw new Error('This Antigravity account is unavailable.');
   if (signingIn && target?.connected) return publicState(store);
   if ((action === 'switch' || action === 'refresh') && !target?.connected) throw new Error('Sign in to this Antigravity account first.');
   if (action === 'switch' && target?.id === store.saved.activeAccountId) return publicState(store);
@@ -359,12 +367,31 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
     try {
       if (action === 'install') {
         const version = await installAntigravity(binDir(), signal);
-        await save(store, saved => ({ ...saved, version }));
+        await save(store, saved => ({ ...saved, version, binaryPath: undefined }));
+        store.cliChecked = true;
+      } else if (action === 'detect' || action === 'binary') {
+        const checking = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+        const manual = cleanCliPath(request.binaryPath || '');
+        if (action === 'binary' && !path.isAbsolute(manual)) throw new Error('Enter an absolute path to the Antigravity CLI.');
+        const configured = action === 'binary' ? manual : binary(store.saved.binaryPath);
+        let cli = await findProviderCli('antigravity', configured, checking);
+        if (action === 'detect') {
+          if (!cli && store.saved.binaryPath) cli = await findProviderCli('antigravity', binary(), checking);
+          cli ??= await findProviderCli('antigravity', '', checking);
+        }
+        checking.throwIfAborted();
+        if (!cli && action === 'binary') throw new Error('This executable does not support Antigravity sign-in. Choose another path or install the CLI.');
+        await save(store, saved => {
+          const version = cli?.version ?? null;
+          const binaryPath = cli ? (cli.path === binary() ? undefined : cli.path) : saved.binaryPath;
+          return version === saved.version && binaryPath === saved.binaryPath ? saved : { ...saved, version, binaryPath };
+        });
+        store.cliChecked = true;
       } else if (reset) {
         let failure: unknown;
         for (const { id } of accounts) {
           try {
-            await logout(id, signal);
+            await logout(store, id, signal);
             await markDisconnected(store, id);
           } catch (error) { failure ??= error; }
         }
@@ -386,11 +413,11 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
             await probe(store, id, signal);
             break;
           case 'sign-out':
-            await logout(id, signal);
+            await logout(store, id, signal);
             await markDisconnected(store, id);
             break;
           case 'remove':
-            await logout(id, signal);
+            await logout(store, id, signal);
             await save(store, saved => ({ ...saved, accounts: saved.accounts.filter(item => item.id !== id) }));
             store.accounts.delete(id);
             break;
@@ -442,7 +469,7 @@ function turnAccount(store: Runtime) {
 
 export async function runWithAntigravityAccount<T>(run: () => Promise<T>, model?: string): Promise<T> {
   const store = runtime();
-  if (store.operation?.activity === 'installing') throw new Error('Wait for the Antigravity runtime update to finish before sending a message.');
+  if (changingRuntime(store.operation)) throw new Error('Wait for Antigravity to finish checking or installing the CLI.');
   const account = turnAccount(store);
   if (!store.saved.version || !account || signingOut(store.operation, account.id)) {
     throw new Error('Select a connected Antigravity account in Settings → Subscription.');
@@ -465,6 +492,7 @@ export async function withAntigravitySession<T>(options: SessionOptions & { turn
   run: (client: AntigravityAcpClient, setup: Awaited<ReturnType<typeof openClient>>) => Promise<T>): Promise<T> {
   const store = runtime();
   if (!initializeCodexBridge()) throw new Error('Connect Antigravity in EterX desktop under Settings → Subscription.');
+  if (changingRuntime(store.operation)) throw new Error('Wait for Antigravity to finish checking or installing the CLI.');
   const account = turnAccount(store);
   if (!account || !store.saved.version || signingOut(store.operation, account.id)) {
     throw new Error('Sign in to Antigravity in Settings → Subscription before sending a message.');
@@ -477,7 +505,7 @@ export async function withAntigravitySession<T>(options: SessionOptions & { turn
   try {
     requireProfileSignIn(account.id);
     await prepareAntigravityProfile(account.id);
-    client = createClient(account.id, options);
+    client = createClient(store, account.id, options);
     const setup = await openClient(client, account.id, options.turn);
     return await run(client, setup);
   } catch (error) {

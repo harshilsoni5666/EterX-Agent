@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AntigravityAccount, AntigravityState } from '../../antigravity-contract';
 import { getEterxDataDir } from '../storage-paths';
+import { CLI_VERSION, isLocalCliExecutable } from '../native-provider/cli';
 import { antigravityBinaryName } from './installation';
 
 const LEGACY_PROFILE = 'legacy';
@@ -13,7 +14,7 @@ const root = () => path.join(getEterxDataDir(), 'antigravity');
 const settings = () => path.join(root(), 'connection.json');
 export const setupWorkspace = () => path.join(root(), 'setup');
 export const binDir = () => path.join(root(), 'runtime');
-export const binary = () => path.join(binDir(), antigravityBinaryName);
+export const binary = (externalPath?: string) => externalPath || path.join(binDir(), antigravityBinaryName);
 
 const profile = (id: string) => id === LEGACY_PROFILE ? path.join(root(), 'profile') : path.join(root(), 'profiles', id);
 const profileData = (id: string) => path.join(profile(id), APP_DATA);
@@ -23,7 +24,7 @@ export const NO_MEDIA: AntigravityState['capabilities'] = { image: false, audio:
 
 export type SavedAccount = Pick<AntigravityAccount, 'id' | 'label' | 'connected'> &
   Pick<AntigravityState, 'models' | 'capabilities'>;
-export type SavedAntigravity = { version: string | null; activeAccountId: string | null; accounts: SavedAccount[] };
+export type SavedAntigravity = { version: string | null; binaryPath?: string; activeAccountId: string | null; accounts: SavedAccount[] };
 
 export function newAntigravityAccount(id: string, label: string): SavedAccount {
   return { id, label, connected: false, models: [], capabilities: NO_MEDIA };
@@ -46,7 +47,8 @@ export function hasProfileSignIn(id: string): boolean {
 export function readAntigravityProfiles(): SavedAntigravity {
   try {
     const saved = JSON.parse(readFileSync(settings(), 'utf8'));
-    const version = typeof saved?.version === 'string' && /^\d+\.\d+\.\d+$/.test(saved.version) && existsSync(binary()) ? saved.version : null;
+    const binaryPath = typeof saved?.binaryPath === 'string' && path.isAbsolute(saved.binaryPath) ? saved.binaryPath : undefined;
+    const version = typeof saved?.version === 'string' && CLI_VERSION.test(saved.version) && isLocalCliExecutable(binary(binaryPath)) ? saved.version : null;
     // Keep existing single-account profiles in place during migration.
     const accounts: unknown[] = Array.isArray(saved?.accounts) ? saved.accounts
       : saved?.connected || hasProfileSignIn(LEGACY_PROFILE) ? [{ ...saved, id: LEGACY_PROFILE, label: 'Google account' }] : [];
@@ -66,7 +68,7 @@ export function readAntigravityProfiles(): SavedAntigravity {
     const active = Array.isArray(saved?.accounts)
       ? list.find(account => account.id === saved.activeAccountId)
       : list.find(account => account.connected);
-    return { version, activeAccountId: active?.id ?? null, accounts: list };
+    return { version, binaryPath, activeAccountId: active?.id ?? null, accounts: list };
   } catch { return { version: null, activeAccountId: null, accounts: [] }; }
 }
 

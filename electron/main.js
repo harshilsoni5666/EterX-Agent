@@ -4165,15 +4165,16 @@ registerChatGptSubscriptionHandler('disconnect', (subscription, id) =>
 registerChatGptSubscriptionHandler('disconnect-all', subscription => subscription.disconnectAll());
 registerChatGptSubscriptionHandler('dismiss-plan-welcome', subscription => subscription.dismissPlanWelcome());
 
-const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove']);
+const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove']);
 ipcMain.handle('antigravity-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
-  const { action, accountId, label, code, revision } = input || {};
+  const { action, accountId, label, code, binaryPath, revision } = input || {};
   if (!ANTIGRAVITY_ACTIONS.has(action) || (action === 'submit-code' && (typeof code !== 'string' || code.length > 8192))) return null;
   return requestDesktopSubscription('/api/settings/antigravity', {
     action, code: action === 'submit-code' ? code : undefined,
     accountId: typeof accountId === 'string' ? accountId.slice(0, 80) : undefined,
     label: typeof label === 'string' ? label.slice(0, 80) : undefined,
+    binaryPath: action === 'binary' && typeof binaryPath === 'string' ? binaryPath.slice(0, 1024) : undefined,
     revision: typeof revision === 'string' ? revision.slice(0, 96) : undefined,
   }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the Antigravity connection.');
 });
