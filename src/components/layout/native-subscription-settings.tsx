@@ -69,15 +69,18 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
   const runtimeAvailable = Boolean(state?.version);
   const installing = state?.activity === 'installing';
   const cliChecked = Boolean(state?.cliChecked || error || state?.error);
+  const updateVersion = state?.cliUpdateVersion;
+  const needsInstall = !runtimeAvailable && cliChecked && state?.activity !== 'checking-cli';
   const installAction = installing
     ? <button type="button" className={button} disabled={sending} onClick={() => void perform({ action: 'cancel' })}>Cancel download</button>
-    : !runtimeAvailable && cliChecked && state?.activity !== 'checking-cli'
-      ? state?.canInstallCli
-        ? <button type="button" className={styles.primary} disabled={busy || inUse} onClick={() => void perform({ action: 'install' })}>
-          <Download size={14} aria-hidden="true" />Download CLI
-        </button>
-        : <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={button}>Installation guide<ArrowUpRight size={13} aria-hidden="true" /></a>
-      : undefined;
+    : state?.canInstallCli && (needsInstall || updateVersion)
+      ? <button type="button" className={styles.primary} disabled={busy || inUse}
+        title={inUse ? 'Available after the current turns finish' : undefined} onClick={() => void perform({ action: 'install' })}>
+        <Download size={14} aria-hidden="true" />{updateVersion ? 'Update CLI' : 'Download CLI'}
+      </button>
+      : needsInstall
+        ? <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={button}>Installation guide<ArrowUpRight size={13} aria-hidden="true" /></a>
+        : undefined;
   return <div className={styles.sections}>
     <section tabIndex={-1} data-settings-search-target={provider + '-connection'} className={styles.section}>
       <header className={`${styles.sectionHeader} ${styles.withIcon}`}>
@@ -100,7 +103,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
       {!desktopNativeProvider() ? <p className={`${styles.sectionBody} ${muted}`}>Open EterX desktop to connect this provider.</p>
         : !state ? <p role="status" className={`${styles.sectionBody} ${muted}`}>Loading provider settings…</p>
         : <>
-          {cli ? <SubscriptionCliSetup name={meta.name} version={state.version} executable={state.binaryPath}
+          {cli ? <SubscriptionCliSetup name={meta.name} version={state.version} updateVersion={updateVersion} executable={state.binaryPath}
             checked={cliChecked} checking={state.activity === 'checking-cli'} installing={installing}
             disabled={busy || Boolean(inUse)}
             onFind={() => void perform({ action: 'detect' })}

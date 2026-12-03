@@ -30,6 +30,7 @@ export type AntigravityState = {
   binaryPath: string;
   cliChecked: boolean;
   managedCli: boolean;
+  cliUpdateVersion: string | null;
   connected: boolean;
   activeAccountId: string | null;
   accounts: AntigravityAccount[];

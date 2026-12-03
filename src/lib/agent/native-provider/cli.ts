@@ -147,7 +147,7 @@ export async function runProviderCli(
 async function probeProviderCli(name: ProviderCliName, command: string, signal: AbortSignal): Promise<ProviderCli | null> {
   const env = { ...providerCliEnvironment(), NO_COLOR: '1', DISABLE_AUTOUPDATER: '1', AGY_CLI_DISABLE_AUTO_UPDATE: '1' };
   const run = (args: string[], onOutput?: (output: string) => void) => runProviderCli(command, args, {
-    cwd: homedir(), env, onOutput, signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+    cwd: homedir(), env, onOutput, signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
   });
   try {
     const { code, stdout } = await run(['--version']);
