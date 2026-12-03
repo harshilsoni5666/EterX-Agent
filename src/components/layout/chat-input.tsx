@@ -2729,7 +2729,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             exit={{ opacity: 0, pointerEvents: 'none' }}
             transition={{ duration: reduceMotion ? 0 : 0.15 }}
             style={{ top: 'calc(var(--eterx-composer-top-padding, 0px) - 36px)' }}
-            className="eterx-composer-scroll-latest absolute z-[70] flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#252525]/95 text-white/70 shadow-none backdrop-blur-xl transition-colors hover:bg-[#333333] hover:text-white cursor-pointer"
+            className="eterx-composer-scroll-latest absolute z-[70] flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#18181b]/55 text-white/85 shadow-[0_8px_24px_rgba(0,0,0,0.34)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow] hover:bg-[#26262a]/72 hover:text-white cursor-pointer"
           >
             <ChevronDown className="h-4 w-4" />
           </motion.button>
