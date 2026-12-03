@@ -138,7 +138,7 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
       </button>
       {visible && <AdaptiveMenu portalAnchorRef={trigger} menuRef={menu} heightLimit={300}
         id={id} role="dialog" aria-label={`${editing ? 'Change time for' : 'Scheduled work for'} ${task.title}`}
-        className={`eterx-sidebar-menu ${styles.menu}`} data-schedule-controls
+        className={`eterx-sidebar-action-menu ${styles.menu}`} data-schedule-controls
         onPointerEnter={() => window.clearTimeout(timer.current)} onPointerLeave={leave}
         onClick={event => event.stopPropagation()}
         onKeyDown={event => {
@@ -161,25 +161,30 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
             </div>
           </form>
         ) : (
-          <div className={styles.actions}>
+          <>
             {!running && (task.runNowRequestedAt ? (
-              <span className={styles.queued} role="status"><Play size={14} aria-hidden="true" />Run queued</span>
+              <span className="eterx-sidebar-action-item" role="status"><Play strokeWidth={1.75} aria-hidden="true" /> Run queued</span>
             ) : (
-              <button type="button" disabled={busy} onClick={() => void save(() => runScheduledTaskNow(task.id))}>
-                <Play size={14} aria-hidden="true" />Run now
+              <button type="button" className="eterx-sidebar-action-item" disabled={busy} onClick={() => void save(() => runScheduledTaskNow(task.id))}>
+                <Play strokeWidth={1.75} aria-hidden="true" /> Run now
               </button>
             ))}
-            {!running && <button type="button" disabled={busy} onClick={editTime} data-change-scheduled-time>
-              <CalendarClock size={14} aria-hidden="true" />Change time
+            {!running && <button type="button" className="eterx-sidebar-action-item" disabled={busy} onClick={editTime} data-change-scheduled-time>
+              <CalendarClock strokeWidth={1.75} aria-hidden="true" /> Change time
             </button>}
-            <button type="button" disabled={busy} onClick={() => { close(); onViewTask(task); }}>
-              <ExternalLink size={14} aria-hidden="true" />View in Tasks
+            <button type="button" className="eterx-sidebar-action-item" disabled={busy} onClick={() => { close(); onViewTask(task); }}>
+              <ExternalLink strokeWidth={1.75} aria-hidden="true" /> View in Tasks
             </button>
-            {!running && cancellable && <button type="button" disabled={busy} className={styles.cancel}
-              onClick={() => void save(() => updateScheduledTask({ id: task.id, action: 'cancel-schedule' }))}>
-              <XCircle size={14} aria-hidden="true" />Cancel schedule
-            </button>}
-          </div>
+            {!running && cancellable && (
+              <>
+                <div role="separator" className="eterx-sidebar-action-divider" />
+                <button type="button" className="eterx-sidebar-action-item eterx-sidebar-menu-danger" disabled={busy}
+                  onClick={() => void save(() => updateScheduledTask({ id: task.id, action: 'cancel-schedule' }))}>
+                  <XCircle strokeWidth={1.75} aria-hidden="true" /> Cancel schedule
+                </button>
+              </>
+            )}
+          </>
         )}
         {error && <p className={styles.error} role="alert">{error}</p>}
       </AdaptiveMenu>}

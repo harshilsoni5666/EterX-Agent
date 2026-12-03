@@ -108,6 +108,7 @@
 :root .eterx-composer-shell .eterx-agent-popout button:not(:disabled):is(:hover, [aria-pressed="true"]),
 :root .eterx-composer-shell .eterx-model-option-row > button:is(:hover, [aria-pressed="true"], [aria-checked="true"]),
 :root .eterx-composer-shell .eterx-model-option-row[data-thinking-open="true"] > button,
+:root .eterx-sidebar-action-menu[role="dialog"] button.eterx-sidebar-action-item:not(.eterx-sidebar-menu-danger):not(:disabled):is(:hover, :focus-visible),
 :root [role="menu"]:where(:not([data-project-picker])) [role^="menuitem"]:not(.eterx-sidebar-menu-danger):not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [aria-checked="true"], [data-active="true"]),
 :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button:not(.eterx-sidebar-menu-danger), .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"], [aria-checked="true"], [data-active="true"]) {
   background: var(--eterx-menu-hover) !important;
@@ -180,6 +181,134 @@
 
 :root .eterx-workspace-folder-menu-heading {
   border-color: var(--eterx-menu-line) !important;
+}
+
+:root .eterx-sidebar-action-menu:is([role="menu"], [role="dialog"]) {
+  width: var(--sidebar-action-menu-width, 13.5rem);
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  padding: 5px !important;
+  background: var(--light-canvas, color-mix(in srgb, var(--background) 89%, var(--foreground) 11%)) !important;
+  border-radius: 15px !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  user-select: none;
+}
+
+.eterx-sidebar-action-menu,
+.eterx-move-project-list {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+:root .eterx-sidebar-action-menu .eterx-sidebar-action-item {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 8px !important;
+  color: var(--sidebar-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+}
+
+.eterx-sidebar-action-item > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.eterx-sidebar-action-item:disabled {
+  opacity: 0.5;
+}
+
+.eterx-sidebar-action-item.eterx-sidebar-menu-danger:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--sidebar-danger-bg);
+}
+
+.eterx-sidebar-action-item[aria-checked="true"] {
+  --eterx-menu-hover: var(--eterx-menu-selected);
+}
+
+.eterx-sidebar-action-item[aria-checked="true"] .eterx-sidebar-action-trailing {
+  color: var(--foreground);
+}
+
+.eterx-sidebar-action-trailing {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  color: var(--sidebar-muted-text);
+}
+
+.eterx-sidebar-action-divider {
+  height: 1px;
+  flex-shrink: 0;
+  margin: 4px 6px;
+  background: var(--eterx-menu-line);
+}
+
+.eterx-sidebar-shell .eterx-sidebar-project-filter {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  color: var(--sidebar-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.eterx-sidebar-project-filter > svg {
+  flex-shrink: 0;
+}
+
+.eterx-sidebar-shell .eterx-sidebar-project-filter:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--sidebar-hover-bg);
+  color: var(--sidebar-hover-text);
+}
+
+.eterx-sidebar-shell .eterx-sidebar-project-filter:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--foreground) 36%, transparent) !important;
+  outline-offset: -2px;
+}
+
+.eterx-sidebar-scope-heading {
+  padding: 4px 9px;
+  color: var(--sidebar-text);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.eterx-move-project-search {
+  width: 100%;
+  height: 30px;
+  padding-inline: 26px 8px;
+  border: 1px solid var(--eterx-menu-line);
+  border-radius: 7px;
+  background: var(--eterx-menu-hover);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.eterx-move-project-search::placeholder {
+  color: var(--sidebar-text);
+}
+
+.eterx-move-project-search:focus-visible {
+  outline: 2px solid var(--sidebar-focus-ring);
+  outline-offset: -1px;
 }
 
 /* Match the proxy panel and its inset groups to the same generous silhouette;

@@ -8,6 +8,7 @@ import { useWorkspacePaneVisible } from './workspace-pane-visibility';
 
 type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | 'onDragStart' | 'onDragEnd' | 'onAnimationStart'> & {
   preferredSide?: 'top' | 'bottom';
+  portalAlign?: 'center' | 'start';
   heightLimit?: number;
   allowFlip?: boolean;
   matchAnchorWidth?: boolean;
@@ -24,7 +25,7 @@ const MIN_PREFERRED_SPACE = 144;
 /** Fits menus to their pane by default. An explicit portal anchor lets a menu
  * use the viewport and escape clipping and stacking contexts in either chat. */
 export function AdaptiveMenu({
-  preferredSide = 'bottom', heightLimit = 480, allowFlip = true, matchAnchorWidth = false,
+  preferredSide = 'bottom', portalAlign = 'center', heightLimit = 480, allowFlip = true, matchAnchorWidth = false,
   minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, fade = false, animateFromAnchor = false, ...props
 }: AdaptiveMenuProps) {
   const workspaceVisible = useWorkspacePaneVisible();
@@ -74,8 +75,10 @@ export function AdaptiveMenu({
 
       let scaleX: number;
       let scaleY: number;
+      let anchorDirection = 'ltr';
       if (portalAnchorRef) {
         const anchorStyle = window.getComputedStyle(anchor);
+        anchorDirection = anchorStyle.direction;
         lastAnchorVisibility = anchorStyle.visibility;
         set('visibility', !anchor.isConnected || !trigger.width || !trigger.height ? 'hidden' : lastAnchorVisibility);
         set('font-family', anchorStyle.fontFamily);
@@ -121,9 +124,12 @@ export function AdaptiveMenu({
       }
       set('max-height', `${Math.floor(Math.min(heightLimit, available / scaleY))}px`);
       const rect = menu.getBoundingClientRect();
-      const desiredLeft = portalAnchorRef
-        ? trigger.left + (matchAnchorWidth ? 0 : (trigger.width - rect.width) / 2)
-        : rect.left;
+      let desiredLeft = rect.left;
+      if (portalAnchorRef) {
+        if (matchAnchorWidth) desiredLeft = trigger.left;
+        else if (portalAlign === 'start') desiredLeft = anchorDirection === 'rtl' ? trigger.right - rect.width : trigger.left;
+        else desiredLeft = trigger.left + (trigger.width - rect.width) / 2;
+      }
       const left = Math.max(leftEdge, Math.min(desiredLeft, rightEdge - rect.width));
       const desiredTop = side === 'bottom' ? trigger.bottom + 8 : trigger.top - 8 - rect.height;
       // A locked side stays attached there. Fit by scrolling, never by sliding
@@ -186,7 +192,7 @@ export function AdaptiveMenu({
       window.visualViewport?.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('scroll', schedule);
     };
-  }, [allowFlip, anchoredMotion, heightLimit, matchAnchorWidth, minPreferredSpace, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);
+  }, [allowFlip, anchoredMotion, heightLimit, matchAnchorWidth, minPreferredSpace, portalAlign, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);
 
   useLayoutEffect(() => {
     if (!portalAnchorRef || !workspaceVisible || !isPresent) return;
