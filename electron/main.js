@@ -46,6 +46,7 @@ setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
 const { SpeechDictation } = require('./speech-dictation');
+const { listBluetoothDevices, connectBluetoothDevice, openBluetoothSettings } = require('./bluetooth-audio');
 const {
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
@@ -3062,10 +3063,15 @@ function isTrustedRenderer(webContents, requestingOrigin = '') {
 function configureDesktopPermissions(targetSession) {
   const allowed = new Set(['media', 'notifications', 'display-capture']);
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details = {}) => {
-    callback(allowed.has(permission) && isTrustedRenderer(webContents, details.requestingUrl || details.requestingOrigin));
+    const origin = details.requestingUrl || details.requestingOrigin;
+    callback(permission === 'speaker-selection'
+      ? isTrustedRenderer(webContents) && isTrustedAppUrl(origin)
+      : allowed.has(permission) && isTrustedRenderer(webContents, origin));
   });
   targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => (
-    allowed.has(permission) && isTrustedRenderer(webContents, requestingOrigin)
+    permission === 'speaker-selection'
+      ? isTrustedRenderer(webContents) && isTrustedAppUrl(requestingOrigin)
+      : allowed.has(permission) && isTrustedRenderer(webContents, requestingOrigin)
   ));
 }
 
@@ -4701,6 +4707,27 @@ ipcMain.on('speech-dictation-audio', (event, samples, sessionId, revision) => {
 ipcMain.on('speech-dictation-reset', (event, sessionId, revision) => {
   if (!isTrustedRenderer(event.sender)) return;
   desktopSpeechDictation.reset(event.sender, sessionId, revision);
+});
+
+ipcMain.handle('voice-bluetooth-devices', async (event, scan) => {
+  if (!isTrustedAppUrl(event.senderFrame?.url)) return { devices: [] };
+  try {
+    return { devices: await listBluetoothDevices(scan === true) };
+  } catch {
+    return { devices: [], error: 'Bluetooth devices could not be listed. Check Bluetooth in system settings.' };
+  }
+});
+
+ipcMain.handle('voice-bluetooth-connect', async (event, id) => {
+  if (!isTrustedAppUrl(event.senderFrame?.url)) return false;
+  try { return await connectBluetoothDevice(id); }
+  catch { return false; }
+});
+
+ipcMain.handle('voice-bluetooth-settings', async event => {
+  if (!isTrustedAppUrl(event.senderFrame?.url)) return false;
+  try { return await openBluetoothSettings(shell); }
+  catch { return false; }
 });
 
 ipcMain.handle('live-media-permissions', async (event) => {

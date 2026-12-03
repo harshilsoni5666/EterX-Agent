@@ -5806,6 +5806,8 @@ function DeepWorkUI() {
           audioInputEnabled: storedLiveSettings.liveConvoAudioInput !== false,
           microphoneDeviceId: typeof storedLiveSettings.microphoneDeviceId === 'string' ? storedLiveSettings.microphoneDeviceId : 'default',
           audioOutputEnabled: storedLiveSettings.liveConvoAudioOutput !== false,
+          audioOutputDeviceId: typeof storedLiveSettings.audioOutputDeviceId === 'string' ? storedLiveSettings.audioOutputDeviceId : undefined,
+          audioCuesEnabled: storedLiveSettings.liveAudioCues !== false,
           interactionPolicy: {
             notificationLevel: ['all', 'important', 'critical'].includes(storedLiveSettings.liveConvoNotificationLevel)
               ? storedLiveSettings.liveConvoNotificationLevel

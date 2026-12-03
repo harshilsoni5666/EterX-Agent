@@ -28,15 +28,22 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Show thinking in container', keywords: 'thought reasoning details expandable card chat activity' },
     { title: 'Code review', keywords: 'inline detached separate review chat' },
     { title: 'Open source licenses', keywords: 'third party dependencies legal notices license' },
-    { title: 'Microphone', section: 'Microphone and speech', keywords: 'mic audio input recording device refresh voice', target: 'microphone-device' },
-    { title: 'Dictation language', section: 'Microphone and speech', keywords: 'language spoken speech voice typing transcription auto detect', target: 'dictation-language' },
-    { title: 'Speech model', section: 'Microphone and speech', keywords: 'local whisper dictation speech to text transcription download manage models stt', target: 'speech-model' },
     { title: 'Turn completion notifications', section: 'Notifications', keywords: 'alerts notification task finished done desktop notify complete important' },
   ],
   profile: [
     { title: 'Profile name', keywords: 'my name account identity display name rename', target: 'profile-name' },
     { title: 'Token activity', keywords: 'usage calendar heatmap daily history input output cached', target: 'profile-token-activity' },
     { title: 'Insights', keywords: 'activity statistics most used model reasoning skills explored total skills used', target: 'profile-insights' },
+  ],
+  voice: [
+    { title: 'Microphone', section: 'Audio devices', keywords: 'mic audio input recording device refresh voice level check test', target: 'microphone-device' },
+    { title: 'Speakers', section: 'Audio devices', keywords: 'sound output playback listen audio volume test headphones headset', target: 'audio-output-device' },
+    { title: 'Live microphone', section: 'Audio devices', keywords: 'mic input capture mute live audio modalities', target: 'mic-input' },
+    { title: 'Live speakers', section: 'Audio devices', keywords: 'speaker output playback mute live audio', target: 'speaker-output' },
+    { title: 'Live sound cues', section: 'Audio devices', keywords: 'sensory audio effects sounds connection tool notification live', target: 'voice-sound-cues' },
+    { title: 'Bluetooth audio', keywords: 'wireless headphones headset earbuds microphone speaker pair connect scan refresh airpods', target: 'bluetooth-audio' },
+    { title: 'Dictation language', section: 'Speech recognition', keywords: 'language spoken speech voice typing transcription auto detect', target: 'dictation-language' },
+    { title: 'Speech model', section: 'Speech recognition', keywords: 'local whisper parakeet dictation speech to text transcription download manage models stt', target: 'speech-model' },
   ],
   appearance: [
     { title: 'Theme', keywords: 'dark mode light mode system theme color scheme display night white black' },
@@ -122,9 +129,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Conversational Agent ID', keywords: 'elevenlabs agent identifier native realtime', fallbackTarget: 'Live Provider' },
     { title: 'Provider catalog status', keywords: 'reload refresh available live models voices' },
     { title: 'Gemini Thinking Level', keywords: 'gemini reasoning latency effort live', fallbackTarget: 'Live Provider' },
-    { title: 'Audio Modalities', keywords: 'mic input microphone capture speaker output playback mute live voice' },
-    { title: 'Mic Input', section: 'Audio Modalities', keywords: 'microphone capture mute live audio', target: 'mic-input' },
-    { title: 'Speaker Output', section: 'Audio Modalities', keywords: 'mute playback audio sound voice', target: 'speaker-output' },
     { title: 'Live System Instructions', keywords: 'live custom prompt directives voice agent behavior', target: 'live-instructions', fallbackTarget: 'Live Provider' },
     { title: 'Live Convo Key Pool', keywords: 'live api key authentication credentials realtime provider token', fallbackTarget: 'Live Provider' },
   ],
@@ -192,7 +196,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
 };
 
 export type SettingsSearchTab =
-  | 'general' | 'profile' | 'appearance' | 'import' | 'configuration' | 'agents'
+  | 'general' | 'profile' | 'voice' | 'appearance' | 'import' | 'configuration' | 'agents'
   | 'personalization' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
   | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates';
 

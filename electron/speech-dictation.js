@@ -265,7 +265,7 @@ class SpeechDictation {
       this.log(`[whisper.cpp] Server exited: ${code ?? signal ?? 'unknown'}`);
       for (const active of [this.session, ...this.drainingSessions.values()]) {
         if (!active) continue;
-        this.emit(active, { type: 'error', code: 'whisper-exit', text: 'Local speech recognition stopped. Your existing text is kept. Try the microphone again, or choose the lightweight speech model in Settings → General.' });
+        this.emit(active, { type: 'error', code: 'whisper-exit', text: 'Local speech recognition stopped. Your existing text is kept. Try the microphone again, or choose the lightweight speech model in Settings → Voice.' });
         active.cancelled = true;
         active.inference?.controller.abort();
       }
@@ -293,7 +293,7 @@ class SpeechDictation {
       this.log(`[whisper.cpp] Startup failed: ${error?.message || error}\n${diagnostics}`);
       if (error?.code === 'ENOENT') throw new Error('The speech executable or a required library is missing. Reinstall EterX to restore its local speech runtime.');
       if (error?.code === 'EACCES' || error?.code === 'EPERM') throw new Error('The operating system blocked the speech engine. Allow EterX to run and try again.');
-      if (/out of memory|alloc.*fail|bad_alloc/i.test(diagnostics)) throw new Error('There is not enough memory for this speech model. Choose Whisper Small in Settings → General.');
+      if (/out of memory|alloc.*fail|bad_alloc/i.test(diagnostics)) throw new Error('There is not enough memory for this speech model. Choose Whisper Small in Settings → Voice.');
       throw error;
     }
   }
@@ -346,7 +346,7 @@ class SpeechDictation {
     const model = getModel(modelId, selectedLanguage);
     const modelLanguage = getModelLanguage(model, selectedLanguage);
     if (!modelLanguage) {
-      throw new Error(`${model.name} does not support the selected language. Change the model or dictation language in Settings → General.`);
+      throw new Error(`${model.name} does not support the selected language. Change the model or dictation language in Settings → Voice.`);
     }
     // Every renderer using the shared engine must release its microphone,
     // including a chat that is still preparing or draining its last words.
@@ -549,7 +549,7 @@ class SpeechDictation {
     } catch (error) {
       if (!active.cancelled && revision === active.revision && (timedOut || !controller.signal.aborted)) {
         const message = timedOut
-          ? 'Transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → General.'
+          ? 'Transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → Voice.'
           : 'Local transcription failed. Your existing text is kept. Try the microphone again.';
         this.log(`[${active.engine}] Inference failed: ${error?.message || error}`);
         this.emit(active, { type: 'error', code: 'speech-inference', text: message });
@@ -609,7 +609,7 @@ class SpeechDictation {
     active.stopPromise = (async () => {
       const timeout = setTimeout(() => {
         if (active.cancelled) return;
-        this.emit(active, { type: 'error', code: 'speech-finish-timeout', text: 'Finishing transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → General.' });
+        this.emit(active, { type: 'error', code: 'speech-finish-timeout', text: 'Finishing transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → Voice.' });
         active.cancelled = true;
         active.inference?.controller.abort();
       }, FINISH_TIMEOUT_MS);

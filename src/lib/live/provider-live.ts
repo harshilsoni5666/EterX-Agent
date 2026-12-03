@@ -1,6 +1,7 @@
 import { createLiveSessionTelemetry, recordLiveUsage } from './live-usage';
 import { requestJson } from '../request-json';
 import { captureMicrophone } from '../microphone';
+import { createPlaybackContext, routeAudioElement } from '../audio-output';
 import {
   AgentLiveSession,
   type LiveSession,
@@ -804,6 +805,8 @@ export class ProviderLiveSession implements LiveSession {
     audio.style.display = 'none';
     document.body.appendChild(audio);
     this.audioElement = audio;
+    if (!this.speakerMuted) await routeAudioElement(audio, this.options.audioOutputDeviceId);
+    if (!this.isCurrentAttempt(attempt) || this.peerConnection !== peer) throw new Error('OpenAI Live connection was cancelled.');
 
     if (this.options.audioInputEnabled !== false) {
       const desktopPermission = await (window as any).electronAPI?.requestLiveMediaPermissions?.();
@@ -1949,7 +1952,7 @@ export class ProviderLiveSession implements LiveSession {
 
   private ensurePlayback(): void {
     if (this.playbackContext) return;
-    this.playbackContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+    this.playbackContext = createPlaybackContext(this.options.audioOutputDeviceId);
     this.playbackAnalyser = this.playbackContext.createAnalyser();
     this.playbackAnalyser.fftSize = 256;
     this.playbackGain = this.playbackContext.createGain();
@@ -2045,7 +2048,15 @@ export class ProviderLiveSession implements LiveSession {
 
   setSpeakerMuted(muted: boolean): void {
     this.speakerMuted = muted;
-    if (this.audioElement) this.audioElement.muted = muted;
+    const audio = this.audioElement;
+    if (audio && muted) audio.muted = true;
+    else if (audio) {
+      void routeAudioElement(audio, this.options.audioOutputDeviceId).then(() => {
+        if (this.audioElement === audio && !this.speakerMuted) audio.muted = false;
+      }, error => {
+        if (this.audioElement === audio && !this.speakerMuted) this.callbacks.onError(getErrorMessage(error, 'Realtime audio playback failed.'));
+      });
+    }
     if (this.playbackGain) this.playbackGain.gain.value = muted ? 0 : 1;
     if (muted) this.flushPlayback();
     else if (this.playbackContext?.state === 'suspended') void this.playbackContext.resume().catch(() => undefined);

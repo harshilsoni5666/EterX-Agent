@@ -8,6 +8,7 @@ import { isAccountModelProvider } from '../../lib/agent/model-selector-store';
 type SettingsTab =
   | 'general'
   | 'profile'
+  | 'voice'
   | 'appearance'
   | 'configuration'
   | 'personalization'
@@ -37,6 +38,7 @@ const TAB_ALIASES: Record<string, SettingsTab> = {
 const VALID_TABS = new Set<SettingsTab>([
   'general',
   'profile',
+  'voice',
   'appearance',
   'configuration',
   'personalization',

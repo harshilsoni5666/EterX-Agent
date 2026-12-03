@@ -101,7 +101,7 @@ class TranscribeProcess {
         if (cpuOnly) {
           const message = /runtime is missing|cannot find package|no transcribe.cpp native library/i.test(error.message)
             ? 'The local speech runtime is missing. Reinstall EterX to restore it.'
-            : 'Could not load the local speech model. Try a smaller model in Settings → General.';
+            : 'Could not load the local speech model. Try a smaller model in Settings → Voice.';
           throw new Error(message, { cause: error });
         }
       }

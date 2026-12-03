@@ -25,7 +25,8 @@ import { ProviderIconAsset } from '../ui/provider-icon';
 import { AgentToolsSettings } from './agent-tools-settings';
 import { ComputerUseSettings } from './computer-use-settings';
 import { ConnectionsSettings } from './connections-settings';
-import { MicrophoneSettings } from './microphone-settings';
+import { SpeechModelSettings } from './speech-model-settings';
+import { VoiceAudioSettings } from './voice-audio-settings';
 import { SettingsProfile } from './settings-profile';
 import { SubscriptionProviders } from './subscription-providers';
 import { getDesktopSubscription } from '../../lib/chatgpt-subscription-client';
@@ -84,6 +85,7 @@ import {
   BadgeCheck,
   Key,
   Mic,
+  AudioLines,
   Cable,
   SquareTerminal,
   Globe,
@@ -386,6 +388,7 @@ export interface AppSettings extends AppearancePreferences {
   dictationModel: string;
   dictationLanguage: string;
   microphoneDeviceId: string;
+  audioOutputDeviceId: string;
 
   // Live Convo
   liveConvoEnabled: boolean;
@@ -395,6 +398,7 @@ export interface AppSettings extends AppearancePreferences {
   liveConvoLatencyMode: 'ultra-low' | 'balanced' | 'high-quality';
   liveConvoAudioInput: boolean;
   liveConvoAudioOutput: boolean;
+  liveAudioCues: boolean;
   liveConvoAgentId: string;
   liveConvoSystemInstruction: string;
 }
@@ -458,6 +462,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   dictationModel: '',
   dictationLanguage: 'auto',
   microphoneDeviceId: 'default',
+  audioOutputDeviceId: 'default',
   liveConvoEnabled: true,
   liveConvoProvider: 'agent-live-convo',
   liveConvoModel: 'auto',
@@ -465,6 +470,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   liveConvoLatencyMode: 'ultra-low',
   liveConvoAudioInput: true,
   liveConvoAudioOutput: true,
+  liveAudioCues: true,
   liveConvoAgentId: '',
   liveConvoSystemInstruction: '',
 };
@@ -497,6 +503,8 @@ const normalizeAppSettings = (value: unknown): AppSettings => {
     ? stored.dictationLanguage : 'auto';
   next.microphoneDeviceId = typeof stored.microphoneDeviceId === 'string' && stored.microphoneDeviceId.trim()
     ? stored.microphoneDeviceId : 'default';
+  next.audioOutputDeviceId = typeof stored.audioOutputDeviceId === 'string' && stored.audioOutputDeviceId.trim()
+    ? stored.audioOutputDeviceId : 'default';
   next.scratchRetentionDays = normalizeScratchRetention(stored.scratchRetentionDays);
   next.theme = stored.theme === 'dark' || stored.theme === 'system' || stored.theme === 'light'
     ? stored.theme
@@ -559,6 +567,7 @@ type Tab = SettingsSearchTab | 'shortcuts' | 'hooks' | 'worktrees' | 'archives';
 const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'general', label: 'General', icon: SlidersHorizontal },
   { id: 'profile', label: 'Profile', icon: CircleUserRound },
+  { id: 'voice', label: 'Voice', icon: Mic },
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'import', label: 'Import', icon: ArrowDownToLine },
   { id: 'configuration', label: 'Configuration', icon: ShieldCheck },
@@ -568,7 +577,7 @@ const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'context', label: 'Context', icon: BookText },
   { id: 'subscription', label: 'Subscription', icon: BadgeCheck },
   { id: 'api', label: 'API', icon: Key },
-  { id: 'live-convo', label: 'Live Convo', icon: Mic },
+  { id: 'live-convo', label: 'Live Convo', icon: AudioLines },
   { id: 'git', label: 'Git', icon: Cable },
   { id: 'environments', label: 'Environments', icon: SquareTerminal },
   { id: 'connections', label: 'Connections', icon: Link2 },
@@ -841,6 +850,7 @@ const normalizeSettingsTab = (tab: any): Tab => {
     'import',
     'general',
     'profile',
+    'voice',
     'appearance',
     'configuration',
     'personalization',
@@ -1846,9 +1856,10 @@ const ModernSelect: React.FC<{
   onChange: (value: string) => void;
   options: Array<{ value: string; label: string; tag?: string; description?: string }>;
   placeholder?: string;
+  ariaLabel?: string;
   className?: string;
   openUp?: boolean;
-}> = ({ value, onChange, options, placeholder = 'Select', className = '', openUp = false }) => {
+}> = ({ value, onChange, options, placeholder = 'Select', ariaLabel, className = '', openUp = false }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1884,6 +1895,7 @@ const ModernSelect: React.FC<{
           if (!rootRef.current?.contains(document.activeElement)) setOpen(false);
         }, 0)}
         aria-expanded={open}
+        aria-label={ariaLabel ? `${ariaLabel}, ${selected?.label || placeholder}` : undefined}
         className={`eterx-settings-select-trigger ${settingsPanelStyles.selectTrigger}`}
       >
         <span className="truncate">{selected?.label || placeholder}</span>
@@ -4236,17 +4248,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
 
 
-                          <SectionHeader title="Microphone and speech" />
-                          <MicrophoneSettings
-                            microphoneDeviceId={settings.microphoneDeviceId || 'default'}
-                            language={settings.dictationLanguage || 'auto'}
-                            modelId={settings.dictationModel}
-                            onMicrophoneChange={value => updateSetting('microphoneDeviceId', value)}
-                            onLanguageChange={value => updateSetting('dictationLanguage', value)}
-                            onModelChange={value => updateSetting('dictationModel', value)}
-                            Select={ModernSelect}
-                          />
-
                           <SectionHeader title="Notifications" />
                           <SettingsStack>
                             <SettingsStackRow title="Turn completion notifications" description="Get notified when long-running agent work completes.">
@@ -4262,6 +4263,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               />
                             </SettingsStackRow>
                           </SettingsStack>
+                        </div>
+                      )}
+
+                      {activeTab === 'voice' && (
+                        <div>
+                          <VoiceAudioSettings
+                            microphoneId={settings.microphoneDeviceId}
+                            outputId={settings.audioOutputDeviceId}
+                            onMicrophoneChange={value => updateSetting('microphoneDeviceId', value)}
+                            onOutputChange={value => updateSetting('audioOutputDeviceId', value)}
+                            Select={ModernSelect}
+                          >
+                            <SettingsStackRow title="Live microphone" description="Start Live with microphone input enabled." searchTarget="mic-input">
+                              <Toggle label="Live microphone" enabled={settings.liveConvoAudioInput !== false} onChange={value => updateSetting('liveConvoAudioInput', value)} />
+                            </SettingsStackRow>
+                            <SettingsStackRow title="Live speakers" description="Start Live with voice playback enabled." searchTarget="speaker-output">
+                              <Toggle label="Live speakers" enabled={settings.liveConvoAudioOutput !== false} onChange={value => updateSetting('liveConvoAudioOutput', value)} />
+                            </SettingsStackRow>
+                            <SettingsStackRow title="Live sound cues" description="Play connection and tool sounds in Agent Live." searchTarget="voice-sound-cues">
+                              <Toggle label="Live sound cues" enabled={settings.liveAudioCues !== false} onChange={value => updateSetting('liveAudioCues', value)} />
+                            </SettingsStackRow>
+                          </VoiceAudioSettings>
+                          <SectionHeader title="Speech recognition" />
+                          <SpeechModelSettings
+                            language={settings.dictationLanguage}
+                            modelId={settings.dictationModel}
+                            onLanguageChange={value => updateSetting('dictationLanguage', value)}
+                            onModelChange={value => updateSetting('dictationModel', value)}
+                            Select={ModernSelect}
+                          />
                         </div>
                       )}
 
@@ -4800,7 +4831,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             <SettingsStackRow
                               title="Voice Persona"
                               description={selectedLiveVoiceUnavailable ? 'The saved voice is no longer available for this connection.' : 'Choose the synthesized output voice for live responses.'}
-                              info={activeLiveProvider.transport === 'model-voice' ? 'Voices come from your device. The microphone pauses during spoken replies to prevent echo. Dictation model and language are configured in General.' : `Voices are loaded for the selected ${activeLiveProvider.label} model.`}
+                              info={activeLiveProvider.transport === 'model-voice' ? 'Voices come from your device. The microphone pauses during spoken replies to prevent echo. Choose the dictation model and language in Settings → Voice.' : `Voices are loaded for the selected ${activeLiveProvider.label} model.`}
                             >
                               <ModernSelect
                                 value={settings.liveConvoVoice || 'auto'}
@@ -4854,27 +4885,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               </SettingsStackRow>
                             )}
 
-                            <SettingsStackRow
-                              title="Audio Modalities"
-                              description="Control live microphone input capture and speaker output."
-                            >
-                              <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-                                <label data-settings-search-target="mic-input" tabIndex={-1} className="flex items-center gap-2 text-[13px] text-[#E0E0E0] cursor-pointer">
-                                  <Toggle
-                                    enabled={settings.liveConvoAudioInput ?? true}
-                                    onChange={(v) => updateSetting('liveConvoAudioInput', v)}
-                                  />
-                                  Mic Input
-                                </label>
-                                <label data-settings-search-target="speaker-output" tabIndex={-1} className="flex items-center gap-2 text-[13px] text-[#E0E0E0] cursor-pointer">
-                                  <Toggle
-                                    enabled={settings.liveConvoAudioOutput ?? true}
-                                    onChange={(v) => updateSetting('liveConvoAudioOutput', v)}
-                                  />
-                                  Speaker Output
-                                </label>
-                              </div>
-                            </SettingsStackRow>
                           </SettingsStack>
 
                           {activeLiveProvider.transport !== 'model-voice' && <>

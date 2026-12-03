@@ -234,7 +234,7 @@ export function useLocalDictation(options: {
       if (error instanceof DOMException && error.name === 'NotFoundError') {
         callbacks.current.onError('No microphone was found. Connect a microphone and try again.');
       } else if (error instanceof DOMException && error.name === 'NotReadableError') {
-        callbacks.current.onError('Could not open the microphone. Check the selected device in Settings → General.');
+        callbacks.current.onError('Could not open the microphone. Check the selected device in Settings → Voice.');
       } else {
         callbacks.current.onError(error instanceof Error ? error.message : 'Local dictation could not start.');
       }
