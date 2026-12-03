@@ -434,8 +434,30 @@
     transition: opacity 140ms ease-out;
   }
 
-  :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, :has(:focus-visible), [aria-expanded="true"]) .eterx-activity-time {
+  :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, :has(:focus-visible)) .eterx-activity-time,
+  :is(.eterx-action-chip, .eterx-file-change-row)[aria-expanded="true"] .eterx-activity-time {
     opacity: 1;
+  }
+
+  .eterx-terminal-trace-row > .eterx-activity-row-end {
+    gap: 0;
+  }
+
+  .eterx-terminal-trace-row > .eterx-activity-row-end > .eterx-trace-duration {
+    margin-inline-end: 6px;
+  }
+
+  :where(.eterx-terminal-trace-row > .eterx-activity-row-end) > .eterx-activity-time {
+    inline-size: 0;
+    min-inline-size: 0;
+    overflow: hidden;
+    interpolate-size: allow-keywords;
+    transition: inline-size 140ms ease-out, margin-inline-end 140ms ease-out, opacity 140ms ease-out;
+  }
+
+  .eterx-terminal-trace-row:is(:hover, :focus-visible, :has(:focus-visible)) > .eterx-activity-row-end > .eterx-activity-time {
+    inline-size: max-content;
+    margin-inline-end: 6px;
   }
 }
 
