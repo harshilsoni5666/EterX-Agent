@@ -384,21 +384,18 @@ function getMoveProjectMenuPlacement(
   return { side, left, top, width, maxHeight };
 }
 
-function SidebarScopeMenuItem({ label, title = label, icon, selected, onSelect }: {
+function SidebarScopeMenuItem({ label, icon, selected, onSelect }: {
   label: string;
-  title?: string;
   icon: React.ReactNode;
   selected: boolean;
   onSelect: () => void;
 }) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={selected} title={title}
-      onClick={onSelect} className="eterx-sidebar-menu-item">
+    <button type="button" role="menuitemradio" aria-checked={selected} title={label}
+      onClick={onSelect} className="eterx-sidebar-action-item">
       {icon}
-      <span className="eterx-sidebar-scope-label">{label}</span>
-      {selected
-        ? <Check size={13} strokeWidth={2} aria-hidden="true" />
-        : <ChevronRight size={13} strokeWidth={1.8} className="eterx-sidebar-menu-chevron" aria-hidden="true" />}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {selected && <Check className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
     </button>
   );
 }
@@ -1077,32 +1074,6 @@ const lightweightSidebarCss = `
     outline: none !important;
   }
 
-  :root .eterx-sidebar-menu.eterx-sidebar-scope-menu {
-    border-radius: 14px !important;
-    transform-origin: top left;
-  }
-
-  :root .eterx-sidebar-menu.eterx-sidebar-scope-menu .eterx-sidebar-menu-item {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 32px;
-    gap: 8px;
-    padding: 4px 9px;
-    border-radius: 9px !important;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-menu-item[aria-checked="true"] {
-    --eterx-menu-hover: var(--eterx-menu-selected);
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-menu-item > svg {
-    flex-shrink: 0;
-  }
-
   .eterx-sidebar-scope-label {
     --scope-label-fade-size: 14px;
     min-width: 0;
@@ -1120,10 +1091,6 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-project-filter .eterx-sidebar-scope-label {
     --scope-label-fade-size: 8px;
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-scope-label {
-    flex: 1;
   }
 
   .eterx-sidebar-project-search {
@@ -1945,11 +1912,6 @@ export const Sidebar = React.memo<SidebarProps>(
     const query = projects.length > 6 ? moveProjectSearch.trim().toLowerCase() : '';
     return projects.filter(project => !query || `${project.name} ${project.path}`.toLowerCase().includes(query));
   }, [projects, moveProjectSearch]);
-  const duplicateProjectNames = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    projects.forEach(project => counts.set(project.name.toLowerCase(), (counts.get(project.name.toLowerCase()) || 0) + 1));
-    return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name));
-  }, [projects]);
   const moveProjectMenuOpen = Boolean(moveProjectMenu);
   const moveProjectMenuStacked = moveProjectMenu?.side === 'stacked';
   React.useLayoutEffect(() => {
@@ -2819,10 +2781,9 @@ export const Sidebar = React.memo<SidebarProps>(
                   {!isSelectMode && projectMenuOpen && typeof document !== 'undefined' && createPortal(
                     <motion.div
                       ref={projectMenuPortalRef}
-                      initial={reduceMotion ? false : { opacity: 0, y: -4, scale: 0.98 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={reduceMotion ? undefined : { opacity: 0, y: -3, scale: 0.98 }}
-                      transition={reduceMotion ? { duration: 0 } : { duration: 0.14, ease: 'easeOut' }}
+                      initial={reduceMotion ? false : { opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
                       role="menu"
                       aria-label="Chat scope"
                       aria-orientation="vertical"
@@ -2840,44 +2801,49 @@ export const Sidebar = React.memo<SidebarProps>(
                         ...projectMenuPosition,
                         maxHeight: `min(360px, calc(100dvh - ${projectMenuPosition.top + 8}px))`,
                       }}
-                      className="eterx-sidebar-menu eterx-sidebar-scope-menu z-[120] flex min-w-0 flex-col overflow-hidden border"
+                      className="eterx-sidebar-action-menu z-[120] flex min-w-0 flex-col overflow-hidden"
                     >
                       <div
                         ref={projectMenuScrollRef}
                         onScroll={event => updateProjectMenuScrollFades(event.currentTarget)}
                         data-fade-top={projectMenuScrollFades.top || undefined}
                         data-fade-bottom={projectMenuScrollFades.bottom || undefined}
-                        className="eterx-sidebar-scroll-area min-h-0 overflow-y-auto p-1"
+                        className="eterx-sidebar-scroll-area min-h-0 overflow-y-auto"
                       >
                         <SidebarScopeMenuItem
                           label="Recents"
-                          icon={<History size={15} strokeWidth={1.8} aria-hidden="true" />}
+                          icon={<History strokeWidth={1.75} aria-hidden="true" />}
                           selected={!focusMode && chatScope.kind === 'recents'}
                           onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
                         />
                         <SidebarScopeMenuItem
                           label="Focus mode"
-                          icon={<ListFilter size={15} strokeWidth={1.8} aria-hidden="true" />}
+                          icon={<ListFilter strokeWidth={1.75} aria-hidden="true" />}
                           selected={focusMode}
                           onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE, focusGroup ?? 'attention')}
                         />
-                        {importFolders.length > 0 && <div className="px-2 pt-2 pb-1 text-[10px] text-[var(--sidebar-muted-text)]">Folders</div>}
+                        {(importFolders.length > 0 || projects.length > 0) && <div role="separator" className="eterx-sidebar-action-divider" />}
+                        {importFolders.length > 0 && <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-text)]">Folders</div>}
                         {importFolders.map(folder => (
                           <SidebarScopeMenuItem
                             key={folder}
                             label={folder}
-                            icon={<FolderClosed size={15} strokeWidth={1.8} aria-hidden="true" />}
+                            icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
                             selected={selectedImportFolder === folder}
                             onSelect={() => handleScopeSelect({ kind: 'folder', name: folder })}
                           />
                         ))}
-                        {importFolders.length > 0 && projects.length > 0 && <div className="px-2 pt-2 pb-1 text-[10px] text-[var(--sidebar-muted-text)]">Projects</div>}
+                        {importFolders.length > 0 && projects.length > 0 && (
+                          <>
+                            <div role="separator" className="eterx-sidebar-action-divider" />
+                            <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-text)]">Projects</div>
+                          </>
+                        )}
                         {projects.map(project => (
                           <SidebarScopeMenuItem
                             key={project.path}
                             label={project.name}
-                            title={project.path}
-                            icon={<FolderClosed size={15} strokeWidth={1.8} aria-hidden="true" />}
+                            icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
                             selected={chatWorkspaceKey(activeProject?.path) === chatWorkspaceKey(project.path)}
                             onSelect={() => handleScopeSelect({ kind: 'project', path: project.path })}
                           />
@@ -3666,7 +3632,7 @@ export const Sidebar = React.memo<SidebarProps>(
                       type="button"
                       role="menuitemradio"
                       aria-checked={isCurrent}
-                      title={project.path || 'No project'}
+                      title={project.name}
                       className="eterx-sidebar-action-item"
                       onClick={() => {
                         const chatId = menuState.id;
@@ -3676,12 +3642,7 @@ export const Sidebar = React.memo<SidebarProps>(
                       }}
                     >
                       {project.path ? <FolderClosed strokeWidth={1.75} aria-hidden="true" /> : <History strokeWidth={1.75} aria-hidden="true" />}
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate">{project.name}</span>
-                        {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && (
-                          <span className="block truncate text-[11px] font-normal text-[var(--sidebar-text)]">{project.path}</span>
-                        )}
-                      </span>
+                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
                       {isCurrent && <Check className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
                     </button>
                   );

@@ -1,40 +1,18 @@
 .menu {
-  width: 230px;
-  padding: 4px;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  color: var(--sidebar-text, var(--foreground));
+  --sidebar-action-menu-width: 14.375rem;
 }
 
-.actions {
-  display: grid;
-  gap: 1px;
-}
-
-.actions button, .queued {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  padding: 5px 8px;
-  border-radius: 7px;
-  font-size: 12px;
-  text-align: start;
-}
-
-.actions button:focus-visible, .editor :is(input, button):focus-visible {
+.editor :is(input, button):focus-visible {
   outline: 1px solid var(--sidebar-focus-ring, currentColor);
   outline-offset: -1px;
 }
 
-.actions button:disabled, .editor :is(input, button):disabled {
+.editor :is(input, button):disabled {
   cursor: wait;
   opacity: .55;
 }
 
-.queued { color: var(--sidebar-muted-text, var(--muted-foreground)); }
-
-.menu .cancel, .error {
+.error {
   color: var(--sidebar-focus-error, var(--destructive));
 }
 

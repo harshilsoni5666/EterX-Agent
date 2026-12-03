@@ -108,6 +108,7 @@
 :root .eterx-composer-shell .eterx-agent-popout button:not(:disabled):is(:hover, [aria-pressed="true"]),
 :root .eterx-composer-shell .eterx-model-option-row > button:is(:hover, [aria-pressed="true"], [aria-checked="true"]),
 :root .eterx-composer-shell .eterx-model-option-row[data-thinking-open="true"] > button,
+:root .eterx-sidebar-action-menu[role="dialog"] button.eterx-sidebar-action-item:not(.eterx-sidebar-menu-danger):not(:disabled):is(:hover, :focus-visible),
 :root [role="menu"] [role^="menuitem"]:not(.eterx-sidebar-menu-danger):not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [aria-checked="true"], [data-active="true"]),
 :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button:not(.eterx-sidebar-menu-danger), .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"], [aria-checked="true"], [data-active="true"]) {
   background: var(--eterx-menu-hover) !important;
@@ -182,11 +183,11 @@
   border-color: var(--eterx-menu-line) !important;
 }
 
-:root .eterx-sidebar-action-menu[role="menu"] {
-  width: 13.5rem;
+:root .eterx-sidebar-action-menu:is([role="menu"], [role="dialog"]) {
+  width: var(--sidebar-action-menu-width, 13.5rem);
   max-width: calc(100vw - 16px);
   max-height: calc(100dvh - 16px);
-  padding: 5px;
+  padding: 5px !important;
   background: var(--light-canvas, color-mix(in srgb, var(--background) 89%, var(--foreground) 11%)) !important;
   border-radius: 15px !important;
   -webkit-backdrop-filter: none;
@@ -195,7 +196,8 @@
 }
 
 .eterx-sidebar-action-menu,
-.eterx-move-project-list {
+.eterx-move-project-list,
+.eterx-sidebar-action-menu .eterx-sidebar-scroll-area {
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
@@ -228,6 +230,10 @@
 
 .eterx-sidebar-action-item.eterx-sidebar-menu-danger:not(:disabled):is(:hover, :focus-visible) {
   background: var(--sidebar-danger-bg);
+}
+
+.eterx-sidebar-action-item[aria-checked="true"] {
+  --eterx-menu-hover: var(--eterx-menu-selected);
 }
 
 .eterx-sidebar-action-item[aria-checked="true"] .eterx-sidebar-action-trailing {
