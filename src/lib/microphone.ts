@@ -23,7 +23,7 @@ export async function captureMicrophone(deviceId?: string, extra: MediaTrackCons
     return await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(deviceId, extra) });
   } catch (error) {
     if (deviceId && deviceId !== 'default' && error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)) {
-      throw new Error('The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → General.');
+      throw new Error('The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → Voice.');
     }
     throw error;
   }

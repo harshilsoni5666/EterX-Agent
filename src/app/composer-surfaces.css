@@ -325,7 +325,7 @@
   outline-offset: 2px;
 }
 
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button:is(.eterx-composer-live-button, .eterx-composer-dictation-button)[data-active="true"] {
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-live-button[data-active="true"] {
   background: var(--composer-control-success-bg) !important;
   color: var(--composer-control-success) !important;
   border-color: transparent !important;

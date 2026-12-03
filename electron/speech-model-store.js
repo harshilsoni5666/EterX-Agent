@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
-const { MODELS, LANGUAGES, DEFAULT_MODEL, getModel } = require('./whisper-config');
+const { setTimeout: delay } = require('timers/promises');
+const { MODELS, LANGUAGES, DEFAULT_MODELS, MULTILINGUAL_DEFAULT_MODEL, getModel } = require('./speech-model-config');
 
 class SpeechModelStore {
   constructor({ app, onState }) {
@@ -23,10 +24,11 @@ class SpeechModelStore {
   }
 
   destination(model) {
-    return path.join(this.app.getPath('userData'), 'models', 'whisper.cpp', model.file);
+    return path.join(this.app.getPath('userData'), 'models', model.engine, model.file);
   }
 
   bundledPaths(model) {
+    if (model.engine !== 'whisper.cpp') return [];
     const relative = path.join('runtime', 'assets', 'native', 'whisper', 'models', model.file);
     return this.app.isPackaged ? [
       path.join(process.resourcesPath, relative),
@@ -49,12 +51,19 @@ class SpeechModelStore {
 
   catalog() {
     return {
-      defaultModel: DEFAULT_MODEL,
+      defaultModel: DEFAULT_MODELS.auto,
+      defaultModels: DEFAULT_MODELS,
+      multilingualDefaultModel: MULTILINGUAL_DEFAULT_MODEL,
       languages: Object.entries(LANGUAGES).map(([value, label]) => ({ value, label })).sort((a, b) => a.label.localeCompare(b.label)),
-      models: Object.keys(MODELS).map(id => {
-        const { name, family, bytes, englishOnly, precision } = getModel(id);
-        return { id, name, family, bytes, englishOnly, precision, ...this.state(getModel(id)) };
-      }).sort((a, b) => Number(b.id === DEFAULT_MODEL) - Number(a.id === DEFAULT_MODEL) || a.bytes - b.bytes),
+      models: Object.values(MODELS).map(model => {
+        const { id, name, bytes, precision, languageCodes, detectsLanguage, engine } = model;
+        return {
+          id, name, bytes, precision, engine,
+          languages: languageCodes ? Object.keys(languageCodes) : undefined,
+          englishWithAutoDetect: Boolean(languageCodes && Object.keys(languageCodes).length > 1 && !detectsLanguage),
+          ...this.state(model),
+        };
+      }),
     };
   }
 
@@ -128,28 +137,79 @@ class SpeechModelStore {
     signal.throwIfAborted();
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     const temporary = `${destination}.download`;
+    try {
+      await this.download(model, temporary, task);
+      this.publish(model.id, { status: 'verifying', progress: 99 });
+      if (!(await this.verify(temporary, model, signal))) throw new Error('The downloaded model is incomplete or damaged. Please retry.');
+      signal.throwIfAborted();
+      fs.renameSync(temporary, destination);
+      // A rename can change ctime, so record the verified fingerprint at its final path.
+      const stat = fs.statSync(destination);
+      this.verified.set(destination, `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${model.sha256}`);
+      return destination;
+    } finally {
+      this.verified.delete(temporary);
+      fs.rmSync(temporary, { force: true });
+    }
+  }
+
+  async download(model, temporary, task) {
+    const signal = task.controller.signal;
+    // A crashed app can leave an unverified file. Resume only the bytes written by this task.
+    fs.rmSync(temporary, { force: true });
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const received = fs.statSync(temporary, { throwIfNoEntry: false })?.size || 0;
+      if (received === model.bytes) return;
+      try {
+        await this.downloadRange(model, temporary, received, signal);
+        return;
+      } catch (error) {
+        const retryable = error.retryable || error.name === 'TimeoutError' || error instanceof TypeError
+          || ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ERR_STREAM_PREMATURE_CLOSE'].includes(error.code);
+        if (signal.aborted || !retryable || attempt >= 2) {
+          if (!signal.aborted && error.name === 'TimeoutError') task.reason = 'stalled';
+          throw error;
+        }
+        await delay(500 * (attempt + 1), undefined, { signal });
+      }
+    }
+  }
+
+  async downloadRange(model, temporary, start, taskSignal) {
     let idleTimer;
+    const idle = new AbortController();
+    const signal = AbortSignal.any([taskSignal, idle.signal]);
     const heartbeat = () => {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
-        task.reason = 'stalled';
-        task.controller.abort();
+        idle.abort(new DOMException('Speech model download stalled.', 'TimeoutError'));
       }, 90000);
       idleTimer.unref?.();
     };
     try {
       heartbeat();
-      this.publish(model.id, { status: 'downloading', progress: 0, received: 0 });
-      const response = await fetch(model.url, { redirect: 'follow', signal });
-      if (!response.ok || !response.body) throw new Error(`Speech model download failed (${response.status}). Retry when the connection is available.`);
-      const hash = crypto.createHash('sha256');
-      let received = 0;
+      const response = await fetch(model.url, {
+        redirect: 'follow', signal, headers: start ? { Range: `bytes=${start}-` } : undefined,
+      });
+      if (!response.ok || !response.body) {
+        await response.body?.cancel();
+        const error = new Error(`Speech model download failed (${response.status}). Retry when the connection is available.`);
+        error.retryable = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
+        throw error;
+      }
+      const resumed = response.status === 206 && start > 0;
+      if (response.status === 206 && response.headers.get('content-range') !== `bytes ${start}-${model.bytes - 1}/${model.bytes}`) {
+        await response.body.cancel();
+        throw new Error('The model server returned an unexpected download range. Please retry.');
+      }
+      let received = resumed ? start : 0;
       let lastPercent = -1;
+      this.publish(model.id, { status: 'downloading', progress: Math.floor(received / model.bytes * 100), received });
       const meter = new Transform({ transform: (chunk, _encoding, callback) => {
         heartbeat();
         received += chunk.length;
         if (received > model.bytes) return callback(new Error('The model download has an unexpected size. Please retry.'));
-        hash.update(chunk);
         const progress = Math.min(99, Math.floor(received / model.bytes * 100));
         if (progress !== lastPercent) {
           lastPercent = progress;
@@ -157,19 +217,17 @@ class SpeechModelStore {
         }
         callback(null, chunk);
       } });
-      await pipeline(response.body, meter, fs.createWriteStream(temporary), { signal });
-      clearTimeout(idleTimer);
-      this.publish(model.id, { status: 'verifying', progress: 99, received });
-      if (received !== model.bytes || hash.digest('hex') !== model.sha256) throw new Error('The downloaded model is incomplete or damaged. Please retry.');
-      signal.throwIfAborted();
-      fs.rmSync(destination, { force: true });
-      fs.renameSync(temporary, destination);
-      const stat = fs.statSync(destination);
-      this.verified.set(destination, `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${model.sha256}`);
-      return destination;
+      await pipeline(response.body, meter, fs.createWriteStream(temporary, { flags: resumed ? 'a' : 'w' }), { signal });
+      if (received !== model.bytes) {
+        const error = new Error('The model download ended early. Please retry.');
+        error.retryable = true;
+        throw error;
+      }
+    } catch (error) {
+      if (idle.signal.aborted) throw idle.signal.reason;
+      throw error;
     } finally {
       clearTimeout(idleTimer);
-      fs.rmSync(temporary, { force: true });
     }
   }
 

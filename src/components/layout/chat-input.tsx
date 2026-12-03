@@ -30,7 +30,7 @@ import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { DictationButton } from '../ui/dictation-button';
-import type { DictationPhase } from '../../lib/microphone';
+import type { DictationControls } from '../../lib/use-local-dictation';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
@@ -232,9 +232,7 @@ export interface ChatInputProps {
   isThinking: boolean;
   approvalRunActive?: boolean;
   canStop?: boolean;
-  isRecording: boolean;
-  dictationPhase?: DictationPhase;
-  dictationMessage?: string;
+  dictation: DictationControls;
   handleSend: () => void;
   handleStop: () => void | Promise<boolean>;
   handleSteer?: () => void;  // Send live steering to running agent
@@ -1012,7 +1010,7 @@ const TaskTrackerDock = React.memo(({
 
 export const ChatInput: React.FC<ChatInputProps> = ({
   showVoiceControls = true,
-  inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, isRecording, dictationPhase = isRecording ? 'listening' : 'idle', dictationMessage, handleSend, handleStop, handleSteer = () => { },
+  inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, dictation, handleSend, handleStop, handleSteer = () => { },
   approvalRunActive = isThinking,
   toggleSpeech, attachments, setAttachments, greeting, traceLogsLength,
   agentMode = 'think', onModeChange = () => { },
@@ -1646,7 +1644,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         activeElement instanceof HTMLTextAreaElement ||
         (activeElement instanceof HTMLElement && activeElement.isContentEditable);
 
-      if (!activeIsEditable && !isThinking && !isRecording && liveState === 'idle') {
+      if (!activeIsEditable && !isThinking && dictation.phase === 'idle' && liveState === 'idle') {
         textareaRef.current?.focus({ preventScroll: true });
       }
     }, 250);
@@ -2185,7 +2183,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : hasComposerPayload || !showVoiceControls
         ? 'send'
         : 'live';
-  const finishingDictation = dictationPhase === 'finishing';
+  const finishingDictation = dictation.phase === 'finishing';
   const waitForDictation = finishingDictation && (composerAction === 'send' || composerAction === 'live');
   const composerActionLabel = waitForDictation ? 'Finishing transcription' : composerAction === 'stop'
     ? isStopping ? 'Stopping agent' : 'Stop agent'
@@ -4204,7 +4202,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </AnimatePresence>}
               </div>
 
-              {showVoiceControls && <DictationButton phase={dictationPhase} message={dictationMessage} onClick={toggleSpeech} />}
+              {showVoiceControls && <DictationButton dictation={dictation} onClick={toggleSpeech} />}
 
               <div className="eterx-composer-action-slot">
                 <Tooltip text={composerActionTooltip} side="top">

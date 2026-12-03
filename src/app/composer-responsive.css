@@ -137,10 +137,13 @@
   flex: 0 0 34px !important;
   margin: 0 !important;
 }
-.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
   order: 5 !important;
-  flex: 0 0 28px !important;
+  flex: 0 1 auto !important;
   margin: 0 !important;
+}
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control[data-dictation-phase="idle"] {
+  flex: 0 0 28px !important;
 }
 .eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-composer-main:not([data-live="true"]) .eterx-composer-action-slot {
   order: 6 !important;

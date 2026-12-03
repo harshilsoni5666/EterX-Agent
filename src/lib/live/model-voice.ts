@@ -87,7 +87,7 @@ export class ModelVoiceSession implements LiveSession {
               local.text = String(event.text || '').trim();
               if (!this.micMuted && !local.discard) this.callbacks.onInputTranscription(local.text);
             } else if (event.type === 'error') {
-              this.fail(event.text || 'Local speech recognition failed. Choose a downloaded dictation model in Settings → General.');
+              this.fail(event.text || 'Local speech recognition failed. Choose a downloaded dictation model in Settings → Voice.');
             } else if (event.type === 'capture-limit') {
               void this.finishLocalUtterance();
             } else if (event.type === 'stopped' && !local.draining) {
@@ -126,13 +126,13 @@ export class ModelVoiceSession implements LiveSession {
     this.local = local;
     const api = (window as any).electronAPI;
     const result = await api.startSpeechDictation(
-      this.options.dictationLanguage || 'auto', local.id, this.options.dictationModel || 'large-v3-q5_0',
+      this.options.dictationLanguage || 'auto', local.id, this.options.dictationModel,
     );
     if (!this.active || generation !== this.generation || this.local !== local) {
       void Promise.resolve(api.stopSpeechDictation(local.id, true)).catch(() => {});
       return;
     }
-    if (!result?.started) throw new Error(result?.error || 'Local speech recognition could not start. Select a downloaded dictation model in Settings → General.');
+    if (!result?.started) throw new Error(result?.error || 'Local speech recognition could not start. Select a downloaded dictation model in Settings → Voice.');
     local.ready = true;
   }
 
@@ -177,7 +177,7 @@ export class ModelVoiceSession implements LiveSession {
       if (this.finishTimer) clearTimeout(this.finishTimer);
       this.finishTimer = null;
       if (!this.active || generation !== this.generation || this.local !== local) return;
-      if (!finished) throw new Error('Local transcription timed out. Try a smaller dictation model in Settings → General.');
+      if (!finished) throw new Error('Local transcription timed out. Try a smaller dictation model in Settings → Voice.');
       this.local = null;
       if (!this.micMuted && !local.discard && local.text) this.sendText(local.text);
       else this.callbacks.onInputTranscription('');
@@ -195,7 +195,7 @@ export class ModelVoiceSession implements LiveSession {
     const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!Recognition) throw new Error('This browser has no speech recognition. Use the EterX desktop app for local dictation, or select a native Live provider.');
     if (this.options.microphoneDeviceId && this.options.microphoneDeviceId !== 'default') {
-      throw new Error('Browser speech recognition uses the system microphone. Choose Default in Settings → General or use desktop Live for a specific microphone.');
+      throw new Error('Browser speech recognition uses the system microphone. Choose System default in Settings → Voice or use desktop Live for a specific microphone.');
     }
     const recognition = new Recognition();
     this.recognition = recognition;

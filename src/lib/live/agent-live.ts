@@ -12,6 +12,7 @@
  */
 
 import { captureMicrophone } from '../microphone';
+import { createPlaybackContext } from '../audio-output';
 import { requestJson } from '../request-json';
 import {
   normalizeModelThinkingCapabilities,
@@ -159,6 +160,8 @@ export interface LiveSessionOptions {
   audioInputEnabled?: boolean;
   microphoneDeviceId?: string;
   audioOutputEnabled?: boolean;
+  audioOutputDeviceId?: string;
+  audioCuesEnabled?: boolean;
   /** Exact configured provider/model key used by the speech-to-agent bridge. */
   workerModelSelection?: string;
   dictationModel?: string;
@@ -3089,7 +3092,7 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
     if (this.speakerMuted) return;
     try {
       if (!this.playbackContext) {
-        this.playbackContext = new (window.AudioContext || (window as any).webkitAudioContext)({
+        this.playbackContext = createPlaybackContext(this.options?.audioOutputDeviceId, {
           sampleRate: 24000
         });
 
@@ -3160,7 +3163,7 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
       };
 
     } catch (error) {
-      console.error('[GeminiLive] Audio playback error:', error);
+      this.callbacks.onError(error instanceof Error ? error.message : 'Live audio playback failed.');
     }
   }
 
@@ -3525,8 +3528,9 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
   // ═══════════════════════════════════════════════════════════════
 
   private playConnectionSound(): void {
+    if (this.options?.audioCuesEnabled === false) return;
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = createPlaybackContext(this.options?.audioOutputDeviceId);
       const t = ctx.currentTime;
 
       // Layered rising chord: C5 + E5 + G5 with shimmer
@@ -3553,13 +3557,13 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
 
   private disconnectSoundPlayed = false;
   private playDisconnectionSound(): void {
-    if (this.disconnectSoundPlayed) return;
+    if (this.options?.audioCuesEnabled === false || this.disconnectSoundPlayed) return;
     this.disconnectSoundPlayed = true;
     // Reset flag after a short delay
     setTimeout(() => { this.disconnectSoundPlayed = false; }, 1000);
 
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = createPlaybackContext(this.options?.audioOutputDeviceId);
       const t = ctx.currentTime;
 
       // Descending 3-note arpeggio: G5 → E5 → C5 with gentle fade
@@ -3584,8 +3588,9 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
   }
 
   private playToolCallSound(): void {
+    if (this.options?.audioCuesEnabled === false) return;
     try {
-      const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const ctx = createPlaybackContext(this.options?.audioOutputDeviceId);
       const t = ctx.currentTime;
 
       // Futuristic data-pulse: quick ascending harmonics with digital shimmer

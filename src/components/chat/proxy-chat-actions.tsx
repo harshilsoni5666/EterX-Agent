@@ -2,24 +2,23 @@
 
 import { ArrowUp, Loader2 } from 'lucide-react';
 import type { ModelSelectorEntry } from '../../lib/agent/model-selector-store';
-import type { DictationPhase } from '../../lib/microphone';
+import type { DictationControls } from '../../lib/use-local-dictation';
 import { ProxyChatModelPicker } from '../layout/proxy-runtime-model-picker';
 import { DictationButton } from '../ui/dictation-button';
 
-export function ProxyChatActions({ selection, entries, onSelect, dictationPhase, dictationMessage, onDictation, busy, sendDisabled }: {
+export function ProxyChatActions({ selection, entries, onSelect, dictation, onDictation, busy, sendDisabled }: {
   selection: string;
   entries: ModelSelectorEntry[];
   onSelect: (selection: string) => void;
-  dictationPhase: DictationPhase;
-  dictationMessage?: string;
+  dictation: DictationControls;
   onDictation: () => void;
   busy: boolean;
   sendDisabled: boolean;
 }) {
-  const finishing = dictationPhase === 'finishing';
+  const finishing = dictation.phase === 'finishing';
   return <div className="eterx-proxy-composer-actions">
     <ProxyChatModelPicker selection={selection} entries={entries} onSelect={onSelect} />
-    <DictationButton compact phase={dictationPhase} message={dictationMessage} onClick={onDictation} disabled={busy && dictationPhase === 'idle'} />
+    <DictationButton compact dictation={dictation} onClick={onDictation} disabled={busy && dictation.phase === 'idle'} />
     <button
       type="submit"
       aria-label={busy ? 'Proxy agent is responding' : finishing ? 'Finishing transcription' : 'Send proxy message'}

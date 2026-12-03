@@ -5,8 +5,10 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
-const { getModel, LANGUAGES, RUNTIME_REVISION } = require('./whisper-config');
+const { RUNTIME_REVISION } = require('./whisper-config');
+const { getModel, getModelLanguage, normalizeLanguage } = require('./speech-model-config');
 const { SpeechModelStore } = require('./speech-model-store');
+const { TranscribeProcess } = require('./transcribe-process');
 
 const SAMPLE_RATE = 16000;
 const PREVIEW_INTERVAL_SAMPLES = Math.round(SAMPLE_RATE * 2.4);
@@ -22,11 +24,6 @@ const FINISH_TIMEOUT_MS = 300000;
 
 function delay(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
-}
-
-function normalizeLanguage(value) {
-  const language = String(value || '').trim().toLowerCase().split(/[-_]/)[0];
-  return Object.hasOwn(LANGUAGES, language) ? language : 'auto';
 }
 
 function wavFromPcm16(samples) {
@@ -132,8 +129,8 @@ function findWindowEnd(samples) {
   return samples.length;
 }
 
-class WhisperDictation {
-  constructor({ app, spawn, log, send, onModelState }) {
+class SpeechDictation {
+  constructor({ app, spawn, fork, log, send, onModelState }) {
     this.app = app;
     this.spawn = spawn;
     this.log = log;
@@ -145,11 +142,12 @@ class WhisperDictation {
     this.serverStarting = null;
     this.session = null;
     this.drainingSessions = new Map();
+    this.transcribe = new TranscribeProcess({ app, fork, log });
     this.models = new SpeechModelStore({ app, onState: state => {
       onModelState?.(state);
       if (this.pendingStart?.modelId !== state.id) return;
       if (state.status === 'downloading') this.loading(`Downloading ${getModel(state.id).name}… ${state.progress}%`, state.progress);
-      else if (state.status === 'preparing' || state.status === 'verifying') this.loading(`Preparing ${getModel(state.id).name}…`, state.progress);
+      else if (state.status === 'preparing' || state.status === 'verifying') this.loading(`Preparing ${getModel(state.id).name}…`);
     } });
     this.serverModel = null;
     this.pendingStart = null;
@@ -267,7 +265,7 @@ class WhisperDictation {
       this.log(`[whisper.cpp] Server exited: ${code ?? signal ?? 'unknown'}`);
       for (const active of [this.session, ...this.drainingSessions.values()]) {
         if (!active) continue;
-        this.emit(active, { type: 'error', code: 'whisper-exit', text: 'Local speech recognition stopped. Your existing text is kept. Try the microphone again, or choose the lightweight speech model in Settings → General.' });
+        this.emit(active, { type: 'error', code: 'whisper-exit', text: 'Local speech recognition stopped. Your existing text is kept. Try the microphone again, or choose the lightweight speech model in Settings → Voice.' });
         active.cancelled = true;
         active.inference?.controller.abort();
       }
@@ -295,30 +293,41 @@ class WhisperDictation {
       this.log(`[whisper.cpp] Startup failed: ${error?.message || error}\n${diagnostics}`);
       if (error?.code === 'ENOENT') throw new Error('The speech executable or a required library is missing. Reinstall EterX to restore its local speech runtime.');
       if (error?.code === 'EACCES' || error?.code === 'EPERM') throw new Error('The operating system blocked the speech engine. Allow EterX to run and try again.');
-      if (/out of memory|alloc.*fail|bad_alloc/i.test(diagnostics)) throw new Error('There is not enough memory for this speech model. Choose Whisper Small in Settings → General.');
+      if (/out of memory|alloc.*fail|bad_alloc/i.test(diagnostics)) throw new Error('There is not enough memory for this speech model. Choose Whisper Small in Settings → Voice.');
       throw error;
     }
   }
 
-  async ensureServer(model, request) {
+  async ensureEngine(model, request) {
     if (this.closed) throw new Error('Local speech recognition is shutting down.');
     if (this.pendingStart !== request) return;
     if (this.serverStarting) {
       await this.serverStarting.catch(() => {});
-      return this.ensureServer(model, request);
+      return this.ensureEngine(model, request);
     }
+    if (model.engine === 'transcribe.cpp' && this.transcribe.hasModel(model.id)) return;
     if (this.server && this.server.exitCode === null && this.server.signalCode === null && this.serverPort && this.serverModel === model.id) return;
+    const runtime = model.engine === 'whisper.cpp' ? this.runtimeDirectory() : null;
+    if (model.engine === 'whisper.cpp' && !runtime) {
+      throw new Error(`The local speech runtime for ${process.platform}/${process.arch} is missing. Reinstall EterX to restore it.`);
+    }
+    // An explicit Settings download can outlive a cancelled microphone start.
+    // Wait for it before taking the lock used to switch native engines.
+    this.loading(`Preparing ${model.name}…`);
+    const modelPath = await this.ensureModel(model);
+    if (this.closed) throw new Error('Local speech recognition is shutting down.');
+    if (this.pendingStart !== request) return;
+
     this.serverStarting = (async () => {
       await this.terminateServer();
-      if (this.closed) throw new Error('Local speech recognition is shutting down.');
-      if (this.pendingStart !== request) return;
-      const runtime = this.runtimeDirectory();
-      if (!runtime) throw new Error(`The local speech runtime for ${process.platform}/${process.arch} is missing. Reinstall EterX to restore it.`);
-      this.loading(`Preparing ${model.name}…`);
-      const modelPath = await this.ensureModel(model);
+      this.transcribe.stop();
       if (this.closed) throw new Error('Local speech recognition is shutting down.');
       if (this.pendingStart !== request) return;
       this.loading(`Loading ${model.name}…`);
+      if (model.engine === 'transcribe.cpp') {
+        await this.transcribe.load(model.id, modelPath, request.controller.signal);
+        return;
+      }
       try {
         await this.launchServer(runtime, modelPath, model, process.platform !== 'darwin', request);
       } catch (error) {
@@ -333,10 +342,11 @@ class WhisperDictation {
   }
 
   async start(owner, language, sessionId = crypto.randomUUID(), modelId) {
-    const model = getModel(modelId);
     const selectedLanguage = normalizeLanguage(language);
-    if (model.englishOnly && selectedLanguage !== 'auto' && selectedLanguage !== 'en') {
-      throw new Error('This speech model supports English only. Select a multilingual model or change the dictation language in Settings → General.');
+    const model = getModel(modelId, selectedLanguage);
+    const modelLanguage = getModelLanguage(model, selectedLanguage);
+    if (!modelLanguage) {
+      throw new Error(`${model.name} does not support the selected language. Change the model or dictation language in Settings → Voice.`);
     }
     // Every renderer using the shared engine must release its microphone,
     // including a chat that is still preparing or draining its last words.
@@ -345,12 +355,12 @@ class WhisperDictation {
       if (previous) this.emit(previous, { type: 'stopped' });
     }
     const previousStop = this.stop(null, false, null, true);
-    const request = { owner, ownerId: owner.id, sessionId, modelId: model.id, revision: 0 };
+    const request = { owner, ownerId: owner.id, sessionId, modelId: model.id, engine: model.engine, revision: 0, controller: new AbortController() };
     this.pendingStart = request;
     await previousStop;
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
     try {
-      await this.ensureServer(model, request);
+      await this.ensureEngine(model, request);
     } catch (error) {
       if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
       this.pendingStart = null;
@@ -358,22 +368,23 @@ class WhisperDictation {
     }
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
     this.pendingStart = null;
-    const previewInterval = /^(large|medium)/.test(model.family) ? LARGE_PREVIEW_INTERVAL_SAMPLES : PREVIEW_INTERVAL_SAMPLES;
+    const largeModel = model.engine === 'whisper.cpp' ? /^(large|medium)/.test(model.family) : model.bytes >= 1_000_000_000;
+    const previewInterval = largeModel ? LARGE_PREVIEW_INTERVAL_SAMPLES : PREVIEW_INTERVAL_SAMPLES;
     this.session = {
       owner, ownerId: owner.id, sessionId, revision: request.revision,
-      modelId: model.id,
-      language: model.englishOnly ? 'en' : selectedLanguage, chunks: [], sampleCount: 0,
+      modelId: model.id, engine: model.engine,
+      language: modelLanguage, chunks: [], sampleCount: 0,
       samplesSinceInference: 0, inference: null, inferencePending: false,
       previewInterval, inferenceInterval: previewInterval,
       committedText: '', transcript: '', cachedWindow: null, stopping: false, cancelled: false,
     };
     this.emit(this.session, { type: 'ready' });
-    return { started: true, sessionId, supported: true, engine: 'whisper.cpp', model: model.id, local: true };
+    return { started: true, sessionId, supported: true, engine: model.engine, model: model.id, local: true };
   }
 
   emit(active, payload) {
     if (!active.cancelled) this.send(active.owner, {
-      ...payload, sessionId: active.sessionId, revision: active.revision, engine: 'whisper.cpp',
+      ...payload, sessionId: active.sessionId, revision: active.revision, engine: active.engine,
     });
   }
 
@@ -505,7 +516,7 @@ class WhisperDictation {
       controller.abort();
     }, active.previewInterval === LARGE_PREVIEW_INTERVAL_SAMPLES ? 300000 : 120000);
     try {
-      if (active.language === 'auto' && !this.serverHasAudioContext) {
+      if (active.engine === 'whisper.cpp' && active.language === 'auto' && !this.serverHasAudioContext) {
         // whisper.cpp detects language using its previous encoder context.
         // Prime a short context once so the first detection can use it.
         inference.warming = true;
@@ -517,7 +528,9 @@ class WhisperDictation {
       // Keep a lead-in for word starts and give language detection speech
       // near the beginning even if the user paused before speaking.
       const audio = samples.subarray(Math.max(0, speechStart - LEAD_IN_SAMPLES));
-      const text = await this.decode(audio, active.language, active.committedText, controller.signal);
+      const text = await (active.engine === 'transcribe.cpp'
+        ? this.transcribe.decode(active.modelId, audio, active.language, controller.signal)
+        : this.decode(audio, active.language, active.committedText, controller.signal));
       if (active.cancelled || revision !== active.revision) return;
       controller.signal.throwIfAborted();
       // Every event is a full snapshot. A revised partial replaces the current
@@ -536,10 +549,10 @@ class WhisperDictation {
     } catch (error) {
       if (!active.cancelled && revision === active.revision && (timedOut || !controller.signal.aborted)) {
         const message = timedOut
-          ? 'Transcription took too long. Your existing text is kept. Try Whisper Small in Settings → General for faster CPU dictation.'
+          ? 'Transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → Voice.'
           : 'Local transcription failed. Your existing text is kept. Try the microphone again.';
-        this.log(`[whisper.cpp] Inference failed: ${error?.message || error}`);
-        this.emit(active, { type: 'error', code: 'whisper-inference', text: message });
+        this.log(`[${active.engine}] Inference failed: ${error?.message || error}`);
+        this.emit(active, { type: 'error', code: 'speech-inference', text: message });
         active.cancelled = true;
       }
     } finally {
@@ -564,6 +577,7 @@ class WhisperDictation {
     if (pending && (!owner || pending.ownerId === owner.id) && (!sessionId || pending.sessionId === sessionId)) {
       this.pendingStart = null;
       stoppedPending = true;
+      pending.controller.abort();
       this.models.cancel(pending.modelId, { preserveBackground: true });
       if (emitStopped) this.emit(pending, { type: 'stopped' });
     }
@@ -595,7 +609,7 @@ class WhisperDictation {
     active.stopPromise = (async () => {
       const timeout = setTimeout(() => {
         if (active.cancelled) return;
-        this.emit(active, { type: 'error', code: 'whisper-finish-timeout', text: 'Finishing transcription took too long. Your existing text is kept. Try a smaller Whisper model in Settings → General.' });
+        this.emit(active, { type: 'error', code: 'speech-finish-timeout', text: 'Finishing transcription took too long. Your existing text is kept. Try a smaller speech model in Settings → Voice.' });
         active.cancelled = true;
         active.inference?.controller.abort();
       }, FINISH_TIMEOUT_MS);
@@ -617,7 +631,9 @@ class WhisperDictation {
   shutdown() {
     this.closed = true;
     this.models.shutdown();
+    this.pendingStart?.controller.abort();
     this.pendingStart = null;
+    this.transcribe.stop();
     for (const draining of this.drainingSessions.values()) {
       draining.cancelled = true;
       draining.inference?.controller.abort();
@@ -636,4 +652,4 @@ class WhisperDictation {
   }
 }
 
-module.exports = { WhisperDictation };
+module.exports = { SpeechDictation };

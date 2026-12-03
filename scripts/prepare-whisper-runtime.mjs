@@ -12,6 +12,7 @@ import { Transform } from 'node:stream';
 const require = createRequire(import.meta.url);
 const AdmZip = require('adm-zip');
 const { DEFAULT_MODEL, RUNTIME_REVISION, getModel } = require('../electron/whisper-config');
+const { TRANSCRIBE_VERSION, transcribeLibraryName } = require('../electron/transcribe-config');
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outputRoot = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'native', 'whisper');
 const releaseTag = 'b4938';
@@ -282,6 +283,48 @@ async function prepareSourceRuntimes(targets) {
   }
 }
 
+async function prepareTranscribeWindowsArm64() {
+  const target = 'win32-arm64';
+  const destination = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'native', 'transcribe', target);
+  const marker = path.join(destination, `transcribe-${TRANSCRIBE_VERSION}.complete`);
+  const library = transcribeLibraryName('win32');
+  if (fs.existsSync(marker) && [library, 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll']
+    .every(file => fs.statSync(path.join(destination, file), { throwIfNoEntry: false })?.size > 0)) return;
+
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-transcribe-'));
+  try {
+    const archive = path.join(temporaryRoot, 'source.tar.gz');
+    const tag = `v${TRANSCRIBE_VERSION}`;
+    await downloadVerified(`https://github.com/handy-computer/transcribe.cpp/archive/refs/tags/${tag}.tar.gz`,
+      'b517cac583e86ace2c98c0998aecd7e24c883d0967c0bcd2c0bfaa17df02fa38', archive);
+    run('tar', ['-xzf', archive, '-C', temporaryRoot], 'Could not extract transcribe.cpp source');
+    const source = path.join(temporaryRoot, `transcribe.cpp-${TRANSCRIBE_VERSION}`);
+    const build = path.join(temporaryRoot, 'build');
+    run('cmake', ['-S', source, '-B', build, '-G', windowsSourceGenerator([target]), '-A', 'ARM64', '-T', 'ClangCL',
+      '-DCMAKE_BUILD_TYPE=Release', '-DTRANSCRIBE_BUILD_SHARED=ON', '-DTRANSCRIBE_BUILD_EXAMPLES=OFF',
+      '-DTRANSCRIBE_BUILD_TESTS=OFF', '-DTRANSCRIBE_BUILD_TOOLS=OFF', '-DGGML_NATIVE=OFF',
+      '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+    ], 'Could not configure transcribe.cpp for Windows ARM64');
+    run('cmake', ['--build', build, '--config', 'Release', '--target', 'transcribe', '--parallel', String(Math.max(1, Math.min(8, os.cpus().length)))],
+      'Could not compile transcribe.cpp for Windows ARM64');
+    const binaries = path.join(build, 'bin', 'Release');
+    if (!fs.existsSync(path.join(binaries, library))) throw new Error(`The transcribe.cpp build did not produce ${library}.`);
+    fs.mkdirSync(destination, { recursive: true });
+    for (const file of fs.readdirSync(binaries).filter(name => name.endsWith('.dll'))) {
+      fs.copyFileSync(path.join(binaries, file), path.join(destination, file));
+    }
+    for (const [input, output] of [
+      ['LICENSE', 'LICENSE'], ['ggml/LICENSE', 'LICENSE-ggml'],
+      ['src/third_party/miniz/LICENSE', 'LICENSE-miniz'], ['src/third_party/silero_vad/LICENSE', 'LICENSE-silero-vad'],
+    ]) {
+      fs.copyFileSync(path.join(source, input), path.join(destination, output));
+    }
+    fs.writeFileSync(marker, `${TRANSCRIBE_VERSION}\n`);
+  } finally {
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
 const requestedTargets = targetKeys();
 const missing = requestedTargets.filter(target => !runtimeReady(target));
 for (const target of missing.filter(target => runtimeKind(target) === 'release-asset')) {
@@ -289,8 +332,9 @@ for (const target of missing.filter(target => runtimeKind(target) === 'release-a
 }
 const sourceTargets = missing.filter(target => runtimeKind(target) === 'source');
 if (sourceTargets.length) await prepareSourceRuntimes(sourceTargets);
+if (requestedTargets.includes('win32-arm64')) await prepareTranscribeWindowsArm64();
 
-// Bundle Large v3. Additional models download through General settings.
+// Bundle Whisper Large v3 for multilingual dictation and existing selections.
 const model = getModel(DEFAULT_MODEL);
 const bundledModelPath = path.join(outputRoot, 'models', model.file);
 if (!(await fileMatches(bundledModelPath, model))) {
