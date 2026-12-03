@@ -54,7 +54,7 @@ import { ChatDevelopmentLinks } from '../components/chat/chat-development-links'
 import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -2627,6 +2627,12 @@ function DeepWorkUI() {
     if (view !== 'projects') setScheduleInChat(null);
     setActiveViewState(view);
   }, []);
+  const navigateWorkspace = useCallback((view: ActiveView) => {
+    setActiveView(view);
+    if (view === 'chat' && workspaceControls.expanded) {
+      updateWorkspace(terminalChatId, { expanded: false });
+    }
+  }, [setActiveView, terminalChatId, workspaceControls.expanded]);
   const openFocusTask = useCallback((task: ScheduledTaskRecord) => {
     clearScheduleInChat();
     setSelectedProjectSection(scheduledTaskSection(task));
@@ -17919,7 +17925,7 @@ function DeepWorkUI() {
         activeView={isUsageOpen || isSettingsOpen ? null : activeView}
         usageOpen={isUsageOpen}
         profileOpen={isSettingsOpen && settingsInitialTab === 'profile'}
-        onNavigate={setActiveView}
+        onNavigate={navigateWorkspace}
         onToggleUsage={toggleUsage}
         onOpenProfile={openProfileSettings}
       />
