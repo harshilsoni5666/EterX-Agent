@@ -26,6 +26,7 @@ import { sameUserAdmission } from '../steering-delivery';
 import { contextUsageScopeKey, isPendingContextCompaction, mergeContextCompactionSnapshot, mergeContextUsageSnapshot, upsertContextUsageSnapshot } from '../context-usage-snapshot';
 import { reconcileModelUsageLogs, upsertModelUsageReceipt } from '../model-usage';
 import { taskPlanTraceIdentity } from '../task-plan-trace';
+import { trimTraceRowsWithBoundary } from '../trace-retention';
 
 /**
  * TaskStore — Persistent Server-Side Task State
@@ -151,10 +152,11 @@ export interface PersistedTask {
 const writeTimers: Map<string, NodeJS.Timeout> = new Map();
 const DEBOUNCE_MS = 500;
 const writeChains: Map<string, Promise<void>> = new Map();
-const pendingWriteSnapshots: Map<string, string> = new Map();
+const pendingWriteTasks = new Map<string, PersistedTask>();
 
 // In-memory cache for fast reads
 const taskCache: Map<string, PersistedTask> = new Map();
+const taskReads = new Map<string, Promise<PersistedTask | null>>();
 let orphanRecoveryPromise: Promise<void> | null = null;
 
 async function ensureDir() {
@@ -264,52 +266,6 @@ function compactTraceEvent(traceEvent: any): any {
   }
 
   return traceEvent;
-}
-
-function trimTraceLedgerWithBoundary(traceLogs: any[], limit: number): any[] {
-  const source = Array.isArray(traceLogs) ? traceLogs : [];
-  if (source.length <= limit) return source;
-
-  const firstUserBoundaryIndex = source.findIndex(trace => trace?.type === 'user_action');
-  const retainedIndexes = new Set<number>();
-  if (firstUserBoundaryIndex >= 0) retainedIndexes.add(firstUserBoundaryIndex);
-
-  let remaining = Math.max(0, limit - retainedIndexes.size);
-  let segmentEnd = source.length - 1;
-
-  // Compact by query segment instead of taking an unstructured tail. Every
-  // retained action/note/answer must retain the user or steering boundary that
-  // owns it; otherwise rows from intermediate queries visually fall under the
-  // next surviving query after a reconnect.
-  while (segmentEnd >= 0 && remaining > 0) {
-    let boundaryIndex = -1;
-    for (let index = segmentEnd; index >= 0; index -= 1) {
-      if (isFeedTurnBoundary(source[index])) {
-        boundaryIndex = index;
-        break;
-      }
-    }
-
-    const contentStart = boundaryIndex >= 0 ? boundaryIndex + 1 : 0;
-    if (boundaryIndex >= 0 && !retainedIndexes.has(boundaryIndex)) {
-      retainedIndexes.add(boundaryIndex);
-      remaining -= 1;
-      if (remaining <= 0) break;
-    }
-
-    const availableContent = Math.max(0, segmentEnd - contentStart + 1);
-    const contentToKeep = Math.min(remaining, availableContent);
-    const retainedContentStart = segmentEnd - contentToKeep + 1;
-    for (let index = retainedContentStart; index <= segmentEnd; index += 1) {
-      retainedIndexes.add(index);
-    }
-    remaining -= contentToKeep;
-    segmentEnd = boundaryIndex >= 0 ? boundaryIndex - 1 : -1;
-  }
-
-  return [...retainedIndexes]
-    .sort((left, right) => left - right)
-    .map(index => source[index]);
 }
 
 function getConsoleTraceOutput(trace: any): string {
@@ -584,7 +540,7 @@ function trimTask(task: PersistedTask, compactAll = false, reconcileActions = tr
   const limit = task.status === 'running' ? MAX_RUNNING_TRACE_LOGS : MAX_COMPLETED_TRACE_LOGS;
   if (!Array.isArray(task.traceLogs)) task.traceLogs = [];
   if (reconcileActions || compactAll) task.traceLogs = canonicalizePersistedActionLogs(task.traceLogs);
-  if (task.traceLogs.length > limit) task.traceLogs = trimTraceLedgerWithBoundary(task.traceLogs, limit);
+  if (task.traceLogs.length > limit) task.traceLogs = trimTraceRowsWithBoundary(task.traceLogs, limit);
   if (compactAll) task.traceLogs = task.traceLogs.map(compactTraceEvent);
 }
 
@@ -657,7 +613,7 @@ function rememberTask(chatId: string, task: PersistedTask): void {
       // A busy workspace can exceed the cache target with live chats alone.
       // Never evict a just-finished transcript before its scheduled write has
       // taken a snapshot, or completion/steering rows can disappear on reload.
-      if (writeTimers.has(id) || writeChains.has(id) || pendingWriteSnapshots.has(id)) continue;
+      if (writeTimers.has(id) || writeChains.has(id) || pendingWriteTasks.has(id)) continue;
       const updatedAt = cached.completedAt || cached.lastUpdatedAt || cached.startedAt || 0;
       if (updatedAt < oldestUpdatedAt) {
         oldestUpdatedAt = updatedAt;
@@ -677,21 +633,18 @@ async function flushToDisk(chatId: string, throwOnError = false): Promise<void> 
   const task = taskCache.get(chatId);
   if (!task) return;
 
-  trimTask(task);
-  // Serialize once at scheduling time. The old clone-then-writeJson path
-  // stringified every long trace history twice per flush.
-  const snapshot = JSON.stringify(task);
-  // Keep only the newest queued snapshot when disk or antivirus latency is
-  // slower than the live trace cadence. One writer per chat drains this slot.
-  pendingWriteSnapshots.set(chatId, snapshot);
+  // Keep one reference to the newest pending task. A slow write can overlap
+  // several live updates, so serialize only when a snapshot can be written.
+  pendingWriteTasks.set(chatId, task);
   let nextWrite = writeChains.get(chatId);
   if (!nextWrite) {
     nextWrite = (async () => {
-      while (pendingWriteSnapshots.has(chatId)) {
-        const latest = pendingWriteSnapshots.get(chatId)!;
-        pendingWriteSnapshots.delete(chatId);
-        await ensureDir();
-        await writeSerializedJsonAtomic(getTaskPath(chatId), latest);
+      let latest: PersistedTask | undefined;
+      while ((latest = pendingWriteTasks.get(chatId))) {
+        pendingWriteTasks.delete(chatId);
+        trimTask(latest);
+        const snapshot = JSON.stringify(latest);
+        await writeSerializedJsonAtomic(getTaskPath(chatId), snapshot);
       }
     })();
     writeChains.set(chatId, nextWrite);
@@ -704,7 +657,7 @@ async function flushToDisk(chatId: string, throwOnError = false): Promise<void> 
     if (throwOnError) throw err;
   } finally {
     if (writeChains.get(chatId) === nextWrite) writeChains.delete(chatId);
-    if (pendingWriteSnapshots.has(chatId) && taskCache.has(chatId)) void flushToDisk(chatId);
+    if (pendingWriteTasks.has(chatId) && taskCache.has(chatId)) void flushToDisk(chatId);
   }
 }
 
@@ -720,6 +673,37 @@ function scheduleDiskWrite(chatId: string): void {
     flushToDisk(chatId).catch(() => {});
   }, DEBOUNCE_MS));
   writeTimers.get(chatId)?.unref?.();
+}
+
+async function readPersistedTask(chatId: string): Promise<PersistedTask | null> {
+  try {
+    const taskPath = getTaskPath(chatId);
+    const legacyTaskPath = getLegacyTaskPath(chatId);
+    const readableTaskPath = await fs.pathExists(taskPath)
+      ? taskPath
+      : (legacyTaskPath !== taskPath && await fs.pathExists(legacyTaskPath) ? legacyTaskPath : null);
+    if (!readableTaskPath) return null;
+    const task = await readTaskWithBackup(readableTaskPath);
+    if (String(task.chatId || '') !== chatId) return null;
+    // A new run may have been admitted while this disk read was pending.
+    const admitted = taskCache.get(chatId);
+    if (admitted) return admitted;
+    const interrupted = task.status === 'running' && task.startedAt < TASK_STORE_PROCESS_STARTED_AT;
+    if (interrupted) {
+      task.status = 'failed';
+      task.finalAnswer = 'Agent interrupted because EterX was closed or restarted. Previous activity is preserved above.';
+      task.completedAt = lastRecordedTaskActivity(task);
+      task.lastUpdatedAt = Date.now();
+      task.traceLogs = settleOrphanedLiveTraces(task.traceLogs, task.completedAt);
+    }
+    trimTask(task, true);
+    rememberTask(chatId, task);
+    // Migrate a verified legacy record to its collision-proof namespace.
+    if (interrupted || readableTaskPath !== taskPath) await flushToDisk(chatId);
+    return task;
+  } catch {
+    return null;
+  }
 }
 
 export const taskStore = {
@@ -833,7 +817,7 @@ export const taskStore = {
           timedEvent.ownerTraceId || timedEvent.parentTraceId || '',
         ).trim();
         if (ownerIdentity) {
-          const ownerAction = [...task.traceLogs].reverse().find((log: any) =>
+          const ownerAction = task.traceLogs.findLast((log: any) =>
             PERSISTED_ACTION_TRACE_TYPES.has(String(log?.type || '')) &&
             [log?.traceId, log?.toolCallId, log?.id]
               .map(value => String(value || '').trim())
@@ -842,7 +826,7 @@ export const taskStore = {
           eventTurnId = String(ownerAction?.turnId || '').trim();
         }
         if (!eventTurnId) {
-          const latestRunBoundary = [...task.traceLogs].reverse().find((log: any) =>
+          const latestRunBoundary = task.traceLogs.findLast((log: any) =>
             isFeedTurnBoundary(log) && (
               !eventRunId ||
               String(log?.runId || '').trim() === eventRunId ||
@@ -1668,40 +1652,16 @@ export const taskStore = {
    * Checks in-memory cache first, then disk.
    */
   async getTask(chatId: string): Promise<PersistedTask | null> {
-    // Check in-memory cache first
     const cached = taskCache.get(chatId);
     if (cached) return cached;
-    
-    // Try loading from disk
-    try {
-      const taskPath = getTaskPath(chatId);
-      const legacyTaskPath = getLegacyTaskPath(chatId);
-      const readableTaskPath = await fs.pathExists(taskPath)
-        ? taskPath
-        : (legacyTaskPath !== taskPath && await fs.pathExists(legacyTaskPath) ? legacyTaskPath : null);
-      if (readableTaskPath) {
-        const task = await readTaskWithBackup(readableTaskPath);
-        if (String(task.chatId || '') !== chatId) return null;
-        // A new run may have been admitted while this disk read was pending.
-        const admitted = taskCache.get(chatId);
-        if (admitted) return admitted;
-        const interrupted = task.status === 'running' && task.startedAt < TASK_STORE_PROCESS_STARTED_AT;
-        if (interrupted) {
-          task.status = 'failed';
-          task.finalAnswer = 'Agent interrupted because EterX was closed or restarted. Previous activity is preserved above.';
-          task.completedAt = lastRecordedTaskActivity(task);
-          task.lastUpdatedAt = Date.now();
-          task.traceLogs = settleOrphanedLiveTraces(task.traceLogs, task.completedAt);
-        }
-        trimTask(task, true);
-        rememberTask(chatId, task);
-        // Migrate a verified legacy record to its collision-proof namespace.
-        if (interrupted || readableTaskPath !== taskPath) await flushToDisk(chatId);
-        return task;
-      }
-    } catch { /* silent */ }
-    
-    return null;
+
+    // Several renderer subscriptions can recover the same cold chat at once.
+    // Share its disk read and trace normalization until the load settles.
+    const pendingRead = taskReads.get(chatId);
+    if (pendingRead) return pendingRead;
+    const read = readPersistedTask(chatId).finally(() => taskReads.delete(chatId));
+    taskReads.set(chatId, read);
+    return read;
   },
 
   /**
@@ -1736,7 +1696,7 @@ export const taskStore = {
 
     const persistedTraces = task.traceLogs || [];
     const terminalTurnId = String(
-      [...persistedTraces].reverse().find(trace =>
+      persistedTraces.findLast(trace =>
         trace?.mainTurnTerminal === true && String(trace?.turnId || '').trim()
       )?.turnId || '',
     ).trim();
@@ -1818,7 +1778,7 @@ export const taskStore = {
     }
     return {
       cachedTasks: taskCache.size,
-      pendingWrites: writeTimers.size + writeChains.size + pendingWriteSnapshots.size,
+      pendingWrites: writeTimers.size + writeChains.size + pendingWriteTasks.size,
       runningTasks,
       completedTasks,
     };
@@ -1848,7 +1808,7 @@ export const taskStore = {
             data.finalAnswer = 'Task failed due to a system crash or timeout.';
             data.completedAt = lastRecordedTaskActivity(data);
             data.lastUpdatedAt = Date.now();
-            data.traceLogs = trimTraceLedgerWithBoundary(
+            data.traceLogs = trimTraceRowsWithBoundary(
               settleOrphanedLiveTraces(data.traceLogs, data.completedAt),
               MAX_COMPLETED_TRACE_LOGS,
             ).map(compactTraceEvent);
@@ -1865,7 +1825,7 @@ export const taskStore = {
               clearTimeout(timer);
               writeTimers.delete(chatId);
             }
-            pendingWriteSnapshots.delete(chatId);
+            pendingWriteTasks.delete(chatId);
           }
         } catch { /* silent */ }
       }
@@ -1882,6 +1842,6 @@ export const taskStore = {
       clearTimeout(timer);
       writeTimers.delete(chatId);
     }
-    pendingWriteSnapshots.delete(chatId);
+    pendingWriteTasks.delete(chatId);
   },
 };

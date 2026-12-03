@@ -18,6 +18,12 @@ type ControlledRun = {
   gateKeys: string[];
 };
 
+type ControlledRunOptions = {
+  history?: any[];
+  pinnedContext?: Record<string, any>;
+  mediaAttachments?: any[];
+};
+
 const originalExecutePipeline = AgentOrchestrator.prototype.executePipeline;
 const gates = new Map<string, { entered: Promise<void>; resolveEntered: () => void; release: Promise<void>; resolveRelease: () => void }>();
 
@@ -29,7 +35,12 @@ const gates = new Map<string, { entered: Promise<void>; resolveEntered: () => vo
   return { success: true, finalAnswer: 'controlled test answer', modelMode: 'think' };
 };
 
-async function startControlledRun(chatId: string, runId: string, telegramChatId?: string): Promise<ControlledRun> {
+async function startControlledRun(
+  chatId: string,
+  runId: string,
+  telegramChatId?: string,
+  options: ControlledRunOptions = {},
+): Promise<ControlledRun> {
   let resolveEntered!: () => void;
   let resolveRelease!: () => void;
   const gate = {
@@ -45,7 +56,7 @@ async function startControlledRun(chatId: string, runId: string, telegramChatId?
   const result = agentRegistry.startAgent(
     chatId,
     'controlled steering test',
-    [],
+    options.history || [],
     'think',
     'test-user',
     {
@@ -57,9 +68,10 @@ async function startControlledRun(chatId: string, runId: string, telegramChatId?
       exportTranscript: false,
       selectedModelProvider: 'openai',
       selectedModelName: 'test-model',
+      ...options.pinnedContext,
       ...(telegramChatId ? { telegram: { chatId: telegramChatId } } : {}),
     },
-    [],
+    options.mediaAttachments || [],
     'Test User',
     undefined,
     undefined,
@@ -176,6 +188,71 @@ async function testStopDropsUndrainedGuidance(): Promise<void> {
   }
 }
 
+async function testArchivedRunReleasesConversationPayloads(): Promise<void> {
+  const chatId = `archive-retention-${Date.now()}`;
+  const firstRunId = `archive-first-${Date.now()}`;
+  const secondRunId = `archive-second-${Date.now()}`;
+  const originalHistory = [{ role: 'user', parts: [{ text: 'old history '.repeat(20_000) }] }];
+  const originalAttachment = { name: 'large-image.png', data: 'a'.repeat(100_000) };
+  const contextCompaction = { enabled: true, threshold: 0.8 };
+  const proxyTaskPrompt = 'Review the archived proxy task exactly.';
+  const first = await startControlledRun(chatId, firstRunId, undefined, {
+    history: originalHistory,
+    mediaAttachments: [originalAttachment],
+    pinnedContext: {
+      contextCompaction,
+      selectedModelProvider: 'openai',
+      selectedModelName: 'test-model',
+      thinkingLevel: 'high',
+      autonomy: { origin: 'proxy_manager', proxyTaskId: 'proxy-archive-test', proxyTaskPrompt },
+      largeUnusedContext: 'release me '.repeat(10_000),
+    },
+  });
+  const firstExecution = (agentRegistry as any).executions.get(chatId);
+  try {
+    first.release();
+    await firstExecution.promise;
+    assert.equal(firstExecution.status, 'completed');
+
+    const successorHistory = [{ role: 'user', parts: [{ text: 'successor history' }] }];
+    const successorAttachment = { name: 'successor.txt', data: 'keep this active payload' };
+    const second = await startControlledRun(chatId, secondRunId, undefined, {
+      history: successorHistory,
+      mediaAttachments: [successorAttachment],
+    });
+    try {
+      const archived = (agentRegistry as any).archivedExecutions.get(chatId)
+        .find((execution: any) => execution.runId === firstRunId);
+      assert.ok(archived, 'the completed predecessor should remain pollable after a successor starts');
+      assert.deepEqual(archived.launchSpec.history, []);
+      assert.deepEqual(archived.launchSpec.mediaAttachments, []);
+      assert.deepEqual(archived.launchSpec.pinnedContext, {
+        contextCompaction,
+        selectedModelProvider: 'openai',
+        selectedModelName: 'test-model',
+        thinkingLevel: 'high',
+        autonomy: { origin: 'proxy_manager', proxyTaskId: 'proxy-archive-test', proxyTaskPrompt },
+      });
+
+      const archivedPoll = agentRegistry.getTraces(chatId, -1, firstRunId);
+      assert.equal(archivedPoll.status, 'completed');
+      assert.equal(archivedPoll.finalAnswer, 'controlled test answer');
+      const recoveredUserAction = archivedPoll.traces.find((trace: any) => trace.type === 'user_action');
+      assert.equal(recoveredUserAction?.text, proxyTaskPrompt);
+      assert.equal(recoveredUserAction?.selectedModelProvider, 'openai');
+      assert.equal(recoveredUserAction?.selectedModelName, 'test-model');
+
+      const active = (agentRegistry as any).executions.get(chatId);
+      assert.equal(active.launchSpec.history[0], successorHistory[0]);
+      assert.equal(active.launchSpec.mediaAttachments[0], successorAttachment);
+    } finally {
+      await settle(second);
+    }
+  } finally {
+    if (gates.has(first.chatId)) await settle(first);
+  }
+}
+
 async function testSlowQueueReadDoesNotHoldOtherLiveChats(): Promise<void> {
   const workspace = await mkdtemp(path.join(tmpdir(), 'eterx-parallel-polls-'));
   const previousWorkspace = process.env.ETERX_WORKSPACE_ROOT;
@@ -259,6 +336,7 @@ async function main(): Promise<void> {
     await testRouteBindsLegacyAdmissionToCurrentRun();
     await testDuplicateSteeringIdsAreIdempotent();
     await testStopDropsUndrainedGuidance();
+    await testArchivedRunReleasesConversationPayloads();
     await testSlowQueueReadDoesNotHoldOtherLiveChats();
     console.log('Agent steering integration checks passed.');
   } finally {

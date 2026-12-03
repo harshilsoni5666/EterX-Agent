@@ -1,4 +1,5 @@
 import fs from 'fs-extra';
+import { writeFile } from 'node:fs/promises';
 import os from 'os';
 import path from 'path';
 import { createHash, randomUUID } from 'crypto';
@@ -30,6 +31,7 @@ const CHAT_STORE_BACKUP_PATH = path.join(CHAT_STORE_DIR, 'chats.backup.json');
 const CHAT_STORE_VERSION = 1;
 const RETRYABLE_FILE_ERRORS = ['EPERM', 'EACCES', 'EBUSY', 'EAGAIN'];
 const CHAT_DELTA_REVISION_LIMIT = 128;
+const CHAT_SNAPSHOT_CHUNK_CHARS = 256 * 1024;
 
 export interface PersistedChatSnapshot {
   version: number;
@@ -716,13 +718,29 @@ async function replaceSnapshotFile(source: string, target: string): Promise<void
   }
 }
 
+function* serializeChatSnapshot(snapshot: PersistedChatSnapshot): Iterable<string> {
+  const { chats, ...metadata } = snapshot;
+  let chunk = `${JSON.stringify(metadata).slice(0, -1)},"chats":[`;
+  for (let index = 0; index < chats.length; index += 1) {
+    if (index > 0) chunk += ',';
+    chunk += JSON.stringify(chats[index]) ?? 'null';
+    if (chunk.length >= CHAT_SNAPSHOT_CHUNK_CHARS) {
+      yield chunk;
+      chunk = '';
+    }
+  }
+  yield `${chunk}]}\n`;
+}
+
 async function writeSnapshot(snapshot: PersistedChatSnapshot): Promise<void> {
   await fs.ensureDir(CHAT_STORE_DIR);
   const id = randomUUID();
   const temporaryPath = path.join(CHAT_STORE_DIR, `.chats.${id}.tmp`);
   const temporaryBackup = path.join(CHAT_STORE_DIR, `.chats-backup.${id}.tmp`);
   try {
-    await fs.writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, { encoding: 'utf8', mode: 0o600, flush: true });
+    // Yield between chunks so a large history save leaves time for live agent
+    // updates and never needs a string and buffer for the entire snapshot.
+    await writeFile(temporaryPath, serializeChatSnapshot(snapshot), { encoding: 'utf8', mode: 0o600, flush: true });
     if (chatStore.primarySignature !== null) {
       // A failed copy must leave the last good backup available for recovery.
       try {

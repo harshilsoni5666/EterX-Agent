@@ -5,6 +5,13 @@ import {
   mergeThoughtStreamTrace,
   shouldRenderThoughtStream,
 } from '../src/lib/thought-stream-lifecycle';
+import {
+  createPlaybackHistory,
+  hasSeenPlaybackId,
+  matchesPreviouslyReadPlaybackText,
+  rememberPlaybackRender,
+  rememberPlaybackSource,
+} from '../src/lib/chat-playback-history';
 
 const thought = (
   text: string,
@@ -290,6 +297,41 @@ const thought = (
 
   assert.equal(logs[0].isStreaming, false, 'the provider shell must close at the response boundary');
   assert.equal(canonicalizeThoughtStreamLogs(logs).length, 0, 'closed empty provider shells must not remain in history');
+}
+
+{
+  const sourceOwner = 'turn:source';
+  const renderedOwner = 'turn:rendered';
+  const originalText = 'This previously displayed answer is long enough for replay matching.';
+  const history = createPlaybackHistory([
+    { id: 'answer:old', owner: sourceOwner, text: originalText },
+    { id: 'work_note:empty', owner: sourceOwner, text: '' },
+  ]);
+  const owners = new Map([['answer:old', sourceOwner], ['work_note:empty', sourceOwner]]);
+  assert.equal(hasSeenPlaybackId(history, 'answer:old'), true);
+  assert.equal(hasSeenPlaybackId(history, 'work_note:empty'), true, 'empty source IDs remain replay-gated');
+
+  const duplicateHistory = createPlaybackHistory([{ id: 'duplicate', owner: sourceOwner, text: originalText }, { id: 'duplicate', owner: renderedOwner, text: '' }]);
+  assert.equal(duplicateHistory.records.get('duplicate')?.source?.text, originalText, 'a trailing empty duplicate must not erase source text');
+  rememberPlaybackRender(history, 'answer:old', sourceOwner, originalText);
+  assert.equal(history.records.get('answer:old')?.source, history.records.get('answer:old')?.rendered, 'matching variants share one retained text object');
+  rememberPlaybackSource(history, { id: 'answer:old', owner: sourceOwner, text: '  ' });
+  assert.equal(history.records.get('answer:old')?.source?.text, originalText, 'an empty update retains its last nonempty source');
+  rememberPlaybackRender(history, 'answer:old', renderedOwner, `${originalText} normalized`);
+  assert.equal(history.records.get('answer:old')?.source?.owner, sourceOwner);
+  assert.equal(history.records.get('answer:old')?.rendered?.owner, renderedOwner);
+  assert.equal(matchesPreviouslyReadPlaybackText(history, renderedOwner, `${originalText} normalized`, owners), true, 'renderer text retains its own owner');
+  rememberPlaybackRender(history, 'answer:old', sourceOwner, originalText);
+  rememberPlaybackSource(history, { id: 'answer:old', owner: sourceOwner, text: `${originalText} updated` });
+  assert.equal(history.records.get('answer:old')?.rendered?.text, originalText, 'source growth retains an identical prior renderer snapshot');
+  assert.equal(matchesPreviouslyReadPlaybackText(history, sourceOwner, originalText, owners), true, 'the retained renderer snapshot suppresses replay');
+  const replacementPrefix = originalText.slice(0, 32);
+  assert.equal(matchesPreviouslyReadPlaybackText(history, sourceOwner, replacementPrefix, owners), false, 'a mounted event is not prefix-matched');
+  assert.equal(matchesPreviouslyReadPlaybackText(history, sourceOwner, replacementPrefix, new Map()), true, 'a disappeared event can match its prior prefix');
+
+  rememberPlaybackRender(history, 'answer:rendered-only', sourceOwner, originalText);
+  assert.equal(hasSeenPlaybackId(history, 'answer:rendered-only'), false, 'renderer-only history must not mark a source ID as seen');
+  assert.equal(matchesPreviouslyReadPlaybackText(history, sourceOwner, originalText, new Map()), true, 'renderer-only text still participates in replacement matching');
 }
 
 console.log('Thought stream lifecycle integration checks passed.');

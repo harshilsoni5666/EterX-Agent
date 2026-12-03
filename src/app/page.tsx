@@ -4463,7 +4463,7 @@ function DeepWorkUI() {
         const logs = chatsRef.current.find(chat => chat.id === targetChatId)?.traceLogs || [];
         const activeRunId = requestedRunId || directChatRunsRef.current.get(targetChatId)?.id
           || pollRunIdRef.current.get(targetChatId);
-        const boundary = [...logs].reverse().find(log => isFeedTurnBoundary(log)
+        const boundary = logs.findLast(log => isFeedTurnBoundary(log)
           && (!activeRunId || log.runId === activeRunId || log.turnId === activeRunId));
         const runId = String(activeRunId || boundary?.runId || boundary?.turnId || '').trim();
         if (!runId) return;
@@ -5621,7 +5621,7 @@ function DeepWorkUI() {
               const isRunning = runningChatsRef.current.has(targetChatId);
               const allLogs = targetChat.traceLogs || [];
               const activeRunId = directChatRunsRef.current.get(targetChatId)?.id || pollRunIdRef.current.get(targetChatId);
-              const boundary = [...allLogs].reverse().find(log => isFeedTurnBoundary(log)
+              const boundary = allLogs.findLast(log => isFeedTurnBoundary(log)
                 && log.isLive !== true && log._queuedFollowUp !== true
                 && (!activeRunId || log.runId === activeRunId || log.turnId === activeRunId));
               const runId = String(activeRunId || boundary?.runId || boundary?.turnId || '');
@@ -5629,7 +5629,7 @@ function DeepWorkUI() {
                 : boundary ? allLogs.slice(allLogs.indexOf(boundary)) : [];
               const mainLogs = runLogs.filter(log => !log.subAgent && !log.subAgentId
                 && !log.subAgentChatId && !log.terminalTask && log.isLive !== true);
-              const terminal = [...mainLogs].reverse().find(isTerminalWorkTrace);
+              const terminal = mainLogs.findLast(isTerminalWorkTrace);
               const answer = mainLogs.findLast((log, index) => isConclusiveSettledAnswerTrace(log, index, mainLogs));
               const waitingForInput = !terminal && mainLogs.findLast(log => isPendingAskUser(log) && log.behavior !== 'continue');
               const terminalStatus = String(terminal?.status || terminal?.type || '').toLowerCase();
@@ -7517,7 +7517,7 @@ function DeepWorkUI() {
       const latestTurnLogs = latestUserBoundaryIndex >= 0
         ? chatLogs.slice(latestUserBoundaryIndex)
         : chatLogs;
-      const latestMainModelTrace = [...latestTurnLogs].reverse().find((log: any) =>
+      const latestMainModelTrace = latestTurnLogs.findLast((log: any) =>
         log?.type === 'model_selection' &&
         !log?.subAgentId &&
         !log?.subAgentChatId &&
@@ -8197,7 +8197,7 @@ function DeepWorkUI() {
       // Use passed title or fall back to finding in current state (for background updates)
       const existingTitle = currentTitle || ownerChat.title || DEFAULT_CHAT_TITLE;
       const existingTitleRevision = Number(ownerChat.titleUpdatedAt || 0);
-      const owningUser = [...(ownerChat.traceLogs || [])].reverse().find((log: any) => log?.type === 'user_action');
+      const owningUser = (ownerChat.traceLogs || []).findLast((log: any) => log?.type === 'user_action');
 
       const generated = await fetchGeneratedTitle(history, existingTitle, mode, titleModel, controller.signal);
       // A later user turn may have replaced this naming request while the
@@ -8531,14 +8531,9 @@ function DeepWorkUI() {
     const logs: any[] = canonicalizeThoughtStreamLogs(
       ensureStableFeedPresentationIds(normalizeBuilderUserActionLogs(baseLogs), ownerChatId),
     );
-    const lastBoundaryIdx = logs.reduceRight((found, log, index) =>
-      found === -1 && isFeedTurnBoundary(log) ? index : found,
-    -1);
-    const incomingRunId = String(
-      traces.find((trace: any) => trace?.runId || trace?.turnId)?.runId ||
-      traces.find((trace: any) => trace?.runId || trace?.turnId)?.turnId ||
-      ''
-    ).trim();
+    const lastBoundaryIdx = logs.findLastIndex(isFeedTurnBoundary);
+    const incomingRunTrace = traces.find((trace: any) => trace?.runId || trace?.turnId);
+    const incomingRunId = String(incomingRunTrace?.runId || incomingRunTrace?.turnId || '').trim();
     let currentTurnStart = lastBoundaryIdx >= 0 ? lastBoundaryIdx + 1 : 0;
     let currentTurnId = String(
       (lastBoundaryIdx >= 0 ? logs[lastBoundaryIdx]?.turnId || logs[lastBoundaryIdx]?.runId : incomingRunId) || ''
@@ -8546,14 +8541,15 @@ function DeepWorkUI() {
     // Proxy guidance creates another visible user boundary inside the same
     // server run. Trace indices remain run-scoped, so catch-up snapshots must
     // deduplicate against the whole run rather than only the latest bubble.
-    const dedupScope = incomingRunId
-      ? logs.filter((log: any) => String(log?.runId || log?.turnId || '').trim() === incomingRunId)
-      : lastBoundaryIdx >= 0 ? logs.slice(lastBoundaryIdx) : logs;
-    const seenTraceIdx = new Set(
-      dedupScope
-        .map((log: any) => log?._traceIdx)
-        .filter((idx: any) => idx !== undefined && idx !== null)
-    );
+    const seenTraceIdx = new Set<any>();
+    const dedupStart = incomingRunId ? 0 : Math.max(0, lastBoundaryIdx);
+    for (let index = dedupStart; index < logs.length; index += 1) {
+      const log = logs[index];
+      const traceIdx = log?._traceIdx;
+      if (traceIdx === undefined || traceIdx === null) continue;
+      if (incomingRunId && String(log?.runId || log?.turnId || '').trim() !== incomingRunId) continue;
+      seenTraceIdx.add(traceIdx);
+    }
     for (const trace of orderServerTraces(traces)) {
       // Trace indices restart between runs but remain stable across all
       // delegated turns inside one run.
@@ -9206,7 +9202,7 @@ function DeepWorkUI() {
     existingLogs: any[],
     runIdentity: { runId?: string; startedAt?: number } = {}
   ) => {
-    const latestUserLog = [...existingLogs].reverse().find((log: any) => log?.type === 'user_action');
+    const latestUserLog = existingLogs.findLast((log: any) => log?.type === 'user_action');
     if (!latestUserLog) return true;
 
     const latestRunId = String(latestUserLog.runId || latestUserLog.turnId || '').trim();
@@ -9258,7 +9254,7 @@ function DeepWorkUI() {
     // preceding run, then append it as a new conversation turn.
     if (!canMergeServerRunIntoLatestTurn(existingLogs, runIdentity)) {
       const existingRunBoundary = incomingRunId
-        ? [...existingLogs].reverse().find((log: any) =>
+        ? existingLogs.findLast((log: any) =>
             isFeedTurnBoundary(log) && (
               String(log?.runId || '').trim() === incomingRunId ||
               (!String(log?.runId || '').trim() && String(log?.turnId || '').trim() === incomingRunId)
@@ -9305,7 +9301,7 @@ function DeepWorkUI() {
     // Catch-up endpoints return a full run snapshot. Feed that snapshot through
     // the same semantic upsert rules as live polling so streaming thoughts,
     // work notes, answers, previews, and console output retain one stable row.
-    const latestUserLog = [...existingLogs].reverse().find((log: any) => log?.type === 'user_action');
+    const latestUserLog = existingLogs.findLast((log: any) => log?.type === 'user_action');
     const turnId = String(latestUserLog?.turnId || latestUserLog?.runId || runIdentity.runId || '').trim();
     const ownedTraces = scopedTraces.map((trace: any) => ({
       ...trace,
@@ -9344,7 +9340,7 @@ function DeepWorkUI() {
     if (!isTerminalAgentStatus(data?.status)) return mergedLogs;
 
     const runId = String(data?.runId || '').trim();
-    const terminalTrace = [...mergedLogs].reverse().find((log: any) =>
+    const terminalTrace = mergedLogs.findLast((log: any) =>
       log?.mainTurnTerminal === true &&
       (!runId || !String(log?.runId || '').trim() || String(log.runId).trim() === runId)
     );
@@ -10106,7 +10102,7 @@ function DeepWorkUI() {
                   chatId,
                 ),
               );
-              const latestExistingUser = [...logs].reverse().find((log: any) => log?.type === 'user_action');
+              const latestExistingUser = logs.findLast((log: any) => log?.type === 'user_action');
               const latestExistingRunId = String(latestExistingUser?.runId || latestExistingUser?.turnId || '').trim();
               const hasAuthoritativeSuccessorTurn = Boolean(
                 activeRunId &&
@@ -11407,7 +11403,7 @@ function DeepWorkUI() {
       flushBackgroundChatUpdates(targetChatId);
     }
     const targetLogs = chatsRef.current.find(chat => chat.id === targetChatId)?.traceLogs || [];
-    const targetUserLog = [...targetLogs].reverse().find((log: any) => log?.type === 'user_action');
+    const targetUserLog = targetLogs.findLast((log: any) => log?.type === 'user_action');
     const targetRunId = String(
       expectedRunId ||
       pollRunIdRef.current.get(targetChatId) ||
@@ -11441,7 +11437,7 @@ function DeepWorkUI() {
           steeringIds: [newSteering.id],
           ownerChatId: targetChatId,
           ...(targetRunId ? { runId: targetRunId } : {}),
-          turnId: String([...targetLogs].reverse().find(isFeedTurnBoundary)?.turnId || targetRunId),
+          turnId: String(targetLogs.findLast(isFeedTurnBoundary)?.turnId || targetRunId),
           timestamp: steeringCreatedAt,
           startTime: steeringCreatedAt,
           endTime: steeringCreatedAt,
@@ -12054,10 +12050,10 @@ function DeepWorkUI() {
     const selectedSurfaceLogs = ownerChatId
       ? chatsRef.current.find(chat => chat.id === ownerChatId)?.traceLogs || traceLogsRef.current
       : traceLogsRef.current;
-    const selectedAgentLog = [...selectedSurfaceLogs].reverse().find((log: any) => {
+    const selectedAgentLog = selectedSurfaceLogs.findLast((log: any) => {
       return agentIdentitiesOverlap(log, activeSubAgentTab);
     });
-    const selectedAgentDetailOwner = [...selectedSurfaceLogs].reverse().find((log: any) =>
+    const selectedAgentDetailOwner = selectedSurfaceLogs.findLast((log: any) =>
       Array.isArray(log?.agentDetails) && log.agentDetails.some((detail: any) =>
         agentIdentitiesOverlap(detail, activeSubAgentTab)
       )
@@ -12087,7 +12083,7 @@ function DeepWorkUI() {
     if (!agentName || !chatId || !selectedRunId) return;
     const rootRunId = String(selectedAgentRun?.runId || pollRunIdRef.current.get(chatId) || '').trim();
     const subAgentSurfaceState = composerStatesRef.current[composerStateKey(chatId, selectedTabIdentity)];
-    const latestRuntimeSelection = [...selectedSurfaceLogs].reverse().find((log: any) =>
+    const latestRuntimeSelection = selectedSurfaceLogs.findLast((log: any) =>
       log?.type === 'model_selection' && agentIdentitiesOverlap(log, activeSubAgentTab)
     );
     const runtimeModelSelection = latestRuntimeSelection?.provider && latestRuntimeSelection?.model
@@ -15429,7 +15425,7 @@ function DeepWorkUI() {
     : undefined;
   const activeQueryOwnedModelSelection = useMemo(() => {
     if (!activeChatId) return undefined;
-    const boundary = [...traceLogs].reverse().find((log: any) => log?.type === 'user_action');
+    const boundary = traceLogs.findLast((log: any) => log?.type === 'user_action');
     const encodedSelection = String(boundary?.modelSelection || '').trim();
     if (parseModelEntryKey(encodedSelection)) return encodedSelection;
     const provider = String(boundary?.selectedModelProvider || '').trim();
@@ -16058,7 +16054,7 @@ function DeepWorkUI() {
         console.error(`[AgentControl] Failed to ${ action } "${ agentName }":`, error);
         setChatLogsById(chatId, previous => {
           const identity = selectedSubAgent?.subAgentChatId || selectedSubAgent?.subAgentId || activeSubAgentTab;
-          const owner = [...previous].reverse().find(log =>
+          const owner = previous.findLast(log =>
             agentIdentitiesOverlap(log, selectedSubAgent || identity) &&
             String(log?.runId || '').trim() && String(log?.turnId || '').trim()
           );

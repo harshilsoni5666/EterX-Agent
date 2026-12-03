@@ -197,6 +197,23 @@ async function main(): Promise<void> {
     assert.equal((await fs.readJson(primary)).savedAt, 500);
     assert.equal(await fs.readFile(backup, 'utf8'), originalBackup);
 
+    const longChat = {
+      id: 'large-snapshot', title: 'Large snapshot',
+      traceLogs: [{ id: 'large-answer', type: 'answer', text: 'Café 🛠 "quoted"\n'.repeat(20_000) }],
+    };
+    const { applied, ...expectedSnapshot } = await saveChatSnapshot([
+      longChat, { id: 'after-large-snapshot', traceLogs: [] },
+    ], 600, 'large-snapshot-save');
+    assert.ok(applied);
+    const largeSnapshot = await fs.readFile(primary, 'utf8');
+    assert.deepEqual(JSON.parse(largeSnapshot), JSON.parse(JSON.stringify(expectedSnapshot)));
+
+    await assert.rejects(saveChatSnapshot([
+      longChat, { id: 'invalid-snapshot-chat', traceLogs: [], value: BigInt(1) },
+    ], 700), TypeError);
+    assert.equal(await fs.readFile(primary, 'utf8'), largeSnapshot, 'a partially written snapshot must stay temporary');
+    assert.equal((await fs.readdir(chatDirectory)).some(file => file.endsWith('.tmp')), false);
+
     console.log('Chat store checks passed: exact dialogue recovery and safe snapshot backup.');
   } finally {
     assert.equal(path.dirname(path.resolve(root)), path.resolve(os.tmpdir()));
