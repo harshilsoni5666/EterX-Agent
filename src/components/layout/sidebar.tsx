@@ -2762,7 +2762,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           <SidebarScopeMenuItem
                             key={project.path}
                             label={<ProjectPickerLabel project={project} />}
-                            title={project.path}
+                            title={project.label}
                             icon={<FolderClosed className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
                             selected={chatWorkspaceKey(activeProject?.path) === chatWorkspaceKey(project.path)}
                             onSelect={() => handleScopeSelect({ kind: 'project', path: project.path })}
@@ -3517,7 +3517,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     type="button"
                     role="menuitemradio"
                     aria-checked={isCurrent}
-                    title={path || 'No project'}
+                    title={project?.label ?? 'No project'}
                     className={pickerStyles.row}
                     onClick={() => {
                       const chatId = menuState.id;

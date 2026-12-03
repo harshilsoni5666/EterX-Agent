@@ -34,14 +34,14 @@ export function ProjectPickerSearch({ value, onChange, autoFocus = false, placeh
   );
 }
 
-export function ProjectPickerLabel({ project }: { project: ProjectFolderChoice }) {
+export function ProjectPickerLabel({ project, showPath = false }: { project: ProjectFolderChoice; showPath?: boolean }) {
   return (
     <span className={styles.label}>
       <span className={styles.labelLine}>
         <span className={styles.name}>{project.name}</span>
         {project.suffix !== undefined && <span className={styles.suffix}>({project.suffix})</span>}
       </span>
-      {project.hasSameName && <small className={styles.detail} dir="auto">{project.path}</small>}
+      {showPath && project.hasSameName && <small className={styles.detail} dir="auto">{project.path}</small>}
     </span>
   );
 }
@@ -156,7 +156,7 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
           return (
             <button key={project.key} type="button" disabled={locked} title={project.path} aria-pressed={selected} className={styles.row} onClick={() => select(project.path)}>
               <FolderClosed className={styles.icon} strokeWidth={1.8} aria-hidden="true" />
-              <ProjectPickerLabel project={project} />
+              <ProjectPickerLabel project={project} showPath />
               {selected && <Check className={styles.check} strokeWidth={2} aria-hidden="true" />}
             </button>
           );
