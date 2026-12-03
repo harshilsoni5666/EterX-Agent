@@ -5,6 +5,7 @@ import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History
 import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
 import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
+import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
@@ -24,7 +25,6 @@ const SIDEBAR_DEFAULT_WIDTH = 308;
 const SIDEBAR_LEGACY_DEFAULT_WIDTH = 256;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
-const SIDEBAR_SCOPE_MENU_MAX_WIDTH = 200;
 const SIDEBAR_AUTO_CLOSE_EDGE = 28;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
 const CHAT_MENU_INSET = 8;
@@ -391,7 +391,7 @@ function SidebarScopeMenuItem({ label, icon, selected, onSelect }: {
   onSelect: () => void;
 }) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={selected} title={label}
+    <button type="button" role="menuitemradio" aria-checked={selected} data-menu-autofocus={selected || undefined} title={label}
       onClick={onSelect} className="eterx-sidebar-action-item">
       {icon}
       <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -1038,24 +1038,6 @@ const lightweightSidebarCss = `
     font-variant-numeric: tabular-nums;
   }
 
-  .eterx-sidebar-project-filter {
-    width: max-content;
-    min-width: 0;
-    max-width: 100%;
-    flex: 0 1 auto;
-    min-height: 26px;
-    -webkit-tap-highlight-color: transparent;
-    background: transparent;
-  }
-
-  .eterx-sidebar-project-filter:hover,
-  .eterx-sidebar-project-filter:focus-visible,
-  .eterx-sidebar-project-filter.is-open {
-    background: var(--sidebar-active-bg);
-    border-color: transparent !important;
-    box-shadow: none;
-  }
-
   .eterx-sidebar-shell .eterx-sidebar-chat-row {
     --sidebar-hover-bg: var(--sidebar-chat-hover-bg);
     --sidebar-active-bg: var(--sidebar-chat-active-bg);
@@ -1072,25 +1054,6 @@ const lightweightSidebarCss = `
     background: var(--sidebar-hover-bg) !important;
     color: var(--sidebar-hover-text) !important;
     outline: none !important;
-  }
-
-  .eterx-sidebar-scope-label {
-    --scope-label-fade-size: 14px;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: clip;
-    text-align: start;
-    padding-inline-end: var(--scope-label-fade-size);
-    mask-image: linear-gradient(var(--scope-label-fade-direction, to right), #000 calc(100% - var(--scope-label-fade-size)), transparent);
-  }
-
-  .eterx-sidebar-scope-label:dir(rtl) {
-    --scope-label-fade-direction: to left;
-  }
-
-  .eterx-sidebar-project-filter .eterx-sidebar-scope-label {
-    --scope-label-fade-size: 8px;
   }
 
   .eterx-sidebar-project-search {
@@ -1773,12 +1736,15 @@ export const Sidebar = React.memo<SidebarProps>(
   const importFolders = React.useMemo(() => [...new Set([
     ...chats.map(chat => chat.importFolder), selectedImportFolder,
   ].filter((folder): folder is string => Boolean(folder)))].sort((a, b) => a.localeCompare(b)), [chats, selectedImportFolder]);
-  const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
-  const [projectMenuPosition, setProjectMenuPosition] = React.useState({ top: 0, left: 0, width: SIDEBAR_SCOPE_MENU_MAX_WIDTH });
-  const projectMenuRef = React.useRef<HTMLDivElement>(null);
-  const projectMenuPortalRef = React.useRef<HTMLDivElement>(null);
-  const projectMenuScrollRef = React.useRef<HTMLDivElement>(null);
-  const [projectMenuScrollFades, updateProjectMenuScrollFades] = useSidebarScrollFades();
+  const [scopeMenuOpen, setScopeMenuOpen] = React.useState(false);
+  const scopeMenuId = React.useId();
+  const scopeMenuAnchorRef = React.useRef<HTMLDivElement>(null);
+  const scopeMenuTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const scopeMenuRef = React.useRef<HTMLDivElement>(null);
+  const closeScopeMenu = React.useCallback((restoreFocus = false) => {
+    if (restoreFocus) scopeMenuTriggerRef.current?.focus({ preventScroll: true });
+    setScopeMenuOpen(false);
+  }, []);
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
   const snoozeTriggerRef = React.useRef<HTMLButtonElement>(null);
   const returnFocusToSnooze = React.useRef(false);
@@ -1952,6 +1918,8 @@ export const Sidebar = React.memo<SidebarProps>(
     [projects, selectedProjectPath],
   );
   const scopeLabel = focusMode ? 'Focus mode' : selectedImportFolder || activeProject?.name || 'Recents';
+  const ScopeIcon = focusMode ? ListFilter : chatScope.kind === 'recents' ? History : FolderClosed;
+  const ScopeChevron = scopeMenuOpen ? ChevronUp : ChevronDown;
   const filteredChats = React.useMemo(
     () => chatScope.kind === 'recents' ? chats : chats.filter(chat => chatMatchesScope(chat, chatScope)),
     [chats, chatScope],
@@ -1986,36 +1954,39 @@ export const Sidebar = React.memo<SidebarProps>(
   );
 
   React.useEffect(() => {
-    if (!projectMenuOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!projectMenuRef.current?.contains(event.target as Node) && !projectMenuPortalRef.current?.contains(event.target as Node)) {
-        setProjectMenuOpen(false);
-      }
+    if (!scopeMenuOpen) return;
+    if (!isOpen) {
+      closeScopeMenu();
+      return;
+    }
+    const dismissOutside = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (!scopeMenuTriggerRef.current?.contains(target) && !scopeMenuRef.current?.contains(target)) closeScopeMenu();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setProjectMenuOpen(false);
-        window.requestAnimationFrame(() => projectMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
+        closeScopeMenu(true);
       }
     };
-    document.addEventListener('pointerdown', handlePointerDown);
+    const frameId = window.requestAnimationFrame(() => {
+      const menu = scopeMenuRef.current;
+      const selected = menu?.querySelector<HTMLButtonElement>('[data-menu-autofocus]');
+      const item = selected ?? menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]');
+      item?.focus({ preventScroll: true });
+      item?.scrollIntoView({ block: 'nearest' });
+    });
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
+      window.cancelAnimationFrame(frameId);
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('focusin', dismissOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [projectMenuOpen]);
-
-  React.useEffect(() => {
-    if (!projectMenuOpen) return;
-    const frameId = window.requestAnimationFrame(() => {
-      const menu = projectMenuPortalRef.current;
-      const selected = menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]');
-      (selected || menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]'))?.focus();
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [projectMenuOpen]);
+  }, [closeScopeMenu, isOpen, scopeMenuOpen]);
 
   React.useEffect(() => {
     if (!menuState) {
@@ -2183,19 +2154,6 @@ export const Sidebar = React.memo<SidebarProps>(
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
-  React.useEffect(() => {
-    const container = projectMenuScrollRef.current;
-    if (!container) return;
-
-    const refreshFades = () => updateProjectMenuScrollFades(container);
-    refreshFades();
-
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(refreshFades);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [isOpen, isSelectMode, projectMenuOpen, importFolders.length, projects.length, updateProjectMenuScrollFades]);
-
   // Smart drag selection states
   const [isDragSelecting, setIsDragSelecting] = React.useState(false);
   const [dragSelectState, setDragSelectState] = React.useState<boolean>(true);
@@ -2211,7 +2169,7 @@ export const Sidebar = React.memo<SidebarProps>(
       previousFocusGroupRef.current = focusGroup;
       revealedActiveChatRef.current = null;
       setVisibleChatCount(requiredCount);
-      setProjectMenuOpen(false);
+      setScopeMenuOpen(false);
       setMenuState(null);
       setIsSelectMode(false);
       setSelectedChatIds(new Set());
@@ -2498,7 +2456,7 @@ export const Sidebar = React.memo<SidebarProps>(
   const enterSelectMode = React.useCallback(() => {
     if (displayedChats.length === 0) return;
     setMenuState(null);
-    setProjectMenuOpen(false);
+    setScopeMenuOpen(false);
     setShowDeleteConfirm(false);
     setIsSelectMode(true);
     commitSelectedChatIds(new Set());
@@ -2563,10 +2521,9 @@ export const Sidebar = React.memo<SidebarProps>(
   };
 
   const handleScopeSelect = (scope: ChatScope, group: FocusGroup | null = null) => {
-    setProjectMenuOpen(false);
+    closeScopeMenu(true);
     changeFocusGroup(group);
     startProjectTransition(() => onChatScopeChange(scope));
-    window.requestAnimationFrame(() => projectMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
   };
 
   React.useEffect(() => {
@@ -2746,111 +2703,104 @@ export const Sidebar = React.memo<SidebarProps>(
             <div className="eterx-sidebar-recents min-h-0 flex-1 mt-0 ml-1 mr-1 mb-1 bg-transparent rounded-[16px] border border-transparent flex flex-col py-3 overflow-hidden relative">
               <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-transparent" />
               <div className="flex items-center justify-between pl-3.5 pr-1.5 mb-1.5 min-h-[26px] relative z-30">
-                <div ref={projectMenuRef} className="relative flex min-w-0 flex-1">
+                <div ref={scopeMenuAnchorRef} className="relative flex min-w-0 flex-1">
                   {isSelectMode ? (
                     <span className="eterx-sidebar-section-title text-[13px] font-medium text-[var(--sidebar-muted-text)] tracking-normal shrink-0 transition-colors duration-150">
                       {`${ selectedCount } selected`}
                     </span>
                   ) : (
                     <button
+                      ref={scopeMenuTriggerRef}
                       type="button"
                       aria-label={`Chat scope: ${scopeLabel}`}
                       title={scopeLabel}
                       aria-haspopup="menu"
-                      aria-expanded={projectMenuOpen}
+                      aria-expanded={scopeMenuOpen}
+                      aria-controls={scopeMenuOpen ? scopeMenuId : undefined}
                       onClick={(event) => {
                         event.stopPropagation();
-                        const bounds = event.currentTarget.getBoundingClientRect();
-                        const menuWidth = Math.min(SIDEBAR_SCOPE_MENU_MAX_WIDTH, Math.max(180, sidebarWidth - 48), window.innerWidth - 16);
-                        setProjectMenuPosition({
-                          top: Math.round(bounds.bottom + 6),
-                          left: Math.max(8, Math.min(Math.round(bounds.left), window.innerWidth - menuWidth - 8)),
-                          width: menuWidth,
-                        });
-                        setProjectMenuOpen(open => !open);
+                        setScopeMenuOpen(open => !open);
                       }}
-                      className={`eterx-sidebar-project-filter group/filter flex min-w-0 max-w-full items-center gap-1 rounded-full border border-transparent px-2 py-1 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:scale-[0.985] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] ${ projectMenuOpen ? 'is-open' : '' }`}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ArrowDown') return;
+                        event.preventDefault();
+                        setScopeMenuOpen(true);
+                      }}
+                      className="eterx-sidebar-project-filter"
                     >
-                      <span className="eterx-sidebar-section-title eterx-sidebar-scope-label">
-                        {scopeLabel}
-                      </span>
-                      <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${ projectMenuOpen ? 'rotate-180' : '' }`} strokeWidth={2.1} />
+                      <ScopeIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span className="min-w-0 truncate">{scopeLabel}</span>
+                      <ScopeChevron size={12} strokeWidth={1.75} aria-hidden="true" />
                     </button>
                   )}
 
-                  {!isSelectMode && projectMenuOpen && typeof document !== 'undefined' && createPortal(
-                    <motion.div
-                      ref={projectMenuPortalRef}
-                      initial={reduceMotion ? false : { opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
+                  {!isSelectMode && scopeMenuOpen && (
+                    <AdaptiveMenu
+                      id={scopeMenuId}
+                      portalAnchorRef={scopeMenuAnchorRef}
+                      portalAlign="start"
+                      menuRef={scopeMenuRef}
+                      heightLimit={360}
+                      fade
                       role="menu"
                       aria-label="Chat scope"
                       aria-orientation="vertical"
                       onKeyDown={(event) => {
-                        if (event.key === 'Escape') {
-                          event.preventDefault();
-                          setProjectMenuOpen(false);
-                          window.requestAnimationFrame(() => projectMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
+                        if (event.key === 'Tab') {
+                          closeScopeMenu(true);
                           return;
                         }
                         handleMenuKeyboardNavigation(event);
                       }}
-                      style={{
-                        position: 'fixed',
-                        ...projectMenuPosition,
-                        maxHeight: `min(360px, calc(100dvh - ${projectMenuPosition.top + 8}px))`,
-                      }}
-                      className="eterx-sidebar-action-menu z-[120] flex min-w-0 flex-col overflow-hidden"
+                      className="eterx-sidebar-action-menu"
                     >
-                      <div
-                        ref={projectMenuScrollRef}
-                        onScroll={event => updateProjectMenuScrollFades(event.currentTarget)}
-                        data-fade-top={projectMenuScrollFades.top || undefined}
-                        data-fade-bottom={projectMenuScrollFades.bottom || undefined}
-                        className="eterx-sidebar-scroll-area min-h-0 overflow-y-auto"
-                      >
-                        <SidebarScopeMenuItem
-                          label="Recents"
-                          icon={<History strokeWidth={1.75} aria-hidden="true" />}
-                          selected={!focusMode && chatScope.kind === 'recents'}
-                          onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
-                        />
-                        <SidebarScopeMenuItem
-                          label="Focus mode"
-                          icon={<ListFilter strokeWidth={1.75} aria-hidden="true" />}
-                          selected={focusMode}
-                          onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE, focusGroup ?? 'attention')}
-                        />
-                        {(importFolders.length > 0 || projects.length > 0) && <div role="separator" className="eterx-sidebar-action-divider" />}
-                        {importFolders.length > 0 && <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-text)]">Folders</div>}
-                        {importFolders.map(folder => (
-                          <SidebarScopeMenuItem
-                            key={folder}
-                            label={folder}
-                            icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
-                            selected={selectedImportFolder === folder}
-                            onSelect={() => handleScopeSelect({ kind: 'folder', name: folder })}
-                          />
-                        ))}
-                        {importFolders.length > 0 && projects.length > 0 && (
-                          <>
-                            <div role="separator" className="eterx-sidebar-action-divider" />
-                            <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-text)]">Projects</div>
-                          </>
-                        )}
-                        {projects.map(project => (
-                          <SidebarScopeMenuItem
-                            key={project.path}
-                            label={project.name}
-                            icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
-                            selected={chatWorkspaceKey(activeProject?.path) === chatWorkspaceKey(project.path)}
-                            onSelect={() => handleScopeSelect({ kind: 'project', path: project.path })}
-                          />
-                        ))}
-                      </div>
-                    </motion.div>,
-                    document.body
+                      <SidebarScopeMenuItem
+                        label="Recents"
+                        icon={<History strokeWidth={1.75} aria-hidden="true" />}
+                        selected={!focusMode && chatScope.kind === 'recents'}
+                        onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
+                      />
+                      <SidebarScopeMenuItem
+                        label="Focus mode"
+                        icon={<ListFilter strokeWidth={1.75} aria-hidden="true" />}
+                        selected={focusMode}
+                        onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE, focusGroup ?? 'attention')}
+                      />
+                      {importFolders.length > 0 && (
+                        <>
+                          <div role="separator" className="eterx-sidebar-action-divider" />
+                          <div role="group" aria-label="Folders">
+                            <div className="eterx-sidebar-scope-heading" aria-hidden="true">Folders</div>
+                            {importFolders.map(folder => (
+                              <SidebarScopeMenuItem
+                                key={folder}
+                                label={folder}
+                                icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
+                                selected={selectedImportFolder === folder}
+                                onSelect={() => handleScopeSelect({ kind: 'folder', name: folder })}
+                              />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                      {projects.length > 0 && (
+                        <>
+                          <div role="separator" className="eterx-sidebar-action-divider" />
+                          <div role="group" aria-label="Projects">
+                            <div className="eterx-sidebar-scope-heading" aria-hidden="true">Projects</div>
+                            {projects.map(project => (
+                              <SidebarScopeMenuItem
+                                key={project.path}
+                                label={project.name}
+                                icon={<FolderClosed strokeWidth={1.75} aria-hidden="true" />}
+                                selected={chatWorkspaceKey(activeProject?.path) === chatWorkspaceKey(project.path)}
+                                onSelect={() => handleScopeSelect({ kind: 'project', path: project.path })}
+                              />
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </AdaptiveMenu>
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -3194,7 +3144,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     return focusWorkspace ? (
                       <FocusChatHover
                         key={chat.id}
-                        disabled={isSelectMode || Boolean(menuState) || projectMenuOpen || editingChatId === chat.id}
+                        disabled={isSelectMode || Boolean(menuState) || scopeMenuOpen || editingChatId === chat.id}
                         commits={focusCommits}
                         preview={
                           <FocusChatPreview
