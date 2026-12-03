@@ -39,10 +39,12 @@ export function DictationButton({ dictation, onClick, compact = false, disabled 
   compact?: boolean;
   disabled?: boolean;
 }) {
-  const { phase, message, audioLevel, cancel } = dictation;
+  const { phase, message, progress, audioLevel, cancel } = dictation;
   const idle = phase === 'idle';
   const listening = phase === 'listening';
   const busy = phase === 'starting' || phase === 'finishing';
+  const pendingLabel = phase === 'finishing' ? 'Transcribing…'
+    : progress === undefined ? 'Preparing…' : `Downloading ${progress}%`;
   const status = message || (phase === 'starting' ? 'Preparing microphone' : 'Transcribing audio');
   const label = idle ? 'Start voice dictation' : listening ? 'Finish voice dictation' : status;
 
@@ -56,7 +58,7 @@ export function DictationButton({ dictation, onClick, compact = false, disabled 
         </Tooltip>
       )}
       {listening && <RecordingActivity audioLevel={audioLevel} />}
-      {busy && <span className={styles.status} aria-hidden="true">{phase === 'starting' ? 'Preparing…' : 'Transcribing…'}</span>}
+      {busy && <span className={styles.status} aria-hidden="true">{pendingLabel}</span>}
       <span className="sr-only" role="status">{idle ? '' : listening ? 'Listening' : status}</span>
       <Tooltip text={label} side="top">
         <button

@@ -5799,7 +5799,7 @@ function DeepWorkUI() {
           thinkingCapabilities: configuredLiveProvider === 'gemini' ? resolvedLiveThinkingCapabilities : null,
           model: resolvedLiveMediaModel,
           workerModelSelection: defaultLiveWorker?.selection,
-          dictationModel: String(storedLiveSettings.dictationModel || 'large-v3-q5_0'),
+          dictationModel: typeof storedLiveSettings.dictationModel === 'string' ? storedLiveSettings.dictationModel : undefined,
           dictationLanguage: String(storedLiveSettings.dictationLanguage || 'auto'),
           includeThoughts: true,
           voice: resolvedLiveVoice,

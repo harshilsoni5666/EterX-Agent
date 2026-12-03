@@ -12,7 +12,20 @@ type ModelState = {
   error?: string;
 };
 type SpeechModel = ModelState & {
-  name: string; family: string; bytes: number; englishOnly: boolean; precision: string;
+  name: string;
+  bytes: number;
+  precision: string;
+  engine?: 'whisper.cpp' | 'transcribe.cpp';
+  languages?: string[];
+  englishWithAutoDetect?: boolean;
+};
+type SpeechModelCatalog = {
+  defaultModel: string;
+  defaultModels: Record<string, string>;
+  multilingualDefaultModel: string;
+  languages: Option[];
+  models: SpeechModel[];
+  error?: string;
 };
 type Props = {
   microphoneDeviceId: string;
@@ -27,6 +40,8 @@ type Props = {
 const formatSize = (bytes: number) => bytes >= 1_000_000_000
   ? `${(bytes / 1_000_000_000).toFixed(2)} GB` : `${Math.round(bytes / 1_000_000)} MB`;
 const isBusy = (state: ModelState) => ['preparing', 'downloading', 'verifying'].includes(state.status);
+const supportsLanguage = (model: SpeechModel, language: string) => language === 'auto'
+  || !model.languages || model.languages.includes(language);
 const Row = ({ title, searchTarget, description, children }: { title: string; searchTarget: string; description?: string; children: React.ReactNode }) => (
   <div data-settings-search-target={searchTarget} tabIndex={-1} className="eterx-settings-stack-row flex flex-wrap items-center justify-between gap-4">
     <div className="min-w-0 flex-1">
@@ -43,6 +58,8 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
   const [deviceBusy, setDeviceBusy] = useState(false);
   const [models, setModels] = useState<SpeechModel[]>([]);
   const [languages, setLanguages] = useState<Option[]>([]);
+  const [defaultModels, setDefaultModels] = useState<Record<string, string>>({});
+  const [multilingualDefault, setMultilingualDefault] = useState('');
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -92,11 +109,13 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
     try {
       const api = (window as any).electronAPI;
       if (!api?.getSpeechModelCatalog) throw new Error('Local speech model downloads are available in the EterX desktop app.');
-      const catalog = await api.getSpeechModelCatalog();
+      const catalog: SpeechModelCatalog = await api.getSpeechModelCatalog();
       if (catalog?.error || !Array.isArray(catalog?.models)) throw new Error(catalog?.error || 'Could not load speech models.');
       if (!mounted.current || request !== catalogRequest.current) return;
       setModels(catalog.models.map((model: SpeechModel) => ({ ...model, ...updates.current.get(model.id) })));
       setLanguages(catalog.languages || []);
+      setDefaultModels(catalog.defaultModels || { auto: catalog.defaultModel, en: catalog.defaultModel });
+      setMultilingualDefault(catalog.multilingualDefaultModel);
     } catch (error) {
       if (mounted.current && request === catalogRequest.current) setCatalogError(error instanceof Error ? error.message : 'Could not load speech models.');
     } finally {
@@ -159,11 +178,16 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
     ...microphones,
     ...(savedDeviceMissing ? [{ value: microphoneDeviceId, label: 'Saved microphone (unavailable)' }] : []),
   ];
-  const selected = models.find(model => model.id === modelId);
-  const languageConflict = selected?.englishOnly && language !== 'auto' && language !== 'en';
+  const appDefault = defaultModels[language] || multilingualDefault;
+  const selected = models.find(model => model.id === modelId) || models.find(model => model.id === appDefault);
+  const languageConflict = selected && !supportsLanguage(selected, language);
+  const languageLabel = (model: SpeechModel) => !model.languages || (model.engine === 'whisper.cpp' && model.languages.length > 1) ? 'Multilingual'
+    : model.languages.length === 1 ? `${languages.find(option => option.value === model.languages?.[0])?.label || 'English'} only`
+    : `${model.languages.length} languages`;
   const normalizedQuery = query.trim().toLowerCase();
   const visibleModels = models.filter(model => (!downloadedOnly || model.status === 'installed' || isBusy(model))
-    && `${model.name} ${model.id} ${model.precision} ${model.englishOnly ? 'english only' : 'multilingual'}`.toLowerCase().includes(normalizedQuery));
+    && [model.name, model.id, model.precision, languageLabel(model), ...(model.languages || []).map(code => languages.find(option => option.value === code)?.label)]
+      .join(' ').toLowerCase().includes(normalizedQuery));
 
   return (
     <div>
@@ -177,20 +201,21 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
         <Row title="Language" searchTarget="dictation-language" description="Language spoken during local dictation">
           <Select value={language} onChange={onLanguageChange} options={[{ value: 'auto', label: 'Auto-detect' }, ...languages]} className="w-[230px] max-w-full" />
         </Row>
-        <Row title="Speech model" searchTarget="speech-model" description={selected ? `${selected.name} · ${selected.precision} · ${formatSize(selected.bytes)}` : modelId === 'large-v3-q5_0' ? 'Whisper Large v3 · Q5 · Default' : modelId}>
+        <Row title="Speech model" searchTarget="speech-model" description={selected ? `${selected.name} · ${selected.precision} · ${formatSize(selected.bytes)}` : undefined}>
           <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls="speech-model-manager" className="flex items-center gap-2 rounded-lg bg-[var(--settings-control)] px-4 py-2 text-[13px] font-medium text-[var(--settings-text)] hover:bg-[var(--settings-surface-hover)] aria-expanded:bg-[var(--settings-selected)]">
             Manage models <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
           </button>
         </Row>
       </div>
       {(deviceMessage || savedDeviceMissing) && <p role="status" className="mt-2 text-[12px] text-[#A7A7A7]">{savedDeviceMissing ? 'The saved microphone is unavailable. Reconnect it or choose System default.' : deviceMessage}</p>}
-      {languageConflict && <p role="alert" className="mt-2 text-[12px] text-amber-400">The default model supports English only. Choose English, Auto-detect, or a multilingual model.</p>}
-      <p className="mt-2 text-[12px] text-[#A7A7A7]">Changes apply the next time you start the microphone. Speech models run locally; live voice chat uses its configured provider.</p>
+      {languageConflict && <p role="alert" className="mt-2 text-[12px] text-amber-400">The selected speech model does not support this language. Choose a different language or model.</p>}
+      <p className="mt-2 text-[12px] text-[#A7A7A7]">Changes apply the next time you start the microphone. Speech models run locally.</p>
 
       {expanded && <div id="speech-model-manager" className="eterx-settings-stack mt-4 overflow-hidden">
         <div className="p-4">
           <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">Local speech models</div>
-          <p className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[#A7A7A7]">Download a model, then select Use to make it the default. Large models generally need more memory and processing time. Q5 and Q8 reduce download size; Original uses the original model precision.</p>
+          <p className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[#A7A7A7]">Download a model, then select Use to make it the default. Larger models may need more memory and processing time. Q5 and Q8 are smaller downloads.</p>
+          {modelId && <button type="button" onClick={() => onModelChange('')} disabled={Boolean(usingModel)} className="mt-2 text-[12px] text-blue-400 hover:underline disabled:opacity-50">Use app default</button>}
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <label className="relative min-w-[160px] flex-1">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#888]" />
@@ -204,15 +229,17 @@ export function MicrophoneSettings({ microphoneDeviceId, language, modelId, onMi
         {actionError && <p role="alert" className="px-4 pt-3 text-[12px] text-red-400">{actionError}</p>}
         <div className="max-h-[390px] overflow-y-auto eterx-scrollbar">
           {visibleModels.map(model => {
-            const active = model.id === modelId;
+            const active = model.id === selected?.id;
             const busy = isBusy(model);
-            const incompatible = model.englishOnly && language !== 'auto' && language !== 'en';
+            const incompatible = !supportsLanguage(model, language);
             return <div key={model.id} className="eterx-settings-stack-row flex items-center gap-4">
               <div className="min-w-0 flex-1">
                 <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">{model.name} <span className="ml-1 text-[11px] font-normal text-[#A7A7A7]">{model.precision}</span></div>
-                <div className="eterx-setting-description mt-1 text-[11px] text-[#A7A7A7]">{formatSize(model.bytes)} · {model.englishOnly ? 'English only' : 'Multilingual'}{model.bundled ? ' · Included with EterX' : ''}</div>
+                <div className="eterx-setting-description mt-1 text-[11px] text-[#A7A7A7]">{formatSize(model.bytes)} · {languageLabel(model)}{model.bundled ? ' · Included with EterX' : ''}</div>
+                {active && model.status === 'available' && <p className="mt-1 text-[11px] text-blue-400">Default · Downloads on first use</p>}
                 {model.status === 'error' && <p className="mt-1 text-[11px] text-red-400">{model.error}</p>}
-                {incompatible && <p className="mt-1 text-[11px] text-amber-400">Select English or Auto-detect to use this model.</p>}
+                {incompatible && <p className="mt-1 text-[11px] text-amber-400">Choose a language this model supports to use it.</p>}
+                {language === 'auto' && model.englishWithAutoDetect && <p className="mt-1 text-[11px] text-[#A7A7A7]">Uses English with Auto-detect.</p>}
               </div>
               {busy ? <div className="flex shrink-0 items-center gap-2">
                 <div className="w-[92px]" role="progressbar" aria-label={`Downloading ${model.name} ${model.precision}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={model.progress}>

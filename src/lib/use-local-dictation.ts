@@ -11,6 +11,7 @@ type DictationEvent = {
   type: 'loading' | 'ready' | 'processing' | 'capture-limit' | 'partial' | 'final' | 'error' | 'stopped';
   revision: number;
   text?: string;
+  progress?: number;
 };
 
 type DictationBridge = {
@@ -50,7 +51,7 @@ export function useLocalDictation(options: {
   const session = useRef<Recording | null>(null);
   const mounted = useRef(false);
   const audioLevel = useRef(0);
-  const [status, setStatus] = useState<{ phase: DictationPhase; message?: string }>(IDLE);
+  const [status, setStatus] = useState<{ phase: DictationPhase; message?: string; progress?: number }>(IDLE);
 
   const clear = useCallback((active: Recording) => {
     if (session.current !== active) return false;
@@ -127,7 +128,7 @@ export function useLocalDictation(options: {
       if (!active || event.sessionId !== active.id || !owns(active)) return;
       switch (event.type) {
         case 'loading':
-          if (active.phase === 'starting') setStatus({ phase: 'starting', message: event.text });
+          if (active.phase === 'starting') setStatus({ phase: 'starting', message: event.text, progress: event.progress });
           break;
         case 'capture-limit':
           stop(false);
@@ -243,4 +244,4 @@ export function useLocalDictation(options: {
   return { ...status, audioLevel, toggle, cancel, stop, reset };
 }
 
-export type DictationControls = Pick<ReturnType<typeof useLocalDictation>, 'phase' | 'message' | 'audioLevel' | 'cancel'>;
+export type DictationControls = Pick<ReturnType<typeof useLocalDictation>, 'phase' | 'message' | 'progress' | 'audioLevel' | 'cancel'>;

@@ -45,7 +45,7 @@ const { normalizeTelegramToken, verifyTelegramToken, setTelegramTransport, safeT
 setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
-const { WhisperDictation } = require('./whisper-dictation');
+const { SpeechDictation } = require('./speech-dictation');
 const {
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
@@ -3075,9 +3075,10 @@ function sendDesktopDictationEvent(target, payload) {
 }
 
 const speechModelSubscribers = new Set();
-const desktopSpeechDictation = new WhisperDictation({
+const desktopSpeechDictation = new SpeechDictation({
   app,
   spawn,
+  fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
   log: logToFile,
   send: sendDesktopDictationEvent,
   onModelState: state => {
@@ -4682,7 +4683,7 @@ ipcMain.handle('speech-dictation-start', async (event, requestedLanguage, sessio
     const result = await desktopSpeechDictation.start(event.sender, requestedLanguage, sessionId, modelId);
     return { ...result, microphone };
   } catch (error) {
-    logToFile(`[whisper.cpp] ${String(error?.stack || error?.message || error)}`);
+    logToFile(`[speech] ${String(error?.stack || error?.message || error)}`);
     return { started: false, supported: true, error: String(error?.message || error) };
   }
 });

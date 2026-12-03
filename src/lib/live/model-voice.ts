@@ -126,7 +126,7 @@ export class ModelVoiceSession implements LiveSession {
     this.local = local;
     const api = (window as any).electronAPI;
     const result = await api.startSpeechDictation(
-      this.options.dictationLanguage || 'auto', local.id, this.options.dictationModel || 'large-v3-q5_0',
+      this.options.dictationLanguage || 'auto', local.id, this.options.dictationModel,
     );
     if (!this.active || generation !== this.generation || this.local !== local) {
       void Promise.resolve(api.stopSpeechDictation(local.id, true)).catch(() => {});

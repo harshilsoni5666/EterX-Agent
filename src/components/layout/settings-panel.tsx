@@ -455,7 +455,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   computerUse: false,
   showTokenCount: true,
   archiveRetention: '90',
-  dictationModel: 'large-v3-q5_0',
+  dictationModel: '',
   dictationLanguage: 'auto',
   microphoneDeviceId: 'default',
   liveConvoEnabled: true,
@@ -4240,7 +4240,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                           <MicrophoneSettings
                             microphoneDeviceId={settings.microphoneDeviceId || 'default'}
                             language={settings.dictationLanguage || 'auto'}
-                            modelId={settings.dictationModel || 'large-v3-q5_0'}
+                            modelId={settings.dictationModel}
                             onMicrophoneChange={value => updateSetting('microphoneDeviceId', value)}
                             onLanguageChange={value => updateSetting('dictationLanguage', value)}
                             onModelChange={value => updateSetting('dictationModel', value)}

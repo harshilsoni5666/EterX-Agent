@@ -1,10 +1,10 @@
 # Local microphone dictation
 
-EterX defaults to **Whisper Large v3, Q5_0**, not Turbo. Its model file is
-1,081,140,203 bytes (about 1.08 GB). Quantization reduces the model size and
-memory footprint; Large v3 still needs substantially more memory and CPU time
-than Small. No model guarantees perfect transcripts or real-time performance
-on every machine.
+EterX uses **Parakeet Unified English 0.6B (Q8)** for English and Auto-detect
+when you have no saved model choice. The first session downloads the 731 MB model.
+For a selected non-English language, EterX uses the bundled **Whisper Large v3
+(Q5)** by default. Irish uses Fun-ASR Nano Multilingual. Saved model choices
+take precedence, and **Use app default** restores automatic selection.
 
 Settings → General → Microphone and speech provides microphone selection,
 dictation language selection, and a local model manager. System default and
@@ -13,11 +13,11 @@ applies to dictation and live voice chat; changes take effect next session.
 Disconnected devices produce an actionable message instead of silently
 switching inputs. Refresh can request microphone access to reveal device names.
 
-The searchable catalog contains 33 compatible Whisper models and variants:
-Tiny, Base, Small, Medium, Large v1/v2/v3, and Large v3 Turbo. It includes
-upstream original-precision, Q5, Q8, and English-only variants where available.
-Large v3 Q5_0 remains the default. Turbo is an optional choice, never an
-automatic substitution. English-only models require English or Auto-detect.
+The searchable catalog includes 33 Whisper variants and 43 GGUF models, including
+Parakeet, Qwen3-ASR, Nemotron, Canary, Cohere, Fun-ASR, Granite Speech, MedASR,
+Moonshine, MOSS, SenseVoice, Voxtral, and Breeze-ASR. Model rows show their download
+size and language coverage. Some multilingual models require an explicit language
+hint and use English when the language is set to Auto-detect.
 
 Click a model's download icon to start downloading it. The row shows a spinner,
 live percentage, progress bar, and Cancel action. A complete download enables
@@ -26,22 +26,22 @@ dictation sessions. The selected installed model shows **Default**. Failed
 downloads show an error and Retry action; cancelled downloads can be restarted.
 The Downloaded filter finds installed models and downloads in progress.
 
-The default model ships with the desktop installer. Additional models download
-on demand into the application user-data directory. Downloads are
-streamed to a temporary file and checked against pinned SHA-256 digests before
-installation. The manager and dictation share a per-model download task, so
-simultaneous requests cannot overwrite the same file. Closing Settings keeps
-explicit downloads running while EterX remains open. Cancelling dictation does
-not cancel an explicit Settings download. Completed models remain available
-offline across app restarts. Only the selected model is loaded for inference.
+Whisper Large v3 Q5 ships with the desktop installer. Other models download
+on demand into the application user-data directory. Downloads stream to a
+temporary file, resume after transient connection failures when the host supports
+it, and pass a pinned SHA-256 check before installation. Settings and dictation
+share a per-model task. Explicit Settings downloads can continue after closing
+Settings or cancelling dictation. Installed models work offline across restarts.
 
 Local dictation audio and transcripts stay local; no speech API key is needed.
 Live voice conversations continue to use their configured realtime provider.
 Main chat, proxy chat, and workspace side-chat dictation use the same local
 engine, model choice, and language preference.
-The microphone shows preparation/download progress, then “Listening…” after
-capture starts. Turning it off finishes buffered transcription; leaving the
-chat or sending the message discards pending results for that draft.
+The composer shows model preparation and download progress. While listening,
+it shows an elapsed timer and a meter driven by the microphone signal. The blue
+check finishes buffered transcription and turns into a spinner while it finishes.
+**Cancel dictation** stops the session and restores the draft before dictation
+or the most recent manual edit. Leaving the chat or sending also stops capture.
 If processing falls more than two minutes behind, capture pauses and buffered
 audio finishes transcribing instead of silently dropping words.
 
@@ -75,7 +75,7 @@ be supplied with `ETERX_WHISPER_CMAKE_GENERATOR`, for example
 `Visual Studio 17 2022`. Cache manifests distinguish source builds from
 prebuilt runtimes so changing this choice prepares the appropriate runtime.
 
-Executables, native libraries, and the default model are shipped as real files
+Whisper executables, native libraries, and the bundled model ship as real files
 under `resources/runtime/assets/native/whisper`, outside `app.asar`. Source
 builds include all x64 CPU backends, selected according to available instructions;
 prebuilt Windows packages retain the backends supplied by upstream.
@@ -92,15 +92,24 @@ Runtime manifests invalidate stale build caches when packaging changes.
 Optional models and obsolete model files are excluded from installers. End
 users do not need Python, FFmpeg, CMake, or a compiler to dictate.
 
-`electron/whisper-models.json` pins model sizes and SHA-256 LFS identifiers from
-the upstream model repository. `electron/whisper-languages.json` records the
-language identifiers supported by the pinned whisper.cpp runtime. Both files
-are included in the Electron package. The renderer receives only catalog
-metadata and progress through trusted IPC; it cannot supply download URLs or
-destination paths.
+GGUF inference runs in an Electron utility process using the pinned
+`transcribe-cpp` binding and its platform library. Windows ARM64 builds the
+library from pinned source using the same ClangCL toolchain as Whisper. The
+packager checks for each target's native library and keeps its files outside
+the archive. Drivers are probed in the utility process, and failed model
+startup can retry with CPU backends.
+The Windows x64 prebuilt library uses the Microsoft Visual C++ Redistributable
+version 14.40 or newer.
+
+`electron/whisper-models.json` and `electron/transcribe-models.json` pin
+model sizes and SHA-256 digests. The GGUF manifest also pins each model
+repository revision. The renderer receives public catalog metadata and
+progress through trusted IPC. Model paths and download origins are resolved
+in the desktop process.
 
 Upstream references:
 
 - [whisper.cpp models](https://github.com/ggml-org/whisper.cpp/blob/master/models/README.md)
 - [Model files and LFS digests](https://huggingface.co/ggerganov/whisper.cpp/tree/main)
 - [Pinned whisper.cpp release](https://github.com/ggml-org/whisper.cpp/releases/tag/b4938)
+- [Pinned transcribe.cpp release and catalog](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.5.2)

@@ -4,12 +4,15 @@ import path from 'node:path';
 import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { parseEnv } from 'node:util';
 import { createPackageWithOptions } from '@electron/asar';
 import { DEFAULT_POSTHOG_HOST, isPostHogProjectToken, postHogEndpoint } from '../src/lib/telemetry/protocol.ts';
 import desktopPostHogProject from '../telemetry/desktop-project.json' with { type: 'json' };
 
 const preparationStarted = performance.now();
+const require = createRequire(import.meta.url);
+const { transcribeProvider, transcribeLibraryName } = require('../electron/transcribe-config');
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const standaloneRoot = path.join(repositoryRoot, '.next', 'standalone');
 const runtimeRoot = path.join(repositoryRoot, 'desktop-runtime');
@@ -294,6 +297,12 @@ for (const [index, spec] of targetSpecs.entries()) {
   );
   logTiming(`Installed production dependencies for ${targetLabel}`, installStarted);
   const installedModules = path.join(dependencyInstallRoot, 'node_modules');
+  const speechProvider = transcribeProvider(ptyOs, ptyCpu);
+  const speechRuntime = speechProvider ? path.join(installedModules, speechProvider)
+    : path.join(runtimeRoot, 'assets', 'native', 'transcribe', `${ptyOs}-${ptyCpu}`);
+  if (!fs.existsSync(path.join(speechRuntime, transcribeLibraryName(ptyOs)))) {
+    throw new Error(`The local speech runtime for ${targetLabel} is missing. Run npm run desktop:prepare-whisper and install locked optional dependencies.`);
+  }
   const nativeStarted = performance.now();
   const ptyRoot = path.join(installedModules, 'node-pty');
   const ptyPrebuild = path.join(ptyRoot, 'prebuilds', `${ptyOs}-${ptyCpu}`);
@@ -355,7 +364,7 @@ for (const [index, spec] of targetSpecs.entries()) {
   // Include runtime parsers as well as startup dependencies. The import route
   // uses TypeScript's AST parser, so omitting it breaks every import provider
   // before the route can return a JSON error.
-  for (const requiredModule of ['next', 'react', 'react-dom', 'ws', 'fraction.js', 'typescript', 'fzstd']) {
+  for (const requiredModule of ['next', 'react', 'react-dom', 'ws', 'fraction.js', 'typescript', 'fzstd', 'transcribe-cpp']) {
     const moduleManifest = path.join(stagedModules, requiredModule, 'package.json');
     if (!fs.existsSync(moduleManifest)) {
       throw new Error(`Required packaged dependency is missing: ${requiredModule}`);
@@ -405,6 +414,10 @@ fs.cpSync(
   path.join(assetsRoot, 'native', 'whisper'),
   { recursive: true, force: true },
 );
+const transcribeRuntimeRoot = path.join(runtimeRoot, 'assets', 'native', 'transcribe');
+if (fs.existsSync(transcribeRuntimeRoot)) {
+  fs.cpSync(transcribeRuntimeRoot, path.join(assetsRoot, 'native', 'transcribe'), { recursive: true });
+}
 
 if (process.platform === 'win32') {
   const windowsRoot = String(process.env.WINDIR || 'C:\\Windows');
@@ -449,7 +462,7 @@ const archiveStarted = performance.now();
 await createPackageWithOptions(stagingRoot, dependencyArchive, {
   dot: true,
   pattern: '/node_modules/**/*',
-  unpack: '{**/*.{node,dll,exe,so,dylib},**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*}',
+  unpack: '{**/*.{node,dll,exe,so,dylib},**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*,**/@transcribe-cpp/**/*}',
   // Match exclusions against the staging directory, which is outside the
   // checkout. The moved tree retains npm's install index and shims.
   globOptions: {
