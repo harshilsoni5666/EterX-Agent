@@ -8,6 +8,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
+import type { ActiveView } from './workspace-navigation';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
 import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
@@ -1734,7 +1735,7 @@ interface SidebarProps {
   toggleFavorite: (id: string) => void;
   moveChatToProject: (id: string, path: string | null) => void;
   onSearchClick: () => void;
-  activeView: 'chat' | 'agents' | 'channels' | 'projects';
+  activeView: ActiveView;
   setActiveView: (view: 'chat') => void;
   runningChats?: Set<string>;
   unreadChats?: Set<string>;

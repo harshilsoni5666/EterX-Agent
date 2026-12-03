@@ -7,10 +7,11 @@ import { refreshDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } fro
 import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
 import type { StartIssueWork } from '../../../lib/development/worktree-context';
-import { AccountForm, BackToItems, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser } from './shared';
+import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
 
-export function WorkspaceIssues({ source, active, chatId, initial, onStart }: {
-  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink; onStart: (input: StartIssueWork) => Promise<void>;
+export function WorkspaceIssues({ source, active, chatId, initial, onStart, onOpenItem }: {
+  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink;
+  onStart: (input: StartIssueWork) => Promise<void>; onOpenItem?: (link: DevelopmentLink) => void;
 }) {
   const [tracker, setTracker] = useState<Tracker>(initial?.scope.tracker || 'repository');
   const [projects, setProjects] = useState<Record<string, string>>({
@@ -54,13 +55,14 @@ export function WorkspaceIssues({ source, active, chatId, initial, onStart }: {
     {connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
     {connected && context.data?.target.project && <IssueWorkspace
       key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope} context={context.data} active={active} chatId={chatId}
-      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} onStart={onStart}
+      initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} onStart={onStart} onOpenItem={onOpenItem}
     />}
   </div>;
 }
 
-function IssueWorkspace({ scope, context, active, chatId, initialId, onStart }: {
-  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; initialId: string; onStart: (input: StartIssueWork) => Promise<void>;
+function IssueWorkspace({ scope, context, active, chatId, initialId, onStart, onOpenItem }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; chatId: string | null; initialId: string;
+  onStart: (input: StartIssueWork) => Promise<void>; onOpenItem?: (link: DevelopmentLink) => void;
 }) {
   const [selected, setSelected] = useState(initialId);
   const [version, setVersion] = useState(0);
@@ -76,11 +78,11 @@ function IssueWorkspace({ scope, context, active, chatId, initialId, onStart }: 
     <div className={`eterx-dev-content${selected ? ' has-detail' : ''}`}>
       <WorkItemBrowser<Issue> scope={scope} target={target} active={active} noun="issues" query="issues" selected={selected}
         version={version} onSelect={setSelected} onCreate={() => setSelected('new')} />
-      {selected && <section className="eterx-dev-reader" aria-label={selected === 'new' ? 'New issue' : 'Issue details'}>
-        <BackToItems onClick={() => setSelected('')}>Issues</BackToItems>
+      {selected && <WorkItemReader key={selected} active={active} listLabel="Issues"
+        label={selected === 'new' ? 'New issue' : 'Issue details'} onBack={() => setSelected('')}>
         {selected === 'new' ? <NewIssue context={context} scope={scope} onUpdated={update} />
-          : <SelectedIssue key={selected} scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} onStart={onStart} />}
-      </section>}
+          : <SelectedIssue scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} onStart={onStart} onOpenItem={onOpenItem} />}
+      </WorkItemReader>}
     </div>
   </>;
 }
@@ -106,9 +108,9 @@ function NewIssue({ context, scope, onUpdated }: {
   </>;
 }
 
-function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated, onStart }: {
+function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated, onStart, onOpenItem }: {
   scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number;
-  onUpdated: (message: string, id?: string) => void; onStart: (input: StartIssueWork) => Promise<void>;
+  onUpdated: (message: string, id?: string) => void; onStart: (input: StartIssueWork) => Promise<void>; onOpenItem?: (link: DevelopmentLink) => void;
 }) {
   const [comment, setComment] = useState('');
   const [transition, setTransition] = useState('');
@@ -158,7 +160,8 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
     {issue.description ? <ItemMarkdown>{issue.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
     {chatId && linkedPulls.length > 0 && <div className="eterx-dev-related" aria-label="Related pull requests">
       <h3>Related pull requests</h3>
-      {linkedPulls.map(link => <button type="button" className="eterx-dev-item" key={link.target.key + link.item.id} onClick={() => openWorkspaceDevelopment(chatId, link)}>
+      {linkedPulls.map(link => <button type="button" className="eterx-dev-item" key={link.target.key + link.item.id}
+        onClick={() => onOpenItem ? onOpenItem(link) : openWorkspaceDevelopment(chatId, link)}>
         <ItemIcon item={link.item} /><span><strong>{link.item.title}</strong><small>{link.item.label} · {link.target.project} · {link.item.status}</small></span>
       </button>)}
     </div>}

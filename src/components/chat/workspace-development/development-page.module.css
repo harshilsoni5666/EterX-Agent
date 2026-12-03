@@ -1,0 +1,285 @@
+.page {
+  --ws-bg: var(--background);
+  --ws-text: var(--foreground);
+  --ws-muted: var(--muted-foreground);
+  --ws-border: var(--eterx-main-panel-border);
+  --ws-surface: color-mix(in srgb, var(--ws-text) 4%, var(--ws-bg));
+  --ws-hover: color-mix(in srgb, var(--ws-text) 8%, var(--ws-bg));
+  --ws-accent: #ad99ef;
+  --ws-added: #6cc68a;
+  --ws-removed: #e48289;
+  --ws-warning: #d3a45f;
+  flex: 1;
+  background: var(--ws-bg);
+  color: var(--ws-text);
+  container-type: inline-size;
+}
+
+:global([data-theme="light"]) .page {
+  --ws-accent: #6650a5;
+  --ws-added: #237746;
+  --ws-removed: #ad4652;
+  --ws-warning: #79551a;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 11px clamp(12px, 2.2cqi, 24px);
+  border-bottom: 1px solid var(--ws-border);
+}
+
+.project {
+  position: relative;
+  min-width: 0;
+  max-width: min(260px, 100%);
+}
+
+.page .scopeButton,
+.remote {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  gap: 8px;
+  padding-inline: 10px;
+  border: 1px solid var(--ws-border);
+  border-radius: 9px;
+  background: var(--ws-surface);
+  color: var(--ws-text);
+}
+
+.page .scopeButton {
+  max-width: 100%;
+  font-weight: 600;
+}
+
+.scopeButton:is([aria-expanded="true"], :hover:not(:disabled)),
+.remote:focus-within {
+  background: var(--ws-hover);
+}
+
+.scopeButton:disabled {
+  opacity: .55;
+}
+
+.scopeButton svg,
+.branch svg,
+.remote svg {
+  flex: 0 0 auto;
+  color: var(--ws-muted);
+}
+
+.scopeButton span,
+.branch span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote {
+  max-width: min(160px, 100%);
+}
+
+.page .remote select {
+  width: 100%;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.branch {
+  display: inline-flex;
+  min-width: 0;
+  gap: 6px;
+  align-items: center;
+  color: var(--ws-muted);
+}
+
+.refresh {
+  margin-left: auto;
+}
+
+.folderPicker {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(304px, calc(100cqw - 26px));
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--ws-border);
+  border-radius: 13px;
+  background: var(--ws-bg);
+  box-shadow: 0 12px 32px rgb(0 0 0 / .24);
+}
+
+.folderPicker :global(.eterx-status-popout-project) {
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+}
+
+.page :is(.scopeButton, .remote):focus-within {
+  outline-offset: 2px;
+}
+
+.page .scopeButton:focus-visible,
+.remote:has(select:focus-visible) {
+  outline: 1px solid var(--ws-muted);
+}
+
+.surface {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.surface[hidden] {
+  display: none;
+}
+
+.surface > :global(.eterx-dev) {
+  container: development-items / inline-size;
+}
+
+.empty {
+  flex: 1;
+}
+
+.page :global(.eterx-dev-account),
+.page :global(.eterx-dev-scope) {
+  flex: 0 0 auto;
+  min-height: 48px;
+  padding-inline: clamp(12px, 2.2cqi, 24px);
+}
+
+.page :global(.eterx-dev > .eterx-dev-account-form) {
+  width: min(100% - 28px, 480px);
+  margin-inline: auto;
+  padding: 16px;
+  border: 1px solid var(--ws-border);
+  border-radius: 12px;
+  background: var(--ws-surface);
+}
+
+.page :global(.eterx-dev-content) {
+  flex: 1 0 245px;
+}
+
+.page :global(.eterx-dev-browser) {
+  overflow: hidden;
+}
+
+.page :global(.eterx-dev-controls) {
+  flex: 0 0 auto;
+  padding: 14px 14px 7px;
+}
+
+.page :global(.eterx-dev-search) {
+  min-width: 0;
+  min-height: 34px;
+  background: var(--ws-surface);
+}
+
+.page :global(.eterx-dev-controls > .eterx-git-button) {
+  min-height: 34px;
+  padding-block: 5px;
+  background: var(--ws-text);
+  color: var(--ws-bg);
+  white-space: nowrap;
+}
+
+.page :global(.eterx-dev-controls > .eterx-git-button:hover) {
+  background: color-mix(in srgb, var(--ws-text) 87%, var(--ws-bg));
+}
+
+.page :global(.eterx-dev-filters) {
+  flex: 0 0 auto;
+  padding: 0 14px 10px;
+}
+
+.page :global(.eterx-dev-filters button) {
+  padding-inline: 9px;
+  font-size: 12px;
+}
+
+.page :global(.eterx-dev-items) {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.page :global(.eterx-dev-items li + li) {
+  border-color: var(--ws-border);
+}
+
+.page :global(.eterx-dev-item) {
+  min-height: 48px;
+  padding: 9px 10px;
+}
+
+.page :global(.eterx-dev-item[aria-current="true"]) {
+  background: var(--ws-hover);
+}
+
+.page :global(.eterx-dev-item strong) {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.page :global(.eterx-dev-item > span > small) {
+  font-size: 11px;
+}
+
+.page :global(.eterx-dev-item > .eterx-dev-state) {
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 11px;
+}
+
+.page :global(.eterx-dev-pager) {
+  flex: 0 0 auto;
+}
+
+.page :global(.eterx-dev-reader) {
+  padding: clamp(16px, 2.5cqi, 30px);
+  scrollbar-gutter: stable;
+}
+
+.page :global(.eterx-dev-reader h2) {
+  margin-block: 10px 5px;
+  font-size: clamp(20px, 2.5cqi, 27px);
+  line-height: 1.25;
+}
+
+.page :global(.eterx-dev-reader .eterx-dev-meta) {
+  font-size: 12px;
+}
+
+.page :global(.eterx-dev-reader .eterx-dev-markdown) {
+  font-size: 13px;
+}
+
+.page :global(.eterx-dev-detail-tabs) {
+  margin-top: 15px;
+  border-bottom: 1px solid var(--ws-border);
+}
+
+.page :global(.eterx-dev-comments article) {
+  padding: 12px;
+}
+
+@container development-items (min-width: 700px) {
+  .page :global(.eterx-dev-content.has-detail .eterx-dev-browser) {
+    flex: 0 0 clamp(286px, 36%, 470px);
+  }
+}

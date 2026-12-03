@@ -1,5 +1,8 @@
 export const providers = ['github', 'gitlab', 'jira', 'linear'] as const;
 export type Provider = typeof providers[number];
+export type DevelopmentView = 'pull-requests' | 'issues';
+export const developmentViewNames: Record<DevelopmentView, string> = { 'pull-requests': 'Pull requests', issues: 'Issues' };
+export const isDevelopmentView = (view: string): view is DevelopmentView => view === 'pull-requests' || view === 'issues';
 export const providerNames: Record<Provider, string> = { github: 'GitHub', gitlab: 'GitLab', jira: 'Jira', linear: 'Linear' };
 export const providerEndpoints: Record<Provider, string> = {
   github: 'https://api.github.com', gitlab: 'https://gitlab.com/api/v4', jira: '', linear: 'https://api.linear.app',

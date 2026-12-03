@@ -76,6 +76,14 @@
   transform: rotate(-40deg);
 }
 
+.divider {
+  width: 22px;
+  height: 1px;
+  flex: 0 0 auto;
+  margin-block: 2px;
+  background: var(--eterx-main-panel-border);
+}
+
 .utility {
   display: flex;
   flex-direction: column;

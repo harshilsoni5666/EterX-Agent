@@ -1,14 +1,15 @@
 'use client';
 
 import { memo, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
-import { CalendarCheck, Gauge, House, Plug, Users } from 'lucide-react';
+import { CalendarCheck, CircleDot, Gauge, GitPullRequest, House, Plug, Users } from 'lucide-react';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
+import { developmentViewNames, type DevelopmentView } from '../../lib/development/types';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
 import { IdentityAvatar } from '../ui/identity-avatar';
 import { Tooltip } from '../ui/tooltip';
 import styles from './workspace-navigation.module.css';
 
-export type ActiveView = 'chat' | 'projects' | 'agents' | 'channels';
+export type ActiveView = 'chat' | 'projects' | 'agents' | 'channels' | DevelopmentView;
 
 const profileSettingsKey = 'eterx_settings';
 const defaultProfileName = 'Developer';
@@ -41,6 +42,12 @@ const primaryViews = [
     icon: <span className={styles.plug} aria-hidden="true"><Plug size={13} strokeWidth={2} /></span>,
   },
 ] as const;
+
+const developmentViews = [
+  { view: 'pull-requests', Icon: GitPullRequest },
+  { view: 'issues', Icon: CircleDot },
+] as const;
+const preloadDevelopment = () => preloadAppPanel('development');
 
 function NavigationButton({ label, children, ...props }: ComponentPropsWithoutRef<'button'> & { label: string }) {
   return (
@@ -76,6 +83,14 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation({
           </NavigationButton>
         );
       })}
+      <div className={styles.divider} role="separator" />
+      {developmentViews.map(({ view, Icon }) => (
+        <NavigationButton key={view} label={developmentViewNames[view]}
+          aria-current={activeView === view ? 'page' : undefined}
+          onPointerEnter={preloadDevelopment} onFocus={preloadDevelopment} onClick={() => onNavigate(view)}>
+          <Icon size={20} strokeWidth={1.8} aria-hidden="true" />
+        </NavigationButton>
+      ))}
       <div className={styles.utility}>
         <NavigationButton label="Usage" aria-pressed={usageOpen}
           aria-controls={usageOpen ? 'eterx-usage-dashboard' : undefined} onClick={onToggleUsage}>
