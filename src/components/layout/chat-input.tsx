@@ -1,8 +1,6 @@
 'use client';
 
 import { subscriptionModelLabel, subscriptionThinkingCatalog, withSubscriptionModels } from '../../lib/subscription-models-client';
-import { desktopAntigravity } from '../../lib/antigravity-client';
-import { desktopNativeProvider } from '../../lib/native-provider-client';
 import { SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionProvider } from '../../lib/native-provider-contract';
 import { getModelFastMode, setModelFastMode } from '../../lib/model-fast-preferences';
 import { readPromptEnterBehavior } from '../../lib/chat-composer-preferences';
@@ -36,7 +34,7 @@ import type { DictationPhase } from '../../lib/microphone';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
-import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerView } from './chat-model-picker';
+import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerViews } from './chat-model-picker';
 import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { AgentFace } from '../chat/agent-face';
 import { notifyAgentFaceFiles, notifyAgentFaceInputChange, notifyAgentFaceSend } from '../chat/agent-face-controller';
@@ -1106,7 +1104,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const modelPickerDialogId = React.useId();
   const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
-  const [modelPickerView, setModelPickerView] = useState<ModelPickerView | null>(null);
+  const [modelPickerViews, setModelPickerViews] = useState<ModelPickerViews>({});
   const modelPickerScrollPositions = useRef<ModelPickerScrollPositions>(new Map());
   const closeModelPicker = useCallback(() => setShowModelMenu(false), []);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
@@ -4185,17 +4183,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         closeModelPicker();
                         onOpenSettingsTab('api');
                       })}
-                      onOpenSubscriptionSettings={onOpenSettingsTab && desktopAntigravity() ? () => {
+                      onOpenSubscriptionSettings={onOpenSettingsTab && (provider => {
                         closeModelPicker();
-                        onOpenSettingsTab('subscription', 'antigravity');
-                      } : undefined}
-                      onOpenClaudeCodeSettings={onOpenSettingsTab && desktopNativeProvider() ? () => {
-                        closeModelPicker();
-                        onOpenSettingsTab('subscription', 'claude-code');
-                      } : undefined}
+                        onOpenSettingsTab('subscription', provider);
+                      })}
                       selectedModel={selectedModel}
-                      browsedView={modelPickerView}
-                      onBrowseView={setModelPickerView}
+                      browsedViews={modelPickerViews}
+                      onBrowseView={(source, view) => setModelPickerViews(previous => previous[source] === view ? previous : { ...previous, [source]: view })}
                       scrollPositions={modelPickerScrollPositions}
                       providerLabels={MODEL_PROVIDER_LABEL}
                       getThinkingOptions={getThinkingLevelOptions}

@@ -2,10 +2,16 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { useIsPresent } from 'framer-motion';
-import { Check, LoaderCircle, Search, Star, X, Zap } from 'lucide-react';
+import { ArrowUpRight, Check, LoaderCircle, Search, Star, X, Zap } from 'lucide-react';
 import { filterModelGroups, groupModelsByProvider } from '../../lib/agent/model-presentation';
 import type { MainAgentProvider, MainAgentThinkingLevel, ModelThinkingOption } from '../../lib/agent/model-routing';
+import { isAccountModelProvider, MODEL_PROVIDER_ORDER } from '../../lib/agent/model-selector-store';
+import { useAntigravity } from '../../lib/antigravity-client';
+import { useChatGptSubscription } from '../../lib/chatgpt-subscription-client';
 import { setModelFavorite, useModelFavorites } from '../../lib/model-favorites';
+import { useNativeProviders } from '../../lib/native-provider-client';
+import { isNativeProvider, SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionProvider } from '../../lib/native-provider-contract';
+import { subscriptionCatalogPending } from '../../lib/subscription-models-client';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { ModelBadges, usePausedProviders } from '../updates/model-badges';
@@ -18,9 +24,12 @@ type PickerModel = {
   modelName: string;
 };
 
-export type ModelPickerView = MainAgentProvider | 'favorites';
-type PickerScrollKey = ModelPickerView | 'providers';
+type ModelPickerSource = 'subscription' | 'api';
+type ModelPickerView = MainAgentProvider | 'favorites';
+export type ModelPickerViews = Partial<Record<ModelPickerSource, ModelPickerView>>;
+type PickerScrollKey = MainAgentProvider | `${'favorites' | 'providers'}:${ModelPickerSource}`;
 export type ModelPickerScrollPositions = Map<PickerScrollKey, number>;
+const SUBSCRIPTION_PROVIDERS = Object.keys(SUBSCRIPTION_PROVIDER_NAMES) as SubscriptionProvider[];
 
 type ChatModelPickerProps<Model extends PickerModel> = {
   id: string;
@@ -30,11 +39,10 @@ type ChatModelPickerProps<Model extends PickerModel> = {
   loading: boolean;
   permission?: ComposerPermissionState;
   onOpenApiSettings?: () => void;
-  onOpenSubscriptionSettings?: () => void;
-  onOpenClaudeCodeSettings?: () => void;
+  onOpenSubscriptionSettings?: (provider: SubscriptionProvider) => void;
   selectedModel: Model | null;
-  browsedView: ModelPickerView | null;
-  onBrowseView: (view: ModelPickerView) => void;
+  browsedViews: ModelPickerViews;
+  onBrowseView: (source: ModelPickerSource, view: ModelPickerView) => void;
   scrollPositions: RefObject<ModelPickerScrollPositions>;
   providerLabels: Record<MainAgentProvider, string>;
   getThinkingOptions: (model: Model) => ModelThinkingOption[];
@@ -105,23 +113,42 @@ function listIndexForKey(key: string, current: number, length: number): number |
 const modelLabelKey = (model: PickerModel) => `${model.provider}:${model.label.toLowerCase()}`;
 
 export function ChatModelPicker<Model extends PickerModel>({
-  id, anchorRef, openBelow, models, loading, permission, onOpenApiSettings, onOpenSubscriptionSettings, onOpenClaudeCodeSettings,
-  selectedModel, browsedView, onBrowseView, scrollPositions,
+  id, anchorRef, openBelow, models, loading, permission, onOpenApiSettings, onOpenSubscriptionSettings,
+  selectedModel, browsedViews, onBrowseView, scrollPositions,
   providerLabels, getThinkingOptions, getThinkingLevel, getFastMode,
   onSelectModel, onSelectThinking, onChangeFastMode, onClose,
 }: ChatModelPickerProps<Model>) {
   const paused = usePausedProviders();
   const favoriteKeys = useModelFavorites();
+  const codex = useChatGptSubscription();
+  const antigravity = useAntigravity();
+  const native = useNativeProviders();
+  const [source, setSource] = useState<ModelPickerSource>('subscription');
   const [search, setSearch] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
   const permissionMenuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const providerListRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
+  const providerStatusId = useId();
   const reasoningTitleId = useId();
   const isPresent = useIsPresent();
 
-  const groups = useMemo(() => groupModelsByProvider(models), [models]);
+  const catalog = useMemo(() => groupModelsByProvider(models), [models]);
+  const catalogProviders = useMemo(() => new Set(catalog.map(item => item.provider)), [catalog]);
+  const providerConnected = (provider: MainAgentProvider) => {
+    if (provider === 'codex' && codex) return codex.available && codex.status === 'connected';
+    if (provider === 'antigravity' && antigravity) return antigravity.supported && antigravity.connected;
+    if (isNativeProvider(provider)) {
+      const status = native?.providers[provider];
+      if (status) return status.accounts.some(account => account.id === status.activeAccountId && account.connected);
+    }
+    return catalogProviders.has(provider);
+  };
+  const subscriptionSource = source === 'subscription';
+  const providers: readonly MainAgentProvider[] = subscriptionSource ? SUBSCRIPTION_PROVIDERS
+    : [...MODEL_PROVIDER_ORDER].sort((left, right) => Number(catalogProviders.has(right)) - Number(catalogProviders.has(left)));
+  const groups = catalog.filter(item => isAccountModelProvider(item.provider) === subscriptionSource && providerConnected(item.provider));
   const duplicateLabels = useMemo(() => {
     const labels = new Set<string>();
     const duplicates = new Set<string>();
@@ -133,21 +160,25 @@ export function ChatModelPicker<Model extends PickerModel>({
     return duplicates;
   }, [models]);
   const query = search.trim();
-  const matchingGroups = useMemo(() => filterModelGroups(groups, query, providerLabels), [groups, query, providerLabels]);
-  const matchCount = query ? matchingGroups.reduce((count, item) => count + item.models.length, 0) : 0;
-  const favoriteGroups = useMemo(() => groupModelsByProvider(models.filter(model => favoriteKeys.has(model.optionKey))), [favoriteKeys, models]);
-  const group = groups.find(item => item.provider === browsedView)
-    ?? groups.find(item => item.provider === selectedModel?.provider)
-    ?? groups[0];
-  const activeView = browsedView === 'favorites' ? 'favorites' : group?.provider;
+  const matchingGroups = query ? filterModelGroups(groups, query, providerLabels) : [];
+  const matchCount = matchingGroups.reduce((count, item) => count + item.models.length, 0);
+  const browsedView = browsedViews[source];
+  const activeView = browsedView === 'favorites' || (browsedView && providers.includes(browsedView)) ? browsedView
+    : groups.find(item => item.provider === selectedModel?.provider)?.provider ?? groups[0]?.provider ?? providers[0];
+  const provider = activeView === 'favorites' ? null : activeView;
+  const group = groups.find(item => item.provider === provider);
   const showingFavorites = !query && activeView === 'favorites';
-  const groupedChoices = query ? matchingGroups : showingFavorites ? favoriteGroups : undefined;
-  const activeModel = selectedModel && !paused.has(selectedModel.provider) ? selectedModel : null;
+  const favoriteGroups = showingFavorites ? groups.flatMap(item => {
+    const favorites = item.models.filter(model => favoriteKeys.has(model.optionKey));
+    return favorites.length ? [{ provider: item.provider, models: favorites }] : [];
+  }) : undefined;
+  const groupedChoices = query ? matchingGroups : favoriteGroups;
+  const activeModel = selectedModel && !paused.has(selectedModel.provider) && providerConnected(selectedModel.provider) ? selectedModel : null;
   const reasoningOptions = activeModel ? getThinkingOptions(activeModel) : [];
   const reasoningLevel = activeModel && reasoningOptions.length ? getThinkingLevel(activeModel) : null;
   const fast = activeModel ? getFastMode(activeModel) : null;
-  const visibleRows = Math.min(8, groups.reduce((largest, item) => Math.max(largest, item.models.length), Math.max(4, groups.length, reasoningOptions.length)));
-  const menuHeight = 98 + 39 * visibleRows;
+  const visibleRows = Math.min(8, catalog.reduce((largest, item) => Math.max(largest, item.models.length), Math.max(4, catalog.length, reasoningOptions.length)));
+  const menuHeight = 101 + 42 * visibleRows;
 
   const focusTrigger = useCallback(() => {
     anchorRef.current?.querySelector('button')?.focus({ preventScroll: true });
@@ -223,14 +254,15 @@ export function ChatModelPicker<Model extends PickerModel>({
 
   const browseView = (view: ModelPickerView) => {
     setSearch('');
-    onBrowseView(view);
+    onBrowseView(source, view);
   };
 
   const onProviderKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'ArrowRight') {
       event.preventDefault();
       const buttons = modelButtons();
-      (buttons.find(button => button.getAttribute('aria-pressed') === 'true') ?? buttons[0])?.focus();
+      (buttons.find(button => button.getAttribute('aria-pressed') === 'true') ?? buttons[0]
+        ?? menuRef.current?.querySelector<HTMLButtonElement>('.eterx-model-picker-setup-action') ?? searchRef.current)?.focus();
       return;
     }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
@@ -282,9 +314,9 @@ export function ChatModelPicker<Model extends PickerModel>({
               focusTrigger();
               if (query) {
                 scrollPositions.current.delete(model.provider);
-                scrollPositions.current.delete('providers');
+                scrollPositions.current.delete(`providers:${source}`);
               }
-              if (!showingFavorites) onBrowseView(model.provider);
+              if (!showingFavorites) onBrowseView(source, model.provider);
               onSelectModel(model);
             }}>
             <ModelProviderIconAsset provider={model.provider} className="eterx-model-provider-icon size-4" />
@@ -309,11 +341,20 @@ export function ChatModelPicker<Model extends PickerModel>({
   };
 
   const hasChoices = groupedChoices ? groupedChoices.length > 0 : Boolean(group);
-  const hasProviderList = Boolean(activeView);
-  const heading = showingFavorites ? 'Favorites' : group && providerLabels[group.provider];
-  const emptyMessage = loading ? 'Loading models…' : query ? 'No matching models'
-    : showingFavorites ? (favoriteKeys.size ? 'No favorites available from connected providers' : 'Star a model to save it here')
-      : 'No models available';
+  const heading = showingFavorites ? 'Favorites' : provider && providerLabels[provider];
+  const setupProvider = !query && !hasChoices ? provider : null;
+  const setupSubscription = isAccountModelProvider(setupProvider) ? setupProvider : null;
+  const setupNeeded = Boolean(setupProvider && !providerConnected(setupProvider));
+  const waitingForModels = Boolean(setupProvider && (setupSubscription
+    ? !setupNeeded && subscriptionCatalogPending(setupSubscription) && !(setupSubscription === 'codex' && codex?.catalogError)
+    : loading));
+  const openSetup = setupSubscription ? onOpenSubscriptionSettings && (() => onOpenSubscriptionSettings(setupSubscription)) : onOpenApiSettings;
+  const sourceLabel = subscriptionSource ? 'subscription' : 'API';
+  const emptyMessage = query ? `No matching ${sourceLabel} models`
+    : showingFavorites ? `No ${sourceLabel} favorites`
+    : waitingForModels ? 'Loading models…'
+    : setupNeeded ? `Set up ${heading}` : 'No models available';
+  const scrollKey: PickerScrollKey | undefined = query ? undefined : provider ?? `favorites:${source}`;
 
   return (
     <AdaptiveMenu
@@ -331,29 +372,32 @@ export function ChatModelPicker<Model extends PickerModel>({
       onKeyDown={onDialogKeyDown}
     >
       <h2 id={titleId} className="sr-only">Model picker</h2>
-      <div className="eterx-model-picker-content" data-providers={hasProviderList || undefined} data-reasoning={Boolean(reasoningOptions.length) || undefined}>
-        {hasProviderList && (
-          <section ref={providerListRef} className="eterx-model-picker-providers" aria-label="Model providers">
-            <button type="button" className="eterx-model-picker-provider eterx-model-picker-favorites" aria-pressed={showingFavorites}
-              aria-label="Favorites" title="Favorites" tabIndex={activeView === 'favorites' ? 0 : -1}
-              onKeyDown={onProviderKeyDown} onClick={() => browseView('favorites')}>
-              <Star className="eterx-model-picker-favorites-icon size-4" aria-hidden="true" />
-            </button>
-            <PickerScrollPane resetKey="" revealSelection scrollPositions={scrollPositions} scrollKey="providers">
-              {groups.map(({ provider }) => {
-                const active = activeView === provider;
-                return (
-                  <button key={provider} type="button" className="eterx-model-picker-provider" aria-pressed={!query && active}
-                    data-reveal-choice tabIndex={active ? 0 : -1} aria-label={providerLabels[provider]} title={providerLabels[provider]}
-                    onKeyDown={onProviderKeyDown} onClick={() => browseView(provider)}>
-                    <ModelProviderIconAsset provider={provider} className="eterx-model-provider-icon size-[17px]" />
-                  </button>
-                );
-              })}
-            </PickerScrollPane>
-          </section>
-        )}
-        <section className="eterx-model-picker-models" aria-label={query ? 'Search results' : showingFavorites ? 'Favorite models' : group ? `${providerLabels[group.provider]} models` : 'Models'}>
+      <div className="eterx-model-picker-content" data-reasoning={Boolean(reasoningOptions.length) || undefined}>
+        <section ref={providerListRef} className="eterx-model-picker-providers" aria-label={subscriptionSource ? 'Subscription providers' : 'API providers'}>
+          <span id={providerStatusId} className="sr-only">{subscriptionSource ? 'Setup required' : 'No models available'}</span>
+          <button type="button" className="eterx-model-picker-provider eterx-model-picker-favorites" aria-pressed={showingFavorites}
+            aria-label="Favorites" title="Favorites" tabIndex={activeView === 'favorites' ? 0 : -1}
+            onKeyDown={onProviderKeyDown} onClick={() => browseView('favorites')}>
+            <Star className="eterx-model-picker-favorites-icon size-4" aria-hidden="true" />
+          </button>
+          <PickerScrollPane key={source} resetKey="" revealSelection scrollPositions={scrollPositions} scrollKey={`providers:${source}`}>
+            {providers.map(provider => {
+              const active = activeView === provider;
+              const disconnected = !providerConnected(provider);
+              const description = disconnected ? (subscriptionSource ? 'Setup required' : 'No models available') : undefined;
+              const title = description ? `${providerLabels[provider]} · ${description}` : providerLabels[provider];
+              return (
+                <button key={provider} type="button" className="eterx-model-picker-provider" aria-pressed={!query && active}
+                  data-reveal-choice data-disconnected={disconnected || undefined} tabIndex={active ? 0 : -1}
+                    aria-label={providerLabels[provider]} aria-describedby={disconnected ? providerStatusId : undefined} title={title}
+                  onKeyDown={onProviderKeyDown} onClick={() => browseView(provider)}>
+                  <ModelProviderIconAsset provider={provider} className="eterx-model-provider-icon size-[19px]" />
+                </button>
+              );
+            })}
+          </PickerScrollPane>
+        </section>
+        <section className="eterx-model-picker-models" aria-label={query ? `Search ${sourceLabel} models` : showingFavorites ? 'Favorite models' : `${heading} models`}>
           <div className="eterx-model-picker-search">
             <Search className="size-3.5" aria-hidden="true" />
             <input ref={searchRef} data-menu-autofocus className="outline-hidden" aria-label="Search models and providers" placeholder="Search models or providers"
@@ -362,12 +406,12 @@ export function ChatModelPicker<Model extends PickerModel>({
               <X className="size-3.5" aria-hidden="true" />
             </button>}
           </div>
-          {heading && !query && <div className="eterx-model-picker-heading" title={heading}>{heading}</div>}
+          {heading && hasChoices && !query && <div className="eterx-model-picker-heading" title={heading}>{heading}</div>}
           <span className="sr-only" role="status">
             {hasChoices ? query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '' : emptyMessage}
           </span>
-          <PickerScrollPane key={query ? 'results' : activeView} resetKey={`${query}\n${selectedModel?.optionKey ?? ''}`} revealSelection={!query}
-            scrollPositions={scrollPositions} scrollKey={query ? undefined : activeView}>
+          <PickerScrollPane key={query ? `results:${source}` : scrollKey} resetKey={`${query}\n${selectedModel?.optionKey ?? ''}`} revealSelection={!query}
+            scrollPositions={scrollPositions} scrollKey={scrollKey}>
             {groupedChoices ? groupedChoices.map(({ provider, models: matches }) => (
               <div key={provider} className="eterx-model-picker-result-group" role="group" aria-label={providerLabels[provider]}>
                 <div className="eterx-model-picker-result-provider" aria-hidden="true">
@@ -378,15 +422,21 @@ export function ChatModelPicker<Model extends PickerModel>({
               </div>
             )) : group?.models.map(renderModel)}
             {!hasChoices && (
-              <div className="eterx-model-picker-empty">
-                {loading && <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />}
-                <p aria-hidden="true">{emptyMessage}</p>
-                {!query && !showingFavorites && !loading && (onOpenApiSettings || onOpenSubscriptionSettings || onOpenClaudeCodeSettings) && (
-                  <div className="eterx-model-picker-empty-actions">
-                    {onOpenApiSettings && <button type="button" onClick={onOpenApiSettings}>Open API settings</button>}
-                    {onOpenSubscriptionSettings && <button type="button" onClick={onOpenSubscriptionSettings}>Connect Antigravity</button>}
-                    {onOpenClaudeCodeSettings && <button type="button" onClick={onOpenClaudeCodeSettings}>Connect Claude Code</button>}
-                  </div>
+              <div className="eterx-model-picker-empty" data-setup={Boolean(setupProvider) || undefined}>
+                {waitingForModels ? <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
+                  : setupProvider && <div className="eterx-model-picker-setup-icon">
+                    <ModelProviderIconAsset provider={setupProvider} className="eterx-model-provider-icon size-5" />
+                  </div>}
+                <p className="eterx-model-picker-empty-title" aria-hidden="true">{emptyMessage}</p>
+                {showingFavorites && <p>Star a model to find it here.</p>}
+                {setupNeeded && <p>{setupSubscription === 'antigravity' && antigravity?.supported && !antigravity.version
+                  ? 'Find or download the CLI in Settings to sign in.'
+                  : setupSubscription ? 'Connect your account in Settings to load its models.' : 'Configure this provider in API settings.'}</p>}
+                {setupProvider && openSetup && !waitingForModels && (
+                  <button type="button" className="eterx-model-picker-setup-action" onClick={openSetup}>
+                    {setupSubscription ? `Open ${providerLabels[setupSubscription]} setup` : 'Open API settings'}
+                    <ArrowUpRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  </button>
                 )}
               </div>
             )}
@@ -417,10 +467,14 @@ export function ChatModelPicker<Model extends PickerModel>({
           </section>
         )}
       </div>
-      {(permission || (activeModel && fast !== null)) && (
-        <footer className="eterx-model-picker-footer">
+      <footer className="eterx-model-picker-footer">
+        <div className="eterx-model-picker-segments" role="group" aria-label="Model source">
+          <button type="button" aria-label="Subscriptions" aria-pressed={subscriptionSource} onClick={() => setSource('subscription')}>Sub</button>
+          <button type="button" aria-label="API providers" aria-pressed={!subscriptionSource} onClick={() => setSource('api')}>API</button>
+        </div>
+        <div className="eterx-model-picker-footer-controls">
           {activeModel && fast !== null && (
-            <div className="eterx-model-picker-speed" role="group" aria-label={`Speed for ${activeModel.label}`}>
+            <div className="eterx-model-picker-segments" role="group" aria-label={`Speed for ${activeModel.label}`}>
               <button type="button" aria-pressed={!fast} onClick={() => { if (fast) onChangeFastMode(activeModel, false); }}>Standard</button>
               <button type="button" aria-pressed={fast} onClick={() => { if (!fast) onChangeFastMode(activeModel, true); }}
                 title={activeModel.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}>
@@ -429,8 +483,8 @@ export function ChatModelPicker<Model extends PickerModel>({
             </div>
           )}
           {permission && <ComposerPermissionSelector permission={permission} variant="model-picker" menuRef={permissionMenuRef} />}
-        </footer>
-      )}
+        </div>
+      </footer>
     </AdaptiveMenu>
   );
 }
