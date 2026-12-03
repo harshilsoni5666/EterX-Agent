@@ -17585,8 +17585,7 @@ function DeepWorkUI() {
                                       selection={effectiveProxyModelSelection}
                                       entries={proxyModelEntries}
                                       onSelect={handleProxyModelSelectionChange}
-                                      dictationPhase={proxyDictation.phase}
-                                      dictationMessage={proxyDictation.message}
+                                      dictation={proxyDictation}
                                       onDictation={() => toggleSpeech('proxy')}
                                       busy={proxyChatLoading}
                                       sendDisabled={!proxyEnabled || proxyPaused || !selectedModel || (!proxyChatInput.trim() && proxyAttachments.length === 0 && proxyPinnedItems.length === 0)}
@@ -17722,9 +17721,7 @@ function DeepWorkUI() {
                       isThinking={composerIsThinking}
                       approvalRunActive={Boolean(isThinking || hasActiveSubAgentRuns)}
                       canStop={Boolean(canStopSelectedFeed)}
-                      isRecording={mainDictation.isRecording}
-                      dictationPhase={mainDictation.phase}
-                      dictationMessage={mainDictation.message}
+                      dictation={mainDictation}
                       handleSend={activeSubAgentTab ? handleSendSubAgentMessage : handleSend}
                       handleStop={handleStopSelectedFeed}
                       handleSteer={activeSubAgentTab ? handleSendSubAgentMessage : handleSteer}

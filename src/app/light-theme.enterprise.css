@@ -2987,7 +2987,7 @@
 :root[data-theme="light"] .eterx-composer-shell[data-composer-controls="hidden"] .eterx-agent-selector,
 :root[data-theme="light"] .eterx-composer-shell[data-composer-controls="hidden"] .eterx-model-selector,
 :root[data-theme="light"] .eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > *:has(.eterx-context-usage-trigger),
-:root[data-theme="light"] .eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+:root[data-theme="light"] .eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > .eterx-composer-dictation-control {
   display: none !important;
 }
 

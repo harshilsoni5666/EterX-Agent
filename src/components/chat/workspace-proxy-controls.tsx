@@ -191,8 +191,7 @@ export function WorkspaceProxyControls({ chatId, controls, load, send, refreshRu
               selection={controls.modelSelection}
               entries={controls.modelEntries}
               onSelect={selection => { void controls.onModelSelectionChange(selection).catch(failure => { if (alive.current) setError(failure instanceof Error ? failure.message : 'Could not change the Proxy model.'); }); }}
-              dictationPhase={dictation.phase}
-              dictationMessage={dictation.message}
+              dictation={dictation}
               onDictation={() => void dictation.toggle()}
               busy={sending || processing}
               sendDisabled={loading || controls.paused || !controls.enabled || !controls.modelEntries.some(entry => modelEntryKey(entry.provider, entry.modelId) === controls.modelSelection) || (!draft.text.trim() && !draft.attachments.length)}

@@ -11242,7 +11242,7 @@ body.eterx-gateway-view section.mt-8 > main {
     margin-left: 0;
   }
 
-  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
     order: 5;
   }
 
@@ -11309,7 +11309,7 @@ body.eterx-gateway-view section.mt-8 > main {
 
   /* The microphone follows the model control as one compact right-side
      cluster. Remove the leftover selector margin and trim only this seam. */
-  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
     margin-left: -3px;
   }
 
@@ -11406,7 +11406,7 @@ body.eterx-gateway-view section.mt-8 > main {
     margin-left: auto !important;
   }
 
-  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button),
+  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control,
   .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-live-button) {
     display: flex !important;
   }
@@ -11426,7 +11426,7 @@ body.eterx-gateway-view section.mt-8 > main {
     height: 18px !important;
   }
 
-  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+  .eterx-composer-shell:not([data-compressed="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
     order: 5 !important;
     margin-left: -2px !important;
   }
@@ -11455,7 +11455,7 @@ body.eterx-gateway-view section.mt-8 > main {
 .eterx-composer-shell[data-composer-controls="hidden"] .eterx-agent-selector,
 .eterx-composer-shell[data-composer-controls="hidden"] .eterx-model-selector,
 .eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > *:has(.eterx-context-usage-trigger),
-.eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+.eterx-composer-shell[data-composer-controls="hidden"] .eterx-chat-controls-right > .eterx-composer-dictation-control {
   display: none !important;
 }
 
@@ -11668,7 +11668,7 @@ body.eterx-gateway-view section.mt-8 > main {
   margin-left: auto !important;
 }
 
-.eterx-composer-shell[data-new-chat="true"] .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+.eterx-composer-shell[data-new-chat="true"] .eterx-chat-controls-right > .eterx-composer-dictation-control {
   order: 5 !important;
 }
 
@@ -12469,7 +12469,7 @@ body.eterx-gateway-view section.mt-8 > main {
   margin-left: 0 !important;
 }
 
-.eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > *:has(.eterx-composer-dictation-button) {
+.eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
   order: 5 !important;
   flex: 0 0 auto !important;
 }

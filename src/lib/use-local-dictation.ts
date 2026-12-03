@@ -49,11 +49,13 @@ export function useLocalDictation(options: {
   callbacks.current = options;
   const session = useRef<Recording | null>(null);
   const mounted = useRef(false);
+  const audioLevel = useRef(0);
   const [status, setStatus] = useState<{ phase: DictationPhase; message?: string }>(IDLE);
 
   const clear = useCallback((active: Recording) => {
     if (session.current !== active) return false;
     session.current = null;
+    audioLevel.current = 0;
     clearTimeout(active.finishTimer);
     active.capture?.stop();
     if (mounted.current) setStatus(IDLE);
@@ -79,7 +81,7 @@ export function useLocalDictation(options: {
 
     void (async () => {
       try {
-        // Send the last PCM packet before asking Whisper to drain the session.
+        // Send the last PCM packet before asking the engine to drain the session.
         await active.capture?.finish();
         if (session.current !== active) return;
         // The stopped event follows the final text. An IPC reply can arrive
@@ -99,6 +101,14 @@ export function useLocalDictation(options: {
     stop();
     return false;
   }, [stop]);
+
+  const cancel = useCallback(() => {
+    const active = session.current;
+    if (!active || !owns(active)) return;
+    const draft = callbacks.current.getText();
+    stop();
+    if (draft === active.rendered && draft !== active.base) callbacks.current.onText(active.base);
+  }, [owns, stop]);
 
   const reset = useCallback((value: string) => {
     const active = session.current;
@@ -171,7 +181,12 @@ export function useLocalDictation(options: {
 
     try {
       const capture = createDictationCapture((pcm, revision) => {
-        if (owns(active)) api.pushSpeechDictationAudio(pcm, active.id, revision);
+        if (!owns(active)) return;
+        const samples = new Int16Array(pcm);
+        let energy = 0;
+        for (const sample of samples) energy += sample * sample;
+        audioLevel.current = samples.length ? Math.min(1, Math.sqrt(energy / samples.length) / 3600) : 0;
+        api.pushSpeechDictationAudio(pcm, active.id, revision);
       }, () => {
         if (owns(active)) stop(false);
       }, message => {
@@ -225,5 +240,7 @@ export function useLocalDictation(options: {
     }
   }, [owns, stop]);
 
-  return { ...status, isRecording: status.phase === 'starting' || status.phase === 'listening', toggle, stop, reset };
+  return { ...status, audioLevel, toggle, cancel, stop, reset };
 }
+
+export type DictationControls = Pick<ReturnType<typeof useLocalDictation>, 'phase' | 'message' | 'audioLevel' | 'cancel'>;

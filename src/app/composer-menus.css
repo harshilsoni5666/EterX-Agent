@@ -1056,7 +1056,7 @@
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-composer-live-button:not(:disabled):hover {
   background: color-mix(in srgb, var(--composer-control-surface), var(--composer-menu-ink) 7%) !important;
 }
-:root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls :is(.eterx-composer-live-button, .eterx-composer-dictation-button)[data-active="true"] {
+:root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-composer-live-button[data-active="true"] {
   color: #20a77b !important;
   background: color-mix(in srgb, var(--composer-control-surface), #20a77b 12%) !important;
 }

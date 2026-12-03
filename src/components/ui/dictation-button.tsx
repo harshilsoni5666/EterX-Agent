@@ -1,46 +1,78 @@
 'use client';
 
+import { useEffect, useState } from 'react';
+import { Check, LoaderCircle, X } from 'lucide-react';
+import type { DictationControls } from '../../lib/use-local-dictation';
 import { PremiumMic } from './premium-icons';
 import { Tooltip } from './tooltip';
-import type { DictationPhase } from '../../lib/microphone';
+import styles from './dictation-button.module.css';
 
-export function DictationButton({ phase, message, onClick, compact = false, disabled = false }: {
-  phase: DictationPhase;
-  message?: string;
+const METER_BARS = 14;
+
+function RecordingActivity({ audioLevel }: Pick<DictationControls, 'audioLevel'>) {
+  const [levels, setLevels] = useState(() => Array<number>(METER_BARS).fill(0));
+  const [elapsed, setElapsed] = useState(0);
+
+  useEffect(() => {
+    const startedAt = performance.now();
+    const tick = setInterval(() => {
+      setElapsed(Math.floor((performance.now() - startedAt) / 1000));
+      setLevels(previous => [...previous.slice(1), audioLevel.current]);
+    }, 80);
+    return () => clearInterval(tick);
+  }, [audioLevel]);
+
+  return (
+    <span className={styles.activity} aria-hidden="true">
+      <span className={styles.recordingDot} />
+      <span className={styles.time}>{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, '0')}</span>
+      <span className={styles.meter}>
+        {levels.map((level, index) => <span key={index} style={{ height: `${2 + level * 10}px` }} />)}
+      </span>
+    </span>
+  );
+}
+
+export function DictationButton({ dictation, onClick, compact = false, disabled = false }: {
+  dictation: DictationControls;
   onClick: () => void;
   compact?: boolean;
   disabled?: boolean;
 }) {
-  const starting = phase === 'starting';
-  const active = starting || phase === 'listening';
-  const finishing = phase === 'finishing';
-  const label = finishing ? 'Finishing transcription'
-    : starting ? (message || 'Preparing microphone') + ' (click to cancel)'
-    : active ? 'Stop voice dictation' : 'Start voice dictation';
+  const { phase, message, audioLevel, cancel } = dictation;
+  const idle = phase === 'idle';
+  const listening = phase === 'listening';
+  const busy = phase === 'starting' || phase === 'finishing';
+  const status = message || (phase === 'starting' ? 'Preparing microphone' : 'Transcribing audio');
+  const label = idle ? 'Start voice dictation' : listening ? 'Finish voice dictation' : status;
 
   return (
-    <Tooltip text={label} side="top">
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={finishing || disabled}
-        aria-label={label}
-        aria-pressed={active}
-        aria-busy={starting || finishing}
-        data-active={active ? 'true' : undefined}
-        data-dictation-phase={phase}
-        className={`eterx-control-button eterx-composer-dictation-button shrink-0 flex items-center justify-center rounded-full border border-transparent transition-colors duration-150 relative group text-current hover:bg-white/[0.065] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current disabled:cursor-wait ${compact ? 'h-7 w-7' : 'h-[38px] w-[38px]'}`}
-        style={active ? { backgroundColor: 'var(--muted, rgba(128,128,128,0.16))' } : undefined}
-      >
-        {starting || finishing ? (
-          <span
-            aria-hidden="true"
-            className={`${compact ? 'h-4 w-4' : 'h-[18px] w-[18px]'} animate-spin rounded-full border-2 border-current border-r-transparent`}
-          />
-        ) : (
-          <PremiumMic aria-hidden="true" className={`eterx-composer-control-icon ${compact ? 'h-4 w-4' : 'h-[18px] w-[18px]'} transition-transform duration-150 group-hover:scale-[1.04] ${active ? 'scale-[1.04]' : ''}`} strokeWidth={1.85} />
-        )}
-      </button>
-    </Tooltip>
+    <div className={`eterx-composer-dictation-control ${styles.control}`} data-dictation-phase={phase} data-compact={compact || undefined}>
+      {!idle && (
+        <Tooltip text="Cancel dictation" side="top">
+          <button type="button" className={`${styles.button} ${styles.cancel}`} aria-label="Cancel dictation" onClick={cancel}>
+            <X aria-hidden="true" size={15} strokeWidth={1.8} />
+          </button>
+        </Tooltip>
+      )}
+      {listening && <RecordingActivity audioLevel={audioLevel} />}
+      {busy && <span className={styles.status} aria-hidden="true">{phase === 'starting' ? 'Preparing…' : 'Transcribing…'}</span>}
+      <span className="sr-only" role="status">{idle ? '' : listening ? 'Listening' : status}</span>
+      <Tooltip text={label} side="top">
+        <button
+          type="button"
+          onClick={busy ? undefined : onClick}
+          disabled={disabled}
+          aria-label={label}
+          aria-disabled={busy || undefined}
+          aria-busy={busy || undefined}
+          className={`${styles.button} ${idle ? `eterx-control-button eterx-composer-dictation-button ${styles.mic}` : styles.confirm}`}
+        >
+          {idle ? <PremiumMic aria-hidden="true" className="eterx-composer-control-icon h-[18px] w-[18px]" strokeWidth={1.85} />
+            : busy ? <LoaderCircle aria-hidden="true" size={15} className="motion-safe:animate-spin" />
+            : <Check aria-hidden="true" size={17} strokeWidth={2} />}
+        </button>
+      </Tooltip>
+    </div>
   );
 }

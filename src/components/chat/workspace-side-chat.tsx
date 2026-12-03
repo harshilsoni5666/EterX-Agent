@@ -294,9 +294,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       setInputValue={setText}
       isThinking={running || sending}
       canStop={running}
-      isRecording={dictation.isRecording}
-      dictationPhase={dictation.phase}
-      dictationMessage={dictation.message}
+      dictation={dictation}
       toggleSpeech={() => void dictation.toggle()}
       showVoiceControls
       showComposerControls
