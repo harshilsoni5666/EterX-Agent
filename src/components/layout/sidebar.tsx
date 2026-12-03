@@ -27,6 +27,10 @@ const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_SCOPE_MENU_MAX_WIDTH = 200;
 const SIDEBAR_AUTO_CLOSE_EDGE = 28;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
+const CHAT_MENU_INSET = 8;
+const CHAT_MENU_GAP = 4;
+const MOVE_PROJECT_MENU_WIDTH = 224;
+const MOVE_PROJECT_MENU_MAX_HEIGHT = 360;
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -333,6 +337,7 @@ const SidebarToggleIcon = ({ isOpen, isHovered, sizeClass = "w-[18px] h-[18px]" 
 };
 
 const handleMenuKeyboardNavigation = (event: React.KeyboardEvent<HTMLElement>) => {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   const items = Array.from(
     event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitem"], button[role="menuitemradio"]'),
   ).filter(item => !item.disabled);
@@ -344,11 +349,40 @@ const handleMenuKeyboardNavigation = (event: React.KeyboardEvent<HTMLElement>) =
   if (event.key === 'ArrowUp') nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
   if (event.key === 'Home') nextIndex = 0;
   if (event.key === 'End') nextIndex = items.length - 1;
-  if (nextIndex === currentIndex || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-
   event.preventDefault();
-  items[nextIndex]?.focus();
+  if (nextIndex !== currentIndex) items[nextIndex]?.focus();
 };
+
+type MoveProjectMenuPlacement = {
+  side: 'right' | 'left' | 'stacked';
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+};
+
+function getMoveProjectMenuPlacement(
+  parent: Pick<DOMRect, 'left' | 'right' | 'top' | 'width'>,
+  triggerTop: number,
+  panelHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): MoveProjectMenuPlacement {
+  const availableWidth = Math.max(0, viewportWidth - 2 * CHAT_MENU_INSET);
+  const flyoutWidth = Math.min(MOVE_PROJECT_MENU_WIDTH, availableWidth);
+  const rightStart = parent.right + CHAT_MENU_GAP;
+  const leftStart = parent.left - CHAT_MENU_GAP - flyoutWidth;
+  const side = rightStart + flyoutWidth <= viewportWidth - CHAT_MENU_INSET
+    ? 'right' : leftStart >= CHAT_MENU_INSET ? 'left' : 'stacked';
+  const width = side === 'stacked' ? Math.min(parent.width, availableWidth) : flyoutWidth;
+  const stackedLeft = Math.max(CHAT_MENU_INSET, Math.min(parent.left, viewportWidth - width - CHAT_MENU_INSET));
+  const left = side === 'right' ? rightStart : side === 'left' ? leftStart : stackedLeft;
+  const maxHeight = Math.max(0, Math.min(MOVE_PROJECT_MENU_MAX_HEIGHT, viewportHeight - 2 * CHAT_MENU_INSET));
+  const height = Math.min(panelHeight, maxHeight);
+  const preferredTop = side === 'stacked' ? parent.top : triggerTop - 5;
+  const top = Math.max(CHAT_MENU_INSET, Math.min(preferredTop, viewportHeight - height - CHAT_MENU_INSET));
+  return { side, left, top, width, maxHeight };
+}
 
 function SidebarScopeMenuItem({ label, title = label, icon, selected, onSelect }: {
   label: string;
@@ -1779,41 +1813,68 @@ export const Sidebar = React.memo<SidebarProps>(
   const projectMenuScrollRef = React.useRef<HTMLDivElement>(null);
   const [projectMenuScrollFades, updateProjectMenuScrollFades] = useSidebarScrollFades();
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
+  const snoozeTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const returnFocusToSnooze = React.useRef(false);
   const moveProjectTriggerRef = React.useRef<HTMLButtonElement>(null);
   const moveProjectMenuRef = React.useRef<HTMLDivElement>(null);
   const moveProjectCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [moveProjectMenu, setMoveProjectMenu] = React.useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
+  const [moveProjectMenu, setMoveProjectMenu] = React.useState<MoveProjectMenuPlacement | null>(null);
   const [moveProjectSearch, setMoveProjectSearch] = React.useState('');
-  const keepMoveProjectMenuOpen = () => {
+  const keepMoveProjectMenuOpen = React.useCallback(() => {
     if (moveProjectCloseTimer.current) clearTimeout(moveProjectCloseTimer.current);
     moveProjectCloseTimer.current = null;
+  }, []);
+  const returnToChatActions = () => {
+    keepMoveProjectMenuOpen();
+    setMoveProjectMenu(null);
+    window.requestAnimationFrame(() => moveProjectTriggerRef.current?.focus());
   };
   const scheduleMoveProjectMenuClose = () => {
+    if (moveProjectMenu?.side === 'stacked') return;
     keepMoveProjectMenuOpen();
-    moveProjectCloseTimer.current = setTimeout(() => setMoveProjectMenu(null), 180);
+    moveProjectCloseTimer.current = setTimeout(() => {
+      moveProjectCloseTimer.current = null;
+      const panel = moveProjectMenuRef.current;
+      if (panel?.contains(document.activeElement) || panel?.matches(':hover') || moveProjectTriggerRef.current?.matches(':hover')) return;
+      setMoveProjectMenu(null);
+    }, 180);
   };
-  const openMoveProjectMenu = (focus = false) => {
+  const focusMoveProjectMenu = React.useCallback(() => {
+    const panel = moveProjectMenuRef.current;
+    const target = panel?.querySelector<HTMLInputElement>('input[type="search"]')
+      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]')
+      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]');
+    target?.focus();
+  }, []);
+  const openMoveProjectMenu = (enterMenu: boolean) => {
     keepMoveProjectMenuOpen();
     const trigger = moveProjectTriggerRef.current;
-    if (!trigger) return;
-    const rect = trigger.getBoundingClientRect();
-    const parent = chatMenuRef.current?.getBoundingClientRect() || rect;
-    const width = Math.min(224, window.innerWidth - 16);
-    const maxHeight = Math.min(360, window.innerHeight - 16);
-    const left = parent.right + 6 + width <= window.innerWidth - 8
-      ? parent.right + 6
-      : Math.max(8, parent.left - width - 6);
-    setMoveProjectMenu(previous => previous || { left, top: Math.max(8, rect.top - 5), width, maxHeight });
-    if (focus) window.requestAnimationFrame(() => moveProjectMenuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]')?.focus());
+    const parent = chatMenuRef.current;
+    if (!trigger || !parent) return;
+    const placement = getMoveProjectMenuPlacement(
+      parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
+      moveProjectMenuRef.current?.offsetHeight ?? 0, window.innerWidth, window.innerHeight,
+    );
+    // Replacing the action list requires an explicit click or key press.
+    if (!enterMenu && placement.side === 'stacked') return;
+    setMoveProjectMenu(previous => previous ?? placement);
+    if (enterMenu) window.requestAnimationFrame(focusMoveProjectMenu);
   };
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setMoveProjectMenu(null);
     setMoveProjectSearch('');
-    return () => {
-      if (moveProjectCloseTimer.current) clearTimeout(moveProjectCloseTimer.current);
-    };
-  }, [menuState]);
+    return keepMoveProjectMenuOpen;
+  }, [keepMoveProjectMenuOpen, menuState]);
   const chatMenuButtonRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
+  const closeChatMenuFromTab = (id: string) => {
+    // Let the browser continue tabbing from the sidebar trigger instead of the portal.
+    chatMenuButtonRefs.current[id]?.focus({ preventScroll: true });
+    setMenuState(null);
+  };
+  const closeSnoozeMenu = () => {
+    returnFocusToSnooze.current = true;
+    setMenuState(current => current ? { ...current, snoozeRunId: undefined } : current);
+  };
 
   React.useLayoutEffect(() => {
     if (!menuState) {
@@ -1826,17 +1887,17 @@ export const Sidebar = React.memo<SidebarProps>(
       const anchor = menuState.anchoredToButton ? chatMenuButtonRefs.current[menuState.id]?.getBoundingClientRect() : null;
       const anchorTop = anchor?.top ?? menuState.y;
       const anchorBottom = anchor?.bottom ?? menuState.y;
-      const gap = 4;
-      const margin = 8;
       const height = menu.offsetHeight;
-      const spaceBelow = window.innerHeight - anchorBottom - gap - margin;
-      const spaceAbove = anchorTop - gap - margin;
+      const spaceBelow = window.innerHeight - anchorBottom - CHAT_MENU_GAP - CHAT_MENU_INSET;
+      const spaceAbove = anchorTop - CHAT_MENU_GAP - CHAT_MENU_INSET;
       const openAbove = height > spaceBelow && spaceAbove > spaceBelow;
-      const top = Math.max(margin, Math.min(
-        openAbove ? anchorTop - height - gap : anchorBottom + gap,
-        window.innerHeight - height - margin,
+      const top = Math.max(CHAT_MENU_INSET, Math.min(
+        openAbove ? anchorTop - height - CHAT_MENU_GAP : anchorBottom + CHAT_MENU_GAP,
+        window.innerHeight - height - CHAT_MENU_INSET,
       ));
-      const left = Math.max(margin, Math.min((anchor?.right ?? menuState.x) - 16, window.innerWidth - menu.offsetWidth - margin));
+      const left = Math.max(CHAT_MENU_INSET, Math.min(
+        (anchor?.right ?? menuState.x) - 16, window.innerWidth - menu.offsetWidth - CHAT_MENU_INSET,
+      ));
       setChatMenuPosition(previous => previous?.id === menuState.id && previous.left === left && previous.top === top
         ? previous : { id: menuState.id, left, top });
     };
@@ -1890,30 +1951,39 @@ export const Sidebar = React.memo<SidebarProps>(
     return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name));
   }, [projects]);
   const moveProjectMenuOpen = Boolean(moveProjectMenu);
+  const moveProjectMenuStacked = moveProjectMenu?.side === 'stacked';
   React.useLayoutEffect(() => {
     if (!moveProjectMenuOpen) return;
+    const panel = moveProjectMenuRef.current;
+    const trigger = moveProjectTriggerRef.current;
+    const parent = chatMenuRef.current;
+    if (!panel || !trigger || !parent) return;
     const reposition = () => {
-      const panel = moveProjectMenuRef.current;
-      const trigger = moveProjectTriggerRef.current;
-      if (!panel || !trigger) return;
-      const rect = trigger.getBoundingClientRect();
-      const parent = chatMenuRef.current?.getBoundingClientRect() || rect;
-      const width = Math.min(224, window.innerWidth - 16);
-      const maxHeight = Math.min(360, window.innerHeight - 16);
-      const height = Math.min(panel.scrollHeight + 2, maxHeight);
-      const left = parent.right + 5 + width <= window.innerWidth - 8
-        ? parent.right + 5
-        : parent.left - width - 5 >= 8 ? parent.left - width - 5 : Math.max(8, window.innerWidth - width - 8);
-      const top = Math.max(8, Math.min(rect.top - 5, window.innerHeight - height - 8));
-      setMoveProjectMenu(previous => previous && (previous.left !== left || previous.top !== top || previous.width !== width || previous.maxHeight !== maxHeight)
-        ? { left, top, width, maxHeight } : previous);
+      const next = getMoveProjectMenuPlacement(
+        parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
+        panel.offsetHeight, window.innerWidth, window.innerHeight,
+      );
+      setMoveProjectMenu(previous => previous && (
+        previous.side !== next.side || previous.left !== next.left || previous.top !== next.top
+        || previous.width !== next.width || previous.maxHeight !== next.maxHeight
+      ) ? next : previous);
     };
     reposition();
     const observer = new ResizeObserver(reposition);
-    if (moveProjectMenuRef.current) observer.observe(moveProjectMenuRef.current);
+    observer.observe(panel);
+    observer.observe(trigger);
+    parent.addEventListener('scroll', reposition);
     window.addEventListener('resize', reposition);
-    return () => { observer.disconnect(); window.removeEventListener('resize', reposition); };
-  }, [moveProjectMenuOpen, matchingMoveProjects.length]);
+    return () => {
+      observer.disconnect();
+      parent.removeEventListener('scroll', reposition);
+      window.removeEventListener('resize', reposition);
+    };
+  }, [chatMenuPosition, moveProjectMenuOpen]);
+
+  React.useLayoutEffect(() => {
+    if (moveProjectMenuStacked && !moveProjectMenuRef.current?.contains(document.activeElement)) focusMoveProjectMenu();
+  }, [focusMoveProjectMenu, moveProjectMenuStacked]);
 
   const activeProject = React.useMemo(
     () => projects.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
@@ -1939,6 +2009,8 @@ export const Sidebar = React.memo<SidebarProps>(
   const displayedChats = focusGroup ? focusGroups[focusGroup] : filteredChats;
   const displayedTasks = focusGroup ? unlinkedTasks[focusGroup] : [];
   const focusGroupButtons = React.useRef<Partial<Record<FocusGroup, HTMLButtonElement | null>>>({});
+  const menuChat = menuState ? chats.find(chat => chat.id === menuState.id) : undefined;
+  const menuProjectKey = chatWorkspaceKey(menuChat?.workspacePath);
   const menuFocusChat = focusMode && menuState ? focusDetails.get(menuState.id) : undefined;
   const showRunOptions = Boolean(!focusMode && menuState && runningChats?.has(menuState.id));
   const liveMenuChat = useLiveChat(showRunOptions ? liveChatLedger : undefined, menuState?.id || '');
@@ -1984,9 +2056,16 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [projectMenuOpen]);
 
   React.useEffect(() => {
-    if (!menuState) return;
+    if (!menuState) {
+      returnFocusToSnooze.current = false;
+      return;
+    }
     const frameId = window.requestAnimationFrame(() => {
-      chatMenuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
+      const menu = chatMenuRef.current;
+      const snoozeTrigger = returnFocusToSnooze.current ? snoozeTriggerRef.current : null;
+      returnFocusToSnooze.current = false;
+      const firstAction = menu?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
+      (snoozeTrigger && !snoozeTrigger.disabled ? snoozeTrigger : firstAction ?? menu)?.focus();
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [menuState]);
@@ -3277,22 +3356,30 @@ export const Sidebar = React.memo<SidebarProps>(
               animate={{ opacity: 1 }}
               transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
               role="menu"
-              aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${ chats.find(chat => chat.id === menuState.id)?.title || 'conversation' }`}
+              tabIndex={-1}
+              inert={moveProjectMenuStacked}
+              aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${menuChat?.title || 'conversation'}`}
               aria-busy={chatActionPending}
               aria-orientation="vertical"
               onKeyDown={(event) => {
                 if (menuState.snoozeRunId && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
                   event.preventDefault();
                   event.stopPropagation();
-                  setMenuState({ ...menuState, snoozeRunId: undefined });
+                  closeSnoozeMenu();
                   return;
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
-                  const chatId = menuState.id;
-                  setMenuState(null);
-                  restoreChatMenuFocus(chatId);
+                  if (moveProjectMenu) returnToChatActions();
+                  else {
+                    setMenuState(null);
+                    restoreChatMenuFocus(menuState.id);
+                  }
+                  return;
+                }
+                if (event.key === 'Tab') {
+                  closeChatMenuFromTab(menuState.id);
                   return;
                 }
                 handleMenuKeyboardNavigation(event);
@@ -3303,7 +3390,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 position: 'fixed',
                 left: chatMenuPosition?.id === menuState.id ? chatMenuPosition.left : menuState.x,
                 top: chatMenuPosition?.id === menuState.id ? chatMenuPosition.top : menuState.y,
-                visibility: chatMenuPosition?.id === menuState.id ? 'visible' : 'hidden',
+                visibility: chatMenuPosition?.id === menuState.id && !moveProjectMenuStacked ? 'visible' : 'hidden',
               }}
               className="eterx-sidebar-action-menu flex flex-col overflow-y-auto"
             >
@@ -3320,7 +3407,7 @@ export const Sidebar = React.memo<SidebarProps>(
               {menuState.snoozeRunId ? (
                 <>
                   <button type="button" role="menuitem" className="eterx-sidebar-action-item"
-                    onClick={() => setMenuState({ ...menuState, snoozeRunId: undefined })}>
+                    onClick={closeSnoozeMenu}>
                     <ChevronLeft strokeWidth={1.75} aria-hidden="true" /> Chat options
                   </button>
                   <div role="separator" className="eterx-sidebar-action-divider" />
@@ -3342,7 +3429,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 <>
               {menuRunId && (
                 <>
-                  <button type="button" role="menuitem" disabled={chatActionPending}
+                  <button ref={snoozeTriggerRef} type="button" role="menuitem" disabled={chatActionPending}
                     className="eterx-sidebar-action-item"
                     aria-haspopup="menu"
                     onClick={() => setMenuState({ ...menuState, snoozeRunId: menuRunId })}
@@ -3428,7 +3515,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 onClick={(e) => {
                   e.stopPropagation();
                   setEditingChatId(menuState.id);
-                  setEditTitle(chats.find(c => c.id === menuState.id)?.title || "");
+                  setEditTitle(menuChat?.title || '');
                   setMenuState(null);
                 }}
                 className="eterx-sidebar-action-item"
@@ -3447,7 +3534,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 className="eterx-sidebar-action-item"
               >
                 <PremiumStar strokeWidth={1.75} />
-                {chats.find(c => c.id === menuState.id)?.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                {menuChat?.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
               </button>
               <button
                 ref={moveProjectTriggerRef}
@@ -3458,8 +3545,12 @@ export const Sidebar = React.memo<SidebarProps>(
                 aria-expanded={Boolean(moveProjectMenu)}
                 data-active={moveProjectMenu ? 'true' : undefined}
                 aria-controls={moveProjectMenu ? 'sidebar-move-project-menu' : undefined}
-                onPointerEnter={() => openMoveProjectMenu()}
-                onPointerLeave={scheduleMoveProjectMenuClose}
+                onPointerEnter={(event) => {
+                  if (event.pointerType === 'mouse' && !chatActionPending) openMoveProjectMenu(false);
+                }}
+                onPointerLeave={(event) => {
+                  if (event.pointerType === 'mouse') scheduleMoveProjectMenuClose();
+                }}
                 onClick={() => openMoveProjectMenu(true)}
                 onKeyDown={(event) => {
                   if (event.key === 'ArrowRight') {
@@ -3471,7 +3562,9 @@ export const Sidebar = React.memo<SidebarProps>(
                 className="eterx-sidebar-action-item"
               >
                 <FolderClosed strokeWidth={1.75} aria-hidden="true" /> Move to Project
-                <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
+                {moveProjectMenu?.side === 'left'
+                  ? <ChevronLeft className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
+                  : <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
               </button>
 
               <div role="separator" className="eterx-sidebar-action-divider" />
@@ -3501,10 +3594,15 @@ export const Sidebar = React.memo<SidebarProps>(
               aria-label="Move chat to project"
               aria-orientation="vertical"
               className="eterx-sidebar-action-menu fixed z-10 flex flex-col overflow-hidden"
-              style={moveProjectMenu}
+              style={{
+                left: moveProjectMenu.left,
+                top: moveProjectMenu.top,
+                width: moveProjectMenu.width,
+                maxHeight: moveProjectMenu.maxHeight,
+              }}
               onPointerEnter={keepMoveProjectMenuOpen}
-              onPointerLeave={() => {
-                if (!moveProjectMenuRef.current?.contains(document.activeElement)) scheduleMoveProjectMenuClose();
+              onPointerLeave={(event) => {
+                if (event.pointerType === 'mouse') scheduleMoveProjectMenuClose();
               }}
               onFocusCapture={keepMoveProjectMenuOpen}
               onBlur={(event) => {
@@ -3514,22 +3612,33 @@ export const Sidebar = React.memo<SidebarProps>(
               onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
               onKeyDown={(event) => {
                 event.stopPropagation();
-                if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+                const searchHasFocus = event.target instanceof HTMLInputElement;
+                if (event.key === 'Escape' || (event.key === 'ArrowLeft' && !searchHasFocus)) {
                   event.preventDefault();
-                  setMoveProjectMenu(null);
-                  moveProjectTriggerRef.current?.focus();
+                  returnToChatActions();
                   return;
                 }
                 if (event.key === 'Tab') {
-                  setMoveProjectMenu(null);
-                  setMenuState(null);
-                  restoreChatMenuFocus(menuState.id);
+                  closeChatMenuFromTab(menuState.id);
                   return;
                 }
-                if (event.target instanceof HTMLInputElement && !['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+                if (searchHasFocus && event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  event.currentTarget.querySelector<HTMLButtonElement>('button[role="menuitemradio"]')?.focus();
+                  return;
+                }
+                if (searchHasFocus && event.key !== 'ArrowUp') return;
                 handleMenuKeyboardNavigation(event);
               }}
             >
+              {moveProjectMenuStacked && (
+                <>
+                  <button type="button" role="menuitem" className="eterx-sidebar-action-item" onClick={returnToChatActions}>
+                    <ChevronLeft strokeWidth={1.75} aria-hidden="true" /> Chat options
+                  </button>
+                  <div role="separator" className="eterx-sidebar-action-divider" />
+                </>
+              )}
               <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-[var(--sidebar-text)]">
                 <span>Move to</span>
                 <span className="tabular-nums">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>
@@ -3549,36 +3658,36 @@ export const Sidebar = React.memo<SidebarProps>(
               )}
               <div role="separator" className="eterx-sidebar-action-divider" />
               <div className="eterx-move-project-list min-h-0 overflow-y-auto" role="group" aria-label="Destinations">
-              {[{ path: null, name: 'No project' }, ...matchingMoveProjects].map(project => {
-                const currentPath = chatWorkspaceKey(chats.find(chat => chat.id === menuState.id)?.workspacePath);
-                const isCurrent = currentPath === chatWorkspaceKey(project.path);
-                return (
-                  <button
-                    key={project.path || 'no-project'}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isCurrent}
-                    title={project.path || 'No project'}
-                    className="eterx-sidebar-action-item"
-                    onClick={() => {
-                      const chatId = menuState.id;
-                      if (!isCurrent) moveChatToProject(chatId, project.path);
-                      setMoveProjectMenu(null);
-                      setMenuState(null);
-                      restoreChatMenuFocus(chatId);
-                    }}
-                  >
-                    {project.path ? <FolderClosed strokeWidth={1.75} aria-hidden="true" /> : <History strokeWidth={1.75} aria-hidden="true" />}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{project.name}</span>
-                      {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && <span className="block truncate text-[11px] font-normal text-[var(--sidebar-text)]">{project.path}</span>}
-                    </span>
-                    {isCurrent && <Check className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
-                  </button>
-                );
-              })}
-              {projects.length === 0 && <div className="px-3 py-2 text-[12px] leading-relaxed text-[var(--sidebar-muted-text)]">Choose a workspace folder in a chat to add a project here.</div>}
-              {projects.length > 0 && matchingMoveProjects.length === 0 && <div role="status" className="px-2.5 py-3 text-[12px] text-[var(--sidebar-muted-text)]">No matching projects.</div>}
+                {[{ path: null, name: 'No project' }, ...matchingMoveProjects].map(project => {
+                  const isCurrent = menuProjectKey === chatWorkspaceKey(project.path);
+                  return (
+                    <button
+                      key={project.path || 'no-project'}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isCurrent}
+                      title={project.path || 'No project'}
+                      className="eterx-sidebar-action-item"
+                      onClick={() => {
+                        const chatId = menuState.id;
+                        if (!isCurrent) moveChatToProject(chatId, project.path);
+                        setMenuState(null);
+                        restoreChatMenuFocus(chatId);
+                      }}
+                    >
+                      {project.path ? <FolderClosed strokeWidth={1.75} aria-hidden="true" /> : <History strokeWidth={1.75} aria-hidden="true" />}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{project.name}</span>
+                        {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && (
+                          <span className="block truncate text-[11px] font-normal text-[var(--sidebar-text)]">{project.path}</span>
+                        )}
+                      </span>
+                      {isCurrent && <Check className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                {projects.length === 0 && <div className="px-3 py-2 text-[12px] leading-relaxed text-[var(--sidebar-text)]">Choose a workspace folder in a chat to add a project here.</div>}
+                {projects.length > 0 && matchingMoveProjects.length === 0 && <div role="status" className="px-2.5 py-3 text-[12px] text-[var(--sidebar-text)]">No matching projects.</div>}
               </div>
             </div>
           )}
