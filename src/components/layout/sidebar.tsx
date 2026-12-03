@@ -381,36 +381,6 @@ function useSidebarScrollFades() {
 }
 
 const lightweightSidebarCss = `
-  .eterx-sidebar-menu .eterx-sidebar-snooze-menu-item {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 34px;
-    gap: 9px;
-    padding: 6px 10px;
-    text-align: start;
-    font-size: 13px;
-    font-weight: 500;
-  }
-
-  :root .eterx-sidebar-menu.eterx-move-project-menu {
-    border-radius: 12px !important;
-    background: color-mix(in srgb, var(--background, #202020) 90%, var(--foreground, #fff) 10%) !important;
-    padding: 5px !important;
-    gap: 0 !important;
-  }
-  :root .eterx-move-project-menu .eterx-sidebar-menu-item {
-    min-height: 34px;
-    padding: 7px 9px !important;
-    gap: 9px !important;
-    border-radius: 7px !important;
-    font-size: 12px !important;
-    line-height: 18px;
-  }
-  :root .eterx-move-project-menu .eterx-move-project-list {
-    scrollbar-width: thin;
-    scrollbar-color: var(--sidebar-muted-text) transparent;
-  }
 :root[data-theme="dark"] .eterx-sidebar-shell {
     --sidebar-hover-bg: #262626;
     --sidebar-chat-hover-bg: #282A29;
@@ -1764,7 +1734,6 @@ export const Sidebar = React.memo<SidebarProps>(
     id: string;
     x: number;
     y: number;
-    dropUp: boolean;
     anchoredToButton?: boolean;
     snoozeRunId?: string;
   } | null>(null);
@@ -3046,8 +3015,7 @@ export const Sidebar = React.memo<SidebarProps>(
                             setMenuState(null);
                           } else {
                             const rect = e.currentTarget.getBoundingClientRect();
-                            const dropUp = rect.bottom + 350 > window.innerHeight;
-                            setMenuState({ id: chat.id, x: rect.right, y: dropUp ? rect.top : rect.bottom, dropUp, anchoredToButton: true });
+                            setMenuState({ id: chat.id, x: rect.right, y: rect.bottom, anchoredToButton: true });
                           }
                         }}
                       >
@@ -3086,7 +3054,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           }
                           e.preventDefault();
                           e.stopPropagation();
-                          setMenuState({ id: chat.id, x: e.clientX, y: e.clientY, dropUp: e.clientY + 350 > window.innerHeight });
+                          setMenuState({ id: chat.id, x: e.clientX, y: e.clientY });
                         }}
                         data-chat-id={chat.id}
                         data-focus-status={focusChat?.status}
@@ -3305,10 +3273,9 @@ export const Sidebar = React.memo<SidebarProps>(
           <AnimatePresence>
             <motion.div
               ref={chatMenuRef}
-              initial={reduceMotion ? false : { opacity: 0, y: menuState.dropUp ? 5 : -5, scale: 0.95 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={reduceMotion ? undefined : { opacity: 0, scale: 0.95 }}
-              transition={reduceMotion ? { duration: 0 } : { duration: 0.15, ease: "easeOut" }}
+              initial={reduceMotion ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
               role="menu"
               aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${ chats.find(chat => chat.id === menuState.id)?.title || 'conversation' }`}
               aria-busy={chatActionPending}
@@ -3337,34 +3304,32 @@ export const Sidebar = React.memo<SidebarProps>(
                 left: chatMenuPosition?.id === menuState.id ? chatMenuPosition.left : menuState.x,
                 top: chatMenuPosition?.id === menuState.id ? chatMenuPosition.top : menuState.y,
                 visibility: chatMenuPosition?.id === menuState.id ? 'visible' : 'hidden',
-                maxHeight: 'calc(100dvh - 16px)',
-                maxWidth: 'calc(100vw - 16px)',
-                overflowY: 'auto',
               }}
-              className="eterx-sidebar-menu w-52 max-h-[calc(100vh-16px)] overflow-y-auto bg-[var(--sidebar-menu-bg)] border border-transparent rounded-[12px] p-1.5 flex flex-col gap-0.5"
+              className="eterx-sidebar-action-menu flex flex-col overflow-y-auto"
             >
-              {chatActionError?.id === menuState.id && <div role="alert" className="mx-1 mb-1 rounded-lg bg-[var(--sidebar-hover-bg)] px-3 py-2 text-xs leading-relaxed text-[var(--sidebar-muted-text)]">
+              {chatActionError?.id === menuState.id && <div role="alert" className="mb-1 rounded-lg bg-[var(--eterx-menu-hover)] px-2.5 py-2 text-xs leading-relaxed text-[var(--sidebar-text)]">
                 <p>{chatActionError.message}</p>
                 {(chatActionError.kind === 'copy' || chatActionError.kind === 'window') && (
                   <button type="button" role="menuitem" disabled={chatActionPending}
                     onClick={(event) => { event.stopPropagation(); void runChatAction(chatActionError.kind === 'copy' ? copyChat : openChatWindow, menuState.id, chatActionError.kind); }}
-                    className="mt-1.5 inline-flex items-center gap-1.5 rounded-md py-1 text-[var(--sidebar-text)] hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]">
+                    className="mt-1.5 inline-flex items-center gap-1.5 px-1.5 py-1 text-[var(--foreground)] hover:underline">
                     <RefreshCw className="h-3 w-3" aria-hidden="true" /> Try again
                   </button>
                 )}
               </div>}
               {menuState.snoozeRunId ? (
                 <>
-                  <button type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                  <button type="button" role="menuitem" className="eterx-sidebar-action-item"
                     onClick={() => setMenuState({ ...menuState, snoozeRunId: undefined })}>
-                    <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" /> Chat options
+                    <ChevronLeft strokeWidth={1.75} aria-hidden="true" /> Chat options
                   </button>
+                  <div role="separator" className="eterx-sidebar-action-divider" />
                   {menuRunId === menuState.snoozeRunId ? getSnoozeOptions(Date.now()).map(({ label, wakeAt }) => (
-                    <button key={label} type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                    <button key={label} type="button" role="menuitem" className="eterx-sidebar-action-item"
                       disabled={chatActionPending}
                       onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, wakeAt), menuState.id, 'snooze')}>
-                      <span className="min-w-0 flex-1">{label}</span>
-                      <span className="shrink-0 tabular-nums opacity-70">{formatScheduledDateTime(wakeAt, false)}</span>
+                      <span>{label}</span>
+                      <span className="ms-auto text-end text-[11px] font-normal tabular-nums text-[var(--sidebar-text)]">{formatScheduledDateTime(wakeAt, false)}</span>
                     </button>
                   )) : <p role="status" className="px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">This run has ended.</p>}
                   {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'snooze' && (
@@ -3378,7 +3343,7 @@ export const Sidebar = React.memo<SidebarProps>(
               {menuRunId && (
                 <>
                   <button type="button" role="menuitem" disabled={chatActionPending}
-                    className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item"
+                    className="eterx-sidebar-action-item"
                     aria-haspopup="menu"
                     onClick={() => setMenuState({ ...menuState, snoozeRunId: menuRunId })}
                     onKeyDown={event => {
@@ -3386,35 +3351,36 @@ export const Sidebar = React.memo<SidebarProps>(
                       event.preventDefault();
                       setMenuState({ ...menuState, snoozeRunId: menuRunId });
                     }}>
-                    <Clock3 className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span className="flex-1">{menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
-                    <ChevronRight className="eterx-sidebar-menu-chevron h-4 w-4 shrink-0" aria-hidden="true" />
+                    <Clock3 strokeWidth={1.75} aria-hidden="true" />
+                    <span>{menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
+                    <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                   {menuRun?.threadSnooze && (
-                    <button type="button" role="menuitem" className="eterx-sidebar-menu-item eterx-sidebar-snooze-menu-item" disabled={chatActionPending}
+                    <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
                       onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, null), menuState.id, 'resume')}>
                       {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'resume' ? (
                         <><SidebarLoadingSpinner className="h-4 w-4" /> <span role="status">Resuming…</span></>
-                      ) : <><Play className="h-4 w-4 shrink-0" aria-hidden="true" /> Resume now</>}
+                      ) : <><Play strokeWidth={1.75} aria-hidden="true" /> Resume now</>}
                     </button>
                   )}
+                  <div role="separator" className="eterx-sidebar-action-divider" />
                 </>
               )}
               <button type="button" role="menuitem" disabled={chatActionPending}
                 onClick={(event) => { event.stopPropagation(); void runChatAction(copyChat, menuState.id, 'copy'); }}
-                className="eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 text-left disabled:opacity-50 disabled:cursor-wait">
+                className="eterx-sidebar-action-item">
                 {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'copy' ? <>
                   <SidebarLoadingSpinner className="h-4 w-4" />
                   <span aria-live="polite">Copying…</span>
-                </> : <><CopyChatIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Copy Chat</>}
+                </> : <><CopyChatIcon strokeWidth={1.75} aria-hidden="true" /> Copy Chat</>}
               </button>
               {menuFocusChat?.task && (
                 <button type="button" role="menuitem" onClick={event => {
                   event.stopPropagation();
                   onOpenFocusTask(menuFocusChat.task!);
                   setMenuState(null);
-                }} className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)]">
-                  <AlarmClockCheck className="h-4 w-4 shrink-0" aria-hidden="true" />View scheduled task
+                }} className="eterx-sidebar-action-item">
+                  <AlarmClockCheck strokeWidth={1.75} aria-hidden="true" /> View scheduled task
                 </button>
               )}
               {focusMode && (
@@ -3422,8 +3388,8 @@ export const Sidebar = React.memo<SidebarProps>(
                   event.stopPropagation();
                   setMenuState(null);
                   onScheduleInChat(menuState.id);
-                }} className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)]">
-                  <AlarmClockCheck className="h-4 w-4 shrink-0" aria-hidden="true" />Schedule task…
+                }} className="eterx-sidebar-action-item">
+                  <AlarmClockCheck strokeWidth={1.75} aria-hidden="true" /> Schedule task…
                 </button>
               )}
               {menuFocusChat && canSettleFocusItem(menuFocusChat.status) && (
@@ -3437,23 +3403,24 @@ export const Sidebar = React.memo<SidebarProps>(
                     setMenuState(null);
                     if (focusGroup) window.requestAnimationFrame(() => focusGroupButtons.current[focusGroup]?.focus());
                   }}
-                  className="eterx-sidebar-menu-item flex w-full items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)] disabled:opacity-50"
+                  className="eterx-sidebar-action-item"
                 >
                   {menuFocusChat.group === 'settled' ? (
-                    <><RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" /> Move to Attention Needed</>
+                    <><RotateCcw strokeWidth={1.75} aria-hidden="true" /> Move to Attention Needed</>
                   ) : (
-                    <><CircleCheck className="h-4 w-4 shrink-0" aria-hidden="true" /> Settle chat</>
+                    <><CircleCheck strokeWidth={1.75} aria-hidden="true" /> Settle chat</>
                   )}
                 </button>
               )}
               <button type="button" role="menuitem" disabled={chatActionPending}
                 onClick={(event) => { event.stopPropagation(); void runChatAction(openChatWindow, menuState.id, 'window'); }}
-                className="eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 text-left disabled:opacity-50 disabled:cursor-wait">
+                className="eterx-sidebar-action-item">
                 {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'window' ? <>
                   <SidebarLoadingSpinner className="h-4 w-4" />
                   <span aria-live="polite">Opening…</span>
-                </> : <><OpenChatWindowIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" /> Open in New Window</>}
+                </> : <><OpenChatWindowIcon strokeWidth={1.75} aria-hidden="true" /> Open in New Window</>}
               </button>
+              <div role="separator" className="eterx-sidebar-action-divider" />
               <button
                 type="button"
                 role="menuitem"
@@ -3464,9 +3431,9 @@ export const Sidebar = React.memo<SidebarProps>(
                   setEditTitle(chats.find(c => c.id === menuState.id)?.title || "");
                   setMenuState(null);
                 }}
-                className="eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 ease-out text-left group/btn"
+                className="eterx-sidebar-action-item"
               >
-                <PremiumEdit className="w-4 h-4 text-[var(--sidebar-icon)] group-hover/btn:text-[var(--sidebar-hover-text)] transition-colors duration-150" /> Rename
+                <PremiumEdit strokeWidth={1.75} /> Rename
               </button>
               <button
                 type="button"
@@ -3477,9 +3444,9 @@ export const Sidebar = React.memo<SidebarProps>(
                   toggleFavorite(menuState.id);
                   setMenuState(null);
                 }}
-                className="eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 ease-out text-left group/btn"
+                className="eterx-sidebar-action-item"
               >
-                <PremiumStar className="w-4 h-4 text-[var(--sidebar-icon)] group-hover/btn:text-[var(--sidebar-hover-text)] transition-colors duration-150" />
+                <PremiumStar strokeWidth={1.75} />
                 {chats.find(c => c.id === menuState.id)?.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
               </button>
               <button
@@ -3501,28 +3468,26 @@ export const Sidebar = React.memo<SidebarProps>(
                     openMoveProjectMenu(true);
                   }
                 }}
-                className={`eterx-sidebar-menu-item w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-muted-text)] hover:text-[var(--sidebar-hover-text)] hover:bg-[var(--sidebar-hover-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 ease-out text-left justify-between group/btn ${moveProjectMenu ? 'bg-[var(--sidebar-hover-bg)] text-[var(--sidebar-hover-text)]' : ''}`}
+                className="eterx-sidebar-action-item"
               >
-                <div className="flex items-center gap-3">
-                  <FolderClosed className="w-4 h-4 text-[var(--sidebar-icon)] group-hover/btn:text-[var(--sidebar-hover-text)] transition-colors duration-150" strokeWidth={2.0} /> Move to Project
-                </div>
-                <ChevronRight className="eterx-sidebar-menu-chevron w-4 h-4 text-[var(--sidebar-muted-text)] transition-colors duration-150" />
+                <FolderClosed strokeWidth={1.75} aria-hidden="true" /> Move to Project
+                <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
               </button>
 
-              <div className="h-[1px] w-full bg-[var(--sidebar-menu-border)] my-1 rounded-full" />
+              <div role="separator" className="eterx-sidebar-action-divider" />
 
               <button
                 type="button"
                 role="menuitem"
                 disabled={chatActionPending}
-                className="eterx-sidebar-menu-danger w-full px-3 py-2 text-[13px] font-medium text-[var(--sidebar-danger-text)] hover:text-[var(--sidebar-danger-text)] hover:bg-[var(--sidebar-danger-bg)] rounded-[10px] flex items-center gap-3 transition-colors duration-150 ease-out text-left group/btn"
+                className="eterx-sidebar-action-item eterx-sidebar-menu-danger"
                 onClick={(e) => {
                   e.stopPropagation();
                   deleteChat(menuState.id);
                   setMenuState(null);
                 }}
               >
-                <PremiumTrash className="w-4 h-4 transition-colors duration-150" /> Delete
+                <PremiumTrash strokeWidth={1.75} /> Delete
               </button>
                 </>
               )}
@@ -3535,7 +3500,7 @@ export const Sidebar = React.memo<SidebarProps>(
               role="menu"
               aria-label="Move chat to project"
               aria-orientation="vertical"
-              className="eterx-sidebar-menu eterx-move-project-menu fixed z-10 flex flex-col overflow-hidden border border-[var(--sidebar-menu-border)] shadow-xl"
+              className="eterx-sidebar-action-menu fixed z-10 flex flex-col overflow-hidden"
               style={moveProjectMenu}
               onPointerEnter={keepMoveProjectMenuOpen}
               onPointerLeave={() => {
@@ -3565,24 +3530,25 @@ export const Sidebar = React.memo<SidebarProps>(
                 handleMenuKeyboardNavigation(event);
               }}
             >
-              <div className="flex shrink-0 items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-[var(--sidebar-muted-text)]">
+              <div className="flex shrink-0 items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-[var(--sidebar-text)]">
                 <span>Move to</span>
-                <span className="tabular-nums opacity-60">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>
+                <span className="tabular-nums">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>
               </div>
               {projects.length > 6 && (
-                <div className="relative mx-1 mb-1.5 shrink-0">
-                  <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-[var(--sidebar-muted-text)]" aria-hidden="true" />
+                <div className="relative mx-1 mb-1 shrink-0">
+                  <Search className="pointer-events-none absolute start-2 top-2 size-3.5 text-[var(--sidebar-text)]" strokeWidth={1.75} aria-hidden="true" />
                   <input
                     type="search"
                     aria-label="Search projects"
                     placeholder="Search projects…"
                     value={moveProjectSearch}
                     onChange={event => setMoveProjectSearch(event.target.value)}
-                    className="h-8 w-full rounded-[7px] border border-[var(--sidebar-menu-border)] bg-[var(--sidebar-hover-bg)] pl-7 pr-2 text-[12px] text-[var(--sidebar-text)] placeholder:text-[var(--sidebar-muted-text)] focus:outline-none focus:ring-1 focus:ring-[var(--sidebar-focus-ring)]"
+                    className="eterx-move-project-search"
                   />
                 </div>
               )}
-              <div className="eterx-move-project-list min-h-0 overflow-y-auto overscroll-contain" role="group" aria-label="Destinations">
+              <div role="separator" className="eterx-sidebar-action-divider" />
+              <div className="eterx-move-project-list min-h-0 overflow-y-auto" role="group" aria-label="Destinations">
               {[{ path: null, name: 'No project' }, ...matchingMoveProjects].map(project => {
                 const currentPath = chatWorkspaceKey(chats.find(chat => chat.id === menuState.id)?.workspacePath);
                 const isCurrent = currentPath === chatWorkspaceKey(project.path);
@@ -3593,7 +3559,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     role="menuitemradio"
                     aria-checked={isCurrent}
                     title={project.path || 'No project'}
-                    className="eterx-sidebar-menu-item flex w-full shrink-0 items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]"
+                    className="eterx-sidebar-action-item"
                     onClick={() => {
                       const chatId = menuState.id;
                       if (!isCurrent) moveChatToProject(chatId, project.path);
@@ -3602,12 +3568,12 @@ export const Sidebar = React.memo<SidebarProps>(
                       restoreChatMenuFocus(chatId);
                     }}
                   >
-                    {project.path ? <FolderClosed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} /> : <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />}
+                    {project.path ? <FolderClosed strokeWidth={1.75} aria-hidden="true" /> : <History strokeWidth={1.75} aria-hidden="true" />}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{project.name}</span>
-                      {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && <span className="block truncate text-[10px] font-normal opacity-60">{project.path}</span>}
+                      {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && <span className="block truncate text-[11px] font-normal text-[var(--sidebar-text)]">{project.path}</span>}
                     </span>
-                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">{isCurrent && <Check className="h-3.5 w-3.5" />}</span>
+                    {isCurrent && <Check className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
                   </button>
                 );
               })}

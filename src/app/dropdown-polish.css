@@ -182,6 +182,91 @@
   border-color: var(--eterx-menu-line) !important;
 }
 
+:root .eterx-sidebar-action-menu[role="menu"] {
+  width: 13.5rem;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  padding: 5px;
+  background: var(--light-canvas, color-mix(in srgb, var(--background) 89%, var(--foreground) 11%)) !important;
+  border-radius: 15px !important;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  user-select: none;
+}
+
+.eterx-sidebar-action-menu,
+.eterx-move-project-list {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+:root .eterx-sidebar-action-menu .eterx-sidebar-action-item {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 8px !important;
+  color: var(--sidebar-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+}
+
+.eterx-sidebar-action-item > svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.eterx-sidebar-action-item:disabled {
+  opacity: 0.5;
+}
+
+.eterx-sidebar-action-item.eterx-sidebar-menu-danger:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--sidebar-danger-bg);
+}
+
+.eterx-sidebar-action-item[aria-checked="true"] .eterx-sidebar-action-trailing {
+  color: var(--foreground);
+}
+
+.eterx-sidebar-action-trailing {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  color: var(--sidebar-muted-text);
+}
+
+.eterx-sidebar-action-divider {
+  height: 1px;
+  flex-shrink: 0;
+  margin: 4px 6px;
+  background: var(--eterx-menu-line);
+}
+
+.eterx-move-project-search {
+  width: 100%;
+  height: 30px;
+  padding-inline: 26px 8px;
+  border: 1px solid var(--eterx-menu-line);
+  border-radius: 7px;
+  background: var(--eterx-menu-hover);
+  color: var(--foreground);
+  font-size: 12px;
+}
+
+.eterx-move-project-search::placeholder {
+  color: var(--sidebar-text);
+}
+
+.eterx-move-project-search:focus-visible {
+  outline: 2px solid var(--sidebar-focus-ring);
+  outline-offset: -1px;
+}
+
 /* Match the proxy panel and its inset groups to the same generous silhouette;
    the panel keeps its existing opaque surface. */
 :root .eterx-proxy-card {
