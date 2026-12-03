@@ -196,7 +196,9 @@ export function AdaptiveMenu({
     // Portals follow the page in DOM tab order. Enter the menu when it opens
     // from its trigger, and restore focus only if it still owns focus on exit.
     if (anchor.contains(document.activeElement)) {
-      menu.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]')?.focus({ preventScroll: true });
+      const target = menu.querySelector<HTMLElement>('[data-menu-autofocus]:not(:disabled)')
+        ?? menu.querySelector<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex="0"]');
+      target?.focus({ preventScroll: true });
     }
     return () => {
       if (anchor.isConnected && !anchor.closest('[inert]') && menu.contains(document.activeElement)) {
