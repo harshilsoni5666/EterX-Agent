@@ -14,7 +14,6 @@ import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposi
 import { getAskUserResponseKey } from '../../lib/ask-user';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
 import { formatScheduledDateTime, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
-import type { ThreadSnoozeState } from '../../lib/agent/thread-snooze';
 import { FocusChatPreview, FocusRowContent, FocusTaskRow, formatFocusDate, shortFocusTaskTitle, useSidebarFocus } from './sidebar-focus';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
@@ -32,7 +31,6 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const CHAT_RENDER_BATCH = 160;
-const emptySidebarChatStatus = { responseKey: '', snooze: undefined as ThreadSnoozeState | undefined };
 
 function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }) {
   // The sidebar deliberately suppresses SVG transforms. Rotate a dedicated
@@ -44,33 +42,23 @@ function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }
   );
 }
 
-function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, onOpenQuestion }: {
+function SidebarChatQuestion({ chatId, title, ledger, focusedQuestion, onOpenQuestion }: {
   chatId: string;
   title: string;
-  working: boolean;
   ledger: LiveChatLedger;
   focusedQuestion?: FocusQuestionTarget | null;
   onOpenQuestion: SidebarProps['onOpenFocusQuestion'];
 }) {
   const subscribe = React.useCallback((listener: () => void) => ledger.subscribeChat(chatId, listener), [chatId, ledger]);
-  const readStatus = React.useMemo(() => {
-    let snapshot = emptySidebarChatStatus;
-    return () => {
-      const chat = ledger.getChat(chatId);
-      const trace = chat && readFocusTrace(chat.traceLogs);
-      const responseKey = getAskUserResponseKey(trace?.question);
-      const snooze = trace?.threadSnooze;
-      if (snapshot.responseKey !== responseKey || snapshot.snooze?.wakeAt !== snooze?.wakeAt || snapshot.snooze?.phase !== snooze?.phase) {
-        snapshot = { responseKey, snooze };
-      }
-      return snapshot;
-    };
+  const readQuestion = React.useCallback(() => {
+    const chat = ledger.getChat(chatId);
+    return chat ? getAskUserResponseKey(readFocusTrace(chat.traceLogs).question) : '';
   }, [chatId, ledger]);
-  const { responseKey, snooze } = React.useSyncExternalStore(subscribe, readStatus, () => emptySidebarChatStatus);
+  const responseKey = React.useSyncExternalStore(subscribe, readQuestion, () => '');
 
   return (
     <div id={`sidebar-chat-status-${chatId}`} className="eterx-sidebar-chat-status">
-      {responseKey ? (
+      {responseKey && (
         <button
           type="button"
           className="eterx-sidebar-chat-input"
@@ -82,24 +70,10 @@ function SidebarChatStatus({ chatId, title, working, ledger, focusedQuestion, on
             onOpenQuestion({ chatId, responseKey }, event.currentTarget);
           }}
         >
-          <MessageCircleQuestionMark size={12} strokeWidth={1.9} aria-hidden="true" />
-          Needs input
+          <MessageCircleQuestionMark size={13} strokeWidth={1.8} aria-hidden="true" />
+          <span>Needs input</span>
         </button>
-      ) : working && snooze ? (
-        <span className="eterx-sidebar-chat-progress eterx-sidebar-chat-snoozed"
-          title={`Resumes ${formatScheduledDateTime(snooze.wakeAt)}`}>
-          <Clock3 size={13} strokeWidth={1.75} aria-hidden="true" />
-          {snooze.phase === 'snoozing' ? 'Snoozing…' : 'Snoozed'}
-          {snooze.phase === 'snoozed' && (
-            <span className="eterx-sidebar-chat-snooze-time">{formatScheduledDateTime(snooze.wakeAt)}</span>
-          )}
-        </span>
-      ) : working ? (
-        <span className="eterx-sidebar-chat-progress">
-          <span className="eterx-sidebar-running-indicator" aria-hidden="true" />
-          Working
-        </span>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -453,7 +427,6 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
     --sidebar-time-text: rgba(210, 206, 197, 0.56);
     --sidebar-status-blue: #9ccaff;
-    --sidebar-snooze-text: #e5b97d;
     background: var(--sidebar-bg) !important;
   }
 
@@ -475,7 +448,6 @@ const lightweightSidebarCss = `
     --sidebar-unread-dot-ring: rgba(34, 139, 230, 0.16);
     --sidebar-time-text: rgba(75, 73, 69, 0.62);
     --sidebar-status-blue: #215d9a;
-    --sidebar-snooze-text: #86551f;
     background: linear-gradient(180deg, #FFFFFF 0%, var(--sidebar-bg) 72%, #F7F7F5 100%) !important;
     animation: none !important;
     will-change: auto;
@@ -1326,13 +1298,10 @@ const lightweightSidebarCss = `
 
   :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-active,
   :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-selected,
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-active.eterx-sidebar-chat-working,
   :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-chat-active,
   :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-chat-selected,
-  :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-chat-active.eterx-sidebar-chat-working,
   .eterx-sidebar-shell .eterx-sidebar-chat-active,
-  .eterx-sidebar-shell .eterx-sidebar-chat-selected,
-  .eterx-sidebar-shell .eterx-sidebar-chat-active.eterx-sidebar-chat-working {
+  .eterx-sidebar-shell .eterx-sidebar-chat-selected {
     /* A current or selected chat keeps its fill when hovered. */
     --sidebar-hover-bg: var(--sidebar-chat-active-bg);
     background: var(--sidebar-hover-bg) !important;
@@ -1341,21 +1310,8 @@ const lightweightSidebarCss = `
   }
 
   :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-active,
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-selected,
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-active.eterx-sidebar-chat-working {
+  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-selected {
     border-radius: 10px !important;
-  }
-
-  .eterx-sidebar-shell .eterx-sidebar-chat-working:not(.eterx-sidebar-chat-active) {
-    background: transparent !important;
-    border-color: transparent !important;
-    box-shadow: none !important;
-  }
-
-  :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-chat-working:not(.eterx-sidebar-chat-active) {
-    background: transparent !important;
-    border-color: transparent !important;
-    box-shadow: none !important;
   }
 
   :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-chat-active::after,
@@ -1556,46 +1512,38 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-shell .eterx-sidebar-chat-status {
     display: flex;
-    align-items: center;
-    min-width: 0;
-    margin-bottom: 2px;
-    color: var(--sidebar-status-blue, #81baff);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 16px;
-  }
-
-  .eterx-sidebar-shell :is(.eterx-sidebar-chat-progress, .eterx-sidebar-chat-input) {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
+    margin-inline: 6px 5px;
   }
 
   .eterx-sidebar-shell .eterx-sidebar-chat-input {
-    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0;
     border: 0;
-    border-radius: 5px;
-    background: color-mix(in srgb, currentColor 12%, transparent);
+    background: transparent;
+    color: var(--sidebar-status-blue);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 16px;
+    white-space: nowrap;
+    cursor: pointer;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-chat-input:is(:hover, :focus-visible, [aria-expanded="true"]) {
-    background: color-mix(in srgb, currentColor 22%, transparent);
+  .eterx-sidebar-shell .eterx-sidebar-chat-input svg {
+    color: inherit;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-chat-input:is(:hover, [aria-expanded="true"]) span {
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .eterx-sidebar-shell .eterx-sidebar-chat-input:focus-visible {
     outline: 1px solid currentColor;
-    outline-offset: -1px;
-  }
-
-  .eterx-sidebar-shell .eterx-sidebar-chat-snoozed {
-    color: var(--sidebar-snooze-text, #e5b97d);
-  }
-
-  .eterx-sidebar-shell .eterx-sidebar-chat-snooze-time {
-    color: var(--sidebar-time-text);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
+    outline-offset: 2px;
+    border-radius: 3px;
   }
 
   .eterx-sidebar-shell .eterx-sidebar-chat-time {
@@ -1606,16 +1554,6 @@ const lightweightSidebarCss = `
     opacity: 0;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-running-indicator {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-    border-radius: 50%;
-    background: conic-gradient(from 35deg, transparent 16%, color-mix(in srgb, currentColor 25%, transparent) 48%, currentColor 97%);
-    mask: radial-gradient(farthest-side, transparent calc(100% - 1.6px), #000 calc(100% - 1.1px));
-    animation: eterx-sidebar-spin 950ms linear infinite;
-  }
-
   @media (hover: none) {
     .eterx-sidebar-shell .eterx-sidebar-chat-row .eterx-sidebar-chat-time {
       opacity: 0;
@@ -1623,18 +1561,6 @@ const lightweightSidebarCss = `
     .eterx-sidebar-shell .eterx-sidebar-chat-row .eterx-sidebar-chat-menu-button {
       opacity: 1;
     }
-  }
-
-  .eterx-sidebar-shell .eterx-sidebar-chat-working .eterx-sidebar-chat-title {
-    background: none !important;
-    color: var(--sidebar-working-text) !important;
-    -webkit-text-fill-color: currentColor !important;
-    animation: none !important;
-    text-shadow: none !important;
-  }
-
-  .eterx-sidebar-shell .eterx-sidebar-chat-active.eterx-sidebar-chat-working .eterx-sidebar-chat-title {
-    color: var(--sidebar-active-text) !important;
   }
 
   @keyframes eterx-sidebar-spin {
@@ -1759,10 +1685,6 @@ const lightweightSidebarCss = `
       animation-iteration-count: 1 !important;
       transition-duration: 0.01ms !important;
       scroll-behavior: auto !important;
-    }
-
-    .eterx-sidebar-shell .eterx-sidebar-running-indicator {
-      animation: none;
     }
 
     .eterx-sidebar-shell .eterx-sidebar-chat-title-overflow {
@@ -3196,7 +3118,13 @@ export const Sidebar = React.memo<SidebarProps>(
                         style={focusMode ? undefined : glassClickStyle(`chat-${ chat.id }`)}
                         className={focusMode
                           ? `eterx-sidebar-focus-row ${isSelectMode ? 'select-none touch-none' : ''}`
-                          : `eterx-sidebar-click-surface eterx-sidebar-chat-row ${ glassClickClass(`chat-${ chat.id }`) } ${ isActive && !isSelectMode ? 'eterx-sidebar-chat-active' : '' } ${ isWorking && !isSelectMode ? 'eterx-sidebar-chat-working' : '' } ${ hasUnread && !isSelectMode ? 'eterx-sidebar-chat-unread' : '' } ${ isSelectMode && isSelected ? 'eterx-sidebar-chat-selected' : '' } w-full min-h-[38px] text-left px-3 transition-colors duration-150 ease-out flex items-center group cursor-pointer text-[13px] leading-normal rounded-[10px] border relative z-0 overflow-hidden ${ isActive && !isSelectMode ? 'bg-[var(--sidebar-active-bg)] text-[var(--sidebar-active-text)] border-transparent font-medium' : isWorking && !isSelectMode ? 'bg-transparent text-[var(--sidebar-text)] border-transparent' : 'text-[var(--sidebar-text)] border-transparent' } ${ isSelectMode && isSelected ? 'bg-[var(--sidebar-active-bg)] text-[var(--sidebar-active-text)] border-transparent' : '' } ${ isSelectMode ? 'select-none touch-none' : '' }`}
+                          : `eterx-sidebar-click-surface eterx-sidebar-chat-row ${ glassClickClass(`chat-${ chat.id }`) }
+                            w-full min-h-[38px] text-left px-3 transition-colors duration-150 ease-out flex items-center group cursor-pointer
+                            text-[13px] leading-normal rounded-[10px] border border-transparent relative z-0 overflow-hidden
+                            ${ isActive && !isSelectMode ? 'eterx-sidebar-chat-active bg-[var(--sidebar-active-bg)] text-[var(--sidebar-active-text)] font-medium' : 'text-[var(--sidebar-text)]' }
+                            ${ hasUnread && !isSelectMode ? 'eterx-sidebar-chat-unread' : '' }
+                            ${ isSelectMode && isSelected ? 'eterx-sidebar-chat-selected bg-[var(--sidebar-active-bg)] text-[var(--sidebar-active-text)]' : '' }
+                            ${ isSelectMode ? 'select-none touch-none' : '' }`}
                       >
                         {isSelectMode && (
                           <span
@@ -3225,11 +3153,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           />
                         ) : (
                           <>
-                            <div className="eterx-sidebar-chat-content relative z-10 flex min-w-0 flex-1 flex-col py-1">
-                              {!isSelectMode && (
-                                <SidebarChatStatus chatId={chat.id} title={chat.title} working={isWorking}
-                                  ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
-                              )}
+                            <div className="eterx-sidebar-chat-content relative z-10 flex min-w-0 flex-1 items-center py-1">
                               {chatTitle}
                             </div>
 
@@ -3237,8 +3161,10 @@ export const Sidebar = React.memo<SidebarProps>(
                               <div className="eterx-sidebar-chat-meta ml-1.5 flex shrink-0 items-center justify-end relative z-10">
                                 {chat.importOrigin && <ImportOriginMark origin={chat.importOrigin} folder={chat.importFolder} />}
                                 {hasUnread && <span className="eterx-sidebar-unread-dot" title="Unread agent update" aria-hidden="true" />}
+                                <SidebarChatQuestion chatId={chat.id} title={chat.title}
+                                  ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
                                 <div className="relative w-7 h-7 shrink-0 flex items-center justify-center">
-                                  {!isWorking && !hasUnread && timeLabel && (
+                                  {!hasUnread && timeLabel && (
                                     <span
                                       className="eterx-sidebar-chat-time tabular-nums transition-opacity duration-150 absolute inset-0 flex items-center justify-center pointer-events-none whitespace-nowrap"
                                       title={updatedTime}
