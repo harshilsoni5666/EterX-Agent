@@ -199,7 +199,7 @@ export function SubscriptionProviders({ provider, onSelect }: { provider: Subscr
       const connected = status?.accounts.filter(account => account.connected).length ?? 0;
       const missingCli = status?.cliChecked && !status.version;
       return { id, name: SUBSCRIPTION_PROVIDER_NAMES[id], connected: connected > 0 && !missingCli,
-        status: status?.activity === 'checking-cli' ? 'Checking CLI…' : missingCli ? 'CLI required' : connected ? connected + ' connected'
+        status: status?.activity === 'checking-cli' ? 'Checking CLI…' : status?.activity === 'installing' ? 'Downloading…' : missingCli ? 'CLI required' : connected ? connected + ' connected'
           : status?.activity === 'sign-in' ? 'Signing in…' : status?.version ? 'Ready to connect' : 'Set up' };
     }),
   ] as const;

@@ -10,13 +10,14 @@ type Props = {
   executable: string;
   checked: boolean;
   checking: boolean;
+  installing?: boolean;
   disabled: boolean;
   onFind: () => void;
   onUsePath: (path: string) => void;
   installAction?: ReactNode;
 };
 
-export function SubscriptionCliSetup({ name, version, executable, checked, checking, disabled, onFind, onUsePath, installAction }: Props) {
+export function SubscriptionCliSetup({ name, version, executable, checked, checking, installing, disabled, onFind, onUsePath, installAction }: Props) {
   const inputId = useId();
   const [draft, setDraft] = useState<string>();
   const [choosing, setChoosing] = useState(false);
@@ -26,7 +27,7 @@ export function SubscriptionCliSetup({ name, version, executable, checked, check
     electronAPI?: { selectSubscriptionCli?: () => Promise<string | null> };
   })?.electronAPI?.selectSubscriptionCli;
   const scanning = checking || (!checked && !version);
-  const detail = scanning ? 'Checking installed locations…'
+  const detail = installing ? 'Downloading the CLI…' : scanning ? 'Checking installed locations…'
     : version ? 'Version ' + version
     : 'CLI not found. Install it or choose the executable.';
 
@@ -47,7 +48,7 @@ export function SubscriptionCliSetup({ name, version, executable, checked, check
   return <div className={styles.cliSetup}>
     <div className={styles.cliHeader}>
       <span className={styles.cliIcon} aria-hidden="true">
-        {scanning ? <LoaderCircle size={16} className="animate-spin" /> : <Terminal size={16} />}
+        {scanning || installing ? <LoaderCircle size={16} className="animate-spin" /> : <Terminal size={16} />}
       </span>
       <div className={styles.cliCopy}>
         <p className={styles.rowTitle}>{name} CLI</p>

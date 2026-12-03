@@ -2,6 +2,7 @@ import type { ModelThinkingCapabilities } from './agent/model-routing';
 
 export const NATIVE_PROVIDERS = ['cursor', 'grok-build', 'claude-code'] as const;
 export type NativeProvider = typeof NATIVE_PROVIDERS[number];
+export type NativeCliProvider = Exclude<NativeProvider, 'cursor'>;
 
 export const NATIVE_PROVIDER_INFO = {
   cursor: { name: 'Cursor', auth: 'Cursor', setupUrl: 'https://cursor.com/docs/sdk/typescript',
@@ -52,7 +53,7 @@ export type NativeProviderAccount = {
   limit?: NativeLimitObservation;
 };
 
-export const NATIVE_PROVIDER_ACTIONS = ['watch', 'detect', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
+export const NATIVE_PROVIDER_ACTIONS = ['watch', 'detect', 'install', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
 export type NativeProviderAction = typeof NATIVE_PROVIDER_ACTIONS[number];
 export type NativeProviderRequest = {
   action: NativeProviderAction;
@@ -71,7 +72,8 @@ export type NativeProviderStatus = {
   version: string | null;
   binaryPath: string;
   cliChecked: boolean;
-  activity: 'checking-cli' | 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
+  canInstallCli: boolean;
+  activity: 'checking-cli' | 'installing' | 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
   authorizationUrl?: string;
   deviceCode?: string;
   error?: string;

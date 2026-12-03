@@ -67,6 +67,17 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
 
   const signinCopy = claudeCode ? 'Sign in through Claude Code' : 'Sign in with ' + meta.auth;
   const runtimeAvailable = Boolean(state?.version);
+  const installing = state?.activity === 'installing';
+  const cliChecked = Boolean(state?.cliChecked || error || state?.error);
+  const installAction = installing
+    ? <button type="button" className={button} disabled={sending} onClick={() => void perform({ action: 'cancel' })}>Cancel download</button>
+    : !runtimeAvailable && cliChecked && state?.activity !== 'checking-cli'
+      ? state?.canInstallCli
+        ? <button type="button" className={styles.primary} disabled={busy || inUse} onClick={() => void perform({ action: 'install' })}>
+          <Download size={14} aria-hidden="true" />Download CLI
+        </button>
+        : <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={button}>Installation guide<ArrowUpRight size={13} aria-hidden="true" /></a>
+      : undefined;
   return <div className={styles.sections}>
     <section tabIndex={-1} data-settings-search-target={provider + '-connection'} className={styles.section}>
       <header className={`${styles.sectionHeader} ${styles.withIcon}`}>
@@ -90,14 +101,11 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
         : !state ? <p role="status" className={`${styles.sectionBody} ${muted}`}>Loading provider settings…</p>
         : <>
           {cli ? <SubscriptionCliSetup name={meta.name} version={state.version} executable={state.binaryPath}
-            checked={state.cliChecked || Boolean(error || state.error)} checking={state.activity === 'checking-cli'}
+            checked={cliChecked} checking={state.activity === 'checking-cli'} installing={installing}
             disabled={busy || Boolean(inUse)}
             onFind={() => void perform({ action: 'detect' })}
             onUsePath={binaryPath => void perform({ action: 'binary', binaryPath })}
-            installAction={!runtimeAvailable && state.activity !== 'checking-cli' && (state.cliChecked || error || state.error)
-              ? <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={styles.primary}>
-                <Download size={14} aria-hidden="true" />Get {meta.name}<ArrowUpRight size={12} aria-hidden="true" />
-              </a> : undefined}
+            installAction={installAction}
           /> : <p className={`${styles.sectionBody} ${muted}`}>The Cursor runtime is included with EterX.</p>}
           {connecting && <form className={`${styles.sectionBody} space-y-3`} onSubmit={event => {
             event.preventDefault();
@@ -124,7 +132,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
               <button className={button} type="button" onClick={() => { setConnecting(false); setApiKey(''); setLabel(''); }} disabled={sending}>Cancel</button>
             </div>
           </form>}
-          {state.activity && state.activity !== 'checking-cli' && <div className={`${styles.sectionBody} space-y-2`}>
+          {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && <div className={`${styles.sectionBody} space-y-2`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={'flex items-center gap-2 ' + muted} role="status">
                 <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />

@@ -4193,7 +4193,7 @@ ipcMain.handle('subscription-choose-cli', async event => {
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 
-const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'detect', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
+const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'detect', 'install', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
 const NATIVE_PROVIDERS = new Set(['cursor', 'grok-build', 'claude-code']);
 ipcMain.handle('native-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;

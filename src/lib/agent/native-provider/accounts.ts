@@ -8,6 +8,7 @@ import {
   NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO, type NativeProvider, type NativeProviderModel, type NativeProviderRequest,
   type NativeLimitSignal, type NativeLimitObservation, type NativeProviderSnapshot, type NativeProviderStatus, type NativeUsageWindow,
 } from '../../native-provider-contract';
+import { isNewerCliVersion } from '../cli-download';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
 import { isConcreteModelId } from '../model-selector-store';
 import { getEterxDataDir } from '../storage-paths';
@@ -15,6 +16,7 @@ import { cleanCliPath, findProviderCli } from './cli';
 import { cursorAdapter } from './cursor';
 import { grokBuildAdapter } from './grok';
 import { claudeCodeAdapter } from './claude';
+import { installNativeCli, managedNativeCli, nativeCliNames, readNativeCliRelease, supportsNativeCliDownload } from './installation';
 import { NativeProviderSetupError, type NativeAdapter, type NativeInspection, type NativeProfile } from './types';
 
 type Account = Pick<NativeProfile, 'id' | 'label' | 'method' | 'claudeConfigDir'> & {
@@ -37,7 +39,6 @@ type Runtime = {
 const adapters: Record<NativeProvider, NativeAdapter> = {
   cursor: cursorAdapter, 'grok-build': grokBuildAdapter, 'claude-code': claudeCodeAdapter,
 };
-const cliNames = { cursor: null, 'grok-build': 'grok', 'claude-code': 'claude' } as const;
 const globalState = globalThis as typeof globalThis & { __eterxNativeProviders?: Runtime };
 const state = (): Runtime => globalState.__eterxNativeProviders ??= {
   epoch: randomUUID(), revision: 0, usageRevision: 0, entries: new Map(), subscribers: new Set(), scope: new AsyncLocalStorage(),
@@ -144,6 +145,7 @@ function buildSnapshot(runtime: Runtime): NativeProviderSnapshot {
     const { saved, version, cliChecked, live, action, error } = entry(runtime, provider);
     providers[provider] = {
       version, binaryPath: saved.binaryPath, cliChecked, activity: action?.activity ?? null, error,
+      canInstallCli: provider !== 'cursor' && supportsNativeCliDownload,
       authorizationUrl: action?.authorizationUrl, deviceCode: action?.deviceCode,
       activeAccountId: saved.activeAccountId,
       models: availableModels(provider, saved),
@@ -201,7 +203,7 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   const { saved } = store;
   const account = saved.accounts.find(item => item.id === (request.accountId || saved.activeAccountId));
   if (request.action === 'cancel') {
-    if (store.action?.activity === 'sign-in') store.action.controller.abort();
+    if (store.action?.activity === 'sign-in' || store.action?.activity === 'installing') store.action.controller.abort();
     return buildSnapshot(runtime);
   }
   if (store.action) throw new NativeProviderSetupError('Wait for the current provider action to finish.');
@@ -213,9 +215,11 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
     return buildSnapshot(runtime);
   }
   const requested = request.action;
-  const cliName = cliNames[provider];
-  const changesRuntime = requested === 'binary' || requested === 'detect';
+  const cliName = provider !== 'cursor' ? nativeCliNames[provider] : null;
+  const installing = requested === 'install';
+  const changesRuntime = requested === 'binary' || requested === 'detect' || installing;
   if (changesRuntime && !cliName) throw new NativeProviderSetupError('Cursor’s runtime is included with EterX.');
+  if (installing && !supportsNativeCliDownload) throw new NativeProviderSetupError('Use the provider’s official installation guide on this platform.');
   const linkCli = requested === 'link-cli';
   if (linkCli && (provider !== 'claude-code' || (request.accountId && account?.claudeConfigDir === undefined))) {
     throw new NativeProviderSetupError('Select an existing Claude Code CLI login.');
@@ -235,24 +239,43 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
   if (requested === 'sign-in' && target?.claudeConfigDir !== undefined) {
     throw new NativeProviderSetupError('Sign in through the installed Claude Code CLI, then connect it here.');
   }
-  const activity = requested === 'binary' || requested === 'detect' ? 'checking-cli' : linkCli ? 'refresh' : requested;
+  const activity = installing ? 'installing' : changesRuntime ? 'checking-cli' : linkCli ? 'refresh' : requested;
   const action: Action = { activity,
     accountId: target?.id, controller: new AbortController() };
-  const timeout = AbortSignal.timeout(requested === 'sign-in' ? 5 * 60_000 : requested === 'clear' ? 60_000 : 40_000);
+  const timeout = AbortSignal.timeout(installing ? 10 * 60_000 : requested === 'sign-in' ? 5 * 60_000 : requested === 'clear' ? 60_000 : 40_000);
   const signal = AbortSignal.any([action.controller.signal, timeout]);
   store.action = action;
   store.error = undefined;
   publish(runtime);
   void (async () => {
     try {
-      if (changesRuntime && cliName) {
+      if (installing && provider !== 'cursor') {
+        const executable = managedNativeCli(provider, directory(provider));
+        const release = await readNativeCliRelease(provider, AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        const configured = saved.binaryPath || executable;
+        let cli = await findProviderCli(nativeCliNames[provider], configured, signal);
+        if (!cli && configured !== executable) cli = await findProviderCli(nativeCliNames[provider], executable, signal);
+        signal.throwIfAborted();
+        if (!cli || isNewerCliVersion(release.version, cli.version)) {
+          await installNativeCli(provider, executable, release, signal);
+          cli = { path: executable, version: release.version };
+        }
+        if (cli.path !== saved.binaryPath) save(runtime, provider, { ...store.saved, binaryPath: cli.path });
+        store.version = cli.version;
+        store.cliChecked = true;
+      } else if (changesRuntime && provider !== 'cursor') {
+        const cliName = nativeCliNames[provider];
         const manual = requested === 'binary' ? cleanCliPath(request.binaryPath || '') : '';
         if (manual && !path.isAbsolute(manual)) {
           throw new NativeProviderSetupError('Enter an absolute path to the installed CLI executable.');
         }
         const configured = requested === 'detect' ? saved.binaryPath : manual;
-        const cli = await findProviderCli(cliName, configured, signal) ??
-          (requested === 'detect' && configured ? await findProviderCli(cliName, '', signal) : null);
+        const managed = managedNativeCli(provider, directory(provider));
+        let cli = configured ? await findProviderCli(cliName, configured, signal) : null;
+        if (!cli && !manual) {
+          if (configured !== managed) cli = await findProviderCli(cliName, managed, signal);
+          cli ??= await findProviderCli(cliName, '', signal);
+        }
         signal.throwIfAborted();
         if (!cli && manual) throw new NativeProviderSetupError('This path did not start the ' + info(provider).name + ' CLI.');
         if (cli && cli.path !== saved.binaryPath) {
@@ -319,7 +342,8 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
       if ((requested === 'refresh' || linkCli) && target?.connected && adapter.isAuthError?.(error)) {
         updateAccount(runtime, provider, disconnect(target));
       }
-      store.error = errorText(provider, error, timeout.aborted ? 'did not respond in time. Try again.' : 'could not complete this action. Try again.');
+      store.error = errorText(provider, error, installing ? 'could not be downloaded. Try again.'
+        : timeout.aborted ? 'did not respond in time. Try again.' : 'could not complete this action. Try again.');
     } finally {
       store.action = undefined;
       publish(runtime);
@@ -353,9 +377,10 @@ export function nativeProviderModelList() {
 
 export async function runWithNativeAccount<T>(provider: NativeProvider, model: string | undefined, run: () => Promise<T>): Promise<T> {
   const runtime = state();
+  const store = entry(runtime, provider);
+  if (store.action?.activity === 'installing') throw new NativeProviderSetupError('Wait for the ' + info(provider).name + ' download to finish.');
   const pinned = runtime.scope.getStore();
   if (pinned?.provider === provider && (pinned.model === model || provider === 'claude-code')) return run();
-  const store = entry(runtime, provider);
   const matches = (account: Account) => account.connected && (!model || account.models.some(item => item.id === model));
   const usable = (account: Account) => matches(account) &&
     store.action?.activity !== 'clear' && (store.action?.activity !== 'sign-out' || store.action.accountId !== account.id);
