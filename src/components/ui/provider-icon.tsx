@@ -119,6 +119,7 @@ export function ModelProviderIconAsset({ provider, className = 'h-4 w-4' }: {
   provider: string;
   className?: string;
 }) {
-  const modelIconClass = provider === 'openai' ? `${className} eterx-openai-model-provider-icon` : className;
-  return <ProviderIconAsset provider={provider} className={modelIconClass} color={provider === 'openai' ? 'currentColor' : undefined} />;
+  const monochrome = provider === 'openai' || provider === 'codex';
+  const modelIconClass = monochrome ? `${className} eterx-openai-model-provider-icon` : className;
+  return <ProviderIconAsset provider={provider} className={modelIconClass} color={monochrome ? 'currentColor' : undefined} />;
 }
