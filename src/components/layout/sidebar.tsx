@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, Link as LinkIcon, ListFilter, MessageCircleQuestionMark, Play, RotateCcw, Users } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, ListFilter, MessageCircleQuestionMark, Play, RotateCcw } from 'lucide-react';
 import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
 import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -522,18 +522,6 @@ const lightweightSidebarCss = `
       #000 calc(100% - var(--sidebar-scroll-fade-bottom, 0px)),
       transparent 100%
     );
-  }
-
-  .eterx-sidebar-secondary-nav {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr);
-    overflow: clip;
-    transition: grid-template-rows 180ms ease-out, opacity 150ms ease-out;
-  }
-
-  .eterx-sidebar-secondary-nav[inert] {
-    grid-template-rows: minmax(0, 0fr);
-    opacity: 0;
   }
 
   .eterx-sidebar-recents {
@@ -1747,7 +1735,7 @@ interface SidebarProps {
   moveChatToProject: (id: string, path: string | null) => void;
   onSearchClick: () => void;
   activeView: 'chat' | 'agents' | 'channels' | 'projects';
-  setActiveView: (view: 'chat' | 'agents' | 'channels' | 'projects') => void;
+  setActiveView: (view: 'chat') => void;
   runningChats?: Set<string>;
   unreadChats?: Set<string>;
   onSettingsClick?: () => void;
@@ -2664,71 +2652,6 @@ export const Sidebar = React.memo<SidebarProps>(
                 </button>
               </Tooltip>
             )}
-
-            <div className="eterx-sidebar-secondary-nav" inert={isOpen && focusMode}>
-              <div className={isOpen ? "space-y-0.5 pt-1" : "space-y-1.5 pt-1.5"}>
-                {[
-                  { id: 'tasks', label: 'Tasks', icon: AlarmClockCheck, tooltip: 'Manage tasks', preload: () => preloadAppPanel('projects'), onClick: () => setActiveView('projects'), active: activeView === 'projects' },
-                  { id: 'agents', label: 'Agents', icon: Users, tooltip: 'Manage agents', preload: () => preloadAppPanel('agents'), onClick: () => setActiveView('agents'), active: activeView === 'agents' },
-                  { id: 'channels', label: 'Channels', icon: LinkIcon, tooltip: 'Deploy agents to channels', preload: () => preloadAppPanel('channels'), onClick: () => setActiveView('channels'), active: activeView === 'channels' },
-                ].map(item => {
-                  const Icon = item.icon;
-                  const isActive = item.active;
-
-                  if (isOpen) {
-                    return (
-                      <Tooltip key={item.id} text={item.tooltip} side="right">
-                        <button
-                          type="button"
-                          aria-current={isActive ? 'page' : undefined}
-                          onPointerEnter={item.preload}
-                          onFocus={item.preload}
-                          onMouseDown={(e) => triggerGlassClick(e, `nav-${ item.id }`)}
-                          onClick={item.onClick}
-                          style={glassClickStyle(`nav-${ item.id }`)}
-                          className={`eterx-sidebar-click-surface eterx-sidebar-nav-item ${ glassClickClass(`nav-${ item.id }`) } ${ isActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center gap-3 px-3 text-[13.5px] font-medium rounded-[12px] transition-colors duration-150 ease-out group relative overflow-hidden ${ isActive
-                              ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)]'
-                              : 'text-[var(--sidebar-text)]'
-                            }`}
-                        >
-                          <Icon
-                            className={`w-[16px] h-[16px] transition-colors duration-150 ease-out relative z-10 ${ isActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]'
-                              }`}
-                            strokeWidth={2.0}
-                          />
-                          <span className="relative z-10 whitespace-nowrap">{item.label}</span>
-                        </button>
-                      </Tooltip>
-                    );
-                  } else {
-                    return (
-                      <Tooltip key={item.id} text={item.tooltip} side="right">
-                        <button
-                          type="button"
-                          aria-label={item.label}
-                          aria-current={isActive ? 'page' : undefined}
-                          onPointerEnter={item.preload}
-                          onFocus={item.preload}
-                          onMouseDown={(e) => triggerGlassClick(e, `nav-${ item.id }`)}
-                          onClick={item.onClick}
-                          style={glassClickStyle(`nav-${ item.id }`)}
-                          className={`eterx-sidebar-click-surface eterx-sidebar-nav-item ${ glassClickClass(`nav-${ item.id }`) } ${ isActive ? 'eterx-sidebar-nav-active' : '' } w-[38px] h-[38px] flex items-center justify-center rounded-full transition-colors duration-150 ease-out group relative mx-auto ${ isActive
-                              ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)]'
-                              : 'text-[var(--sidebar-text)]'
-                            }`}
-                        >
-                          <Icon
-                            className={`w-[16px] h-[16px] transition-colors duration-150 ease-out relative z-10 ${ isActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]'
-                              }`}
-                            strokeWidth={2.0}
-                          />
-                        </button>
-                      </Tooltip>
-                    );
-                  }
-                })}
-              </div>
-            </div>
           </nav>
 
           {/* Expanded Recents List */}

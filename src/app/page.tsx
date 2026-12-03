@@ -30,6 +30,7 @@ import { SettingsPanelLoader } from '../components/layout/settings-panel-loader'
 import { FeedbackDialog } from '../components/layout/feedback-dialog';
 import { ChatHeaderPrompts, useFirstTaskPrompt } from '../components/layout/first-task-prompt';
 import { Sidebar } from '../components/layout/sidebar';
+import { WorkspaceNavigation, type ActiveView } from '../components/layout/workspace-navigation';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
 import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
@@ -737,7 +738,6 @@ const makeFollowUpAdmissionKey = (
 ]);
 
 
-type ActiveView = 'chat' | 'agents' | 'channels' | 'projects';
 
 // Probe the EterX backend itself. A third-party connectivity URL can be blocked
 // by a firewall while every configured model endpoint still works, falsely
@@ -2666,6 +2666,14 @@ function DeepWorkUI() {
   }, [setSettingsInitialTab, setIsSettingsOpen, markUpdateViewed]);
 
   const closeSettingsWindow = useCallback(() => setIsSettingsOpen(false), []);
+  const openProfileSettings = useCallback(() => openSettingsWindow('profile'), [openSettingsWindow]);
+  const toggleUsage = useCallback(() => {
+    closeSettingsWindow();
+    setHeaderMenuOpen(false);
+    setActiveTopbarMenu(null);
+    setShowProxyAttachMenu(false);
+    setIsUsageOpen(open => !open);
+  }, [closeSettingsWindow]);
   const openWorkbenchDevices = useCallback(() => {
     if (!activeChatId) return;
     closeSettingsWindow();
@@ -16373,7 +16381,7 @@ function DeepWorkUI() {
           </div>
         )}
 
-        {/* Action buttons — API | Theme | Help | Updates | Usage */}
+        {/* Action buttons */}
         <div className="eterx-topbar-actions pointer-events-auto flex min-w-0 items-center gap-0 overflow-hidden [-webkit-app-region:no-drag]">
           {/* API */}
           <button type="button"
@@ -16535,24 +16543,6 @@ function DeepWorkUI() {
                     : 'Update'
               : 'Updates'}
           </button>
-
-          <button
-            type="button"
-            aria-pressed={isUsageOpen}
-            aria-controls={isUsageOpen ? 'eterx-usage-dashboard' : undefined}
-            data-active={isUsageOpen ? 'true' : undefined}
-            onClick={() => {
-              setIsSettingsOpen(false);
-              setHeaderMenuOpen(false);
-              setActiveTopbarMenu(null);
-              setShowProxyAttachMenu(false);
-              setIsUsageOpen(open => !open);
-            }}
-            className="eterx-topbar-btn px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
-            style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}
-          >
-            Usage
-          </button>
         </div>
         <div className="flex-1 pointer-events-none" />
       </div>
@@ -16624,12 +16614,12 @@ function DeepWorkUI() {
 
       <div data-usage-open={isUsageOpen || undefined} className="eterx-workspace-shell min-w-0 flex-1 flex flex-col relative overflow-hidden z-10 transition-colors duration-300">
         {isUsageOpen && (
-          <div data-usage-panel className={`eterx-main-panel ${sidebarOpen ? '' : 'eterx-main-panel-sidebar-closed'} flex min-h-0 min-w-0 flex-col overflow-hidden`}>
+          <div data-usage-panel className="eterx-main-panel flex min-h-0 min-w-0 flex-col overflow-hidden">
             <UsageDashboard onManageSubscription={provider => openSettingsWindow('subscription', provider)} />
           </div>
         )}
         <WorkspacePaneVisibleContext.Provider value={!isUsageOpen}>
-          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)))} className={`eterx-main-panel ${ !sidebarOpen ? 'eterx-main-panel-sidebar-closed' : '' } flex-1 flex flex-col relative overflow-hidden`}>
+          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)))} className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
             <div className="eterx-main-header relative z-50 flex h-[var(--eterx-main-header-height)] shrink-0 items-center justify-between gap-4 border-b border-[var(--eterx-main-panel-border)] pl-3 pr-6 [-webkit-app-region:drag]">
               <div className="flex min-w-0 flex-1 overflow-visible items-center gap-2 pointer-events-auto [-webkit-app-region:no-drag]">
                 <div id="agent-builder-back-portal" className="flex items-center">
@@ -17924,6 +17914,15 @@ function DeepWorkUI() {
           </div>
         </WorkspacePaneVisibleContext.Provider>
       </div>
+
+      <WorkspaceNavigation
+        activeView={isUsageOpen || isSettingsOpen ? null : activeView}
+        usageOpen={isUsageOpen}
+        profileOpen={isSettingsOpen && settingsInitialTab === 'profile'}
+        onNavigate={setActiveView}
+        onToggleUsage={toggleUsage}
+        onOpenProfile={openProfileSettings}
+      />
 
       <CommandPalette
         isOpen={cmdPaletteOpen}

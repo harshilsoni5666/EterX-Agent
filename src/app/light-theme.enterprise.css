@@ -693,8 +693,6 @@
 .eterx-main-panel {
   position: relative !important;
   border: 1px solid var(--eterx-main-panel-border) !important;
-  border-top-left-radius: var(--eterx-main-panel-left-radius, var(--eterx-shell-radius)) !important;
-  border-bottom-left-radius: var(--eterx-main-panel-left-radius, var(--eterx-shell-radius)) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 0 0 1px rgba(0, 0, 0, 0.10) !important;
 }
 
@@ -707,18 +705,6 @@
   border: 1px solid var(--eterx-main-panel-border) !important;
   border-radius: inherit !important;
   box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.035) !important;
-}
-
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel,
-.eterx-main-panel.eterx-main-panel-sidebar-closed {
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
-}
-
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel::after,
-.eterx-main-panel.eterx-main-panel-sidebar-closed::after {
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
 }
 
 .eterx-new-chat-motion-field {
@@ -909,18 +895,6 @@
 :root[data-theme="light"] .eterx-composer-shell .eterx-composer-spinner {
   border-color: rgba(31, 31, 29, 0.16) !important;
   border-top-color: #1F1F1D !important;
-}
-
-/* Ensure the main panel and its children become perfect rectangles when the sidebar is closed. */
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel,
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel::after,
-.eterx-main-panel.eterx-main-panel-sidebar-closed,
-.eterx-main-panel.eterx-main-panel-sidebar-closed::after {
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
-  border-top-right-radius: 0 !important;
-  border-bottom-right-radius: 0 !important;
-  border-radius: 0 !important;
 }
 
 .eterx-app-shell[data-sidebar-open="false"] .eterx-new-chat-motion-field {
@@ -1735,13 +1709,6 @@
     pointer-events: auto !important;
   }
 
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel {
-    border-radius: 0 !important;
-  }
-
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel::after {
-    border-radius: 0 !important;
-  }
 }
 
 /* Connectors Modal Light Theme Overrides */
@@ -5668,8 +5635,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
 }
 
 :root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel {
-  border-top-left-radius: var(--eterx-main-panel-left-radius) !important;
-  border-bottom-left-radius: var(--eterx-main-panel-left-radius) !important;
   background-clip: padding-box !important;
   overflow: hidden !important;
 }
