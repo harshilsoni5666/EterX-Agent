@@ -12,22 +12,25 @@ export type GitFile = {
   stagedStats?: GitFileStats;
   workingStats?: GitFileStats;
 };
-export type GitSnapshot = {
+export type GitRepositoryInfo = {
   available: true;
   root: string;
-  gitDirectory: string;
   branch: string;
   head: string;
   detached: boolean;
   upstream: string;
+  remotes: string[];
+};
+export type GitSnapshot = GitRepositoryInfo & {
+  gitDirectory: string;
   ahead: number;
   behind: number;
-  remotes: string[];
   files: GitFile[];
   operation: string;
   revision: string;
 };
 export type GitUnavailable = { available: false; root: string; reason: 'not-repository' | 'not-installed' };
+export type GitRepository = GitRepositoryInfo | GitUnavailable;
 export type GitStatus = GitSnapshot | GitUnavailable;
 export type GitBranch = { name: string; current: boolean; remote: boolean; upstream: string; subject: string; worktree: string };
 export type GitCommit = { hash: string; shortHash: string; author: string; date: string; subject: string; refs: string };

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCommitSummary } from './chat-commits';
-import type { GitBranch, GitCommit, GitDiff, GitFile, GitFileStats, GitMutation, GitMutationResult, GitSnapshot, GitStash, GitStatus } from './types';
+import type { GitBranch, GitCommit, GitDiff, GitFile, GitFileStats, GitMutation, GitMutationResult, GitRepositoryInfo, GitSnapshot, GitStash, GitStatus, GitUnavailable } from './types';
 
 export class GitError extends Error {
   constructor(message: string, public status = 400, public code = 'git-error') { super(message); }
@@ -130,15 +130,26 @@ async function optionalRef(root: string, ref: string): Promise<string> {
   return git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', ref]).then(value => value.trim(), () => '');
 }
 
-async function snapshot(root: string): Promise<GitSnapshot> {
-  const [raw, head, branch, gitDirectory, upstream, remoteText] = await Promise.all([
-    git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+async function repositoryInfo(root: string): Promise<GitRepositoryInfo> {
+  const [head, branch, upstream, remoteText] = await Promise.all([
     optionalRef(root, 'HEAD'),
     git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']).then(value => value.trim(), () => ''),
-    git(root, ['rev-parse', '--absolute-git-dir']).then(value => value.trim()),
     git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then(value => value.trim(), () => ''),
     git(root, ['remote']),
   ]);
+  return {
+    available: true, root, head, branch: branch || head.slice(0, 8), detached: !branch,
+    upstream, remotes: remoteText.trim().split(/\r?\n/).filter(Boolean),
+  };
+}
+
+async function snapshot(root: string): Promise<GitSnapshot> {
+  const [raw, info, gitDirectory] = await Promise.all([
+    git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
+    repositoryInfo(root),
+    git(root, ['rev-parse', '--absolute-git-dir']).then(value => value.trim()),
+  ]);
+  const { head, upstream } = info;
   const operations = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'];
   const [index, counts, active] = await Promise.all([
     fs.readFile(path.join(gitDirectory, 'index')).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return Buffer.alloc(0); throw error; }),
@@ -148,23 +159,26 @@ async function snapshot(root: string): Promise<GitSnapshot> {
   const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
   const operation = active.find(Boolean) || '';
   return {
-    available: true, root, gitDirectory, branch: branch || (head ? head.slice(0, 8) : ''), head, detached: !branch,
-    upstream, ahead: ahead || 0, behind: behind || 0, remotes: remoteText.trim().split(/\r?\n/).filter(Boolean), files: parseStatus(raw), operation,
-    revision: digest(JSON.stringify([head, branch, raw, digest(index), operation])),
+    ...info, gitDirectory, ahead: ahead || 0, behind: behind || 0, files: parseStatus(raw), operation,
+    revision: digest(JSON.stringify([head, info.detached ? '' : info.branch, raw, digest(index), operation])),
   };
 }
 
-export async function getGitStatus(input: unknown, includeStats = false): Promise<GitStatus> {
+async function readRepository<T>(input: unknown, read: (root: string) => Promise<T>): Promise<T | GitUnavailable> {
   const root = await directory(input);
-  try {
-    const current = await snapshot(await repository(root));
-    if (includeStats) await addFileStats(current);
-    return current;
-  }
+  try { return await read(await repository(root)); }
   catch (error) {
     if (error instanceof GitError && (error.code === 'not-repository' || error.code === 'not-installed')) return { available: false, root, reason: error.code };
     throw error;
   }
+}
+
+export function getGitStatus(input: unknown, includeStats = false): Promise<GitStatus> {
+  return readRepository(input, async root => {
+    const current = await snapshot(root);
+    if (includeStats) await addFileStats(current);
+    return current;
+  });
 }
 
 export async function readGitRemote(input: string, remote: string) {
@@ -217,6 +231,7 @@ async function fileDiff(root: string, file: string, staged: boolean): Promise<Gi
 
 export async function readGitView(input: unknown, view: string, options: URLSearchParams): Promise<unknown> {
   if (view === 'status') return getGitStatus(input, options.get('stats') === 'true');
+  if (view === 'repository') return readRepository(input, repositoryInfo);
   const root = await repository(await directory(input));
   if (view === 'identity') {
     const [name, email] = await Promise.all(['user.name', 'user.email'].map(key => git(root, ['config', '--get', key]).then(value => value.trim(), () => '')));
