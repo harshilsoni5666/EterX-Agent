@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../client-storage';
 import { DEFAULT_GIT_PREFERENCES, normalizeGitPreferences } from './preferences';
-import type { GitMutation, GitMutationResult, GitStatus } from './types';
+import type { GitMutation, GitMutationResult, GitRepositoryInfo, GitStatus } from './types';
 
 export const GIT_CHANGED_EVENT = 'eterx-git-changed';
 export const CHAT_GIT_COMMIT_EVENT = 'eterx-chat-git-commit';
@@ -44,6 +44,14 @@ export async function readGit<T>(root: string, view = 'status', options: Record<
 }
 
 export const readGitStatus = (root: string, signal?: AbortSignal) => readGit<GitStatus>(root, 'status', {}, signal);
+
+export function selectGitRemote(repository: GitRepositoryInfo | null | undefined, preferred: string) {
+  if (!repository) return '';
+  const { remotes, upstream } = repository;
+  if (remotes.includes(preferred)) return preferred;
+  const trackingRemote = remotes.find(name => upstream.startsWith(name + '/'));
+  return trackingRemote || (remotes.includes('origin') ? 'origin' : remotes[0]) || '';
+}
 
 export async function mutateGit(input: GitMutation): Promise<GitMutationResult> {
   // Mutations are deliberately never retried: a lost response can still mean

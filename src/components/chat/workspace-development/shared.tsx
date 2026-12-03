@@ -135,7 +135,7 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
         <input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}…`} maxLength={150} value={draft} onChange={event => { setDraft(event.target.value); if (!event.target.value) { setSearch(''); setPages(['']); } }} />
       </form>
       <button type="button" className="eterx-git-icon-button" aria-label={`Refresh ${noun}`} disabled={result.loading} onClick={result.refresh}><RefreshCw size={15} /></button>
-      <button type="button" className="eterx-git-button" onClick={onCreate}><Plus size={15} />New</button>
+      <button type="button" className="eterx-git-button" aria-label={`New ${noun.slice(0, -1)}`} onClick={onCreate}><Plus size={15} />New</button>
     </div>
     <div className="eterx-dev-filters" role="group" aria-label={`Filter ${noun} by status`}>
       {(query === 'pulls' ? ['open', 'merged', 'closed', 'all'] : ['open', 'closed', 'all']).map(choice => <button key={choice} type="button" aria-pressed={state === choice} onClick={() => { if (choice !== state) { setState(choice); setPages(['']); } }}>{choice[0].toUpperCase() + choice.slice(1)}</button>)}
@@ -161,8 +161,28 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
   </div>;
 }
 
-export function BackToItems({ children, onClick }: { children: ReactNode; onClick: () => void }) {
-  return <button type="button" className="eterx-dev-back" onClick={onClick}><ArrowLeft size={14} />{children}</button>;
+export function WorkItemReader({ label, listLabel, active, onBack, children }: {
+  label: string; listLabel: string; active: boolean; onBack: () => void; children: ReactNode;
+}) {
+  const reader = useRef<HTMLElement>(null);
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!active || focused.current || !reader.current) return;
+    reader.current.focus({ preventScroll: true });
+    focused.current = true;
+  }, [active]);
+
+  return <section ref={reader} className="eterx-dev-reader" aria-label={label} tabIndex={-1}>
+    <button type="button" className="eterx-dev-back" onClick={() => {
+      const list = reader.current?.parentElement?.querySelector('.eterx-dev-browser');
+      const target = list?.querySelector<HTMLElement>('button[aria-current="true"]') || list?.querySelector<HTMLInputElement>('input[type="search"]');
+      onBack();
+      requestAnimationFrame(() => {
+        if (target?.isConnected) target.focus({ preventScroll: true });
+      });
+    }}><ArrowLeft size={14} />{listLabel}</button>
+    {children}
+  </section>;
 }
 
 export function LinkItemButton({ chatId, scope, target, item, onError }: {

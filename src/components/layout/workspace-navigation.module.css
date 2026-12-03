@@ -1,0 +1,114 @@
+.rail {
+  --rail-button-size: 36px;
+  --rail-selected-color: var(--foreground);
+  --rail-selected-background: color-mix(in srgb, var(--rail-selected-color) 9%, var(--sidebar-bg));
+  display: flex;
+  flex: 0 0 52px;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-height: 0;
+  margin-top: calc(var(--eterx-shell-topbar-height) + 1px);
+  margin-left: 4px;
+  padding: 12px 0 8px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  -webkit-app-region: no-drag;
+}
+
+:global([data-theme="dark"]) .rail {
+  --rail-selected-color: #fff;
+}
+
+.button {
+  display: grid;
+  place-items: center;
+  width: var(--rail-button-size);
+  height: var(--rail-button-size);
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--sidebar-icon);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.button:hover {
+  background: var(--sidebar-hover-bg);
+  color: var(--rail-selected-color);
+}
+
+.button:focus-visible {
+  outline: 1px solid var(--rail-selected-color);
+  outline-offset: 2px;
+}
+
+.button:is([aria-current="page"], [aria-pressed="true"]) {
+  background: var(--rail-selected-background);
+  color: var(--rail-selected-color);
+}
+
+.homeDoor {
+  display: none;
+}
+
+.button[aria-current="page"] .home {
+  fill: currentColor;
+}
+
+.button[aria-current="page"] .homeDoor {
+  display: block;
+  fill: var(--rail-selected-background);
+  stroke: none;
+}
+
+.plug {
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.plug svg {
+  transform: rotate(-40deg);
+}
+
+.divider {
+  width: 22px;
+  height: 1px;
+  flex: 0 0 auto;
+  margin-block: 2px;
+  background: var(--eterx-main-panel-border);
+}
+
+.utility {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+@media (max-width: 640px) {
+  .rail {
+    --rail-button-size: 34px;
+    flex-basis: 44px;
+    margin-left: 2px;
+  }
+}
+
+@media (max-height: 440px) {
+  .rail {
+    gap: 4px;
+    padding-block: 7px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}

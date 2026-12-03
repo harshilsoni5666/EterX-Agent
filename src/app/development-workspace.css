@@ -38,6 +38,7 @@
 .eterx-dev-browser { display: flex; flex-direction: column; }
 .eterx-dev-content.has-detail .eterx-dev-browser { display: none; }
 .eterx-dev-reader { padding: 11px 14px 20px; }
+.eterx-dev-reader:focus { outline: none; }
 .eterx-dev-controls { padding: 9px 10px 5px; }
 .eterx-dev-search { flex: 1; display: flex; align-items: center; gap: 7px; padding-left: 9px; border: 1px solid var(--ws-border); border-radius: 8px; color: var(--ws-muted); }
 .eterx-dev-search:focus-within { outline: 1px solid var(--ws-muted); }

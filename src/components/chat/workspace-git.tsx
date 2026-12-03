@@ -6,7 +6,7 @@ import type { DevelopmentLink } from '../../lib/development/links';
 import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree-context';
 import { WorkspaceIssues } from './workspace-development/issues';
 import { WorkspacePullRequests } from './workspace-development/pull-requests';
-import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, useGitPreferences } from '../../lib/git/client';
+import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, selectGitRemote, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
 import { createTerminal, showTerminal } from '../../lib/chat-terminal-store';
@@ -122,7 +122,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   const repositoryRevision = current?.revision || '';
   const draftKey = current?.root || root;
   const commitMessage = drafts[draftKey] || '';
-  const remote = !current ? '' : current.remotes.includes(remoteChoice) ? remoteChoice : current.remotes.find(name => current.upstream.startsWith(name + '/')) || (current.remotes.includes('origin') ? 'origin' : current.remotes[0]) || '';
+  const remote = selectGitRemote(current, remoteChoice);
   const remoteView = view === 'issues' || view === 'pull-requests';
   const developmentScope = useMemo(() => ({
     root: linkedItem?.scope.root || repositoryRoot || root, remote: linkedItem?.scope.remote ?? remote,

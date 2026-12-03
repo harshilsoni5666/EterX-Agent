@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, Link as LinkIcon, ListFilter, MessageCircleQuestionMark, Play, RotateCcw, Users } from 'lucide-react';
+import { X, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, ListFilter, MessageCircleQuestionMark, Play, RotateCcw } from 'lucide-react';
 import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
 import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
@@ -10,6 +10,7 @@ import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
 import { labelProjectFolders } from '../../lib/project-folders';
+import type { ActiveView } from './workspace-navigation';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
 import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
@@ -528,18 +529,6 @@ const lightweightSidebarCss = `
       #000 calc(100% - var(--sidebar-scroll-fade-bottom, 0px)),
       transparent 100%
     );
-  }
-
-  .eterx-sidebar-secondary-nav {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr);
-    overflow: clip;
-    transition: grid-template-rows 180ms ease-out, opacity 150ms ease-out;
-  }
-
-  .eterx-sidebar-secondary-nav[inert] {
-    grid-template-rows: minmax(0, 0fr);
-    opacity: 0;
   }
 
   .eterx-sidebar-recents {
@@ -1685,8 +1674,8 @@ interface SidebarProps {
   toggleFavorite: (id: string) => void;
   moveChatToProject: (id: string, path: string | null) => void;
   onSearchClick: () => void;
-  activeView: 'chat' | 'agents' | 'channels' | 'projects';
-  setActiveView: (view: 'chat' | 'agents' | 'channels' | 'projects') => void;
+  activeView: ActiveView;
+  setActiveView: (view: 'chat') => void;
   runningChats?: Set<string>;
   unreadChats?: Set<string>;
   onSettingsClick?: () => void;
@@ -2605,7 +2594,7 @@ export const Sidebar = React.memo<SidebarProps>(
           )}
 
           {/* Navigation Actions */}
-          <nav aria-label="Primary navigation" className={`px-3 pb-1.5 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
+          <nav aria-label="Chat actions" className={`px-3 pb-1 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
             {isOpen ? (
               // Expanded "New Chat" Button
               <Tooltip text="Start a fresh conversation" side="right">
@@ -2644,76 +2633,11 @@ export const Sidebar = React.memo<SidebarProps>(
                 </button>
               </Tooltip>
             )}
-
-            <div className="eterx-sidebar-secondary-nav" inert={isOpen && focusMode}>
-              <div className={isOpen ? "space-y-0.5 pt-1" : "space-y-1.5 pt-1.5"}>
-                {[
-                  { id: 'tasks', label: 'Tasks', icon: AlarmClockCheck, tooltip: 'Manage tasks', preload: () => preloadAppPanel('projects'), onClick: () => setActiveView('projects'), active: activeView === 'projects' },
-                  { id: 'agents', label: 'Agents', icon: Users, tooltip: 'Manage agents', preload: () => preloadAppPanel('agents'), onClick: () => setActiveView('agents'), active: activeView === 'agents' },
-                  { id: 'channels', label: 'Channels', icon: LinkIcon, tooltip: 'Deploy agents to channels', preload: () => preloadAppPanel('channels'), onClick: () => setActiveView('channels'), active: activeView === 'channels' },
-                ].map(item => {
-                  const Icon = item.icon;
-                  const isActive = item.active;
-
-                  if (isOpen) {
-                    return (
-                      <Tooltip key={item.id} text={item.tooltip} side="right">
-                        <button
-                          type="button"
-                          aria-current={isActive ? 'page' : undefined}
-                          onPointerEnter={item.preload}
-                          onFocus={item.preload}
-                          onMouseDown={(e) => triggerGlassClick(e, `nav-${ item.id }`)}
-                          onClick={item.onClick}
-                          style={glassClickStyle(`nav-${ item.id }`)}
-                          className={`eterx-sidebar-click-surface eterx-sidebar-nav-item ${ glassClickClass(`nav-${ item.id }`) } ${ isActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center gap-3 px-3 text-[13.5px] font-medium rounded-[12px] transition-colors duration-150 ease-out group relative overflow-hidden ${ isActive
-                              ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)]'
-                              : 'text-[var(--sidebar-text)]'
-                            }`}
-                        >
-                          <Icon
-                            className={`w-[16px] h-[16px] transition-colors duration-150 ease-out relative z-10 ${ isActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]'
-                              }`}
-                            strokeWidth={2.0}
-                          />
-                          <span className="relative z-10 whitespace-nowrap">{item.label}</span>
-                        </button>
-                      </Tooltip>
-                    );
-                  } else {
-                    return (
-                      <Tooltip key={item.id} text={item.tooltip} side="right">
-                        <button
-                          type="button"
-                          aria-label={item.label}
-                          aria-current={isActive ? 'page' : undefined}
-                          onPointerEnter={item.preload}
-                          onFocus={item.preload}
-                          onMouseDown={(e) => triggerGlassClick(e, `nav-${ item.id }`)}
-                          onClick={item.onClick}
-                          style={glassClickStyle(`nav-${ item.id }`)}
-                          className={`eterx-sidebar-click-surface eterx-sidebar-nav-item ${ glassClickClass(`nav-${ item.id }`) } ${ isActive ? 'eterx-sidebar-nav-active' : '' } w-[38px] h-[38px] flex items-center justify-center rounded-full transition-colors duration-150 ease-out group relative mx-auto ${ isActive
-                              ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)]'
-                              : 'text-[var(--sidebar-text)]'
-                            }`}
-                        >
-                          <Icon
-                            className={`w-[16px] h-[16px] transition-colors duration-150 ease-out relative z-10 ${ isActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]'
-                              }`}
-                            strokeWidth={2.0}
-                          />
-                        </button>
-                      </Tooltip>
-                    );
-                  }
-                })}
-              </div>
-            </div>
           </nav>
 
           {/* Expanded Recents List */}
           {isOpen ? (
-            <div className="eterx-sidebar-recents min-h-0 flex-1 mt-0 ml-1 mr-1 mb-1 bg-transparent rounded-[16px] border border-transparent flex flex-col py-3 overflow-hidden relative">
+            <div className="eterx-sidebar-recents min-h-0 flex-1 mx-1 mb-1 bg-transparent rounded-[16px] border border-transparent flex flex-col pt-2 pb-3 overflow-hidden relative">
               <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-transparent" />
               <div className="flex items-center justify-between pl-3.5 pr-1.5 mb-1.5 min-h-[26px] relative z-30">
                 <div ref={scopeMenuAnchorRef} className="relative flex min-w-0 flex-1">

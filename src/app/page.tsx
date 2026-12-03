@@ -30,6 +30,7 @@ import { SettingsPanelLoader } from '../components/layout/settings-panel-loader'
 import { FeedbackDialog } from '../components/layout/feedback-dialog';
 import { ChatHeaderPrompts, useFirstTaskPrompt } from '../components/layout/first-task-prompt';
 import { Sidebar } from '../components/layout/sidebar';
+import { WorkspaceNavigation, type ActiveView } from '../components/layout/workspace-navigation';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
 import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
@@ -45,7 +46,8 @@ import { WorkPanel } from '../components/chat/work-panel';
 import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
 import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
-import { saveDevelopmentLink } from '../lib/development/links';
+import { saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
+import { developmentViewNames, isDevelopmentView, type DevelopmentView } from '../lib/development/types';
 import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
 import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
@@ -53,7 +55,7 @@ import { ChatDevelopmentLinks } from '../components/chat/chat-development-links'
 import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -184,7 +186,7 @@ import { CHAT_GIT_COMMIT_EVENT, useGitPreferences } from '../lib/git/client';
 import { mergeChatCommitReceipts, type ChatCommitReceipt } from '../lib/git/chat-commits';
 import { yieldToMainThread } from '../lib/yield-to-main';
 import { useEventCallback } from '../lib/use-event-callback';
-import { preloadAppPanel } from '../lib/preload-app-panel';
+import { loadDevelopmentPage, preloadAppPanel } from '../lib/preload-app-panel';
 import { fetchBatchedAgentPoll, reconnectAgentPollStreams } from '../lib/agent/poll-transport';
 
 const UsageDashboard = dynamic(
@@ -210,6 +212,8 @@ const ProjectsView = dynamic(
   () => import('../components/projects/projects-view').then(mod => mod.ProjectsView),
   { ssr: false },
 );
+
+const DevelopmentPage = createLazyPanel('repository workspace', loadDevelopmentPage);
 
 function ChatScheduledTaskMenuItem({ chatId, onOpen }: {
   chatId: string;
@@ -737,7 +741,6 @@ const makeFollowUpAdmissionKey = (
 ]);
 
 
-type ActiveView = 'chat' | 'agents' | 'channels' | 'projects';
 
 // Probe the EterX backend itself. A third-party connectivity URL can be blocked
 // by a firewall while every configured model endpoint still works, falsely
@@ -2205,6 +2208,8 @@ function DeepWorkUI() {
   const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
   const [headerSearchQuery, setHeaderSearchQuery] = useState("");
   const [activeView, setActiveViewState] = useState<ActiveView>('chat');
+  const [developmentView, setDevelopmentView] = useState<DevelopmentView | null>(null);
+  const [developmentLink, setDevelopmentLink] = useState<{ item: DevelopmentLink; request: number }>();
   const [gatewayScreen, setGatewayScreen] = useState(false);
   useEffect(() => {
     const onGatewayScreen = (event: Event) => setGatewayScreen(Boolean((event as CustomEvent).detail));
@@ -2611,12 +2616,15 @@ function DeepWorkUI() {
 
   const setActiveView = useCallback((view: ActiveView) => {
     setIsUsageOpen(false);
-    if (view === 'agents' || view === 'channels' || view === 'projects') {
-      preloadAppPanel(view);
+    if (view !== 'chat') {
+      if (isDevelopmentView(view)) {
+        setDevelopmentView(view);
+        preloadAppPanel('development');
+      } else {
+        preloadAppPanel(view);
+      }
       setBuildingAgentId(null);
       setBuildingAgentName(null);
-    }
-    if (view !== 'chat') {
       setWorkPanel(null);
       setHeaderMenuOpen(false);
       setGithubDropdownOpen(false);
@@ -2627,6 +2635,16 @@ function DeepWorkUI() {
     if (view !== 'projects') setScheduleInChat(null);
     setActiveViewState(view);
   }, []);
+  const navigateWorkspace = useCallback((view: ActiveView) => {
+    setActiveView(view);
+    if (view === 'chat' && workspaceControls.expanded) {
+      updateWorkspace(terminalChatId, { expanded: false });
+    }
+  }, [setActiveView, terminalChatId, workspaceControls.expanded]);
+  const openTrackerIssue = useCallback((item: DevelopmentLink) => {
+    setDevelopmentLink(previous => ({ item, request: (previous?.request ?? 0) + 1 }));
+    setActiveView('issues');
+  }, [setActiveView]);
   const openFocusTask = useCallback((task: ScheduledTaskRecord) => {
     clearScheduleInChat();
     setSelectedProjectSection(scheduledTaskSection(task));
@@ -2666,6 +2684,15 @@ function DeepWorkUI() {
   }, [setSettingsInitialTab, setIsSettingsOpen, markUpdateViewed]);
 
   const closeSettingsWindow = useCallback(() => setIsSettingsOpen(false), []);
+  const openProfileSettings = useCallback(() => openSettingsWindow('profile'), [openSettingsWindow]);
+  const openGitSettings = useCallback(() => openSettingsWindow('git'), [openSettingsWindow]);
+  const toggleUsage = useCallback(() => {
+    closeSettingsWindow();
+    setHeaderMenuOpen(false);
+    setActiveTopbarMenu(null);
+    setShowProxyAttachMenu(false);
+    setIsUsageOpen(open => !open);
+  }, [closeSettingsWindow]);
   const openWorkbenchDevices = useCallback(() => {
     if (!activeChatId) return;
     closeSettingsWindow();
@@ -7811,6 +7838,10 @@ function DeepWorkUI() {
     } else {
       updateComposerStateAtKey(id, state => ({ ...state, inputValue: [state.inputValue.trim(), prompt].filter(Boolean).join('\n\n') }));
     }
+  });
+  const draftDevelopmentReviewFix = useEventCallback((prompt: string) => {
+    draftReviewFix(prompt);
+    setActiveView('chat');
   });
 
   const selectDraftInstruction = useEventCallback((owner: string, instruction: ChatInstruction, enabled: boolean) => {
@@ -16371,7 +16402,7 @@ function DeepWorkUI() {
           </div>
         )}
 
-        {/* Action buttons — API | Theme | Help | Updates | Usage */}
+        {/* Action buttons */}
         <div className="eterx-topbar-actions pointer-events-auto flex min-w-0 items-center gap-0 overflow-hidden [-webkit-app-region:no-drag]">
           {/* API */}
           <button type="button"
@@ -16533,24 +16564,6 @@ function DeepWorkUI() {
                     : 'Update'
               : 'Updates'}
           </button>
-
-          <button
-            type="button"
-            aria-pressed={isUsageOpen}
-            aria-controls={isUsageOpen ? 'eterx-usage-dashboard' : undefined}
-            data-active={isUsageOpen ? 'true' : undefined}
-            onClick={() => {
-              setIsSettingsOpen(false);
-              setHeaderMenuOpen(false);
-              setActiveTopbarMenu(null);
-              setShowProxyAttachMenu(false);
-              setIsUsageOpen(open => !open);
-            }}
-            className="eterx-topbar-btn px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
-            style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}
-          >
-            Usage
-          </button>
         </div>
         <div className="flex-1 pointer-events-none" />
       </div>
@@ -16622,12 +16635,12 @@ function DeepWorkUI() {
 
       <div data-usage-open={isUsageOpen || undefined} className="eterx-workspace-shell min-w-0 flex-1 flex flex-col relative overflow-hidden z-10 transition-colors duration-300">
         {isUsageOpen && (
-          <div data-usage-panel className={`eterx-main-panel ${sidebarOpen ? '' : 'eterx-main-panel-sidebar-closed'} flex min-h-0 min-w-0 flex-col overflow-hidden`}>
+          <div data-usage-panel className="eterx-main-panel flex min-h-0 min-w-0 flex-col overflow-hidden">
             <UsageDashboard onManageSubscription={provider => openSettingsWindow('subscription', provider)} />
           </div>
         )}
         <WorkspacePaneVisibleContext.Provider value={!isUsageOpen}>
-          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)))} className={`eterx-main-panel ${ !sidebarOpen ? 'eterx-main-panel-sidebar-closed' : '' } flex-1 flex flex-col relative overflow-hidden`}>
+          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)))} className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
             <div className="eterx-main-header relative z-50 flex h-[var(--eterx-main-header-height)] shrink-0 items-center justify-between gap-4 border-b border-[var(--eterx-main-panel-border)] pl-3 pr-6 [-webkit-app-region:drag]">
               <div className="flex min-w-0 flex-1 overflow-visible items-center gap-2 pointer-events-auto [-webkit-app-region:no-drag]">
                 <div id="agent-builder-back-portal" className="flex items-center">
@@ -16667,8 +16680,9 @@ function DeepWorkUI() {
                 )}
                 {(() => {
                   if (activeView === 'agents' && buildingAgentId) return null;
-                  if (activeView === 'projects' || activeView === 'channels' || (activeView === 'agents' && !buildingAgentId)) {
-                    const headerLabel = activeView === 'projects' ? 'Tasks' : activeView === 'channels' ? (gatewayScreen ? 'Gateway' : 'Channels') : 'Agents';
+                  if (activeView !== 'chat') {
+                    const headerLabel = isDevelopmentView(activeView) ? developmentViewNames[activeView]
+                      : activeView === 'projects' ? 'Tasks' : activeView === 'channels' ? (gatewayScreen ? 'Gateway' : 'Channels') : 'Agents';
                     return (
                       <div className="relative min-w-0 [-webkit-app-region:no-drag] pl-3.5 py-1">
                         <span className={`eterx-view-header-label ${gatewayScreen && activeView === 'channels' ? 'text-[24px]' : 'text-[20px]'} font-bold text-white tracking-tight select-none`}>{headerLabel}</span>
@@ -17135,7 +17149,7 @@ function DeepWorkUI() {
                     </AnimatePresence>
                   </div>
                 )}
-                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} />}
+                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} onOpenTrackerIssue={openTrackerIssue} />}
                 {canUseMonitor && activeChatId && <WorkspaceWorkbenchSync key={activeChatId} chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && (
                   <>
@@ -17181,14 +17195,25 @@ function DeepWorkUI() {
               />
             </div>
 
-            <div className={`eterx-chat-top-fade pointer-events-none absolute left-0 right-0 top-[var(--eterx-main-header-height)] z-40 h-[48px] ${ activeView === 'channels' || activeView === 'projects' ? 'hidden' : '' }`} />
+            <div className={`eterx-chat-top-fade pointer-events-none absolute left-0 right-0 top-[var(--eterx-main-header-height)] z-40 h-[48px] ${ activeView === 'channels' || activeView === 'projects' || isDevelopmentView(activeView) ? 'hidden' : '' }`} />
 
             {/* Split Content Area */}
             <div
               ref={splitContainerRef}
               className={`flex-1 flex overflow-hidden w-full relative z-10 ${ isResizingPanels ? 'cursor-col-resize select-none' : '' }`}
             >
-              {activeView === 'agents' && !buildingAgentId ? (
+              {developmentView && (
+                <div className={isDevelopmentView(activeView) ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
+                  <DevelopmentPage key={developmentLink?.request ?? 0} view={developmentView} initialItem={developmentLink?.item}
+                    active={isDevelopmentView(activeView) && documentVisible && !isUsageOpen && !isSettingsOpen}
+                    defaultFolder={sidebarChatScope.kind === 'project' ? sidebarChatScope.path : activeWorkspacePath}
+                    chatFolder={activeWorkspacePath} chatId={activeChatId}
+                    gitReady={developmentGit.ready} gitEnabled={developmentGit.gitIntegration}
+                    onNavigate={setActiveView} onOpenGitSettings={openGitSettings} startIssueWork={startIssueWork}
+                    draftReviewFix={draftDevelopmentReviewFix} reviewModel={activeModelSelection} />
+                </div>
+              )}
+              {isDevelopmentView(activeView) ? null : activeView === 'agents' && !buildingAgentId ? (
                 <AgentsView
                   onOpenBuilder={handleOpenAgentBuilder}
                   onUseAgent={handleUseAgentInChat}
@@ -17919,6 +17944,15 @@ function DeepWorkUI() {
           </div>
         </WorkspacePaneVisibleContext.Provider>
       </div>
+
+      <WorkspaceNavigation
+        activeView={isUsageOpen || isSettingsOpen ? null : activeView}
+        usageOpen={isUsageOpen}
+        profileOpen={isSettingsOpen && settingsInitialTab === 'profile'}
+        onNavigate={navigateWorkspace}
+        onToggleUsage={toggleUsage}
+        onOpenProfile={openProfileSettings}
+      />
 
       <CommandPalette
         isOpen={cmdPaletteOpen}

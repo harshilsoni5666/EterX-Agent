@@ -366,7 +366,6 @@
   }
 
   .eterx-workspace-shell {
-    --eterx-main-panel-left-radius: 18px;
     position: relative;
     background: var(--sidebar-bg) !important;
     padding-top: calc(var(--eterx-shell-topbar-height) + 1px);
@@ -396,19 +395,6 @@
     display: none;
   }
 
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel {
-    border-top-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-bottom-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-top-right-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
-  }
-
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel::after {
-    border-top-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-bottom-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-top-right-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
-  }
 
 
 
@@ -520,8 +506,6 @@
     z-index: 1;
     background: var(--background);
     border: 1px solid var(--eterx-main-panel-border);
-    border-top-left-radius: var(--eterx-main-panel-left-radius);
-    border-bottom-left-radius: var(--eterx-main-panel-left-radius);
     box-shadow: none;
     transition: background 900ms ease, border-color 900ms ease, box-shadow 900ms ease;
   }
@@ -529,19 +513,6 @@
   .eterx-main-panel::after {
     content: none;
     display: none;
-  }
-
-  .eterx-main-panel-sidebar-closed {
-    border-radius: 0 !important;
-  }
-
-  .eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel {
-    border-radius: 0 !important;
-  }
-
-  .eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel::after,
-  .eterx-main-panel-sidebar-closed::after {
-    border-radius: 0 !important;
   }
 
   .eterx-new-chat-motion-field {
@@ -5190,18 +5161,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
     border-bottom-right-radius: 0 !important;
   }
 
-  .eterx-main-panel {
-    border-top-left-radius: var(--eterx-main-panel-left-radius);
-    border-bottom-left-radius: var(--eterx-main-panel-left-radius);
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-
-
-  .eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel {
-    border-radius: 0 !important;
-  }
-
   .eterx-main-panel>.eterx-chat-top-fade {
     border-top-left-radius: inherit;
     border-top-right-radius: inherit;
@@ -7901,18 +7860,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   }
 }
 
-/* Ensure the main panel and its children become perfect rectangles when the sidebar is closed. */
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel,
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel::after,
-.eterx-main-panel.eterx-main-panel-sidebar-closed,
-.eterx-main-panel.eterx-main-panel-sidebar-closed::after {
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
-  border-top-right-radius: 0 !important;
-  border-bottom-right-radius: 0 !important;
-  border-radius: 0 !important;
-}
-
 .eterx-app-shell[data-sidebar-open="false"] .eterx-new-chat-motion-field {
   clip-path: inset(0 0 0 0 round 0) !important;
 }
@@ -8271,18 +8218,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 
   .eterx-app-shell[data-sidebar-open="true"] .eterx-workspace-shell>* {
     pointer-events: auto !important;
-  }
-
-  /* Main panel: full rounded corners since sidebar floats above, not beside */
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel {
-    border-top-left-radius: 0 !important;
-    border-bottom-left-radius: 0 !important;
-    border-top-right-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
-  }
-
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel::after {
-    border-radius: 0 !important;
   }
 
   /* Workspace padding: remove the 8px left pad added in open-state */
@@ -12512,7 +12447,8 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 .eterx-workspace-shell {
-  --eterx-main-panel-left-radius: 18px;
+  --eterx-main-panel-radius: 18px;
+  --eterx-main-panel-left-radius: 0px;
   /* Keep the panel border one CSS pixel below the native title-bar overlay.
      On a restored Windows window the overlay owns its bottom device-pixel
      row, which otherwise masks the border only beneath the caption buttons
@@ -12520,35 +12456,24 @@ body.eterx-gateway-view section.mt-8 > main {
   padding-top: calc(var(--eterx-shell-topbar-height) + 1px);
 }
 
-.eterx-main-panel,
-.eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel,
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel,
-.eterx-main-panel-sidebar-closed {
+.eterx-workspace-shell > .eterx-main-panel {
   border-top: 1px solid var(--eterx-main-panel-border) !important;
-  border-radius: 0 !important;
+  border-radius: var(--eterx-main-panel-left-radius) var(--eterx-main-panel-radius)
+    var(--eterx-main-panel-radius) var(--eterx-main-panel-left-radius);
 }
 
-.eterx-main-panel::after,
-.eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel::after,
-.eterx-app-shell[data-sidebar-open="false"] .eterx-main-panel::after,
-.eterx-main-panel-sidebar-closed::after {
+.eterx-workspace-shell > .eterx-main-panel::after {
   content: none !important;
   display: none !important;
   border: 0 !important;
   box-shadow: none !important;
 }
 
-/* A pushed-open desktop sidebar meets the workspace with a quiet inward
-   curve. Closed and narrow overlay states stay square and full-width. */
+/* The left inset is reserved for a docked sidebar. */
 @media (min-width: 960px) {
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-main-panel {
-    border-top: 1px solid var(--eterx-main-panel-border) !important;
-    border-top-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-bottom-left-radius: var(--eterx-main-panel-left-radius) !important;
-    border-top-right-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
+  .eterx-app-shell[data-sidebar-open="true"] .eterx-workspace-shell {
+    --eterx-main-panel-left-radius: var(--eterx-main-panel-radius);
   }
-
 }
 
 .eterx-main-header {
@@ -12599,12 +12524,6 @@ body.eterx-gateway-view section.mt-8 > main {
   overflow-x: auto;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
-}
-
-@media (max-width: 500px) {
-  .eterx-topbar-actions > :nth-child(5) {
-    display: none !important;
-  }
 }
 
 @media (max-width: 440px) {

@@ -18,10 +18,16 @@ const storageKey = (chatId: string) => linkPrefix + chatId;
 const empty = '[]';
 export const WATCH_CHANGED_EVENT = 'eterx-development-watch-changed';
 
+export function isTrackerIssue(link: DevelopmentLink) {
+  return link.item.kind === 'issue' && (link.scope?.tracker === 'jira' || link.scope?.tracker === 'linear');
+}
+
 function decode(raw: string): DevelopmentLink[] {
   try {
     const data: unknown = JSON.parse(raw);
-    return Array.isArray(data) ? data.filter(link => link?.scope?.root && link?.target?.key && link?.item?.id) : [];
+    return Array.isArray(data)
+      ? data.filter(link => link?.target?.key && link?.item?.id && (link.scope?.root || isTrackerIssue(link)))
+      : [];
   } catch { return []; }
 }
 
