@@ -8,6 +8,7 @@ import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
+import { labelProjectFolders } from '../../lib/project-folders';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
 import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
@@ -19,12 +20,14 @@ import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { FocusChatHover } from './sidebar-focus-hover';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../chat/chat-history-notice';
+import { ProjectPickerLabel, ProjectPickerSearch } from './project-folder-picker';
+import pickerStyles from './project-folder-picker.module.css';
 
 const SIDEBAR_DEFAULT_WIDTH = 308;
 const SIDEBAR_LEGACY_DEFAULT_WIDTH = 256;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
-const SIDEBAR_SCOPE_MENU_MAX_WIDTH = 200;
+const SIDEBAR_SCOPE_MENU_MAX_WIDTH = 244;
 const SIDEBAR_AUTO_CLOSE_EDGE = 28;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
 const MINUTE_MS = 60 * 1000;
@@ -350,21 +353,19 @@ const handleMenuKeyboardNavigation = (event: React.KeyboardEvent<HTMLElement>) =
   items[nextIndex]?.focus();
 };
 
-function SidebarScopeMenuItem({ label, title = label, icon, selected, onSelect }: {
-  label: string;
+function SidebarScopeMenuItem({ label, title, icon, selected, onSelect }: {
+  label: React.ReactNode;
   title?: string;
   icon: React.ReactNode;
   selected: boolean;
   onSelect: () => void;
 }) {
   return (
-    <button type="button" role="menuitemradio" aria-checked={selected} title={title}
-      onClick={onSelect} className="eterx-sidebar-menu-item">
+    <button type="button" role="menuitemradio" aria-checked={selected} title={title ?? (typeof label === 'string' ? label : undefined)}
+      onClick={onSelect} className={pickerStyles.row}>
       {icon}
-      <span className="eterx-sidebar-scope-label">{label}</span>
-      {selected
-        ? <Check size={13} strokeWidth={2} aria-hidden="true" />
-        : <ChevronRight size={13} strokeWidth={1.8} className="eterx-sidebar-menu-chevron" aria-hidden="true" />}
+      {typeof label === 'string' ? <span className={pickerStyles.label + ' ' + pickerStyles.name}>{label}</span> : label}
+      {selected && <Check className={pickerStyles.check} strokeWidth={2} aria-hidden="true" />}
     </button>
   );
 }
@@ -393,24 +394,6 @@ const lightweightSidebarCss = `
     font-weight: 500;
   }
 
-  :root .eterx-sidebar-menu.eterx-move-project-menu {
-    border-radius: 12px !important;
-    background: color-mix(in srgb, var(--background, #202020) 90%, var(--foreground, #fff) 10%) !important;
-    padding: 5px !important;
-    gap: 0 !important;
-  }
-  :root .eterx-move-project-menu .eterx-sidebar-menu-item {
-    min-height: 34px;
-    padding: 7px 9px !important;
-    gap: 9px !important;
-    border-radius: 7px !important;
-    font-size: 12px !important;
-    line-height: 18px;
-  }
-  :root .eterx-move-project-menu .eterx-move-project-list {
-    scrollbar-width: thin;
-    scrollbar-color: var(--sidebar-muted-text) transparent;
-  }
 :root[data-theme="dark"] .eterx-sidebar-shell {
     --sidebar-hover-bg: #262626;
     --sidebar-chat-hover-bg: #282A29;
@@ -1073,32 +1056,6 @@ const lightweightSidebarCss = `
     outline: none !important;
   }
 
-  :root .eterx-sidebar-menu.eterx-sidebar-scope-menu {
-    border-radius: 14px !important;
-    transform-origin: top left;
-  }
-
-  :root .eterx-sidebar-menu.eterx-sidebar-scope-menu .eterx-sidebar-menu-item {
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 32px;
-    gap: 8px;
-    padding: 4px 9px;
-    border-radius: 9px !important;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-menu-item[aria-checked="true"] {
-    --eterx-menu-hover: var(--eterx-menu-selected);
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-menu-item > svg {
-    flex-shrink: 0;
-  }
-
   .eterx-sidebar-scope-label {
     --scope-label-fade-size: 14px;
     min-width: 0;
@@ -1116,27 +1073,6 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-project-filter .eterx-sidebar-scope-label {
     --scope-label-fade-size: 8px;
-  }
-
-  .eterx-sidebar-scope-menu .eterx-sidebar-scope-label {
-    flex: 1;
-  }
-
-  .eterx-sidebar-project-search {
-    color: var(--sidebar-muted-text);
-    background: color-mix(in srgb, var(--sidebar-strong-text) 7%, transparent);
-    border: 1px solid color-mix(in srgb, var(--sidebar-strong-text) 8%, transparent);
-  }
-
-  .eterx-sidebar-project-search:focus-within {
-    color: var(--sidebar-hover-text);
-    background: color-mix(in srgb, var(--sidebar-strong-text) 10%, transparent);
-    border-color: color-mix(in srgb, var(--sidebar-hover-text) 18%, transparent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--sidebar-hover-text) 8%, transparent);
-  }
-
-  .eterx-sidebar-project-search input {
-    color: var(--sidebar-strong-text);
   }
 
   .eterx-sidebar-project-loading {
@@ -1804,14 +1740,15 @@ export const Sidebar = React.memo<SidebarProps>(
     ...chats.map(chat => chat.importFolder), selectedImportFolder,
   ].filter((folder): folder is string => Boolean(folder)))].sort((a, b) => a.localeCompare(b)), [chats, selectedImportFolder]);
   const [projectMenuOpen, setProjectMenuOpen] = React.useState(false);
+  const [scopeSearch, setScopeSearch] = React.useState('');
   const [projectMenuPosition, setProjectMenuPosition] = React.useState({ top: 0, left: 0, width: SIDEBAR_SCOPE_MENU_MAX_WIDTH });
   const projectMenuRef = React.useRef<HTMLDivElement>(null);
   const projectMenuPortalRef = React.useRef<HTMLDivElement>(null);
   const projectMenuScrollRef = React.useRef<HTMLDivElement>(null);
-  const [projectMenuScrollFades, updateProjectMenuScrollFades] = useSidebarScrollFades();
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
   const moveProjectTriggerRef = React.useRef<HTMLButtonElement>(null);
   const moveProjectMenuRef = React.useRef<HTMLDivElement>(null);
+  const moveProjectListRef = React.useRef<HTMLDivElement>(null);
   const moveProjectCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [moveProjectMenu, setMoveProjectMenu] = React.useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const [moveProjectSearch, setMoveProjectSearch] = React.useState('');
@@ -1835,7 +1772,11 @@ export const Sidebar = React.memo<SidebarProps>(
       ? parent.right + 6
       : Math.max(8, parent.left - width - 6);
     setMoveProjectMenu(previous => previous || { left, top: Math.max(8, rect.top - 5), width, maxHeight });
-    if (focus) window.requestAnimationFrame(() => moveProjectMenuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]')?.focus());
+    if (!moveProjectMenu) setMoveProjectSearch('');
+    if (focus) window.requestAnimationFrame(() => {
+      const menu = moveProjectMenuRef.current;
+      (menu?.querySelector('input') ?? menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]'))?.focus();
+    });
   };
   React.useEffect(() => {
     setMoveProjectMenu(null);
@@ -1911,15 +1852,13 @@ export const Sidebar = React.memo<SidebarProps>(
     });
   }, [chats, selectedProjectPath]);
 
-  const matchingMoveProjects = React.useMemo(() => {
-    const query = projects.length > 6 ? moveProjectSearch.trim().toLowerCase() : '';
-    return projects.filter(project => !query || `${project.name} ${project.path}`.toLowerCase().includes(query));
-  }, [projects, moveProjectSearch]);
-  const duplicateProjectNames = React.useMemo(() => {
-    const counts = new Map<string, number>();
-    projects.forEach(project => counts.set(project.name.toLowerCase(), (counts.get(project.name.toLowerCase()) || 0) + 1));
-    return new Set([...counts].filter(([, count]) => count > 1).map(([name]) => name));
-  }, [projects]);
+  const projectOptions = React.useMemo(() => labelProjectFolders(projects), [projects]);
+  const moveQuery = moveProjectSearch.trim().toLowerCase();
+  const matchingMoveProjects = projectOptions.filter(project => project.label.toLowerCase().includes(moveQuery) || project.path.toLowerCase().includes(moveQuery));
+  const moveCurrentPath = moveProjectMenu ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
+  const scopeQuery = scopeSearch.trim().toLowerCase();
+  const matchingScopeProjects = projectOptions.filter(project => project.label.toLowerCase().includes(scopeQuery) || project.path.toLowerCase().includes(scopeQuery));
+  const matchingScopeFolders = importFolders.filter(folder => folder.toLowerCase().includes(scopeQuery));
   const moveProjectMenuOpen = Boolean(moveProjectMenu);
   React.useLayoutEffect(() => {
     if (!moveProjectMenuOpen) return;
@@ -1947,10 +1886,10 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [moveProjectMenuOpen, matchingMoveProjects.length]);
 
   const activeProject = React.useMemo(
-    () => projects.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
-    [projects, selectedProjectPath],
+    () => projectOptions.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
+    [projectOptions, selectedProjectPath],
   );
-  const scopeLabel = focusMode ? 'Focus mode' : selectedImportFolder || activeProject?.name || 'Recents';
+  const scopeLabel = focusMode ? 'Focus mode' : selectedImportFolder || activeProject?.label || 'Recents';
   const filteredChats = React.useMemo(
     () => chatScope.kind === 'recents' ? chats : chats.filter(chat => chatMatchesScope(chat, chatScope)),
     [chats, chatScope],
@@ -2009,7 +1948,7 @@ export const Sidebar = React.memo<SidebarProps>(
     const frameId = window.requestAnimationFrame(() => {
       const menu = projectMenuPortalRef.current;
       const selected = menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]');
-      (selected || menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]'))?.focus();
+      (menu?.querySelector('input') ?? selected ?? menu?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]'))?.focus();
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [projectMenuOpen]);
@@ -2172,19 +2111,6 @@ export const Sidebar = React.memo<SidebarProps>(
   const [selectedChatIds, setSelectedChatIds] = React.useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
-
-  React.useEffect(() => {
-    const container = projectMenuScrollRef.current;
-    if (!container) return;
-
-    const refreshFades = () => updateProjectMenuScrollFades(container);
-    refreshFades();
-
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(refreshFades);
-    observer.observe(container);
-    return () => observer.disconnect();
-  }, [isOpen, isSelectMode, projectMenuOpen, importFolders.length, projects.length, updateProjectMenuScrollFades]);
 
   // Smart drag selection states
   const [isDragSelecting, setIsDragSelecting] = React.useState(false);
@@ -2757,6 +2683,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           left: Math.max(8, Math.min(Math.round(bounds.left), window.innerWidth - menuWidth - 8)),
                           width: menuWidth,
                         });
+                        if (!projectMenuOpen) setScopeSearch('');
                         setProjectMenuOpen(open => !open);
                       }}
                       className={`eterx-sidebar-project-filter group/filter flex min-w-0 max-w-full items-center gap-1 rounded-full border border-transparent px-2 py-1 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:scale-[0.985] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] ${ projectMenuOpen ? 'is-open' : '' }`}
@@ -2778,62 +2705,71 @@ export const Sidebar = React.memo<SidebarProps>(
                       role="menu"
                       aria-label="Chat scope"
                       aria-orientation="vertical"
+                      data-project-picker=""
                       onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
                         if (event.key === 'Escape') {
                           event.preventDefault();
+                          event.stopPropagation();
                           setProjectMenuOpen(false);
                           window.requestAnimationFrame(() => projectMenuRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
                           return;
                         }
-                        handleMenuKeyboardNavigation(event);
+                        if (!(event.target instanceof HTMLInputElement) || ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+                          handleMenuKeyboardNavigation(event);
+                        }
                       }}
                       style={{
                         position: 'fixed',
                         ...projectMenuPosition,
                         maxHeight: `min(360px, calc(100dvh - ${projectMenuPosition.top + 8}px))`,
                       }}
-                      className="eterx-sidebar-menu eterx-sidebar-scope-menu z-[120] flex min-w-0 flex-col overflow-hidden border"
+                      className={pickerStyles.surface + ' z-[120] origin-top-left'}
                     >
-                      <div
-                        ref={projectMenuScrollRef}
-                        onScroll={event => updateProjectMenuScrollFades(event.currentTarget)}
-                        data-fade-top={projectMenuScrollFades.top || undefined}
-                        data-fade-bottom={projectMenuScrollFades.bottom || undefined}
-                        className="eterx-sidebar-scroll-area min-h-0 overflow-y-auto p-1"
-                      >
+                      {(importFolders.length > 0 || projectOptions.length > 0) && <ProjectPickerSearch
+                        value={scopeSearch}
+                        placeholder="Search folders and projects"
+                        onChange={value => {
+                          setScopeSearch(value);
+                          if (projectMenuScrollRef.current) projectMenuScrollRef.current.scrollTop = 0;
+                        }}
+                      />}
+                      <div ref={projectMenuScrollRef} className={pickerStyles.list}>
                         <SidebarScopeMenuItem
                           label="Recents"
-                          icon={<History size={15} strokeWidth={1.8} aria-hidden="true" />}
+                          icon={<History className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
                           selected={!focusMode && chatScope.kind === 'recents'}
                           onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
                         />
                         <SidebarScopeMenuItem
                           label="Focus mode"
-                          icon={<ListFilter size={15} strokeWidth={1.8} aria-hidden="true" />}
+                          icon={<ListFilter className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
                           selected={focusMode}
                           onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE, focusGroup ?? 'attention')}
                         />
-                        {importFolders.length > 0 && <div className="px-2 pt-2 pb-1 text-[10px] text-[var(--sidebar-muted-text)]">Folders</div>}
-                        {importFolders.map(folder => (
+                        {matchingScopeFolders.length > 0 && <div className="px-2 pt-2 pb-1 text-[11px] text-[var(--composer-menu-muted)]">Folders</div>}
+                        {matchingScopeFolders.map(folder => (
                           <SidebarScopeMenuItem
                             key={folder}
                             label={folder}
-                            icon={<FolderClosed size={15} strokeWidth={1.8} aria-hidden="true" />}
+                            icon={<FolderClosed className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
                             selected={selectedImportFolder === folder}
                             onSelect={() => handleScopeSelect({ kind: 'folder', name: folder })}
                           />
                         ))}
-                        {importFolders.length > 0 && projects.length > 0 && <div className="px-2 pt-2 pb-1 text-[10px] text-[var(--sidebar-muted-text)]">Projects</div>}
-                        {projects.map(project => (
+                        {matchingScopeFolders.length > 0 && matchingScopeProjects.length > 0 && <div className="px-2 pt-2 pb-1 text-[11px] text-[var(--composer-menu-muted)]">Projects</div>}
+                        {matchingScopeProjects.map(project => (
                           <SidebarScopeMenuItem
                             key={project.path}
-                            label={project.name}
+                            label={<ProjectPickerLabel project={project} />}
                             title={project.path}
-                            icon={<FolderClosed size={15} strokeWidth={1.8} aria-hidden="true" />}
+                            icon={<FolderClosed className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
                             selected={chatWorkspaceKey(activeProject?.path) === chatWorkspaceKey(project.path)}
                             onSelect={() => handleScopeSelect({ kind: 'project', path: project.path })}
                           />
                         ))}
+                        {scopeQuery && matchingScopeProjects.length === 0 && matchingScopeFolders.length === 0 &&
+                          <div role="status" className={pickerStyles.status}>No matching folders or projects.</div>}
                       </div>
                     </motion.div>,
                     document.body
@@ -3535,7 +3471,8 @@ export const Sidebar = React.memo<SidebarProps>(
               role="menu"
               aria-label="Move chat to project"
               aria-orientation="vertical"
-              className="eterx-sidebar-menu eterx-move-project-menu fixed z-10 flex flex-col overflow-hidden border border-[var(--sidebar-menu-border)] shadow-xl"
+              data-project-picker=""
+              className={pickerStyles.surface + ' fixed z-10'}
               style={moveProjectMenu}
               onPointerEnter={keepMoveProjectMenuOpen}
               onPointerLeave={() => {
@@ -3549,6 +3486,7 @@ export const Sidebar = React.memo<SidebarProps>(
               onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
               onKeyDown={(event) => {
                 event.stopPropagation();
+                if (event.nativeEvent.isComposing) return;
                 if (event.key === 'Escape' || event.key === 'ArrowLeft') {
                   event.preventDefault();
                   setMoveProjectMenu(null);
@@ -3565,54 +3503,38 @@ export const Sidebar = React.memo<SidebarProps>(
                 handleMenuKeyboardNavigation(event);
               }}
             >
-              <div className="flex shrink-0 items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-[var(--sidebar-muted-text)]">
-                <span>Move to</span>
-                <span className="tabular-nums opacity-60">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>
-              </div>
-              {projects.length > 6 && (
-                <div className="relative mx-1 mb-1.5 shrink-0">
-                  <Search className="pointer-events-none absolute left-2 top-2 h-3.5 w-3.5 text-[var(--sidebar-muted-text)]" aria-hidden="true" />
-                  <input
-                    type="search"
-                    aria-label="Search projects"
-                    placeholder="Search projects…"
-                    value={moveProjectSearch}
-                    onChange={event => setMoveProjectSearch(event.target.value)}
-                    className="h-8 w-full rounded-[7px] border border-[var(--sidebar-menu-border)] bg-[var(--sidebar-hover-bg)] pl-7 pr-2 text-[12px] text-[var(--sidebar-text)] placeholder:text-[var(--sidebar-muted-text)] focus:outline-none focus:ring-1 focus:ring-[var(--sidebar-focus-ring)]"
-                  />
-                </div>
-              )}
-              <div className="eterx-move-project-list min-h-0 overflow-y-auto overscroll-contain" role="group" aria-label="Destinations">
-              {[{ path: null, name: 'No project' }, ...matchingMoveProjects].map(project => {
-                const currentPath = chatWorkspaceKey(chats.find(chat => chat.id === menuState.id)?.workspacePath);
-                const isCurrent = currentPath === chatWorkspaceKey(project.path);
+              {projectOptions.length > 0 && <ProjectPickerSearch value={moveProjectSearch} onChange={value => {
+                setMoveProjectSearch(value);
+                if (moveProjectListRef.current) moveProjectListRef.current.scrollTop = 0;
+              }} />}
+              <div ref={moveProjectListRef} className={pickerStyles.list} role="group" aria-label="Destinations">
+              {[null, ...matchingMoveProjects].map(project => {
+                const path = project?.path ?? null;
+                const isCurrent = moveCurrentPath === chatWorkspaceKey(path);
                 return (
                   <button
-                    key={project.path || 'no-project'}
+                    key={path || 'no-project'}
                     type="button"
                     role="menuitemradio"
                     aria-checked={isCurrent}
-                    title={project.path || 'No project'}
-                    className="eterx-sidebar-menu-item flex w-full shrink-0 items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] font-medium text-[var(--sidebar-muted-text)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]"
+                    title={path || 'No project'}
+                    className={pickerStyles.row}
                     onClick={() => {
                       const chatId = menuState.id;
-                      if (!isCurrent) moveChatToProject(chatId, project.path);
+                      if (!isCurrent) moveChatToProject(chatId, path);
                       setMoveProjectMenu(null);
                       setMenuState(null);
                       restoreChatMenuFocus(chatId);
                     }}
                   >
-                    {project.path ? <FolderClosed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} /> : <History className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate">{project.name}</span>
-                      {project.path && duplicateProjectNames.has(project.name.toLowerCase()) && <span className="block truncate text-[10px] font-normal opacity-60">{project.path}</span>}
-                    </span>
-                    <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">{isCurrent && <Check className="h-3.5 w-3.5" />}</span>
+                    {project ? <FolderClosed className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" /> : <History className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
+                    {project ? <ProjectPickerLabel project={project} /> : <span className={pickerStyles.label}>No project</span>}
+                    {isCurrent && <Check className={pickerStyles.check} strokeWidth={2} aria-hidden="true" />}
                   </button>
                 );
               })}
-              {projects.length === 0 && <div className="px-3 py-2 text-[12px] leading-relaxed text-[var(--sidebar-muted-text)]">Choose a workspace folder in a chat to add a project here.</div>}
-              {projects.length > 0 && matchingMoveProjects.length === 0 && <div role="status" className="px-2.5 py-3 text-[12px] text-[var(--sidebar-muted-text)]">No matching projects.</div>}
+              {projectOptions.length === 0 && <div className={pickerStyles.status}>Choose a workspace folder in a chat to add a project here.</div>}
+              {moveQuery && matchingMoveProjects.length === 0 && <div role="status" className={pickerStyles.status}>No matching projects.</div>}
               </div>
             </div>
           )}
