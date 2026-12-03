@@ -19,7 +19,6 @@ const button = styles.button;
 const body = styles.bodyText;
 
 const activityText = {
-  installing: 'Downloading Antigravity from Google…',
   'signing-in': 'Waiting for Google sign-in…',
   refreshing: 'Refreshing models…',
   'signing-out': 'Signing out…',
@@ -43,6 +42,7 @@ function AntigravitySettings() {
   const active = connected.find(account => account.id === state?.activeAccountId);
   const inUse = state?.accounts.some(account => account.runningTurns > 0);
   const checked = Boolean(state?.cliChecked || state?.error || error);
+  const installing = state?.activity === 'installing';
 
   useEffect(() => {
     if (!state?.supported || state.version || state.activity || inUse || checkedOnOpen.current) return;
@@ -100,13 +100,16 @@ function AntigravitySettings() {
         : !state ? <p className={`${styles.sectionBody} ${body}`} role="status">Loading the connection…</p>
         : !state.supported ? <p className={`${styles.sectionBody} ${body}`}>Antigravity is unavailable on this platform.</p>
         : <>
-          <SubscriptionCliSetup name="Antigravity" version={state.version} executable={state.binaryPath}
-            checked={checked} checking={state.activity === 'checking-cli'} disabled={busy || Boolean(inUse)}
+          <SubscriptionCliSetup name="Antigravity" version={state.version} updateVersion={state.cliUpdateVersion} executable={state.binaryPath}
+            checked={checked} checking={state.activity === 'checking-cli'} installing={installing} disabled={busy || Boolean(inUse)}
             onFind={() => void perform('detect')} onUsePath={binaryPath => void perform('binary', { binaryPath })}
-            installAction={checked && <button type="button" className={state.version ? button : styles.primary} disabled={busy || inUse}
-              onClick={() => void perform('install')}>
-              <Download size={14} aria-hidden="true" />{state.managedCli ? 'Update CLI' : state.version ? 'Install for EterX' : 'Download CLI'}
-            </button>}
+            installAction={installing
+              ? <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel download</button>
+              : checked && (!state.version || state.cliUpdateVersion || !state.managedCli) &&
+                <button type="button" className={state.version && !state.cliUpdateVersion ? button : styles.primary} disabled={busy || inUse}
+                  title={inUse ? 'Available after the current turns finish' : undefined} onClick={() => void perform('install')}>
+                  <Download size={14} aria-hidden="true" />{state.cliUpdateVersion ? 'Update CLI' : state.version ? 'Install for EterX' : 'Download CLI'}
+                </button>}
           />
           <div className={`${styles.sectionBody} space-y-3 empty:hidden`}>
             {adding && <form className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3" onSubmit={event => { event.preventDefault(); void perform('sign-in', { label }); }}>
@@ -133,9 +136,9 @@ function AntigravitySettings() {
               </div>
             </form>}
 
-            {state.activity && state.activity !== 'checking-cli' && <div className="flex flex-wrap items-center justify-between gap-2">
+            {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`flex items-center gap-2 ${body}`} role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />{activityText[state.activity]}</p>
-              {(state.activity === 'installing' || state.activity === 'signing-in') && <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel</button>}
+              {state.activity === 'signing-in' && <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel</button>}
             </div>}
           </div>
         </>}
@@ -192,14 +195,15 @@ export function SubscriptionProviders({ provider, onSelect }: { provider: Subscr
     { id: 'codex', name: SUBSCRIPTION_PROVIDER_NAMES.codex, connected: codex?.status === 'connected', status: codex?.status === 'connected' ? 'ChatGPT connected' : 'Connect ChatGPT' },
     { id: 'antigravity', name: SUBSCRIPTION_PROVIDER_NAMES.antigravity, connected: connectedAccounts > 0,
       status: antigravity?.activity === 'checking-cli' ? 'Checking CLI…' : antigravity?.activity === 'installing' ? 'Downloading…'
-        : connectedAccounts ? `${connectedAccounts} connected` : antigravity?.version ? 'Ready to connect'
+        : antigravity?.cliUpdateVersion ? 'Update available' : connectedAccounts ? `${connectedAccounts} connected` : antigravity?.version ? 'Ready to connect'
           : antigravity?.cliChecked ? 'CLI required' : 'Set up' },
     ...NATIVE_PROVIDERS.map(id => {
       const status = native?.providers[id];
       const connected = status?.accounts.filter(account => account.connected).length ?? 0;
       const missingCli = status?.cliChecked && !status.version;
       return { id, name: SUBSCRIPTION_PROVIDER_NAMES[id], connected: connected > 0 && !missingCli,
-        status: status?.activity === 'checking-cli' ? 'Checking CLI…' : status?.activity === 'installing' ? 'Downloading…' : missingCli ? 'CLI required' : connected ? connected + ' connected'
+        status: status?.activity === 'checking-cli' ? 'Checking CLI…' : status?.activity === 'installing' ? 'Downloading…'
+          : status?.cliUpdateVersion ? 'Update available' : missingCli ? 'CLI required' : connected ? connected + ' connected'
           : status?.activity === 'sign-in' ? 'Signing in…' : status?.version ? 'Ready to connect' : 'Set up' };
     }),
   ] as const;

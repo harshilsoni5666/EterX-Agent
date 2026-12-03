@@ -28,7 +28,7 @@ import dynamic from 'next/dynamic';
 import { createLazyPanel } from '../components/ui/lazy-panel';
 import { SettingsPanelLoader } from '../components/layout/settings-panel-loader';
 import { FeedbackDialog } from '../components/layout/feedback-dialog';
-import { FirstTaskPrompt, useFirstTaskPrompt } from '../components/layout/first-task-prompt';
+import { ChatHeaderPrompts, useFirstTaskPrompt } from '../components/layout/first-task-prompt';
 import { Sidebar } from '../components/layout/sidebar';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
 import { CommandPalette } from '../components/layout/command-palette';
@@ -2475,9 +2475,10 @@ function DeepWorkUI() {
   const [nativePetAvailable, setNativePetAvailable] = useState(false);
   const canUseMonitor = activeView === 'chat' && !!activeChatId;
   const [firstTaskSessionStartedAt] = useState(Date.now);
+  const showHeaderPrompts = startupReady && activeView === 'chat' && documentVisible && !workspaceControls.expanded
+    && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen;
   const { open: firstTaskPromptOpen, recordCompletion: recordFirstTaskCompletion, dismiss: dismissFirstTaskPrompt } = useFirstTaskPrompt(
-    startupReady && canUseMonitor && documentVisible && !workspaceControls.expanded
-      && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen,
+    showHeaderPrompts && canUseMonitor,
   );
   const openFeedback = () => {
     if (firstTaskPromptOpen) dismissFirstTaskPrompt();
@@ -17172,8 +17173,10 @@ function DeepWorkUI() {
                   </Tooltip>
                 )}
               </div>
-              <FirstTaskPrompt
+              <ChatHeaderPrompts
                 open={firstTaskPromptOpen}
+                showCliUpdates={showHeaderPrompts}
+                onOpenProviderSettings={provider => openSettingsWindow('subscription', provider)}
                 onDismiss={dismissFirstTaskPrompt}
                 onFeedback={openFeedback}
                 restoreFocus={() => (githubTriggerRef.current ?? workPanelTriggerRef.current)?.focus({ preventScroll: true })}

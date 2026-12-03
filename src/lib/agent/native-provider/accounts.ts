@@ -5,14 +5,15 @@ import path from 'node:path';
 import { readModelUsage } from '../../model-usage';
 import { observeSubscriptionConnections, withProviderConnection } from '../../telemetry/runtime';
 import {
-  NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO, type NativeProvider, type NativeProviderModel, type NativeProviderRequest,
+  NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO, type NativeCliProvider, type NativeProvider, type NativeProviderModel, type NativeProviderRequest,
   type NativeLimitSignal, type NativeLimitObservation, type NativeProviderSnapshot, type NativeProviderStatus, type NativeUsageWindow,
 } from '../../native-provider-contract';
-import { isNewerCliVersion } from '../cli-download';
+import { availableCliUpdate, isNewerCliVersion } from '../cli-download';
+import { pollCliRelease, type CliReleasePoll } from '../cli-release-poll';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
 import { isConcreteModelId } from '../model-selector-store';
 import { getEterxDataDir } from '../storage-paths';
-import { cleanCliPath, findProviderCli } from './cli';
+import { cleanCliPath, findProviderCli, isLocalCliExecutable } from './cli';
 import { cursorAdapter } from './cursor';
 import { grokBuildAdapter } from './grok';
 import { claudeCodeAdapter } from './claude';
@@ -27,7 +28,8 @@ type Action = { activity: NonNullable<NativeProviderStatus['activity']>; account
   authorizationUrl?: string; deviceCode?: string };
 type LiveAccount = { leases: number; turns: number; lastTurn?: { model: string; input: number | null; output: number | null };
   limits?: NativeUsageWindow[]; limitsUpdatedAt?: number; limit?: NativeLimitObservation };
-type Entry = { saved: Saved; version: string | null; cliChecked: boolean; live: Map<string, LiveAccount>; action?: Action; error?: string };
+type Entry = { saved: Saved; version: string | null; cliChecked: boolean; cliRelease?: CliReleasePoll;
+  live: Map<string, LiveAccount>; action?: Action; error?: string };
 type AccountScope = { provider: NativeProvider; model?: string; id: string | null };
 type Runtime = {
   epoch: string; revision: number; usageRevision: number;
@@ -142,10 +144,11 @@ const running = (item?: LiveAccount) => item ? Math.max(item.leases, item.turns)
 function buildSnapshot(runtime: Runtime): NativeProviderSnapshot {
   const providers = {} as NativeProviderSnapshot['providers'];
   for (const provider of NATIVE_PROVIDERS) {
-    const { saved, version, cliChecked, live, action, error } = entry(runtime, provider);
+    const { saved, version, cliChecked, cliRelease, live, action, error } = entry(runtime, provider);
     providers[provider] = {
       version, binaryPath: saved.binaryPath, cliChecked, activity: action?.activity ?? null, error,
       canInstallCli: provider !== 'cursor' && supportsNativeCliDownload,
+      cliUpdateVersion: availableCliUpdate(version, cliRelease?.latest),
       authorizationUrl: action?.authorizationUrl, deviceCode: action?.deviceCode,
       activeAccountId: saved.activeAccountId,
       models: availableModels(provider, saved),
@@ -160,7 +163,36 @@ function buildSnapshot(runtime: Runtime): NativeProviderSnapshot {
   return { revision: revision(runtime), usageRevision: runtime.usageRevision, providers };
 }
 
+function checkNativeCliRelease(runtime: Runtime, provider: NativeCliProvider) {
+  const store = entry(runtime, provider);
+  const { saved, version } = store;
+  if (!supportsNativeCliDownload || store.action || (!saved.binaryPath && !saved.accounts.some(account => account.connected))) return;
+  const poll = store.cliRelease ??= {};
+  const isCurrent = (expectedVersion: string | null) =>
+    !store.action && store.saved.binaryPath === saved.binaryPath && store.version === expectedVersion;
+
+  pollCliRelease(poll, async signal => {
+    const cli = await findProviderCli(nativeCliNames[provider], saved.binaryPath, signal);
+    if (!isCurrent(version)) { poll.nextCheck = 0; return; }
+    if (!cli && isLocalCliExecutable(saved.binaryPath)) throw new Error('Could not check the installed CLI version.');
+    const installed = cli?.version ?? null;
+    if (store.version !== installed || !store.cliChecked) {
+      store.version = installed;
+      store.cliChecked = true;
+      publish(runtime);
+    }
+    if (!installed) return;
+    const release = await readNativeCliRelease(provider, signal);
+    if (!isCurrent(installed)) { poll.nextCheck = 0; return; }
+    if (poll.latest !== release.version) {
+      poll.latest = release.version;
+      publish(runtime);
+    }
+  });
+}
+
 async function watch(runtime: Runtime, after: string | undefined, signal: AbortSignal) {
+  for (const provider of NATIVE_PROVIDERS) if (provider !== 'cursor') checkNativeCliRelease(runtime, provider);
   if (after === revision(runtime) && !signal.aborted) await new Promise<void>(resolve => {
     const finish = () => {
       clearTimeout(timer);
@@ -244,6 +276,7 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
     accountId: target?.id, controller: new AbortController() };
   const timeout = AbortSignal.timeout(installing ? 10 * 60_000 : requested === 'sign-in' ? 5 * 60_000 : requested === 'clear' ? 60_000 : 40_000);
   const signal = AbortSignal.any([action.controller.signal, timeout]);
+  const previousVersion = store.version;
   store.action = action;
   store.error = undefined;
   publish(runtime);
@@ -263,6 +296,7 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
         if (cli.path !== saved.binaryPath) save(runtime, provider, { ...store.saved, binaryPath: cli.path });
         store.version = cli.version;
         store.cliChecked = true;
+        (store.cliRelease ??= {}).latest = release.version;
       } else if (changesRuntime && provider !== 'cursor') {
         const cliName = nativeCliNames[provider];
         const manual = requested === 'binary' ? cleanCliPath(request.binaryPath || '') : '';
@@ -346,6 +380,9 @@ export async function nativeProviderAction(request: NativeProviderRequest, reque
         : timeout.aborted ? 'did not respond in time. Try again.' : 'could not complete this action. Try again.');
     } finally {
       store.action = undefined;
+      if (cliName && !store.error && (store.saved.binaryPath !== saved.binaryPath || store.version !== previousVersion)) {
+        (store.cliRelease ??= {}).nextCheck = 0;
+      }
       publish(runtime);
     }
   })();

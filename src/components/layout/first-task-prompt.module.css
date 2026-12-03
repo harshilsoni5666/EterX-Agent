@@ -40,6 +40,24 @@
   --prompt-shadow: 0 14px 36px rgb(0 0 0 / 42%);
 }
 
+.card[data-variant='update'] {
+  --prompt-primary: #1654ba;
+  --prompt-primary-hover: #12479e;
+  --prompt-primary-text: #fff;
+  --prompt-accent: #1c55ae;
+  --prompt-emblem: linear-gradient(145deg, #edf5ff, #dbe9ff);
+  --prompt-emblem-border: #c5d9fa;
+}
+
+:global([data-theme='dark']) .card[data-variant='update'] {
+  --prompt-primary: #83b4ff;
+  --prompt-primary-hover: #a1c7ff;
+  --prompt-primary-text: #102446;
+  --prompt-accent: #a8caff;
+  --prompt-emblem: linear-gradient(145deg, #243d63, #202d46);
+  --prompt-emblem-border: #385886;
+}
+
 .intro {
   display: grid;
   grid-template-columns: 42px minmax(0, 1fr);

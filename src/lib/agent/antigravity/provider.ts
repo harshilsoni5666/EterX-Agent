@@ -6,10 +6,12 @@ import { createInterface } from 'node:readline';
 import type { AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
 import { readModelUsage } from '../../model-usage';
 import { observeSubscriptionConnections } from '../../telemetry/runtime';
+import { availableCliUpdate, isNewerCliVersion } from '../cli-download';
+import { pollCliRelease, type CliReleasePoll } from '../cli-release-poll';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
-import { cleanCliPath, findProviderCli } from '../native-provider/cli';
+import { cleanCliPath, findProviderCli, isLocalCliExecutable } from '../native-provider/cli';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpHttpMcpServer, type AcpReadTextFile } from './acp';
-import { installAntigravity, supportsAntigravity } from './installation';
+import { installAntigravity, readAntigravityCliRelease, supportsAntigravity } from './installation';
 import {
   ANTIGRAVITY_AGENT, antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
@@ -34,6 +36,7 @@ type AccountRuntime = {
 type Runtime = {
   saved: SavedAntigravity;
   cliChecked: boolean;
+  cliRelease?: CliReleasePoll;
   accounts: Map<string, AccountRuntime>;
   operation?: Operation;
   error: string | null;
@@ -81,6 +84,7 @@ function publicState(store: Runtime): AntigravityState {
     supported: supportsAntigravity, version: saved.version, connected: Boolean(active), activeAccountId: active?.id ?? null,
     binaryPath: saved.version ? binary(saved.binaryPath) : saved.binaryPath ?? '', cliChecked: store.cliChecked || Boolean(saved.version),
     managedCli: Boolean(saved.version && !saved.binaryPath),
+    cliUpdateVersion: availableCliUpdate(saved.version, store.cliRelease?.latest),
     models: active?.models.map(model => ({ ...model, capabilities: active.capabilities })) ?? [],
     capabilities: active?.capabilities ?? NO_MEDIA,
     activity: operation?.activity ?? null, activityAccountId: operation?.accountId ?? null,
@@ -123,6 +127,33 @@ function save(store: Runtime, update: (saved: SavedAntigravity) => SavedAntigrav
   });
   store.writes = write.catch(() => undefined);
   return write;
+}
+
+function checkAntigravityCliRelease(store: Runtime) {
+  const { version, binaryPath } = store.saved;
+  if (!supportsAntigravity || !version || store.operation) return;
+  const poll = store.cliRelease ??= {};
+  const isCurrent = (expectedVersion: string | null) =>
+    !store.operation && store.saved.binaryPath === binaryPath && store.saved.version === expectedVersion;
+
+  pollCliRelease(poll, async signal => {
+    const executable = binary(binaryPath);
+    const installed = binaryPath
+      ? (await findProviderCli('antigravity', executable, signal))?.version ?? null
+      : isLocalCliExecutable(executable) ? version : null;
+    if (!isCurrent(version)) { poll.nextCheck = 0; return; }
+    if (!installed && isLocalCliExecutable(executable)) throw new Error('Could not check this Antigravity installation.');
+    if (installed !== version) {
+      await save(store, saved => isCurrent(version) ? { ...saved, version: installed } : saved);
+    }
+    if (!installed) return;
+    const release = await readAntigravityCliRelease(signal);
+    if (!isCurrent(installed)) { poll.nextCheck = 0; return; }
+    if (poll.latest !== release.version) {
+      poll.latest = release.version;
+      publish(store);
+    }
+  });
 }
 
 function saveAccount(store: Runtime, id: string, patch: Partial<SavedAccount>, signal?: AbortSignal) {
@@ -322,8 +353,11 @@ const operationLabels = {
 export async function antigravityAction(request: AntigravityRequest, requestSignal: AbortSignal): Promise<AntigravityState> {
   const store = runtime();
   const { action, accountId, label, code } = request;
-  if (action === 'watch') await waitForChange(store, request.revision, requestSignal);
-  if (action === 'state' || action === 'watch') return publicState(store);
+  if (action === 'state' || action === 'watch') {
+    checkAntigravityCliRelease(store);
+    if (action === 'watch') await waitForChange(store, request.revision, requestSignal);
+    return publicState(store);
+  }
   if (action === 'cancel') {
     if (store.operation?.activity === 'signing-in' || store.operation?.activity === 'installing') store.operation.controller.abort();
     return publicState(store);
@@ -360,15 +394,21 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
 
   const operation: Operation = { activity: operationLabels[action], accountId: target?.id ?? null, controller: new AbortController() };
   const { signal } = operation.controller;
+  const previous = store.saved;
   store.operation = operation;
   store.error = null;
   publish(store);
   void (async () => {
     try {
       if (action === 'install') {
-        const version = await installAntigravity(binDir(), signal);
-        await save(store, saved => ({ ...saved, version, binaryPath: undefined }));
+        const release = await readAntigravityCliRelease(AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        if (previous.version && previous.version !== release.version && !isNewerCliVersion(release.version, previous.version)) {
+          throw new Error('The installed Antigravity CLI is newer than the published release.');
+        }
+        await installAntigravity(binDir(), release, AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]));
+        await save(store, saved => ({ ...saved, version: release.version, binaryPath: undefined }));
         store.cliChecked = true;
+        (store.cliRelease ??= {}).latest = release.version;
       } else if (action === 'detect' || action === 'binary') {
         const checking = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
         const manual = cleanCliPath(request.binaryPath || '');
@@ -431,6 +471,9 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
       } else store.error = errorMessage(error, 'Antigravity could not complete the operation.');
     } finally {
       store.operation = undefined;
+      if (runtimeAction && !store.error && (store.saved.version !== previous.version || store.saved.binaryPath !== previous.binaryPath)) {
+        (store.cliRelease ??= {}).nextCheck = 0;
+      }
       publish(store);
     }
   })();

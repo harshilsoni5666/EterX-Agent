@@ -3,6 +3,7 @@ import type { ModelThinkingCapabilities } from './agent/model-routing';
 export const NATIVE_PROVIDERS = ['cursor', 'grok-build', 'claude-code'] as const;
 export type NativeProvider = typeof NATIVE_PROVIDERS[number];
 export type NativeCliProvider = Exclude<NativeProvider, 'cursor'>;
+export type SubscriptionCliProvider = 'antigravity' | NativeCliProvider;
 
 export const NATIVE_PROVIDER_INFO = {
   cursor: { name: 'Cursor', auth: 'Cursor', setupUrl: 'https://cursor.com/docs/sdk/typescript',
@@ -73,6 +74,7 @@ export type NativeProviderStatus = {
   binaryPath: string;
   cliChecked: boolean;
   canInstallCli: boolean;
+  cliUpdateVersion: string | null;
   activity: 'checking-cli' | 'installing' | 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
   authorizationUrl?: string;
   deviceCode?: string;

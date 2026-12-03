@@ -64,3 +64,7 @@ export function isNewerCliVersion(latest: string, current: string) {
   }
   return Boolean(installed[4]);
 }
+
+export function availableCliUpdate(installed: string | null, latest?: string) {
+  return installed && latest && isNewerCliVersion(latest, installed) ? latest : null;
+}

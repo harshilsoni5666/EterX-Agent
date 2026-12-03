@@ -7,6 +7,7 @@ import styles from './subscription-providers.module.css';
 type Props = {
   name: string;
   version: string | null;
+  updateVersion?: string | null;
   executable: string;
   checked: boolean;
   checking: boolean;
@@ -17,7 +18,9 @@ type Props = {
   installAction?: ReactNode;
 };
 
-export function SubscriptionCliSetup({ name, version, executable, checked, checking, installing, disabled, onFind, onUsePath, installAction }: Props) {
+export function SubscriptionCliSetup({
+  name, version, updateVersion, executable, checked, checking, installing, disabled, onFind, onUsePath, installAction,
+}: Props) {
   const inputId = useId();
   const [draft, setDraft] = useState<string>();
   const [choosing, setChoosing] = useState(false);
@@ -28,7 +31,7 @@ export function SubscriptionCliSetup({ name, version, executable, checked, check
   })?.electronAPI?.selectSubscriptionCli;
   const scanning = checking || (!checked && !version);
   const detail = installing ? 'Downloading the CLI…' : scanning ? 'Checking installed locations…'
-    : version ? 'Version ' + version
+    : version ? 'Version ' + version + (updateVersion ? ' · ' + updateVersion + ' available' : '')
     : 'CLI not found. Install it or choose the executable.';
 
   async function browse() {

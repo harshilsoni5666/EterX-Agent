@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { availableCliUpdate } from '../src/lib/agent/cli-download';
 import {
   applyRuntimeProviderBaseURLs,
   getProviderBaseURL,
@@ -55,7 +56,17 @@ function testRuntimeOverrideUsesTheNormalizedPath(): void {
   assert.equal(getProviderBaseURL('ollama'), 'http://127.0.0.1:11434/v1');
 }
 
+function testSubscriptionCliUpdateOffers(): void {
+  assert.equal(availableCliUpdate('1.0.9', '1.0.100'), '1.0.100');
+  assert.equal(availableCliUpdate('2.1.332-rc.1', '2.1.332'), '2.1.332');
+  assert.equal(availableCliUpdate('2.1.332+local', '2.1.332'), null);
+  assert.equal(availableCliUpdate('2.1.335', '2.1.332'), null);
+  assert.equal(availableCliUpdate('2.1.332', '2.1.335-rc.1'), null);
+  assert.equal(availableCliUpdate(null, '2.1.335'), null);
+}
+
 testLocalBaseURLNormalization();
 testRemoteAndCustomPaths();
 testRuntimeOverrideUsesTheNormalizedPath();
+testSubscriptionCliUpdateOffers();
 console.log('provider-runtime integration tests passed');
