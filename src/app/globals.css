@@ -1698,7 +1698,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 :root[data-theme="light"] .eterx-chat-input-dock-active,
 [data-theme="light"] .eterx-chat-input-dock-active {
   background: transparent !important;
-  isolation: isolate;
 }
 
 :root[data-theme="light"] .eterx-chat-input-dock-active::before,
@@ -6074,7 +6073,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 /* Lightweight chat composer, aligned with the sidebar hover treatment. */
 :root[data-theme="dark"] .eterx-chat-input-dock-active {
   background: transparent !important;
-  isolation: isolate;
 }
 
 :root[data-theme="dark"] .eterx-chat-input-dock-active::before {
@@ -8879,7 +8877,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   transform: none !important;
   translate: none !important;
   scale: none !important;
-  transition-property: background-color, color, border-color !important;
+  transition-property: background-color, color, border-color, box-shadow !important;
 }
 
 

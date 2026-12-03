@@ -2265,19 +2265,6 @@
   opacity: 0.8 !important;
 }
 
-:root[data-theme="light"] .eterx-composer-scroll-latest {
-  background: rgba(255, 255, 255, 0.96) !important;
-  border-color: rgba(31, 31, 29, 0.14) !important;
-  color: #5F5B55 !important;
-  box-shadow: 0 8px 24px rgba(31, 31, 29, 0.14) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-scroll-latest:hover {
-  background: #F5F2ED !important;
-  border-color: rgba(31, 31, 29, 0.2) !important;
-  color: #1F1F1D !important;
-}
-
 /* Ultra-modern Light Theme Dropdowns, Popovers & Selection Menus */
 :root[data-theme="light"] .eterx-work-menu,
 :root[data-theme="light"] .eterx-work-menu-flyout {
@@ -3738,15 +3725,20 @@
 }
 
 :root[data-theme="light"] .eterx-composer-scroll-latest {
-  border-color: rgba(31, 31, 31, 0.13) !important;
-  background: #FFFFFF !important;
-  color: #626262 !important;
-  box-shadow: 0 7px 20px rgba(31, 31, 31, 0.10) !important;
+  border-color: rgba(31, 31, 31, 0.14) !important;
+  background: rgba(255, 255, 255, 0.68) !important;
+  color: #4D4D4D !important;
+  box-shadow: 0 7px 20px rgba(31, 31, 31, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.75) !important;
 }
 
-:root[data-theme="light"] .eterx-composer-scroll-latest:hover {
-  background: #F2F2F2 !important;
-  color: #282828 !important;
+:root[data-theme="light"] .eterx-composer-scroll-latest:is(:hover, :focus-visible) {
+  border-color: rgba(31, 31, 31, 0.20) !important;
+  background: rgba(255, 255, 255, 0.84) !important;
+  color: #1F1F1F !important;
+}
+
+:root[data-theme="light"] .eterx-composer-scroll-latest:active {
+  background: rgba(242, 242, 242, 0.90) !important;
 }
 
 /* Conversation navigation and long-prompt preview belong to the same white
