@@ -24,7 +24,7 @@ export function openChatImage(element: HTMLElement, previewUrl: string, savedIma
   };
   const url = resolveUrl(previewUrl);
   const gallery = Array.from(new Set([...savedImages, ...images, url].map(resolveUrl).filter(Boolean)));
-  dispatchChatPreview(element, 'eterx-preview-image', { previewUrl: url, images: gallery });
+  dispatchChatPreview(element, 'eterx-preview-image', { previewUrl: url, images: gallery, trigger: element });
 }
 
 export function ReplyImage({ src, alt, thumbnail = false }: { src?: string; alt?: string; thumbnail?: boolean }) {
