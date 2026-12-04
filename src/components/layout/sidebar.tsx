@@ -1308,6 +1308,10 @@ const lightweightSidebarCss = `
     color: var(--sidebar-active-text) !important;
   }
 
+  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-new-chat.eterx-sidebar-nav-active:hover {
+    background: var(--eterx-subtle-hover-bg) !important;
+  }
+
   :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-nav-item:hover,
   :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-nav-item:focus,
   :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-nav-item:focus-visible {
