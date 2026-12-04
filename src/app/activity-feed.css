@@ -687,6 +687,18 @@
   overflow: hidden;
 }
 
+/* The compact list supplies scrolling and fades for the whole terminal card. */
+.eterx-terminal-console[data-scroll-with-activity="true"] {
+  height: auto;
+  max-height: none;
+}
+
+.eterx-terminal-console[data-scroll-with-activity="true"] :is(.eterx-terminal-command-header, .eterx-terminal-console-scroll) {
+  max-height: none;
+  overflow: visible;
+  mask-image: none;
+}
+
 .eterx-activity-child-frame {
   display: flex;
   flex: 1 1 auto;

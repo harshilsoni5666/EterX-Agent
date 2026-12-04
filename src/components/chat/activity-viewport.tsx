@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
@@ -12,6 +12,8 @@ type ActivityReadingPosition = {
 
 const ROW_DISCLOSURE = '[data-activity-row-disclosure]';
 const ACTIVITY_VIEWPORT = '.eterx-activity-viewport';
+
+export const TerminalOutputScrollsWithActivity = createContext(false);
 
 /** One scroll boundary for an activity phase. Never clips or removes its history. */
 export function ActivityViewport({ children, active, label, onInspect, keepCompactHeight = false }: {
@@ -117,7 +119,9 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
       // of its details. Wait for that much of the opening animation to exist.
       for (const { detail, bounds } of details) {
         if (detail.inert || revealedDetails.current.has(detail)) continue;
-        const visibleHeight = Math.min(48, detail.scrollHeight, viewport.clientHeight) * zoom;
+        // The terminal command bar fills most of the default reveal by itself.
+        const previewHeight = detail.querySelector('[data-scroll-with-activity="true"]') ? 112 : 48;
+        const visibleHeight = Math.min(previewHeight, detail.scrollHeight, viewport.clientHeight) * zoom;
         if (visibleHeight <= 0 || bounds.height + 1 < visibleHeight) continue;
         revealedDetails.current.add(detail);
         if (expanded || (activeRef.current && followingRef.current)) continue;
@@ -218,7 +222,11 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
             if (event.target !== event.currentTarget) pauseFollowing();
           }}
         >
-          <div ref={contentRef} className="eterx-activity-contents">{children}</div>
+          <div ref={contentRef} className="eterx-activity-contents">
+            <TerminalOutputScrollsWithActivity.Provider value={keepCompactHeight}>
+              {children}
+            </TerminalOutputScrollsWithActivity.Provider>
+          </div>
         </div>
         {!expanded && edges.top && <div className="eterx-activity-edge eterx-activity-edge-top" aria-hidden="true" />}
         {!expanded && edges.bottom && <div className="eterx-activity-edge eterx-activity-edge-bottom" aria-hidden="true" />}
