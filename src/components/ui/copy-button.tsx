@@ -187,20 +187,16 @@ export const safeReadImageFromClipboard = async (): Promise<string> => {
   return '';
 };
 
-const blobToDataUrl = (blob: Blob): Promise<string> => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-  reader.onerror = () => reject(reader.error || new Error('Could not read clipboard image'));
-  reader.readAsDataURL(blob);
-});
-
 /** Copy a rendered PNG through the same native desktop bridge as text copy. */
-export const safeCopyPngToClipboard = async (blob: Blob): Promise<boolean> => {
-  if (!blob || typeof window === 'undefined') return false;
+export const safeCopyPngToClipboard = async (source: Blob | (() => Promise<Blob>)): Promise<boolean> => {
+  if (typeof window === 'undefined') return false;
+  let pendingPng: Promise<Blob> | undefined;
+  const getPng = () => pendingPng ??= typeof source === 'function' ? source() : Promise.resolve(source);
+
   try {
-    const dataUrl = await blobToDataUrl(blob);
     const desktopClipboard = getDesktopClipboardApi();
     if (typeof desktopClipboard?.writeClipboardPng === 'function') {
+      const dataUrl = await clipboardBlobToDataUrl(await getPng());
       const written = await desktopClipboard.writeClipboardPng(dataUrl);
       if (written !== false) return true;
     }
@@ -209,14 +205,16 @@ export const safeCopyPngToClipboard = async (blob: Blob): Promise<boolean> => {
   }
 
   try {
-    const clipboardApi = typeof navigator !== 'undefined' ? navigator.clipboard as any : null;
+    const clipboardApi = typeof navigator !== 'undefined' ? navigator.clipboard : null;
     if (clipboardApi?.write && typeof ClipboardItem !== 'undefined') {
-      await clipboardApi.write([new ClipboardItem({ 'image/png': blob })]);
+      // Start the clipboard write during the click, even if the PNG still needs decoding.
+      await clipboardApi.write([new ClipboardItem({ 'image/png': getPng() })]);
       return true;
     }
   } catch {
     // The caller can offer a download fallback when image clipboard is absent.
   }
+  await pendingPng?.catch(() => undefined);
   return false;
 };
 

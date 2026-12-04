@@ -1,5 +1,5 @@
 type ChatPreviewDetails = {
-  'eterx-preview-image': { previewUrl: string; images: string[] };
+  'eterx-preview-image': { previewUrl: string; images: string[]; trigger?: HTMLElement };
   'eterx-preview-media': { previewUrl: string; kind: 'video'; fileName?: string };
   'eterx-preview-document': { filePath?: string };
   'eterx-preview-text': ChatTextPreview;

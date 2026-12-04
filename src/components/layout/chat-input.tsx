@@ -13,6 +13,7 @@ import { formatModelName } from '../../lib/agent/model-presentation';
 import { PASTED_TEXT_MIME, shouldAttachPaste } from '../../lib/pasted-text';
 import { AttachmentTextPreviewHost } from '../chat/attachment-text-preview';
 import { AttachmentDocumentPreviewHost } from '../chat/attachment-document-preview';
+import { ImagePreviewActions } from '../chat/image-preview-actions';
 import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/queued-message-attachments';
 import type { ChatMediaItem } from '../chat/chat-media';
 import { dispatchChatPreview, subscribeChatPreview } from '../chat/chat-preview';
@@ -24,7 +25,7 @@ import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/
 import { CodingModeDetails } from './coding-mode-details';
 import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
-import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
+import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
 import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { Tooltip } from '../ui/tooltip';
@@ -35,7 +36,7 @@ import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerViews } from './chat-model-picker';
-import { safeCopyPngToClipboard, safeCopyTextToClipboard, safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
+import { safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { AgentFace } from '../chat/agent-face';
 import { notifyAgentFaceFiles, notifyAgentFaceInputChange, notifyAgentFaceSend } from '../chat/agent-face-controller';
 import {
@@ -1131,82 +1132,69 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [modelThinkingLevels, setModelThinkingLevels] = useState<Record<string, MainAgentThinkingLevel>>(readModelThinkingLevels);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [previewImages, setPreviewImages] = useState<string[]>([]);
-  const attachmentPreviewTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [previewImageName, setPreviewImageName] = useState<string>();
+  const previewTriggerRef = useRef<HTMLElement | null>(null);
+  const imagePreviewDialogRef = useRef<HTMLDivElement>(null);
   const [failedPreviewImage, setFailedPreviewImage] = useState<string | null>(null);
+  const [previewVideo, setPreviewVideo] = useState<{ url: string; name?: string } | null>(null);
+  React.useLayoutEffect(() => {
+    if (previewImage || previewVideo) return;
+    const trigger = previewTriggerRef.current;
+    previewTriggerRef.current = null;
+    if (trigger?.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
+  }, [previewImage, previewVideo]);
+  const [{ scale: zoomScale, x: panX, y: panY }, setImageView] = useState({ scale: 1, x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+
+  const changePreviewZoom = useCallback((delta: number) => {
+    setImageView(view => {
+      const scale = Math.min(5, Math.max(0.25, Number((view.scale + delta).toFixed(2))));
+      if (scale === view.scale) return view;
+      return scale <= 1 ? { scale, x: 0, y: 0 } : { ...view, scale };
+    });
+    setIsDragging(false);
+  }, []);
+
+  useEffect(() => {
+    const dialog = imagePreviewDialogRef.current;
+    if (!dialog || !previewImage || !workspaceVisible) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      if (failedPreviewImage !== previewImage && event.deltaY !== 0) {
+        changePreviewZoom(event.deltaY < 0 ? 0.2 : -0.2);
+      }
+    };
+    dialog.addEventListener('wheel', onWheel, { passive: false });
+    return () => dialog.removeEventListener('wheel', onWheel);
+  }, [changePreviewZoom, failedPreviewImage, previewImage, workspaceVisible]);
+
+  const handleResetZoom = useCallback((e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setImageView({ scale: 1, x: 0, y: 0 });
+    setIsDragging(false);
+  }, []);
+
+  const closeImagePreview = () => {
+    setPreviewImage(null);
+    handleResetZoom();
+  };
+
   const navigatePreviewImage = (direction: number) => {
     const index = previewImages.indexOf(previewImage || '');
     const next = index + direction;
     if (next < 0 || next >= previewImages.length) return;
     setPreviewImage(previewImages[next]);
     setFailedPreviewImage(null);
-    setZoomScale(1);
-    setPanPos({ x: 0, y: 0 });
-    setIsDragging(false);
+    handleResetZoom();
   };
-  const [previewVideo, setPreviewVideo] = useState<{ url: string; name?: string } | null>(null);
-  React.useLayoutEffect(() => {
-    if (previewImage || previewVideo) return;
-    const trigger = attachmentPreviewTriggerRef.current;
-    attachmentPreviewTriggerRef.current = null;
-    if (trigger?.isConnected && !trigger.closest('[inert]')) trigger.focus({ preventScroll: true });
-  }, [previewImage, previewVideo]);
-  const [zoomScale, setZoomScale] = useState(1);
-  const [panPos, setPanPos] = useState({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-  const [copiedImage, setCopiedImage] = useState(false);
 
-  const handleZoomIn = (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setZoomScale(s => Math.min(parseFloat((s + 0.25).toFixed(2)), 5));
-  };
-  const handleZoomOut = (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setZoomScale(s => {
-      const next = Math.max(parseFloat((s - 0.25).toFixed(2)), 0.25);
-      if (next <= 1) setPanPos({ x: 0, y: 0 });
-      return next;
-    });
-  };
-  const handleResetZoom = (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    setZoomScale(1);
-    setPanPos({ x: 0, y: 0 });
-  };
   const handleToggleZoom = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (zoomScale === 1) {
-      setZoomScale(2);
+      changePreviewZoom(1);
     } else {
-      setZoomScale(1);
-      setPanPos({ x: 0, y: 0 });
-    }
-  };
-  const handleDownloadImage = (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (!previewImage) return;
-    const link = document.createElement('a');
-    link.href = previewImage;
-    link.download = `eterx-image-${Date.now()}.png`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-  const handleCopyImage = async (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    if (!previewImage) return;
-    try {
-      if (previewImage.startsWith('data:image')) {
-        const res = await fetch(previewImage);
-        const blob = await res.blob();
-        if (!blob.type.startsWith('image/') || !await safeCopyPngToClipboard(blob)) return;
-      } else {
-        if (!await safeCopyTextToClipboard(previewImage)) return;
-      }
-      setCopiedImage(true);
-      setTimeout(() => setCopiedImage(false), 2000);
-    } catch {
-      setCopiedImage(false);
+      handleResetZoom();
     }
   };
 
@@ -1214,10 +1202,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setPreviewImage(null);
     setPreviewImages([]);
     setPreviewVideo(null);
-    setZoomScale(1);
-    setPanPos({ x: 0, y: 0 });
-    setIsDragging(false);
-  }, [activeComposerChatKey]);
+    handleResetZoom();
+  }, [activeComposerChatKey, handleResetZoom]);
 
   const [slashStart, setSlashStart] = useState<number | null>(null);
 
@@ -1256,10 +1242,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     const stopImagePreview = subscribeChatPreview(composer, 'eterx-preview-image', detail => {
       if (!detail?.previewUrl) return;
+      previewTriggerRef.current = detail.trigger || null;
       setPreviewImages(detail.images);
+      setPreviewImageName(undefined);
       setFailedPreviewImage(null);
-      setZoomScale(1);
-      setPanPos({ x: 0, y: 0 });
+      handleResetZoom();
       setPreviewImage(detail.previewUrl);
     });
 
@@ -1272,7 +1259,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       stopImagePreview();
       stopMediaPreview();
     };
-  }, []);
+  }, [handleResetZoom]);
 
   const [slashActiveIndex, setSlashActiveIndex] = useState(0);
   const [slashPanel, setSlashPanel] = useState<SlashPanel>(null);
@@ -3620,12 +3607,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 disabled={isPreparing || !att.preview}
                                 className="block h-full w-full cursor-pointer disabled:cursor-default"
                                 onClick={(event) => {
-                                  attachmentPreviewTriggerRef.current = event.currentTarget;
-                                  setZoomScale(1);
-                                  setPanPos({ x: 0, y: 0 });
+                                  previewTriggerRef.current = event.currentTarget;
+                                  handleResetZoom();
                                   if (isVideo) setPreviewVideo({ url: att.preview, name: displayName });
                                   else {
                                     setPreviewImages([att.preview]);
+                                    setPreviewImageName(displayName);
+                                    setFailedPreviewImage(null);
                                     setPreviewImage(att.preview);
                                   }
                                 }}
@@ -4381,23 +4369,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       {workspaceVisible && typeof window !== 'undefined' && createPortal(
         <AnimatePresence>{previewImage && (
         <ComposerFade
-          onClick={() => {
-            setPreviewImage(null);
-            setZoomScale(1);
-            setPanPos({ x: 0, y: 0 });
-            setIsDragging(false);
-          }}
-          onWheel={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (failedPreviewImage === previewImage) return;
-            const delta = e.deltaY < 0 ? 0.2 : -0.2;
-            setZoomScale(s => {
-              const next = Math.min(5, Math.max(0.25, parseFloat((s + delta).toFixed(2))));
-              if (next <= 1) setPanPos({ x: 0, y: 0 });
-              return next;
-            });
-          }}
+          ref={imagePreviewDialogRef}
+          onClick={closeImagePreview}
           className="eterx-image-viewer fixed inset-0 z-[100000] flex items-center justify-center overflow-hidden select-none cursor-zoom-out pointer-events-auto"
           role="dialog"
           aria-modal="true"
@@ -4418,17 +4391,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             }
             if (event.key === 'Escape') {
               event.preventDefault();
-              setPreviewImage(null);
-              setZoomScale(1);
-              setPanPos({ x: 0, y: 0 });
+              closeImagePreview();
             }
             if (failedPreviewImage !== previewImage && (event.key === '+' || event.key === '=')) {
               event.preventDefault();
-              handleZoomIn();
+              changePreviewZoom(0.25);
             }
             if (failedPreviewImage !== previewImage && (event.key === '-' || event.key === '_')) {
               event.preventDefault();
-              handleZoomOut();
+              changePreviewZoom(-0.25);
             }
             if (event.key === '0' || event.key === 'r' || event.key === 'R') {
               event.preventDefault();
@@ -4453,9 +4424,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               aria-label="Close image preview"
               onClick={(event) => {
                 event.stopPropagation();
-                setPreviewImage(null);
-                setZoomScale(1);
-                setPanPos({ x: 0, y: 0 });
+                closeImagePreview();
               }}
               className="eterx-image-viewer-close absolute z-[100005] grid h-11 w-11 place-items-center rounded-full cursor-pointer pointer-events-auto transition-all active:scale-95"
             >
@@ -4474,8 +4443,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     key={direction}
                     type="button"
                     aria-label={direction < 0 ? 'Previous image' : 'Next image'}
-                    disabled={isDisabled}
-                    className="eterx-image-viewer-nav-btn pointer-events-auto grid h-10 w-10 place-items-center rounded-full text-base disabled:opacity-20 disabled:pointer-events-none cursor-pointer"
+                    aria-disabled={isDisabled}
+                    className="eterx-image-viewer-nav-btn pointer-events-auto grid h-10 w-10 cursor-pointer place-items-center rounded-full text-base aria-disabled:cursor-default aria-disabled:opacity-20"
                     onClick={event => { event.stopPropagation(); navigatePreviewImage(direction); }}
                   >
                     {direction < 0 ? <ChevronLeft className="h-5 w-5" strokeWidth={2} /> : <ChevronRight className="h-5 w-5" strokeWidth={2} />}
@@ -4498,7 +4467,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               onError={() => setFailedPreviewImage(previewImage)}
               onLoad={() => setFailedPreviewImage(null)}
               style={{
-                transform: `translate(${ panPos.x }px, ${ panPos.y }px) scale(${ zoomScale })`,
+                transform: `translate(${ panX }px, ${ panY }px) scale(${ zoomScale })`,
                 cursor: zoomScale > 1 ? (isDragging ? 'grabbing' : 'grab') : 'zoom-in',
                 transition: isDragging ? 'none' : 'transform 0.15s cubic-bezier(0.2, 0, 0, 1)',
                 transformOrigin: 'center center'
@@ -4508,15 +4477,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 e.stopPropagation();
                 if (zoomScale > 1) {
                   setIsDragging(true);
-                  setDragStart({ x: e.clientX - panPos.x, y: e.clientY - panPos.y });
+                  setDragStart({ x: e.clientX - panX, y: e.clientY - panY });
                 }
               }}
               onMouseMove={(e) => {
                 if (isDragging) {
-                  setPanPos({
-                    x: e.clientX - dragStart.x,
-                    y: e.clientY - dragStart.y
-                  });
+                  const x = e.clientX - dragStart.x;
+                  const y = e.clientY - dragStart.y;
+                  setImageView(view => ({ ...view, x, y }));
                 }
               }}
               onMouseUp={() => setIsDragging(false)}
@@ -4529,7 +4497,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 <ImageIcon className="h-8 w-8 opacity-50" aria-hidden="true" />
                 <span className="font-semibold">Image unavailable</span>
                 <span className="text-xs leading-5 opacity-70">The source may have been moved or removed.</span>
-                <button type="button" className="eterx-image-viewer-btn rounded-lg border border-current/20 px-4 py-2" onClick={() => setPreviewImage(null)}>Close preview</button>
+                <button type="button" className="eterx-image-viewer-btn rounded-lg border border-current/20 px-4 py-2" onClick={closeImagePreview}>Close preview</button>
               </div>
             )}
           </div>
@@ -4552,10 +4520,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             <Tooltip text="Zoom out (-)" side="top">
               <button
                 type="button"
-                onClick={handleZoomOut}
-                disabled={zoomScale <= 0.25}
+                onClick={() => changePreviewZoom(-0.25)}
+                aria-disabled={zoomScale <= 0.25}
                 aria-label="Zoom out"
-                className="eterx-image-viewer-btn flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                className="eterx-image-viewer-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all active:scale-95 aria-disabled:cursor-default aria-disabled:opacity-30"
               >
                 <Minus className="h-4 w-4" strokeWidth={2} />
               </button>
@@ -4577,10 +4545,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             <Tooltip text="Zoom in (+)" side="top">
               <button
                 type="button"
-                onClick={handleZoomIn}
-                disabled={zoomScale >= 5}
+                onClick={() => changePreviewZoom(0.25)}
+                aria-disabled={zoomScale >= 5}
                 aria-label="Zoom in"
-                className="eterx-image-viewer-btn flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                className="eterx-image-viewer-btn flex h-8 w-8 cursor-pointer items-center justify-center rounded-full transition-all active:scale-95 aria-disabled:cursor-default aria-disabled:opacity-30"
               >
                 <Plus className="h-4 w-4" strokeWidth={2} />
               </button>
@@ -4600,29 +4568,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               </button>
             </Tooltip>
 
-            {/* Copy Image Button */}
-            <Tooltip text={copiedImage ? "Copied!" : "Copy image"} side="top">
-              <button
-                type="button"
-                onClick={handleCopyImage}
-                aria-label="Copy image"
-                className="eterx-image-viewer-btn flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 cursor-pointer"
-              >
-                {copiedImage ? <Check className="h-4 w-4 text-emerald-400" strokeWidth={2.2} /> : <Copy className="h-3.5 w-3.5" strokeWidth={2} />}
-              </button>
-            </Tooltip>
-
-            {/* Download Image Button */}
-            <Tooltip text="Download image" side="top">
-              <button
-                type="button"
-                onClick={handleDownloadImage}
-                aria-label="Download image"
-                className="eterx-image-viewer-btn flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5" strokeWidth={2} />
-              </button>
-            </Tooltip>
+            <ImagePreviewActions key={previewImage} source={previewImage} name={previewImageName} />
           </div>}
         </ComposerFade>
         )}</AnimatePresence>,
