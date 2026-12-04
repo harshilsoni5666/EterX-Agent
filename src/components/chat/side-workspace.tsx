@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import { usePresence } from 'framer-motion';
 import { Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
@@ -29,7 +30,7 @@ import { useWorkspaceScrollBoundary } from './use-workspace-scroll-boundary';
 import { revealInWorkspaceScroller } from './workspace-scroll';
 import { useAppVisibility } from '../../lib/app-visibility';
 import { useWorkbenchActivity } from '../../lib/workbench/use-activity';
-import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
+import { useWorkspacePaneVisible, WorkspacePaneVisibleContext } from '../ui/workspace-pane-visibility';
 
 const workspaceChoices = [
   { kind: 'plan', title: 'Plan', icon: Lightbulb, key: 'P' },
@@ -56,13 +57,14 @@ const Git = dynamic(() => import('./workspace-git').then(module => module.Worksp
 });
 const emptyFolders: string[] = [];
 
-export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void; development: DevelopmentWorkspaceActions }) {
+export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections, restoreTriggerFocus, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void; restoreTriggerFocus: () => void; development: DevelopmentWorkspaceActions }) {
   const state = useSideWorkspace(owner);
+  const [present, safeToRemove] = usePresence();
   const gitPreferences = useGitPreferences();
   const gitEnabled = gitPreferences.ready && gitPreferences.gitIntegration && gitPreferences.gitWorkspaceEnabled;
   const planAvailable = Boolean(mainChatId && plan);
   const appVisible = useAppVisibility();
-  const paneVisible = useWorkspacePaneVisible();
+  const paneVisible = useWorkspacePaneVisible() && present;
   const { snapshot: activity } = useWorkbenchActivity(mainChatId, appVisible && paneVisible);
   const workbenchTab = state.tabs.find(tab => tab.kind === 'workbench');
   const initialWorkbenchView = activity.targets.length ? 'services'
@@ -86,10 +88,11 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const [menu, setMenu] = useState(false);
   const [nativeMenu, setNativeMenu] = useState(false);
   const panel = useRef<HTMLElement>(null);
+  const restoreFocus = useRef(false);
   const [containerWidth, setContainerWidth] = useState(1000);
   const maxWorkspaceWidth = containerWidth - Math.min(320, containerWidth * .45);
   const minWorkspaceWidth = Math.min(260, containerWidth * .45);
-  const workspaceWidth = state.expanded ? '100%' : `${state.widthRatio * 100}%`;
+  const workspaceWidth = `${state.widthRatio * 100}%`;
   useLayoutEffect(() => {
     const parent = panel.current?.parentElement;
     if (!parent) return;
@@ -100,15 +103,49 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   useWorkspaceScrollBoundary(panel);
   const strip = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ start: number; width: number; next: number; moved: boolean; frame: number }>(undefined);
+  const drag = useRef<{ pointerId: number; start: number; width: number; scale: number; next: number; moved: boolean; frame: number }>(undefined);
   const active = state.tabs.find(tab => tab.id === state.activeId);
   useLayoutEffect(() => {
     const parent = panel.current?.parentElement;
     if (!parent) return;
     parent.style.setProperty('--eterx-side-workspace-width', workspaceWidth);
-    parent.dataset.workspaceExpanded = String(state.expanded);
-    return () => { parent.style.removeProperty('--eterx-side-workspace-width'); delete parent.dataset.workspaceExpanded; };
-  }, [workspaceWidth, state.expanded]);
+    return () => { parent.style.removeProperty('--eterx-side-workspace-width'); };
+  }, [workspaceWidth]);
+  useLayoutEffect(() => {
+    const workspace = panel.current;
+    const parent = workspace?.parentElement;
+    if (!workspace || !parent) return;
+    if (present) {
+      parent.style.removeProperty('--eterx-side-pane-drag-width');
+      delete workspace.dataset.closeReady;
+      return;
+    }
+    if (drag.current) {
+      cancelAnimationFrame(drag.current.frame);
+      drag.current = undefined;
+      delete workspace.dataset.workspaceResizing;
+    }
+    if (restoreFocus.current) {
+      restoreFocus.current = false;
+      restoreTriggerFocus();
+    }
+    // Keep the pane mounted until the same transition that releases the chat ends.
+    const closing = parent.getAnimations().find(animation =>
+      'transitionProperty' in animation && animation.transitionProperty === '--eterx-side-pane-progress');
+    if (!closing) { safeToRemove?.(); return; }
+    let cancelled = false;
+    const remove = () => { if (!cancelled) safeToRemove?.(); };
+    void closing.finished.then(remove, remove);
+    return () => { cancelled = true; };
+  }, [present, restoreTriggerFocus, safeToRemove]);
+  useLayoutEffect(() => {
+    const parent = panel.current?.parentElement;
+    return () => { parent?.style.removeProperty('--eterx-side-pane-drag-width'); };
+  }, []);
+  const closeWorkspace = () => {
+    restoreFocus.current = Boolean(panel.current?.contains(document.activeElement));
+    updateWorkspace(owner, { open: false });
+  };
   const resolveTerminalRoot = useCallback(async (): Promise<string | undefined> => {
     try { return await (window as any).electronAPI?.workspaceFolderRoot?.({ candidates: folderState.roots }); }
     catch { return undefined; }
@@ -175,6 +212,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     return () => { observer.disconnect(); rail.removeEventListener('scroll', sync); rail.removeEventListener('wheel', wheel); };
   }, [state.tabs, state.activeId]);
   useEffect(() => {
+    if (!present) return;
     const key = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.repeat) return;
       const choice = choices.find(choice => choice.key.toLowerCase() === event.key.toLowerCase());
@@ -182,25 +220,29 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [choices, choose]);
+  }, [choices, choose, present]);
   useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
   const finish = (cancel = false) => {
     const movement = drag.current;
-    if (!movement || !panel.current) return;
+    const workspace = panel.current;
+    const parent = workspace?.parentElement;
+    if (!movement || !workspace || !parent) return;
     cancelAnimationFrame(movement.frame); drag.current = undefined;
-    delete panel.current.dataset.workspaceResizing;
-    delete panel.current.dataset.closeReady;
-    panel.current.style.width = workspaceWidth;
-    panel.current.parentElement?.style.setProperty('--eterx-side-workspace-width', workspaceWidth);
-    if (cancel || !movement.moved) return;
-    const parentWidth = panel.current.parentElement?.clientWidth;
-    if (!parentWidth) return;
+    delete workspace.dataset.workspaceResizing;
+    const parentWidth = parent.clientWidth;
     const min = Math.min(260, parentWidth * .45);
     const max = parentWidth - Math.min(320, parentWidth * .45);
-    const nextWidth = Math.max(min, Math.min(max, movement.next));
-    updateWorkspace(owner, movement.next < Math.min(100, min / 2)
-      ? { open: false }
-      : { widthRatio: nextWidth / parentWidth });
+    if (!cancel && movement.moved && movement.next < Math.min(100, min / 2)) {
+      parent.style.setProperty('--eterx-side-pane-drag-width', `${movement.next}px`);
+      workspace.dataset.closeReady = 'true';
+      closeWorkspace();
+      return;
+    }
+    delete workspace.dataset.closeReady;
+    parent.style.removeProperty('--eterx-side-pane-drag-width');
+    if (!cancel && movement.moved && parentWidth) {
+      updateWorkspace(owner, { widthRatio: Math.max(min, Math.min(max, movement.next)) / parentWidth });
+    }
   };
   const openFile = useCallback((path: string, root?: string) => {
     if (!workspacePath && !path && root) addWorkspaceFolder(owner, root);
@@ -231,13 +273,26 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       workspace.style.removeProperty('--workspace-menu-height');
     };
   }, [menu, nativeMenu]);
-  return <aside ref={panel} className="eterx-side-workspace" data-expanded={state.expanded} style={{ width: workspaceWidth }} aria-label="Side workspace">
-    <div className="eterx-workspace-resize" role="separator" aria-label="Resize side workspace" aria-orientation="vertical" aria-valuemin={Math.round(minWorkspaceWidth)} aria-valuemax={Math.round(maxWorkspaceWidth)} aria-valuenow={Math.round(Math.max(minWorkspaceWidth, Math.min(maxWorkspaceWidth, containerWidth * state.widthRatio)))} title="Drag to resize. Double-click to restore the default split." tabIndex={0}
+  return <aside ref={panel} id="eterx-side-workspace" className="eterx-side-workspace" data-expanded={state.expanded}
+    aria-label="Side workspace" inert={!present || undefined} aria-hidden={!present || undefined}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeWorkspace();
+    }}>
+    <div className="eterx-workspace-resize" role="separator" aria-label="Resize side workspace" aria-controls="eterx-side-workspace" aria-orientation="vertical" aria-valuemin={Math.round(minWorkspaceWidth)} aria-valuemax={Math.round(maxWorkspaceWidth)} aria-valuenow={Math.round(Math.max(minWorkspaceWidth, Math.min(maxWorkspaceWidth, containerWidth * state.widthRatio)))} title="Drag to resize. Double-click to restore the default split." tabIndex={0}
       onDoubleClick={() => updateWorkspace(owner, { widthRatio: DEFAULT_WORKSPACE_WIDTH_RATIO, expanded: false })}
       onKeyDown={event => {
-        if (!['Escape','Home','End','ArrowLeft','ArrowRight'].includes(event.key)) return;
+        if (event.key === 'Escape' && drag.current) {
+          event.preventDefault(); event.stopPropagation();
+          const { pointerId } = drag.current;
+          finish(true);
+          if (event.currentTarget.hasPointerCapture(pointerId)) event.currentTarget.releasePointerCapture(pointerId);
+          return;
+        }
+        if (!['Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
         event.preventDefault(); event.stopPropagation();
-        if (event.key === 'Escape') { finish(true); return; }
         const parent = panel.current?.parentElement?.clientWidth;
         if (!parent) return;
         const max = parent - Math.min(320, parent * .45), min = Math.min(260, parent * .45);
@@ -245,19 +300,25 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         updateWorkspace(owner, { widthRatio: size / parent });
       }}
       onPointerDown={event => {
-        if (event.button !== 0 || !panel.current) return;
+        const workspace = panel.current;
+        const parent = workspace?.parentElement;
+        if (event.button !== 0 || !workspace || !parent || drag.current) return;
+        const split = getComputedStyle(parent);
+        if (Number(split.getPropertyValue('--eterx-side-pane-progress')) < 1 ||
+          Number(split.getPropertyValue('--eterx-side-pane-expansion')) > 0) return;
         event.preventDefault();
         event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
-        const width = panel.current.getBoundingClientRect().width;
-        drag.current = { start: event.clientX, width, next: width, moved: false, frame: 0 };
-        panel.current.dataset.workspaceResizing = 'true';
+        const width = workspace.offsetWidth;
+        const scale = workspace.getBoundingClientRect().width / width || 1;
+        drag.current = { pointerId: event.pointerId, start: event.clientX, width, scale, next: width, moved: false, frame: 0 };
+        workspace.dataset.workspaceResizing = 'true';
       }}
       onPointerMove={event => {
         const movement = drag.current;
         const parentWidth = panel.current?.parentElement?.clientWidth;
-        if (!movement || !parentWidth) return;
-        const delta = movement.start - event.clientX;
+        if (!movement || movement.pointerId !== event.pointerId || !parentWidth) return;
+        const delta = (movement.start - event.clientX) / movement.scale;
         if (!movement.moved && Math.abs(delta) < 1) return;
         movement.moved = true;
         const max = parentWidth - Math.min(320, parentWidth * .45);
@@ -265,12 +326,17 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         if (!movement.frame) movement.frame = requestAnimationFrame(() => {
           movement.frame = 0;
           if (!panel.current) return;
-          panel.current.style.width = `${movement.next}px`;
-          panel.current.parentElement?.style.setProperty('--eterx-side-workspace-width', `${movement.next}px`);
+          panel.current.parentElement?.style.setProperty('--eterx-side-pane-drag-width', `${movement.next}px`);
           panel.current.dataset.closeReady = String(movement.next < Math.min(100, Math.min(260, parentWidth * .45) / 2));
         });
       }}
-      onPointerUp={event => { finish(); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={() => finish(true)} onLostPointerCapture={() => finish(true)} />
+      onPointerUp={event => {
+        if (drag.current?.pointerId !== event.pointerId) return;
+        finish();
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+      }}
+      onPointerCancel={event => { if (drag.current?.pointerId === event.pointerId) finish(true); }}
+      onLostPointerCapture={event => { if (drag.current?.pointerId === event.pointerId) finish(true); }} />
     <div className="eterx-workspace-toolbar" data-empty={!state.tabs.length}>
       
       <div ref={strip} className="eterx-workspace-tabs" role="tablist" aria-label="Workspace tabs">
@@ -306,9 +372,10 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         </div>}
       </div>}
       <button aria-label={state.expanded ? 'Restore split view' : 'Expand workspace'} onClick={() => updateWorkspace(owner, { expanded: !state.expanded })}>{state.expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>
-      <button aria-label="Hide workspace" title="Hide workspace" onClick={() => updateWorkspace(owner, { open: false })}><PanelRightClose size={16} /></button>
+      <button aria-label="Hide workspace" title="Hide workspace" onClick={closeWorkspace}><PanelRightClose size={16} /></button>
     </div>
     <div className="eterx-workspace-content" role="tabpanel">
+      <WorkspacePaneVisibleContext.Provider value={paneVisible}>
       {!active ? <div className="eterx-workspace-launcher eterx-scrollbar">
           <div className="eterx-workspace-launcher-grid">
             {menuChoices.map(({ kind, icon: Icon, title }) => <button type="button" key={kind} onClick={() => choose(kind)}>
@@ -334,6 +401,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
           workspacePath={tab.workbenchChatId && tab.workbenchChatId !== mainChatId ? chats.find(chat => chat.id === tab.workbenchChatId)?.workspacePath : workspacePath}
           isActive={tab.id === state.activeId} onOpenConnections={onOpenConnections} />
       </div>)}
+      </WorkspacePaneVisibleContext.Provider>
     </div>
   </aside>;
 }

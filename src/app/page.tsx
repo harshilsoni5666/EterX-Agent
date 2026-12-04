@@ -1420,6 +1420,10 @@ function DeepWorkUI() {
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const conversationPaneRef = useRef<HTMLDivElement>(null);
   const workspaceMainPanelRef = useRef<HTMLDivElement>(null);
+  const workspaceTriggerRef = useRef<HTMLButtonElement>(null);
+  const restoreWorkspaceTriggerFocus = useCallback(() => {
+    workspaceTriggerRef.current?.focus({ preventScroll: true });
+  }, []);
   const latestChatPanelWidthRef = useRef<number | null>(null);
   const preferredChatPanelRatioRef = useRef<number | null>(null);
   const chatScrollPositionsRef = useRef(new Map<string, number>());
@@ -2170,7 +2174,6 @@ function DeepWorkUI() {
   const developmentGit = useGitPreferences();
   const developmentEnabled = developmentGit.ready && developmentGit.gitIntegration && developmentGit.gitWorkspaceEnabled;
   useDevelopmentWatch(chats, activeChatId, developmentEnabled);
-  const sideTerminalVisible = workspaceControls.open;
   const sideVisibleChatIds = useMemo(() => new Set(workspaceControls.sideChatId ? [workspaceControls.sideChatId] : []), [workspaceControls.sideChatId]);
   useLayoutEffect(() => {
     if (!openFiles.length) return;
@@ -2479,6 +2482,8 @@ function DeepWorkUI() {
   const [petWidgetOpen, setPetWidgetOpen] = useState(false);
   const [nativePetAvailable, setNativePetAvailable] = useState(false);
   const canUseMonitor = activeView === 'chat' && !!activeChatId;
+  const sideWorkspaceOpen = workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)));
+  const sideWorkspaceExpanded = sideWorkspaceOpen && workspaceControls.expanded;
   const [firstTaskSessionStartedAt] = useState(Date.now);
   const showHeaderPrompts = startupReady && activeView === 'chat' && documentVisible && !workspaceControls.expanded
     && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen;
@@ -16640,8 +16645,8 @@ function DeepWorkUI() {
           </div>
         )}
         <WorkspacePaneVisibleContext.Provider value={!isUsageOpen}>
-          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)))} className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
-            <div className="eterx-main-header relative z-50 flex h-[var(--eterx-main-header-height)] shrink-0 items-center justify-between gap-4 border-b border-[var(--eterx-main-panel-border)] pl-3 pr-6 [-webkit-app-region:drag]">
+          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={sideWorkspaceOpen} className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
+            <div inert={sideWorkspaceExpanded || undefined} className="eterx-main-header relative z-50 flex h-[var(--eterx-main-header-height)] shrink-0 items-center justify-between gap-4 border-b border-[var(--eterx-main-panel-border)] pl-3 pr-6 [-webkit-app-region:drag]">
               <div className="flex min-w-0 flex-1 overflow-visible items-center gap-2 pointer-events-auto [-webkit-app-region:no-drag]">
                 <div id="agent-builder-back-portal" className="flex items-center">
                   {buildingAgentId && (
@@ -17161,16 +17166,16 @@ function DeepWorkUI() {
                         </svg>
                       </button>
                     </Tooltip>
-                    {!workspaceControls.open && (
-                      <Tooltip text="Side workspace" side="bottom">
-                        <button type="button" aria-label="Open side workspace" onClick={() => toggleWorkspace(terminalChatId)} className="eterx-header-icon-button flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-all duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
-                          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <rect x="3" y="3" width="18" height="18" rx="4" />
-                            <path d="M17 7v10" />
-                          </svg>
-                        </button>
-                      </Tooltip>
-                    )}
+                    <Tooltip text={sideWorkspaceOpen ? 'Hide side workspace' : 'Open side workspace'} side="bottom">
+                      <button ref={workspaceTriggerRef} type="button" aria-label="Side workspace" aria-expanded={sideWorkspaceOpen}
+                        aria-controls={sideWorkspaceOpen ? 'eterx-side-workspace' : undefined} onClick={() => toggleWorkspace(terminalChatId)}
+                        className="eterx-header-icon-button eterx-workspace-toggle flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <rect x="3" y="3" width="18" height="18" rx="4" />
+                          <path d="M17 7v10" />
+                        </svg>
+                      </button>
+                    </Tooltip>
                   </>
                 )}
                 {canUseMonitor && (
@@ -17242,7 +17247,8 @@ function DeepWorkUI() {
                   {/* Chat Container */}
                   <div
                     className={`eterx-chat-column flex flex-col relative h-full min-w-0 ${ hasOpenFiles ? `shrink-0 min-w-[320px] ${ isResizingPanels ? 'transition-none' : 'transition-[width,flex-basis] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]' }` : 'w-full transition-all duration-300' }`}
-                    data-terminal-placement={sideTerminalVisible ? 'right' : terminalState.open ? 'bottom' : undefined}
+                    inert={sideWorkspaceExpanded || undefined}
+                    data-terminal-placement={sideWorkspaceOpen ? 'right' : terminalState.open ? 'bottom' : undefined}
                     data-proxy-active={proxyAgentSelected ? 'true' : 'false'}
                     data-panel-split={isRightPanelVisible ? 'true' : 'false'}
                     style={isRightPanelVisible ? { width: chatPanelWidth ?? `calc(${ DEFAULT_CHAT_PANEL_RATIO * 100 }% - ${ SPLIT_PANEL_GUTTER * DEFAULT_CHAT_PANEL_RATIO }px)` } : { width: '100%' }}
@@ -17724,7 +17730,7 @@ function DeepWorkUI() {
                       sidebarOpen={sidebarOpen}
                       onScrollPositionChange={handleFeedScroll}
                       getInitialScrollPosition={getInitialFeedScrollPosition}
-                      isCompressed={isRightPanelVisible || sideTerminalVisible}
+                      isCompressed={isRightPanelVisible}
                       onAnswerAskUser={handleAnswerAskUser}
                       focusedQuestion={focusedQuestion}
                       onEditUserMessage={handleEditFeedMessage}
@@ -17783,7 +17789,7 @@ function DeepWorkUI() {
                       onToggleSpeakerMute={toggleLiveSpeakerMute}
                       isNetworkPaused={isNetworkPaused}
                       onNetworkPausedAction={revealNetworkBanner}
-                      isCompressed={isRightPanelVisible || sideTerminalVisible}
+                      isCompressed={isRightPanelVisible}
                       showComposerControls
                       executionContextLocked={Boolean(activeSubAgentTab)}
                       allowModelSelectionWhileThinking
@@ -17876,8 +17882,10 @@ function DeepWorkUI() {
                     </div>
                     {terminalState.open && terminalState.placement === 'bottom' && <ChatTerminalDock chatId={terminalChatId} cwd={activeWorkspacePath} />}
                     </div>
-                    {workspaceControls.open && workspaceMainPanelRef.current && createPortal(
-                      <SideWorkspace
+                  </div>
+                  {workspaceMainPanelRef.current && createPortal(
+                    <AnimatePresence key={terminalChatId}>
+                      {sideWorkspaceOpen && <SideWorkspace
                         key={terminalChatId}
                         owner={terminalChatId}
                         mainChatId={activeChatId}
@@ -17902,11 +17910,12 @@ function DeepWorkUI() {
                         }}
                         onCapture={attachBrowserCapture}
                         onOpenConnections={() => openSettingsWindow('connections')}
+                        restoreTriggerFocus={restoreWorkspaceTriggerFocus}
                         development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
-                      />,
-                      workspaceMainPanelRef.current,
-                    )}
-                  </div>
+                      />}
+                    </AnimatePresence>,
+                    workspaceMainPanelRef.current,
+                  )}
 
                   {isRightPanelVisible && (
                     <button
