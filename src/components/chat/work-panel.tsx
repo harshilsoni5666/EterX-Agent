@@ -515,7 +515,7 @@ export function WorkPanel({
   );
 
   const offset = attached ? -8 : 8;
-  return <motion.aside ref={cardRef} id={panelId} className="eterx-work-panel" aria-label="Work Panel"
+  return <motion.aside ref={cardRef} id={panelId} className={attached ? 'eterx-work-panel eterx-frosted-overlay' : 'eterx-work-panel'} aria-label="Work Panel"
     aria-hidden={!present || undefined} inert={!present || undefined}
     initial={reducedMotion ? false : { opacity: 0, y: offset }}
     animate={{ opacity: 1, y: 0 }}

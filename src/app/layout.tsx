@@ -7,6 +7,7 @@ import '@xterm/xterm/css/xterm.css';
 import './chat-terminal.css';
 import './light-theme.generated.css';
 import './light-theme.enterprise.css';
+import './frosted-overlay.css';
 import './composer-menus.css';
 import './light-theme.polish.css';
 import './composer-responsive.css';

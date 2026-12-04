@@ -35,7 +35,12 @@
   -webkit-app-region: no-drag;
 }
 
-.eterx-work-panel[data-placement="header"] { translate: none; }
+.eterx-work-panel[data-placement="header"] {
+  translate: none;
+  background: var(--frosted-background);
+  -webkit-backdrop-filter: var(--frosted-filter);
+  backdrop-filter: var(--frosted-filter);
+}
 .eterx-work-panel[data-resizing="true"] { user-select: none; }
 
 .eterx-work-panel-resize {
@@ -317,7 +322,7 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
   border-block-start: 1px solid var(--work-panel-divider);
   border-end-start-radius: calc(var(--work-panel-radius) - 1px);
   border-end-end-radius: calc(var(--work-panel-radius) - 1px);
-  background: var(--work-panel-context-tint, var(--light-chrome, color-mix(in srgb, var(--work-panel-surface) 68%, var(--background))));
+  background: var(--light-chrome, color-mix(in srgb, var(--work-panel-surface) 68%, var(--background)));
   color: var(--work-panel-secondary);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -328,39 +333,8 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
 .eterx-work-panel-context > meter::-webkit-meter-bar { block-size: 5px; border: 0; border-radius: 5px; background: var(--work-panel-line); }
 .eterx-work-panel-context > meter::-webkit-meter-optimum-value { border-radius: 5px; background: var(--work-panel-secondary); }
 
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  .eterx-work-panel[data-placement="header"] {
-    --work-panel-context-tint: color-mix(in srgb, var(--work-panel-surface) 48%, transparent);
-    background: linear-gradient(155deg, var(--work-panel-tint), transparent 65%),
-      color-mix(in srgb, var(--work-panel-surface) 80%, transparent);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%), var(--work-panel-shadow);
-    -webkit-backdrop-filter: blur(16px) saturate(115%);
-    backdrop-filter: blur(16px) saturate(115%);
-  }
-
-  .eterx-work-panel[data-placement="header"] > .eterx-work-panel-context {
-    background: linear-gradient(135deg, rgb(255 255 255 / 7%), transparent 55%), var(--work-panel-context-tint);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
-    -webkit-backdrop-filter: blur(10px) saturate(130%);
-    backdrop-filter: blur(10px) saturate(130%);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
-  .eterx-work-panel[data-placement="header"] {
-    --work-panel-context-tint: initial;
-    background: var(--work-panel-surface);
-    box-shadow: var(--work-panel-shadow);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-
-  .eterx-work-panel[data-placement="header"] > .eterx-work-panel-context {
-    background: var(--light-chrome, color-mix(in srgb, var(--work-panel-surface) 68%, var(--background)));
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+.eterx-work-panel[data-placement="header"] > .eterx-work-panel-context {
+  background: var(--work-panel-tint);
 }
 
 .eterx-conversation-layout[data-work-panel-open="true"] > .eterx-proxy-dock[data-controls-open="true"] { z-index: 76; }
