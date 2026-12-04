@@ -10,7 +10,6 @@ import { dispatchChatPreview } from './chat-preview';
 import { PASTED_TEXT_MIME } from '../../lib/pasted-text';
 import { openLocalFilePath } from './local-file-link';
 import { ThinkingProcess, ProfessionalThought, ShowThinkingInContainerContext } from '../chat/thought-sequence';
-import type { TurnPendingMode } from './live-pending-indicator';
 import { getTextPlaybackId, TextPlaybackScope } from './use-paced-text';
 import { AskUserPrompt } from '../chat/ask-user-prompt';
 import { getAskUserResponseKey, getAskUserStatus, isAskUserPrompt, isPendingAskUser, type AskUserStatus } from '../../lib/ask-user';
@@ -1839,8 +1838,8 @@ const renderFeedContextCompaction = (log: any) => <ContextCompactionNotice log={
 const EMPTY_LIVE_SEQUENCE_LOGS: any[] = [];
 
 const ThoughtSequence = ({
-  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, pendingIndicatorMode, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
-}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
+  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, showInitialPendingIndicator, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
+}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
   const showThinkingInContainer = React.useContext(ShowThinkingInContainerContext);
   // The trace stream is more precise than the briefly stale global running
   // flag. Scan the whole turn: terminal events are often followed by late
@@ -1943,7 +1942,7 @@ const ThoughtSequence = ({
             isThinking={isLiveThinking}
             isLast={isLast}
             showLiveIndicator={showLiveIndicator}
-            pendingIndicatorMode={pendingIndicatorMode}
+            showInitialPendingIndicator={showInitialPendingIndicator}
             onOpenAgentTeam={onOpenAgentTeam}
             assetIndexes={subAgentAssetIndexes}
             isSubAgentTab={isSubAgentTab}
@@ -2070,7 +2069,7 @@ const ChatFeedMessageGroup = React.memo(({
   group,
   groupIdx,
   arrivingFromComposer,
-  pendingIndicatorMode,
+  showInitialPendingIndicator,
   dateLabel,
   turnStartedAt,
   isThinkingTurn,
@@ -2090,7 +2089,7 @@ const ChatFeedMessageGroup = React.memo(({
   group: any[];
   groupIdx: number;
   arrivingFromComposer?: boolean;
-  pendingIndicatorMode?: TurnPendingMode;
+  showInitialPendingIndicator?: boolean;
   dateLabel?: string;
   turnStartedAt?: number | null;
   isThinkingTurn: boolean;
@@ -2565,7 +2564,7 @@ const ChatFeedMessageGroup = React.memo(({
             isLast={isLastThoughts}
             hasSettledAnswer={hasSettledAnswer}
             showLiveIndicator={!displayFinalAnswer && segIdx === segments.length - 1}
-            pendingIndicatorMode={segIdx === 0 ? pendingIndicatorMode : undefined}
+            showInitialPendingIndicator={segIdx === 0 && showInitialPendingIndicator}
             stepCount={stepCount}
             turnStartedAt={seg.phaseKey === 'root' ? turnStartedAt : undefined}
             turnEndedAt={terminalTurnEndedAt}
@@ -2663,7 +2662,7 @@ const ChatFeedMessageGroup = React.memo(({
 }, (previous, next) => {
   if (previous.groupIdx !== next.groupIdx) return false;
   if (previous.arrivingFromComposer !== next.arrivingFromComposer) return false;
-  if (previous.pendingIndicatorMode !== next.pendingIndicatorMode) return false;
+  if (previous.showInitialPendingIndicator !== next.showInitialPendingIndicator) return false;
   if (previous.dateLabel !== next.dateLabel) return false;
   if (previous.turnStartedAt !== next.turnStartedAt) return false;
   if (previous.isThinkingTurn !== next.isThinkingTurn) return false;
@@ -3402,12 +3401,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     }
     return placement;
   }, [modelHandoffs, visibleGroups]);
-  const firstPromptBoundaryGroupIndex = visibleGroups.findIndex(group =>
-    group[0]?.type === 'user_action' && !isHiddenRecoveredUserBoundary(group[0])
-  );
-  const startupIndicatorGroupIndex = firstPromptBoundaryGroupIndex >= 0
-    ? firstPromptBoundaryGroupIndex + 1
-    : -1;
   const visibleGroupMountKeys = (() => {
     const ownerOccurrences = new Map<string, number>();
     let currentOwner = 'preamble';
@@ -3666,10 +3659,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   const dateLabel = showDateDivider ? formatDateLabel(thisDateKey) : '';
 
                   const previousBoundary = prevGroup?.[0];
-                  let pendingIndicatorMode: TurnPendingMode | undefined;
-                  if (isFeedTurnBoundary(previousBoundary) && !isHiddenRecoveredUserBoundary(previousBoundary)) {
-                    pendingIndicatorMode = groupIdx === startupIndicatorGroupIndex ? 'startup' : 'thinking';
-                  }
+                  const showInitialPendingIndicator = isFeedTurnBoundary(previousBoundary) && !isHiddenRecoveredUserBoundary(previousBoundary);
 
                   return (
                     <React.Fragment key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}>
@@ -3679,7 +3669,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         group={group}
                         groupIdx={groupIdx}
                         arrivingFromComposer={Boolean(arrivingComposerRunId && group[0]?.admissionId === arrivingComposerRunId)}
-                        pendingIndicatorMode={pendingIndicatorMode}
+                        showInitialPendingIndicator={showInitialPendingIndicator}
                         turnStartedAt={turnStartedAt}
                         isThinkingTurn={isThinkingTurn}
                         isLiveSessionActive={isLiveSessionActive}

@@ -15,7 +15,7 @@ import { getActionSummary } from './action-summary';
 import { extractWebSources, getToolMedia, getWebActivity, hasDesignedToolPreview, parseToolResult, toolResultFailed } from '../../lib/tool-result-presentation';
 import { WebSourceActivity, WebSourceChips } from './web-source-activity';
 import { getTextPlaybackId, usePacedText } from './use-paced-text';
-import { LivePendingIndicator, type TurnPendingMode } from './live-pending-indicator';
+import { LivePendingIndicator, WorkNotePendingIndicator } from './live-pending-indicator';
 import { createPortal } from 'react-dom';
 import { InlineRunNotice } from './inline-run-notice';
 import { useFilePanelActions } from '../../contexts/FilePanelContext';
@@ -681,7 +681,7 @@ const WorkNoteBlock = ({ text, playbackId, isActive = false, isProxyStatus = fal
         variant="note"
         reveal={isActive}
         suffix={showPendingIndicator && isActive
-          ? <LivePendingIndicator mode="waiting" activityVersion={note} className="mt-3" />
+          ? <WorkNotePendingIndicator key={note} />
           : undefined}
       />
     </div>
@@ -4616,7 +4616,7 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 };
 
 
-export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, pendingIndicatorMode, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
+export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, showInitialPendingIndicator = false, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
   const containerRef = useLiveFeedFlow(isThinking && isLast);
   const isFlowLog = (l: any) => {
     if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !mediaGenerationKind(l)) return false;
@@ -4971,8 +4971,8 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
         const groupKey = `g-${ getActionIdentity(seg.logs[0], firstIdx) }`;
         return <JoinedActionGroup key={groupKey} logs={seg.logs} isActiveGroup={isThinking && isLast && i === displaySegs.length - 1} keepOpenWhileRunning={isThinking && isLast} allLogs={timelineLogs} />;
       })}
-      {showLiveIndicator && pendingIndicatorMode && isThinking && isLast && displaySegs.length === 0 && timelineLogs.length === 0 && (
-        <LivePendingIndicator key="task-pending" mode={pendingIndicatorMode} />
+      {showLiveIndicator && showInitialPendingIndicator && isThinking && isLast && displaySegs.length === 0 && timelineLogs.length === 0 && (
+        <LivePendingIndicator key="task-pending" />
       )}
     </div>
   );
