@@ -5624,6 +5624,15 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
     color: var(--sidebar-active-text) !important;
   }
 
+  :root[data-theme="dark"] .eterx-sidebar-new-chat:hover {
+    background: #111111 !important;
+    color: #B8B8B8 !important;
+  }
+
+  :root[data-theme="dark"] .eterx-sidebar-new-chat:hover svg {
+    color: #C1C1C1 !important;
+  }
+
   .eterx-sidebar-chat-active:hover {
     background: var(--sidebar-hover-bg) !important;
     border-color: var(--sidebar-hover-border) !important;
