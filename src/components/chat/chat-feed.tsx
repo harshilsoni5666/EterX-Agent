@@ -1714,12 +1714,6 @@ const countVisibleWorkflowActions = (logs: any[]) => {
   return identities.size;
 };
 
-/**
- * CollapsibleThinking â€” wraps ThinkingProcess.
- * While thinking: always open (live).
- * After answer delivered: auto-collapses to a compact "N steps" pill.
- * User can click to expand/re-read the full work.
- */
 const isHiddenStatusOnlyLog = (log: any) => {
   // These records carry state used elsewhere in the UI but have no standalone
   // chat representation. User-facing notes, progress, model status, errors,
@@ -1831,30 +1825,25 @@ const renderFeedContextCompaction = (log: any) => <ContextCompactionNotice log={
 const EMPTY_LIVE_SEQUENCE_LOGS: any[] = [];
 
 const ThoughtSequence = ({
-  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasAnswer, showLiveIndicator = false, pendingIndicatorMode, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
-}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasAnswer: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
+  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, pendingIndicatorMode, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
+}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
   const showThinkingInContainer = React.useContext(ShowThinkingInContainerContext);
   // The trace stream is more precise than the briefly stale global running
   // flag. Scan the whole turn: terminal events are often followed by late
   // cleanup traces, and a final answer itself conclusively ends work timing.
   const turnLogs = React.useMemo(() => [...logs, ...liveLogs], [logs, liveLogs]);
   const isLiveThinking = React.useMemo(
-    () => isTurnWorkActive(isThinking, hasAnswer, turnLogs),
-    [hasAnswer, isThinking, turnLogs],
+    () => isTurnWorkActive(isThinking, hasSettledAnswer, turnLogs),
+    [hasSettledAnswer, isThinking, turnLogs],
   );
-  // Mount active work open on its first paint. Settled/restored work starts
-  // collapsed; it should not briefly expose its full history during hydration.
-  const [open, setOpen] = React.useState(() => isLiveThinking);
+  // Keep work visible when it is the only response. Answered history starts
+  // collapsed, and an answer arriving live keeps the current disclosure state.
+  const [open, setOpen] = React.useState(() => !hasSettledAnswer);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const anchorFrameRef = React.useRef<number | null>(null);
   const userControlledOpenRef = React.useRef(false);
 
-  const setOpenPreservingViewport = React.useCallback((nextOpen: boolean, preserveViewport = false) => {
-    if (!preserveViewport) {
-      setOpen(nextOpen);
-      return;
-    }
-
+  const setOpenPreservingViewport = React.useCallback((nextOpen: boolean) => {
     const collapsible = containerRef.current;
     const chatContainer = collapsible?.closest<HTMLElement>('.eterx-chat-feed-scroll') ?? null;
     const messageGroup = collapsible?.closest<HTMLElement>('.eterx-chat-message-group') ?? null;
@@ -1884,15 +1873,14 @@ const ThoughtSequence = ({
   }, []);
 
   React.useEffect(() => {
-    if (userControlledOpenRef.current) return;
-    if (isLiveThinking) {
-      setOpenPreservingViewport(true, false);
+    if (!hasSettledAnswer && !open && !userControlledOpenRef.current) {
+      setOpenPreservingViewport(true);
     }
-  }, [isLiveThinking, setOpenPreservingViewport]);
+  }, [hasSettledAnswer, open, setOpenPreservingViewport]);
 
   const toggleOpen = () => {
     userControlledOpenRef.current = true;
-    setOpenPreservingViewport(!open, true);
+    setOpenPreservingViewport(!open);
   };
 
   const isOpen = open;
@@ -2552,7 +2540,7 @@ const ChatFeedMessageGroup = React.memo(({
             ))}
             isThinking={groupIsThinking && isLastThoughts}
             isLast={isLastThoughts}
-            hasAnswer={hasSettledAnswer && isLastThoughts}
+            hasSettledAnswer={hasSettledAnswer}
             showLiveIndicator={!displayFinalAnswer && segIdx === segments.length - 1}
             pendingIndicatorMode={segIdx === 0 ? pendingIndicatorMode : undefined}
             stepCount={stepCount}
