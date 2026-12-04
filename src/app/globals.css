@@ -222,6 +222,7 @@
     --sidebar-hover-bg: rgba(255, 255, 255, 0.078);
     --sidebar-hover-border: rgba(255, 255, 255, 0.075);
     --sidebar-hover-text: #F1ECE4;
+    --eterx-subtle-hover-bg: #111111;
     --eterx-topbar-text: #A39C92;
     --eterx-topbar-hover-bg: rgba(255, 255, 255, 0.08);
     --eterx-topbar-hover-text: rgba(255, 255, 255, 0.9);
@@ -5607,6 +5608,14 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
     border-color: var(--sidebar-active-border) !important;
     box-shadow: var(--sidebar-active-shadow) !important;
     color: var(--sidebar-active-text) !important;
+  }
+
+  :root[data-theme="dark"] .eterx-sidebar-shell :is(.eterx-sidebar-new-chat, .eterx-sidebar-settings-button, .eterx-sidebar-profile-icon-button):not(:disabled):hover {
+    background: var(--eterx-subtle-hover-bg) !important;
+  }
+
+  :root[data-theme="dark"] .eterx-sidebar-new-chat:hover svg {
+    color: #C1C1C1 !important;
   }
 
   .eterx-sidebar-chat-active:hover {

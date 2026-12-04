@@ -1217,6 +1217,9 @@
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger:is(:hover, :focus-visible, [data-open="true"])::before {
   background: var(--composer-control-surface);
 }
+:root[data-theme="dark"] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger:hover::before {
+  background: var(--eterx-subtle-hover-bg);
+}
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger > svg {
   /* Scale the indicator inside its existing rail slot. The trigger remains
      the same height, so the adjacent model label never moves vertically. */
