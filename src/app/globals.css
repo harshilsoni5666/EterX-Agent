@@ -12527,7 +12527,7 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 @media (max-width: 440px) {
-  .eterx-topbar-actions > :nth-child(4) {
+  .eterx-topbar-actions > .eterx-topbar-updates {
     display: none !important;
   }
 }
