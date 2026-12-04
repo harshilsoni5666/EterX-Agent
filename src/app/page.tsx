@@ -16409,6 +16409,16 @@ function DeepWorkUI() {
 
         {/* Action buttons */}
         <div className="eterx-topbar-actions pointer-events-auto flex min-w-0 items-center gap-0 overflow-hidden [-webkit-app-region:no-drag]">
+          <button type="button"
+            data-active={isSettingsOpen && settingsInitialTab === 'subscription' ? 'true' : undefined}
+            onClick={() => openSettingsWindow('subscription')}
+            aria-label="Subscription settings"
+            title="Subscription settings"
+            className="eterx-topbar-btn px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
+            style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}>
+            Sub
+          </button>
+
           {/* API */}
           <button type="button"
             data-active={isSettingsOpen && settingsInitialTab === 'api' ? 'true' : undefined}
@@ -16560,7 +16570,7 @@ function DeepWorkUI() {
             onClick={openAndStartUpdate}
             title={hasAvailableUpdate ? desktopUpdate.message : 'Open application updates'}
             aria-label={hasAvailableUpdate ? `EterX ${desktopUpdate.availableVersion}: ${desktopUpdate.downloadReady ? 'restart to update' : desktopUpdate.status === 'downloading' ? 'downloading; view progress' : 'download update'}` : 'Open application updates'}
-            className="eterx-topbar-btn relative px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
+            className="eterx-topbar-btn eterx-topbar-updates relative px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
             style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}>
             {hasAvailableUpdate
               ? desktopUpdate.status === 'installing' ? 'Restarting…'
