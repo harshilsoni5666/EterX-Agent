@@ -1,7 +1,10 @@
+const MODEL_ROUTE_TAG = /:(free|online|nitro|extended|exacto)(?=:|$)/gi;
+
+const modelIdBasename = (modelId: string) => modelId.trim().split('/').filter(Boolean).pop() || modelId.trim();
+
 /** Display-only names. Always retain the original ID for routing and storage. */
 export function formatModelName(modelId: string): string {
-  const name = (modelId.trim().split('/').filter(Boolean).pop() || modelId.trim())
-    .replace(/:(?:free|online|nitro|extended|exacto)(?=:|$)/gi, '');
+  const name = modelIdBasename(modelId).replace(MODEL_ROUTE_TAG, '');
   const tagStart = name.indexOf(':');
   const tag = tagStart < 0 ? '' : name.slice(tagStart);
   const base = tagStart < 0 ? name : name.slice(0, tagStart);
@@ -19,6 +22,36 @@ export function formatModelName(modelId: string): string {
           : /^o\d/i.test(word) ? word.toLowerCase()
           : word.charAt(0).toUpperCase() + word.slice(1));
     }).join(' ') + tag;
+}
+
+type ModelPickerChoice = { optionKey: string; provider: string; label: string; modelName: string };
+
+/** Qualify matching names in the picker while keeping each option on a single line. */
+export function getModelPickerNames(models: readonly ModelPickerChoice[]): Map<string, string> {
+  const groups = new Map<string, ModelPickerChoice[]>();
+  for (const model of models) {
+    const key = `${model.provider}:${model.label.toLowerCase()}`;
+    const group = groups.get(key);
+    if (group) group.push(model);
+    else groups.set(key, [model]);
+  }
+
+  const names = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const candidates = group.map(model => {
+      const tags = Array.from(modelIdBasename(model.modelName).matchAll(MODEL_ROUTE_TAG), ([, tag]) => formatModelName(tag));
+      const name = tags.length ? `${model.label} (${tags.join(', ')})` : model.label;
+      return { model, name, key: name.toLowerCase() };
+    });
+    const counts = new Map<string, number>();
+    for (const { key } of candidates) counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const { model, name, key } of candidates) {
+      // The full ID distinguishes models whose display names and route tags still match.
+      names.set(model.optionKey, counts.get(key) === 1 ? name : model.modelName);
+    }
+  }
+  return names;
 }
 
 /** Group by the serving provider, preserving saved order inside each group. */
