@@ -395,7 +395,7 @@ export function ChatModelPicker<Model extends PickerModel>({
       style={{ height: menuHeight }}
       portalAnchorRef={anchorRef}
       menuRef={menuRef}
-      className="eterx-chat-model-picker"
+      className="eterx-chat-model-picker eterx-frosted-overlay"
       role="dialog"
       aria-labelledby={titleId}
       onKeyDown={onDialogKeyDown}

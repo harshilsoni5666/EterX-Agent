@@ -451,8 +451,8 @@
   scroll-padding-block: 4px;
 }
 
-/* Project and model pickers define their own surfaces. */
-:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project):where(:not([data-project-picker], .eterx-chat-model-picker)),
+/* Project pickers and frosted menus define their own surfaces. */
+:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project):where(:not([data-project-picker], .eterx-frosted-overlay)),
 :root[data-theme] .eterx-model-thinking-popout {
   border: 0 !important;
   border-radius: 18px !important;
@@ -461,10 +461,6 @@
   box-shadow: var(--composer-menu-shadow) !important;
   backdrop-filter: blur(22px) saturate(100%) !important;
   -webkit-backdrop-filter: blur(22px) saturate(100%) !important;
-}
-
-:root[data-theme="dark"] .eterx-composer-shell .eterx-slash-menu {
-  --composer-menu-surface: #131313;
 }
 
 :root[data-theme] .eterx-composer-shell :is(.eterx-agent-popout > button, .eterx-agent-popout .eterx-scrollbar button, .eterx-model-option-row > button, .eterx-status-menu-item, .eterx-coding-menu-row),

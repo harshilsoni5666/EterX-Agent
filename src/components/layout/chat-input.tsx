@@ -3032,7 +3032,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             menuRef={slashMenuRef}
             id={slashMenuId}
             style={{ transform: 'translateX(-50%)' }}
-            className={`eterx-composer-popout eterx-slash-menu absolute left-1/2 z-[85] flex w-[calc(100%-32px)] flex-col ${ isCompressed ? 'max-w-[488px]' : 'max-w-[752px]' } select-none p-1.5`}
+            className={`eterx-composer-popout eterx-slash-menu eterx-frosted-overlay absolute left-1/2 z-[85] flex w-[calc(100%-32px)] flex-col ${ isCompressed ? 'max-w-[488px]' : 'max-w-[752px]' } select-none p-1.5`}
             role="listbox"
             aria-label="Slash commands"
           >
@@ -3789,7 +3789,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       portalAnchorRef={agentSelectorRef}
                       menuRef={agentMenuRef}
                       style={{ width: codingDetails ? 320 : 224 }}
-                      className="eterx-composer-popout eterx-agent-popout fixed flex overflow-hidden max-w-[calc(100vw-32px)] flex-col rounded-xl border border-white/[0.08] bg-[#1E1E1E]/95 backdrop-blur-xl p-1.5 text-[#F4F1EA] shadow-none"
+                      className="eterx-composer-popout eterx-agent-popout eterx-frosted-overlay fixed flex overflow-hidden max-w-[calc(100vw-32px)] flex-col p-1.5"
                       role="dialog"
                        aria-label="Chat and agent selection"
                     >
