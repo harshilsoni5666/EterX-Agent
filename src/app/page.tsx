@@ -122,7 +122,7 @@ import { formatVisibleWorkNote } from '../lib/agent/work-note';
 import { isLiveUserVisibleTrace } from '../lib/agent/trace-visibility';
 import { getToolDisplayLabel, normalizeToolTraceName, normalizeToolTraceText } from '../lib/agent/tool-trace';
 import { canonicalizeThoughtStreamLogs, closeThoughtStreamsForBoundary, mergeThoughtStreamTrace } from '../lib/thought-stream-lifecycle';
-import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
+import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
 import { resolveChatSendTarget } from '../lib/chat-send-lifecycle';
 import { reconcileChatSnapshot } from '../lib/chat-snapshot-sync';
 import { projectSteeringDelivery, sameUserAdmission, steeringMessageIds, upsertQueuedSteering, settledQueueAdmissionIds, normalizeAdmissionId, queuedFollowUpKey } from '../lib/steering-delivery';
@@ -9376,6 +9376,9 @@ function DeepWorkUI() {
       startedAt: data?.startedAt,
     });
     if (!isTerminalAgentStatus(data?.status)) return mergedLogs;
+    const terminalStatus = data.status === 'completed'
+      ? getAnswerFailureStatus({ type: 'answer', text: data.finalAnswer }) ?? data.status
+      : data.status;
 
     const runId = String(data?.runId || '').trim();
     const terminalTrace = mergedLogs.findLast((log: any) =>
@@ -9444,7 +9447,7 @@ function DeepWorkUI() {
       ownsTerminalTurn(log) && isTerminalWorkTrace(log)
     );
 
-    if (data.status === 'completed' && String(data.finalAnswer || '').trim()) {
+    if (terminalStatus === 'completed' && String(data.finalAnswer || '').trim()) {
       const answerIndex = mergedLogs.findLastIndex((log: any, index: number) =>
         index > boundaryIndex &&
         index < turnEndIndex &&
@@ -9501,15 +9504,15 @@ function DeepWorkUI() {
       );
     });
 
-    if ((data.status === 'failed' || data.status === 'stopped') && !hasVisibleTerminalNotice) {
+    if (terminalStatus !== 'completed' && !hasVisibleTerminalNotice) {
       const detail = formatAgentErrorDetail(
-        data.status === 'stopped' ? data.error : data.error ?? data.finalAnswer,
-        data.status === 'stopped' ? 'The agent was stopped.' : 'The run ended with an error.',
+        terminalStatus === 'stopped' ? data.error : data.error ?? data.finalAnswer,
+        terminalStatus === 'stopped' ? 'The agent was stopped.' : 'The run ended with an error.',
       );
       insertIntoOwningTurn({
         ...agentStatusLog(
-          data.status,
-          data.status === 'stopped' ? 'Run stopped' : 'Run ended with an error',
+          terminalStatus,
+          terminalStatus === 'stopped' ? 'Run stopped' : 'Run ended with an error',
           detail,
           completedAt,
         ),
@@ -9518,7 +9521,7 @@ function DeepWorkUI() {
     } else if (!hasTerminalBoundary) {
       insertIntoOwningTurn(withTraceTiming({
         type: 'run_status',
-        status: data.status,
+        status: terminalStatus,
         text: '',
         ...ownedTerminalFields,
       }, completedAt));
@@ -9542,7 +9545,7 @@ function DeepWorkUI() {
         isLiveTyping: false,
         isDelta: false,
         streamState: 'closed',
-        status: data.status === 'completed' ? 'completed' : data.status,
+        status: log.type === 'answer' && terminalStatus !== 'completed' ? 'interrupted' : terminalStatus,
         endTime: Math.max(normalizeClientTraceTime(log.startTime, 0), completedAt),
       };
     });

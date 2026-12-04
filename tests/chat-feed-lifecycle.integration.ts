@@ -3,10 +3,12 @@ import {
   agentIdentitiesOverlap,
   isInternalProgressNoise,
   isInternalWorkNoteNoise,
+  isSettledAnswerTrace,
   isTerminalWorkTrace,
   isTurnWorkActive,
   mergeUserTurnBoundaries,
   orderFeedTimelineLogs,
+  settleFeedTraceLifecycles,
   shouldRenderContextCompactionEvent,
   shouldRenderProgressTrace,
   shouldShowWorkflowSequence,
@@ -94,6 +96,30 @@ assert.equal(shouldShowWorkflowSequence(2), true, 'later actions should keep the
 assert.equal(isTurnWorkActive(true, false, [action]), true, 'an active turn should keep timing');
 assert.equal(isTurnWorkActive(false, false, [action]), false, 'a cleared running flag should stop timing');
 assert.equal(isTurnWorkActive(true, true, [action]), false, 'a final answer should beat a stale running flag');
+
+{
+  const owner = { runId: 'failed-run', turnId: 'failed-turn' };
+  const user = { ...owner, type: 'user_action', text: 'Check the model', timestamp: 1_000 };
+  const detail = 'ChatGPT limited this request.';
+  const legacyFailure = { ...owner, type: 'answer', text: `Agent Execution Failed: ${detail}`, final: true, timestamp: 3_000 };
+  const failure = { ...owner, type: 'agent_status', status: 'failed', text: detail, timestamp: 3_001 };
+  assert.equal(isSettledAnswerTrace(legacyFailure), false);
+  assert.equal(isSettledAnswerTrace({ type: 'answer', status: 'error', text: detail }), false);
+  assert.equal(isTerminalWorkTrace(legacyFailure), true);
+  assert.equal(isTurnWorkActive(true, false, [legacyFailure]), false);
+
+  const notices = orderFeedTimelineLogs([user, legacyFailure, failure]).slice(1);
+  assert.deepEqual(notices.map(log => [log.type, log.status, log.text]), [['agent_status', 'failed', detail]]);
+
+  const interrupted = { ...owner, type: 'answer', isStreaming: true, text: 'I started checking', timestamp: 2_000 };
+  const settled = settleFeedTraceLifecycles([user, interrupted, failure]);
+  assert.equal(settled[1].type, 'answer');
+  assert.equal(settled[1].text, interrupted.text);
+  assert.equal(isSettledAnswerTrace(settled[1]), true, 'interrupted reply text can still be the final visible answer');
+
+  const answer = { ...interrupted, isStreaming: false, final: true, text: 'The server returned an error, then recovered.' };
+  assert.equal(settleFeedTraceLifecycles([user, answer, failure]).some(isSettledAnswerTrace), true);
+}
 
 assert.equal(
   isTurnWorkActive(true, false, [

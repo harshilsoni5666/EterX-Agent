@@ -25,7 +25,7 @@ import { markdownComponents, normalizeMarkdownForRendering, remarkPlugins, rehyp
 import { LocalFileLinkChip, LocalFileWorkspaceContext, LocalFilePathsContext, decodeLocalFileHref } from './local-file-link';
 import { collectWorkspaceTouches, isWorkspaceTouchTrace } from '../../lib/workspace-paths';
 import { useTraceSelection } from '../../lib/use-trace-selection';
-import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
+import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
 import { shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { isLiveUserVisibleTrace } from '../../lib/agent/trace-visibility';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
@@ -2310,7 +2310,7 @@ const ChatFeedMessageGroup = React.memo(({
   const answerTurnIsActive = isThinkingTurn || isLiveSessionActive;
   const cachedAnswer = lastKnownAnswerRef.current;
   const answerWasRetracted = cachedAnswer && group.some(log => {
-    if (!log || !['answer_cancel', 'work_note'].includes(log.type)) return false;
+    if (!log || !['answer_cancel', 'work_note', 'agent_status'].includes(log.type)) return false;
     if (cachedAnswer.runId && log.runId && cachedAnswer.runId !== log.runId) return false;
     if (cachedAnswer.turnId && log.turnId && cachedAnswer.turnId !== log.turnId) return false;
     const samePresentation = cachedAnswer._feedPresentationId && log._feedPresentationId === cachedAnswer._feedPresentationId;
@@ -2997,8 +2997,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const conversationIdentity = String(chatId || 'new-chat');
 
   const userTurns = useMemo(() => {
-    const ERROR_PATTERNS = ['agent stopped', 'execution failed', 'agent execution', '*agent', 'error:', 'failed:'];
-    const isErrorText = (t: string) => ERROR_PATTERNS.some(p => t.toLowerCase().startsWith(p));
     let turnNumber = 0;
     return groups.map((g, idx) => {
       if (
@@ -3008,7 +3006,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         const nextGroup = groups[idx + 1] || [];
         const hasAssistantGroup = nextGroup.length > 0 && !isFeedTurnBoundary(nextGroup[0]);
         const answerLog = hasAssistantGroup
-          ? [...nextGroup].reverse().find((l: any) => l.type === 'answer' && l.text && !isErrorText(l.text))
+          ? nextGroup.findLast(log => log?.type === 'answer' && log.text && !getAnswerFailureStatus(log))
           : undefined;
         const workNoteLog = !answerLog && hasAssistantGroup
           ? [...nextGroup].reverse().find((log: any) =>
