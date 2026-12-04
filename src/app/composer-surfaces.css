@@ -90,16 +90,6 @@
   border-color: var(--composer-outline-focus) !important;
 }
 
-/* Both rails extend behind the input, preserving all four input corners. */
-:root[data-theme] .eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-  margin-bottom: calc(-1 * var(--composer-corner)) !important;
-  padding-bottom: var(--composer-corner) !important;
-  border-radius: var(--composer-corner) var(--composer-corner) 0 0 !important;
-  border: 0 !important;
-  background: var(--composer-rail-surface) !important;
-  box-shadow: none !important;
-}
-
 :root[data-theme] .eterx-composer-shell .eterx-new-chat-status-rail {
   border-color: var(--composer-outline) !important;
   background: var(--composer-rail-surface) !important;
@@ -213,67 +203,6 @@
   background: var(--eterx-titlebar-bg, var(--sidebar-bg)) !important;
 }
 
-/* Only the Progress palette changes between themes; its curved join is shared. */
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-  background: #FAFAFA !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"]:hover :is(.eterx-task-tracker-dock, .eterx-composer-main.eterx-composer-surface:not([data-live="true"])) {
-  border-color: var(--composer-outline-hover) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"]:focus-within :is(.eterx-task-tracker-dock, .eterx-composer-main.eterx-composer-surface:not([data-live="true"])) {
-  border-color: var(--composer-outline-focus) !important;
-}
-
-:root[data-theme] .eterx-composer-shell .eterx-task-tracker-list {
-  overscroll-behavior: contain;
-  padding-block: 0;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-body {
-  background: transparent;
-  padding-bottom: 8px;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-header :is(span, svg),
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step span {
-  color: var(--composer-menu-ink) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step {
-  min-height: 34px;
-  border-bottom: 0;
-  border-radius: 8px !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step:hover {
-  background: transparent !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step[data-active="true"] {
-  background: var(--composer-menu-active) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step .eterx-task-status-glyph[data-status="done"] {
-  background: #E2EFE7;
-  color: #187447 !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step .eterx-task-status-glyph[data-status="pending"] {
-  border-color: #B9B9B9;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step .eterx-task-status-glyph[data-status="skipped"] {
-  border-color: #C9C9C9;
-  color: #737373 !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell .eterx-task-tracker-step .eterx-task-status-glyph[data-status="failed"] {
-  border-color: #E4B8B8;
-  color: #B83240 !important;
-}
-
 /* Identical button roles in both palettes; selectors fill on interaction. */
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button:is(.eterx-composer-attach-button, .eterx-composer-live-button):not([data-active="true"]) {
   background: var(--composer-control-surface) !important;
@@ -353,15 +282,9 @@
   padding-bottom: 10px !important;
 }
 
-/* Keep the rounded input above both rail fills. Menus remain free to pop out. */
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell:is([data-task-tracker="true"], [data-status-rail="true"]) .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
+/* Keep the rounded input above the workspace status rail. */
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-status-rail="true"] .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
   z-index: 2;
-}
-
-/* Extended rails replace rectangular corner patches. */
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::before,
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::after {
-  content: none !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-composer-input-row {
@@ -702,8 +625,3 @@
 :root[data-theme] .eterx-composer-shell .eterx-composer-mode-option .eterx-composer-command-description {
   color: var(--composer-menu-muted) !important;
 }
-.eterx-implement-plan {
-  background: var(--foreground, #f2f0ed);
-  color: var(--background, #191919);
-}
-.eterx-implement-plan:hover { opacity: .86; }

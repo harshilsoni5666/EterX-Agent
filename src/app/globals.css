@@ -3527,21 +3527,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   }
 }
 
-@keyframes eterx-task-dot {
-
-  0%,
-  68%,
-  100% {
-    opacity: 0.24;
-    transform: translateY(0) scale(0.84);
-  }
-
-  34% {
-    opacity: 0.95;
-    transform: translateY(-1px) scale(1.12);
-  }
-}
-
 /* Streaming text cursor blink animation */
 @keyframes blink {
 
@@ -10587,99 +10572,6 @@ body.eterx-gateway-view section.mt-8 > main {
   padding-bottom: 8px !important;
 }
 
-/* Keep the real composer fully rounded when the Progress rail is present.
-   Extend the rail underneath it to fill behind the curved top corners. */
-.eterx-composer-shell[data-task-tracker="true"] {
-  gap: 0 !important;
-}
-
-.eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-  margin-bottom: -24px !important;
-  padding-bottom: 24px;
-  transform: none !important;
-  border-radius: 24px 24px 0 0 !important;
-}
-
-.eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]) {
-  z-index: 1;
-  border-radius: 24px !important;
-  isolation: isolate;
-}
-
-/* The extended rail replaces the old square side fillers. */
-.eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::before,
-.eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::after {
-  content: none;
-}
-
-/* Light Progress rail: use one continuous interior rather than stacking
-   bright cards on a tinted panel. */
-:root[data-theme="light"] .eterx-task-tracker-dock,
-[data-theme="light"] .eterx-task-tracker-dock {
-  background: #ffffff !important;
-  border-color: rgba(31, 31, 29, 0.12) !important;
-  color: #292825;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-header,
-[data-theme="light"] .eterx-task-tracker-header {
-  color: #292825 !important;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-header:hover,
-[data-theme="light"] .eterx-task-tracker-header:hover {
-  background: rgba(31, 31, 29, 0.035) !important;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-header span,
-:root[data-theme="light"] .eterx-task-tracker-header svg,
-:root[data-theme="light"] .eterx-task-tracker-step span,
-[data-theme="light"] .eterx-task-tracker-header span,
-[data-theme="light"] .eterx-task-tracker-header svg,
-[data-theme="light"] .eterx-task-tracker-step span {
-  color: #34322f !important;
-  -webkit-text-fill-color: currentColor;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-body,
-[data-theme="light"] .eterx-task-tracker-body {
-  background: #ffffff;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-list,
-[data-theme="light"] .eterx-task-tracker-list {
-  row-gap: 0 !important;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-step,
-[data-theme="light"] .eterx-task-tracker-step {
-  border-bottom: 1px solid rgba(31, 31, 29, 0.065);
-  border-radius: 0 !important;
-  background: transparent !important;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-step:last-child,
-[data-theme="light"] .eterx-task-tracker-step:last-child {
-  border-bottom: 0;
-}
-
-:root[data-theme="light"] .eterx-task-tracker-step:hover,
-[data-theme="light"] .eterx-task-tracker-step:hover {
-  background: rgba(31, 31, 29, 0.025) !important;
-}
-
-:root[data-theme="light"] .eterx-task-progress-loader > span:first-child,
-[data-theme="light"] .eterx-task-progress-loader > span:first-child {
-  border-color: rgba(31, 31, 29, 0.16) !important;
-}
-
-:root[data-theme="light"] .eterx-task-progress-loader > span:last-child,
-[data-theme="light"] .eterx-task-progress-loader > span:last-child {
-  border-color: transparent !important;
-  border-right-color: rgba(31, 31, 29, 0.48) !important;
-  border-top-color: rgba(31, 31, 29, 0.9) !important;
-}
-
 .eterx-chat-input-dock-active:not([data-compressed="true"]) .eterx-composer-input-row {
   min-height: 38px !important;
   padding-bottom: 0 !important;
@@ -10714,16 +10606,6 @@ body.eterx-gateway-view section.mt-8 > main {
     border-radius: 22px !important;
     padding-top: 9px !important;
     padding-bottom: 7px !important;
-  }
-
-  .eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-    margin-bottom: -22px !important;
-    padding-bottom: 22px;
-    border-radius: 22px 22px 0 0 !important;
-  }
-
-  .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]) {
-    border-radius: 22px !important;
   }
 
   .eterx-chat-input-dock-active:not([data-compressed="true"]) .eterx-composer-input-row {
