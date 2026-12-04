@@ -2765,7 +2765,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 6, scale: 0.99 }}
                 transition={{ duration: 0.16, ease: [0.2, 0.8, 0.2, 1] }}
-                className="eterx-context-usage-panel absolute bottom-[calc(100%+10px)] left-0 z-[85] w-full max-h-[min(520px,calc(100vh-170px))] overflow-y-auto eterx-scrollbar rounded-[16px] border px-3.5 pb-3 pt-2 shadow-2xl"
+                className="eterx-context-usage-panel eterx-frosted-overlay absolute bottom-[calc(100%+10px)] left-0 z-[85] w-full max-h-[min(520px,calc(100vh-170px))] overflow-y-auto eterx-scrollbar rounded-[16px] border px-3.5 pb-3 pt-2 shadow-2xl"
                 onClick={event => event.stopPropagation()}
               >
                 <div className="flex items-start justify-between gap-3">

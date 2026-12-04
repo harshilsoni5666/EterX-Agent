@@ -5721,12 +5721,14 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   --context-panel-title: #F2F2F2;
   --context-panel-copy: #D7D7D7;
   --context-panel-muted: #A6A6A6;
+  --context-panel-background: rgba(24, 24, 24, 0.985);
   max-height: min(520px, calc(100vh - 170px));
   border-color: rgba(255, 255, 255, 0.105) !important;
-  background: rgba(24, 24, 24, 0.985) !important;
+  background: var(--frosted-background, var(--context-panel-background)) !important;
   color: var(--context-panel-copy);
   box-shadow: 0 18px 54px rgba(0, 0, 0, 0.42) !important;
-  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: var(--frosted-filter, blur(24px));
+  backdrop-filter: var(--frosted-filter, blur(24px));
   overscroll-behavior: contain;
 }
 
@@ -5828,8 +5830,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   --context-panel-title: #242321;
   --context-panel-copy: #34322F;
   --context-panel-muted: #69655F;
+  --context-panel-background: rgba(255, 255, 255, 0.99);
   border-color: rgba(31, 31, 29, 0.12) !important;
-  background: rgba(255, 255, 255, 0.99) !important;
   box-shadow: 0 16px 44px rgba(31, 31, 29, 0.16) !important;
 }
 
