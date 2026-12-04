@@ -71,6 +71,7 @@ interface ChatFeedProps {
   workspacePath?: string | null;
   traceLogs: any[];
   arrivingComposerRunId?: string;
+  arrivingFollowUpId?: string;
   chatId: string | null;
   isThinking: boolean;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
@@ -2761,6 +2762,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   scrollContainerId = 'chat-container',
   focusedQuestion,
   arrivingComposerRunId,
+  arrivingFollowUpId,
   traceLogs: incomingTraceLogs, chatId, isThinking, messagesEndRef, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
@@ -3698,6 +3700,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                 key={`waiting-${message.steeringId || message.id}`}
                 group={[{ ...message, type: 'steering_received' }]}
                 groupIdx={-1 - index}
+                arrivingFromComposer={Boolean(arrivingFollowUpId && message.steeringId === arrivingFollowUpId)}
                 isThinkingTurn={false}
                 isLiveSessionActive={false}
                 suppressInitialReveal

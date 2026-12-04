@@ -2166,6 +2166,7 @@ function DeepWorkUI() {
     chatId: string;
     runId: string;
     fromFreshComposer: boolean;
+    followUp?: boolean;
   } | null>(null);
   const [sidebarChatScope, setSidebarChatScopeState] = useState<ChatScope>(RECENTS_CHAT_SCOPE);
   const sidebarChatScopeRef = useRef(sidebarChatScope);
@@ -12565,7 +12566,7 @@ function DeepWorkUI() {
         delegatedBy: runOptionsOverride?.delegatedBy,
         scheduledTaskId: runOptionsOverride?.scheduledTaskId,
       };
-      return deliverFollowUpToRunningChat(
+      const delivery = deliverFollowUpToRunningChat(
         targetChatIdAtSend,
         promptText,
         requestedAttachments,
@@ -12575,6 +12576,10 @@ function DeepWorkUI() {
         runtimeChanged,
         runOptionsOverride?.followUpBehavior,
       );
+      if (shouldRestoreComposer && activeChatIdRef.current === targetChatIdAtSend) {
+        setLastComposerSend({ chatId: targetChatIdAtSend, runId: admissionClientRunId, fromFreshComposer: false, followUp: true });
+      }
+      return delivery;
     }
     // React state does not update synchronously. This latch closes the gap in
     // which a double click/Enter can launch two requests before isThinking flips.
@@ -16382,6 +16387,7 @@ function DeepWorkUI() {
   const visibleComposerSend = activeView === 'chat' && !activeSubAgentTab && lastComposerSend?.chatId === activeChatId
     ? lastComposerSend
     : null;
+  const arrivingFollowUpId = visibleComposerSend?.followUp ? visibleComposerSend.runId : undefined;
   useEffect(() => {
     if (lastComposerSend && !visibleComposerSend) setLastComposerSend(null);
   }, [lastComposerSend, visibleComposerSend]);
@@ -17793,7 +17799,8 @@ function DeepWorkUI() {
                       workspacePath={activeWorkspacePath}
                       chatId={activeChatId}
                       traceLogs={effectiveDisplayLogs}
-                      arrivingComposerRunId={visibleComposerSend?.runId}
+                      arrivingComposerRunId={visibleComposerSend?.followUp ? undefined : visibleComposerSend?.runId}
+                      arrivingFollowUpId={arrivingFollowUpId}
                       isThinking={effectiveIsThinking}
                       messagesEndRef={messagesEndRef}
                       setSidebarOpen={setSidebarOpen}
@@ -17919,6 +17926,7 @@ function DeepWorkUI() {
                          setActiveView('projects');
                        }}
                        queuedFollowUps={activeSubAgentTab ? [] : selectedQueuedFollowUps}
+                       arrivingFollowUpId={arrivingFollowUpId}
                        chatMedia={chatMedia}
                         onSendQueuedFollowUp={(requested) => {
                           const key = queuedFollowUpKey(requested.chatId || activeChatIdRef.current || '', requested.id);

@@ -1,6 +1,6 @@
 /* Rich chat content shares a quiet, continuous surface at every panel width. */
 @media (prefers-reduced-motion: no-preference) {
-  .eterx-user-message-content[data-composer-arrival="true"] {
+  :is(.eterx-user-message-content, .eterx-queued-followup-rail div)[data-composer-arrival="true"] {
     animation: eterx-sent-message-arrival 150ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 }

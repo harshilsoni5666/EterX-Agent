@@ -344,6 +344,7 @@ export interface ChatInputProps {
     isEstimated?: boolean;
   } | null;
   queuedFollowUps?: QueuedFollowUpItem[];
+  arrivingFollowUpId?: string;
   chatMedia?: ChatMediaItem[];
   onSendQueuedFollowUp?: (item: QueuedFollowUpItem) => Promise<boolean> | boolean;
   onRemoveQueuedFollowUp?: (id: string, chatId?: string) => boolean | void | Promise<boolean>;
@@ -898,6 +899,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onSwarmModeChange,
   contextUsage = null,
   queuedFollowUps = [],
+  arrivingFollowUpId,
   chatMedia = [],
   onSendQueuedFollowUp,
   onRemoveQueuedFollowUp,
@@ -2661,7 +2663,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 const actionLabel = message.deliveryState === 'rejected' || message.deliveryState === 'uncertain'
                   ? 'Retry' : isThinking ? message.rendererOwned ? 'Send next' : 'Steer' : 'Send now';
                 return (
-                  <div key={message.id} className="group/pending flex max-w-[90%] min-w-0 shrink-0 items-center gap-2 rounded-[20px] bg-[#202020] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--foreground)]">
+                  <div key={message.id} data-composer-arrival={message.id === arrivingFollowUpId || undefined} className="group/pending flex max-w-[90%] min-w-0 shrink-0 items-center gap-2 rounded-[20px] bg-[#202020] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--foreground)]">
                     <div className="min-w-0 flex-1">
                       {message.text && <div className="whitespace-pre-wrap break-words">{message.text}</div>}
                       {message.attachments?.length
