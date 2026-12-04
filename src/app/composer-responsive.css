@@ -30,7 +30,7 @@
   display: block !important;
   order: 4 !important;
   flex: 0 1 auto !important;
-  width: auto !important;
+  width: max-content !important;
   min-width: 40px !important;
   max-width: 100% !important;
   margin: 0 !important;
@@ -46,18 +46,18 @@
   gap: 4px !important;
   margin: 0 !important;
 }
-.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button > div:first-child {
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button-content {
   display: flex !important;
   flex: 0 1 auto !important;
   flex-wrap: nowrap !important;
   min-width: 0 !important;
-  gap: 6px !important;
+  gap: 5px !important;
   overflow-x: auto !important;
   overflow-y: hidden !important;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
 }
-.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button > div:first-child::-webkit-scrollbar {
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button-content::-webkit-scrollbar {
   display: none !important;
 }
 .eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button .eterx-selector-label {
