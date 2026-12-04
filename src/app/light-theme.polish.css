@@ -720,19 +720,6 @@
   font-weight: 400 !important;
 }
 
-/* Joined task progress and its composer share one quiet outer edge. */
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-  background: #ffffff !important;
-  border-color: var(--chat-hairline) !important;
-  color: var(--chat-activity-ink) !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::before,
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::after {
-  background: #ffffff;
-  border-color: var(--chat-hairline) !important;
-}
-
 /* The enclosing composer supplies focus feedback; the editable text area
    must not draw a second rectangular box inside the rounded surface. */
 :root[data-theme="light"] .eterx-composer-shell .eterx-composer-textarea,

@@ -5,8 +5,7 @@ import { SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionProvider } from '../../li
 import { getModelFastMode, setModelFastMode } from '../../lib/model-fast-preferences';
 import { readPromptEnterBehavior } from '../../lib/chat-composer-preferences';
 
-import { planStepLabels, planTitle, type PlanImplementation, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { openPlanInWorkspace, PlanPanelOwner } from '../chat/task-plan-card';
+import type { PlanImplementation, TaskTrackerState } from '../../lib/task-plan-trace';
 import { isModelCatalogStorageKey, PROVIDER_BASE_URLS_STORAGE_KEY, readAvailableModelEntries, refreshSavedModelCatalog } from '../../lib/model-catalog-client';
 import { CHAT_PLAN_MODE_CHANGED, readChatPlanMode, writeChatPlanMode, readChatSwarmMode, writeChatSwarmMode, type summarizeChatUsage } from '../../lib/chat-command-state';
 import { formatModelName } from '../../lib/agent/model-presentation';
@@ -24,7 +23,7 @@ import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/
 import { CodingModeDetails } from './coding-mode-details';
 import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
-import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
+import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
 import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
@@ -840,173 +839,6 @@ const PinFileIcon = React.memo(({ className = "" }: { className?: string }) => (
   </svg>
 ));
 
-const ProgressLoader = React.memo(({ className = 'h-4 w-4' }: { className?: string }) => (
-  <span className={`eterx-task-progress-loader relative flex shrink-0 items-center justify-center ${ className }`} aria-hidden="true">
-    <span className="absolute inset-0 rounded-full border-[2px] border-white/[0.16]" />
-    <span className="absolute inset-0 rounded-full border-[2px] border-transparent border-r-white/45 border-t-white/90 animate-[spin_1.15s_linear_infinite] shadow-none" />
-  </span>
-));
-
-const TaskStatusGlyph = React.memo(({ status, active }: { status?: string; active?: boolean }) => {
-  if (status === 'done') {
-    return (
-      <motion.span
-        key="done"
-        initial={{ opacity: 0, scale: 0.82 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.2, ease: [0.2, 0.8, 0.2, 1] }}
-        className="eterx-task-status-glyph flex h-4 w-4 items-center justify-center rounded-full bg-[#A9A9A9] text-[#1F1F1F] shadow-none"
-        data-status="done"
-      >
-        <Check className="h-[11px] w-[11px]" strokeWidth={3.2} />
-      </motion.span>
-    );
-  }
-
-  if (status === 'skipped') {
-    return (
-      <span className="eterx-task-status-glyph flex h-4 w-4 items-center justify-center rounded-full border border-white/25 text-white/45" data-status="skipped">
-        <CircleSlash className="h-[11px] w-[11px]" strokeWidth={2.2} />
-      </span>
-    );
-  }
-
-  if (status === 'failed') {
-    return (
-      <span className="eterx-task-status-glyph flex h-4 w-4 items-center justify-center rounded-full border border-red-400/45 text-red-300/85" data-status="failed">
-        <X className="h-[11px] w-[11px]" strokeWidth={2.5} />
-      </span>
-    );
-  }
-
-  if (active) {
-    return <ProgressLoader />;
-  }
-  if (status === 'blocked') return <span data-status="blocked" className="eterx-task-status-glyph block h-4 w-4 rounded-full border border-dashed border-current opacity-45" />;
-  if (status === 'in_progress') return <span data-status="in_progress" className="eterx-task-status-glyph block h-4 w-4 rounded-full border-2 border-current opacity-75" />;
-
-  return <span className="eterx-task-status-glyph block h-4 w-4 rounded-full border-[2px] border-[#A9A9A9]/62" data-status="pending" />;
-});
-
-const GeneratingDots = React.memo(({ className = '' }: { className?: string }) => (
-  <span className={`inline-flex w-[18px] items-center gap-[2px] pl-0.5 align-middle ${ className }`}>
-    {[0, 1, 2].map(index => (
-      <span
-        key={index}
-        className="h-[3px] w-[3px] rounded-full bg-current opacity-30 animate-[eterx-task-dot_2.4s_ease-in-out_infinite]"
-        style={{ animationDelay: `${ index * 0.28 }s` }}
-      />
-    ))}
-  </span>
-));
-
-
-const TaskTrackerDock = React.memo(({
-  tracker,
-  isThinking,
-  onOpen,
-  onImplement,
-}: {
-  tracker?: TaskTrackerState | null;
-  isThinking: boolean;
-  onOpen: () => void;
-  onImplement?: () => void;
-}) => {
-  const [open, setOpen] = useState(false);
-  const steps = tracker?.steps || [];
-  const hasTracker = steps.length > 0;
-  const generating = tracker?.phase === 'generating' || tracker?.status === 'generating';
-  const completed = tracker?.completedSteps ?? steps.filter(step => step.status === 'done' || step.status === 'skipped').length;
-  const total = tracker?.totalSteps ?? steps.length;
-  const proposed = tracker?.status === 'proposed';
-  const activeStep = proposed ? undefined : steps.find(step => step.status === 'in_progress');
-  const isComplete = tracker?.status === 'completed' || (total > 0 && completed >= total);
-  const currentStepName = (tracker?.activeStepName || activeStep?.name || '').trim();
-  const liveHeader = !proposed && !open && !isComplete && (generating || Boolean(isThinking && activeStep));
-  const headerTitle = proposed ? 'Proposed plan' : tracker?.status === 'failed' ? 'Plan failed' : tracker?.status === 'stopped' ? 'Plan stopped' : isComplete ? 'Plan complete' : (liveHeader && currentStepName) || 'Plan progress';
-
-  useEffect(() => {
-    if (!hasTracker) return;
-    if (generating || tracker?.phase === 'generated') setOpen(true);
-  }, [generating, hasTracker, tracker?.phase, total]);
-
-  if (!hasTracker) return null;
-
-  return (
-    <ComposerFade
-      className="eterx-task-tracker-dock relative z-0 mx-auto w-full overflow-hidden rounded-t-[20px] border border-b-0 border-white/[0.09] bg-[#202020] shadow-none"
-    >
-      <button
-        type="button"
-        onClick={() => setOpen(value => !value)}
-        className="eterx-task-tracker-header group flex min-h-[38px] w-full items-center gap-2 px-3.5 py-1.5 text-left transition-colors hover:bg-white/[0.025]"
-        aria-expanded={open}
-      >
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          {liveHeader ? (
-            <ProgressLoader className="h-[15px] w-[15px]" />
-          ) : (
-            proposed ? <Lightbulb className="h-[15px] w-[15px] shrink-0" /> : <ListTodo className="h-[14px] w-[14px] shrink-0 text-[#F2EFEA]/82" strokeWidth={2.25} />
-          )}
-          <span className="flex min-w-0 items-center">
-            <Shimmer active={liveHeader} className="truncate text-[12.5px] font-semibold leading-5 tracking-normal text-[#F4F1EA]">
-              {headerTitle}
-            </Shimmer>
-            {liveHeader && <GeneratingDots className="shrink-0 text-[#D7D7D7]" />}
-          </span>
-        </span>
-
-        <span className="text-xs opacity-60">{proposed ? `${total} ${total === 1 ? 'step' : 'steps'}` : `${completed}/${total} resolved`}</span>
-        <ChevronDown className={`h-4 w-4 shrink-0 text-white/45 transition-transform duration-200 group-hover:text-white/70 ${ open ? 'rotate-180' : '' }`} strokeWidth={2.1} />
-      </button>
-
-      <AnimatePresence initial={false}>
-        {open && (
-          <ComposerFade collapse>
-            <div className="eterx-task-tracker-body px-2.5 pb-2.5 pt-0.5">
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1">
-                <button type="button" onClick={onOpen} className="flex min-w-0 items-center gap-1 text-left text-xs font-medium" title="Open plan in side panel">
-                  <span className="truncate">{planTitle(tracker!)}</span><ArrowUpRight size={14} className="shrink-0" />
-                </button>
-                {onImplement && <button type="button" className="eterx-implement-plan shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold" onClick={onImplement}>Implement plan</button>}
-              </div>
-              <ComposerScrollArea
-                className="eterx-task-tracker-list relative max-h-[min(176px,24dvh)] overflow-y-auto pr-1"
-                contentClassName="space-y-0.5"
-              >
-                    {steps.map((step) => {
-                      const active = step === activeStep;
-                      const activeWorking = active && !isComplete && isThinking && tracker?.status !== 'stopped';
-                      return (
-                        <div
-                          key={step.id || step.step}
-                          data-status={step.status}
-                          data-active={activeWorking ? 'true' : undefined}
-                          title={[step.name, planStepLabels[step.status], step.failureReason].filter(Boolean).join(' · ')}
-                          aria-label={step.name + ', ' + planStepLabels[step.status]}
-                          className="eterx-task-tracker-step relative flex items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors hover:bg-white/[0.018]"
-                        >
-                          <span className="relative z-10 shrink-0">
-                            <TaskStatusGlyph status={step.status} active={activeWorking} />
-                          </span>
-                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                            <Shimmer active={activeWorking} className="block min-w-0 truncate text-[12.5px] font-semibold leading-5 text-[#D9D6CE]">
-                              {step.name || `Task ${ step.step }`}
-                            </Shimmer>
-                            {activeWorking && <GeneratingDots className="shrink-0 text-[#CFCFCF]" />}
-                          </span>
-                        </div>
-                      );
-                    })}
-              </ComposerScrollArea>
-            </div>
-          </ComposerFade>
-        )}
-      </AnimatePresence>
-    </ComposerFade>
-  );
-})
-
 export const ChatInput: React.FC<ChatInputProps> = ({
   showVoiceControls = true,
   inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, dictation, handleSend, handleStop, handleSteer = () => { },
@@ -1304,7 +1136,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     return () => { composerMounted.current = false; };
   }, []);
   const ownsComposer = useCallback((id: typeof activeChatId) => composerMounted.current && modeChatRef.current === id, []);
-  const planPanelOwner = React.useContext(PlanPanelOwner);
   const setComposerMode = useCallback(async (kind: 'plan' | 'swarm', enabled: boolean) => {
     const chatId = activeChatId;
     const key = `${chatId || 'new_chat'}:${kind}`;
@@ -2236,7 +2067,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setSlashStart(null);
   }, [setInputValue]);
 
-  const implementPlan = useCallback(async (draft = '') => {
+  const implementPlan = useCallback(async (draft: string) => {
     if (!onImplementPlan || !taskTracker?.planId || taskTracker.status !== 'proposed' || implementingPlan.current || isAgentRunning || !activeChatId) return;
     if (!activeConfiguredChatModel || isNetworkPaused || managedWorkspace.busy) return;
     const owner = activeChatId;
@@ -2914,19 +2745,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           data-composer-controls={showComposerControls ? undefined : 'hidden'}
          data-new-chat={isNewChatHome ? 'true' : undefined}
          data-status-rail={showWorkspaceRail ? 'true' : undefined}
-         data-task-tracker={taskTracker?.steps?.length ? 'true' : undefined}
          data-agent-builder={isAgentBuilder ? 'true' : undefined}
          data-typing={hasPromptText ? 'true' : undefined}
          onDragStart={handleComposerDragStart}
       >
-
-
-        <TaskTrackerDock
-          tracker={taskTracker}
-          isThinking={isThinking}
-          onOpen={() => { if (activeChatId && taskTracker) openPlanInWorkspace(planPanelOwner || activeChatId, activeChatId, taskTracker); }}
-          onImplement={taskTracker?.status === 'proposed' && taskTracker.planId && onImplementPlan && !isAgentRunning && !isStopping && !isLiveActive && !isNetworkPaused && !hasComposerPayload && !managedWorkspace.busy && activeConfiguredChatModel && !chatMode ? () => void implementPlan() : undefined}
-        />
         {activeChatId && approvalRunActive && <ComposerToolApprovals key={activeChatId} chatId={activeChatId} />}
 
         <AnimatePresence>

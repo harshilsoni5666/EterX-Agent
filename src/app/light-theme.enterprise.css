@@ -3467,39 +3467,6 @@
   box-shadow: 0 1px 2px rgba(31, 31, 31, 0.04), 0 12px 34px rgba(31, 31, 31, 0.09) !important;
 }
 
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-task-tracker-dock {
-  border-radius: 24px 24px 0 0 !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]),
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]):hover,
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]):focus-within {
-  border-top: 0 !important;
-  border-radius: 0 0 24px 24px !important;
-  box-shadow: none !important;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::before,
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::after {
-  background: #FFFFFF;
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::before {
-  border-left-color: rgba(31, 31, 29, 0.12);
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"])::after {
-  border-right-color: rgba(31, 31, 29, 0.12);
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]):focus-within::before {
-  border-left-color: rgba(31, 31, 29, 0.22);
-}
-
-:root[data-theme="light"] .eterx-composer-shell[data-task-tracker="true"] .eterx-composer-main:not([data-live="true"]):focus-within::after {
-  border-right-color: rgba(31, 31, 29, 0.22);
-}
-
 :root[data-theme="light"] .eterx-chat-input-dock-active:not([data-compressed="true"]) .eterx-composer-main:not([data-live="true"]) {
   padding-top: 12px !important;
   padding-bottom: 9px !important;
