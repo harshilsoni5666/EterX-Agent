@@ -534,9 +534,6 @@
 }
 
 .eterx-model-picker-result-provider {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   min-width: 0;
   padding: 8px;
   color: var(--composer-menu-muted);
@@ -568,6 +565,7 @@
   font-weight: 550;
   line-height: 18px;
   text-align: start;
+  touch-action: manipulation;
 }
 
 .eterx-chat-model-picker button:not(:disabled) {
@@ -601,8 +599,12 @@
   opacity: .4;
 }
 
-.eterx-model-picker-provider[data-disconnected]:is(:hover, :focus-visible) .eterx-model-provider-icon {
+.eterx-model-picker-provider[data-disconnected]:is(:hover, :focus-visible, [aria-pressed="true"]) .eterx-model-provider-icon {
   opacity: .65;
+}
+
+[data-radix-popper-content-wrapper]:has(> .eterx-model-picker-provider-tooltip) {
+  pointer-events: none;
 }
 
 .eterx-model-picker-provider-tooltip {
@@ -872,42 +874,32 @@
 
 .eterx-model-picker-empty {
   display: grid;
-  justify-items: center;
-  gap: 6px;
-  padding: 16px 8px;
+  justify-items: start;
+  gap: 4px;
+  padding: 11px 8px;
   color: var(--composer-menu-muted);
-  font-size: 13px;
-  text-align: center;
+  font-size: 12px;
+  line-height: 17px;
 }
 
 .eterx-model-picker-empty[data-setup] {
-  gap: 7px;
-  padding: 20px 10px 16px;
+  padding: 11px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--composer-menu-ink) 4%, transparent);
 }
 
 .eterx-model-picker-empty-title {
   color: var(--composer-menu-ink);
+  font-size: 13px;
   font-weight: 600;
-}
-
-.eterx-model-picker-setup-icon {
-  display: grid;
-  width: 38px;
-  height: 38px;
-  margin-bottom: 2px;
-  place-items: center;
-  border: 1px solid var(--composer-menu-line);
-  border-radius: 9px;
-  background: var(--composer-menu-active);
 }
 
 .eterx-model-picker-setup-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 34px;
-  margin-top: 3px;
+  min-height: 36px;
+  margin-top: 4px;
   padding: 4px 9px;
   border: 1px solid color-mix(in srgb, var(--model-picker-accent) 25%, var(--composer-menu-line));
   border-radius: 7px;
