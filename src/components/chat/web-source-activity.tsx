@@ -92,7 +92,7 @@ export function WebSourceActivity({ activity, sources, live, failed, timestamp, 
       aria-label={`${label}. ${sources.length} source${sources.length === 1 ? '' : 's'}. ${expanded ? 'Hide' : 'Show'} sources`}
       onClick={() => setOpen(value => !value)}>{contents}</button>
       : <div className={`eterx-action-chip eterx-web-source-row ${inCard ? '' : 'eterx-action-card'}`}>{contents}</div>}
-    <ActivityDisclosure open={expanded} id={contentId}>
+    <ActivityDisclosure open={expanded} id={contentId} rowDetail>
       <div className="eterx-web-sources-panel eterx-activity-child-panel">
         <ToolResultScroll label="Web sources"><WebSourceChips sources={sources} /></ToolResultScroll>
       </div>

@@ -10,13 +10,16 @@ type ActivityReadingPosition = {
   rowOffset: number;
 };
 
+const ROW_DISCLOSURE = '[data-activity-row-disclosure]';
+const ACTIVITY_VIEWPORT = '.eterx-activity-viewport';
+
 /** One scroll boundary for an activity phase. Never clips or removes its history. */
-export function ActivityViewport({ children, active, label, onInspect, compactTerminalOutput = false }: {
+export function ActivityViewport({ children, active, label, onInspect, keepCompactHeight = false }: {
   children: React.ReactNode;
   active: boolean;
   label: string;
   onInspect?: () => void;
-  compactTerminalOutput?: boolean;
+  keepCompactHeight?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -26,6 +29,7 @@ export function ActivityViewport({ children, active, label, onInspect, compactTe
   const lastScrollTopRef = useRef(0);
   const readingPositionRef = useRef<ActivityReadingPosition | null>(null);
   const compactContentsHeightRef = useRef<number | undefined>(undefined);
+  const revealedDetails = useRef(new WeakSet<HTMLElement>());
   const [expanded, setExpanded] = useState(false);
   const [edges, setEdges] = useState({ top: false, bottom: false, overflow: false, historyOverflow: false });
   const viewportId = React.useId();
@@ -79,19 +83,19 @@ export function ActivityViewport({ children, active, label, onInspect, compactTe
       frame = null;
       if (!isAppVisible() || !viewport.isConnected) return;
 
-      // Terminal output takes up scroll space without increasing the height
-      // of the compact action list. Keep the disclosure's opening/closing
-      // animation inside the same scroll region.
-      const terminalDetails = compactTerminalOutput
-        ? content.querySelectorAll<HTMLElement>('.eterx-terminal-trace-details')
+      // Only subtract top-level details in this viewport. A detail inside
+      // another detail or activity group already has its own scroll boundary.
+      const details = keepCompactHeight
+        ? Array.from(content.querySelectorAll<HTMLElement>(ROW_DISCLOSURE))
+          .filter(detail => detail.parentElement?.closest(`${ROW_DISCLOSURE}, ${ACTIVITY_VIEWPORT}`) === viewport)
+          .map(detail => ({ detail, bounds: detail.getBoundingClientRect() }))
         : [];
-      let detailsHeight = 0;
-      for (const detail of terminalDetails) {
-        if (detail.closest('.eterx-activity-viewport') === viewport) detailsHeight += detail.getBoundingClientRect().height;
-      }
-      const compactHeight = compactTerminalOutput
-        ? Math.max(0, (content.getBoundingClientRect().height - detailsHeight) / (content.currentCSSZoom || 1))
+      const zoom = content.currentCSSZoom || 1;
+      const detailsHeight = details.reduce((height, detail) => height + detail.bounds.height, 0);
+      const compactHeight = keepCompactHeight
+        ? Math.max(0, (content.getBoundingClientRect().height - detailsHeight) / zoom)
         : undefined;
+      const previousScrollTop = viewport.scrollTop;
       if (compactHeight !== compactContentsHeightRef.current) {
         compactContentsHeightRef.current = compactHeight;
         if (compactHeight === undefined) viewport.style.removeProperty('--activity-compact-content-height');
@@ -107,6 +111,28 @@ export function ActivityViewport({ children, active, label, onInspect, compactTe
       if (!expanded && activeRef.current && followingRef.current) {
         viewport.scrollTop = viewport.scrollHeight;
         lastScrollTopRef.current = viewport.scrollTop;
+      }
+
+      // When a row opens at the bottom, scroll just enough to show the start
+      // of its details. Wait for that much of the opening animation to exist.
+      for (const { detail, bounds } of details) {
+        if (detail.inert || revealedDetails.current.has(detail)) continue;
+        const visibleHeight = Math.min(48, detail.scrollHeight, viewport.clientHeight) * zoom;
+        if (visibleHeight <= 0 || bounds.height + 1 < visibleHeight) continue;
+        revealedDetails.current.add(detail);
+        if (expanded || (activeRef.current && followingRef.current)) continue;
+        const viewportBounds = viewport.getBoundingClientRect();
+        const detailTop = bounds.top + (previousScrollTop - viewport.scrollTop) * zoom;
+        const trigger = detail.parentElement?.querySelector(':scope > [aria-expanded="true"]');
+        const triggerBounds = trigger?.getBoundingClientRect();
+        const triggerVisible = triggerBounds && triggerBounds.top < viewportBounds.bottom && triggerBounds.bottom > viewportBounds.top;
+        if (triggerVisible && detailTop >= viewportBounds.top) {
+          const overlap = detailTop + visibleHeight - viewportBounds.bottom;
+          if (overlap > 0) {
+            viewport.scrollTop += overlap / zoom;
+            lastScrollTopRef.current = viewport.scrollTop;
+          }
+        }
       }
       measure();
     };
@@ -125,7 +151,7 @@ export function ActivityViewport({ children, active, label, onInspect, compactTe
       window.removeEventListener('resize', schedule);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [compactTerminalOutput, expanded, measure, pauseFollowing]);
+  }, [keepCompactHeight, expanded, measure, pauseFollowing]);
 
   const jumpToLatest = () => {
     const viewport = viewportRef.current;

@@ -413,6 +413,10 @@
   color: var(--activity-detail, var(--muted-foreground));
 }
 
+.eterx-terminal-trace-row > .eterx-activity-row-end > .eterx-activity-time {
+  order: -1;
+}
+
 .eterx-activity-chevron {
   flex: 0 0 14px;
   color: var(--activity-muted, var(--muted-foreground));
@@ -937,7 +941,6 @@
 
 @container eterx-conversation (max-width: 520px) {
   .eterx-activity-panel { --activity-height: min(280px, 40dvh); }
-  .eterx-activity-panel .eterx-trace-duration { display: none; }
   :root[data-theme] .eterx-activity-panel .eterx-terminal-trace-row > .eterx-trace-label { max-width: 8.5rem; }
 }
 
@@ -954,6 +957,15 @@
 
   .eterx-activity-row-detail:not(:empty) {
     grid-area: 2 / 2 / 3 / -1;
+  }
+
+  /* The command has its own line here, so metadata can fade without reflow. */
+  @media (hover: hover) {
+    .eterx-terminal-trace-row > .eterx-activity-row-end > .eterx-activity-time {
+      inline-size: max-content;
+      margin-inline-end: 6px;
+      transition: opacity 140ms ease-out;
+    }
   }
 
   :has(> .eterx-activity-row-detail:not(:empty)) > .eterx-activity-row-end {

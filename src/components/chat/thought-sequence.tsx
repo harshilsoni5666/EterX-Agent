@@ -554,7 +554,7 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
             </span>
             <ChevronRight aria-hidden="true" className={`eterx-thought-chevron h-3.5 w-3.5 shrink-0 text-[#77736C] group-hover:text-[#A8A198] transition-all ${ open ? 'rotate-90' : '' }`} />
           </button>
-          <ActivityDisclosure open={open && Boolean(renderText)} id={thoughtDetailsId} className="eterx-thought-details">
+          <ActivityDisclosure open={open && Boolean(renderText)} id={thoughtDetailsId} className="eterx-thought-details" rowDetail>
                 <div className="eterx-thought-scroll-frame relative">
                   <div
                     ref={thoughtScrollRef}
@@ -2810,7 +2810,7 @@ const TerminalTraceCard = ({
           {durationLabel && <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>}
         </ActivityRowEnd>
       </button>
-      <ActivityDisclosure open={isExpanded} id={outputId} className="eterx-terminal-trace-details">
+      <ActivityDisclosure open={isExpanded} id={outputId} rowDetail>
           <InlineConsole
             command={command}
             program={getTerminalInvocation(log, preview)?.program}
@@ -3202,7 +3202,7 @@ const FileChangeTraceCard = ({
         </span>
         <ActivityRowEnd timestamp={actionTime} timeId={timeId} expandable={canExpand} />
       </div>
-      <ActivityDisclosure open={isExpanded && canExpand} className="eterx-file-change-preview w-full">
+      <ActivityDisclosure open={isExpanded && canExpand} className="eterx-file-change-preview w-full" rowDetail>
         {previewPanel}
       </ActivityDisclosure>
     </div>
@@ -3667,10 +3667,7 @@ const ActionChip = ({
           {desktopDetail}
         </p>
       )}
-      <ActivityDisclosure
-        open={Boolean(isExpanded && preview)}
-        className={preview?.type === 'console_output' ? 'w-full eterx-terminal-trace-details' : 'w-full'}
-      >
+      <ActivityDisclosure open={Boolean(isExpanded && preview)} className="w-full" rowDetail>
             {preview && (preview.type === 'console_output'
               ? <InlineConsole command={preview.command || subtitle} content={preview.output || preview.content} exitCode={preview.exitCode} durationMs={preview.durationMs} flush />
               : preview.type === 'file_preview' && previewHasDiff
@@ -3833,7 +3830,7 @@ const InterAgentCommCard = ({ log, onOpenAgentTeam, assetIndexes }: { log: any; 
         </span>
         {preview && <ChevronRight className={`mt-1 h-3.5 w-3.5 shrink-0 text-[#6F685F] transition-transform ${ open ? 'rotate-90' : '' }`} />}
       </button>
-      <ActivityDisclosure open={open && Boolean(preview)}>
+      <ActivityDisclosure open={open && Boolean(preview)} rowDetail>
             <div role="region" aria-label={`Message from ${fromAgent}`} tabIndex={0} className="eterx-activity-child-scroll ml-7 overflow-y-auto border-l border-white/[0.075] pb-3 pl-4 pt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-[#A79F95] eterx-scrollbar">
               {preview}
             </div>
@@ -3891,7 +3888,7 @@ const AskUserTimelineCard = ({ log, isLive }: { log: any; isLive: boolean }) => 
         </span>
         <ChevronRight className={`h-4 w-4 shrink-0 text-[#898176] transition-transform ${ open ? 'rotate-90 text-[#C8C1B8]' : '' }`} />
       </button>
-      <ActivityDisclosure open={open}>
+      <ActivityDisclosure open={open} rowDetail>
             <div className="mx-3 mb-2 mt-1.5 rounded-[11px] border border-white/[0.07] bg-white/[0.022] p-3 text-[12.5px] leading-relaxed text-[#BDB5AA]">
               <div className="font-medium text-[#DED6CC]">Question</div>
               <div className="mt-1 whitespace-pre-wrap">{question}</div>
@@ -3974,7 +3971,7 @@ const ControlActivityGroup = ({
       </button>
 
       <ActivityDisclosure open={open} id={contentId} className="eterx-activity-disclosure eterx-control-activity-details">
-        <ActivityViewport active={isActive} label={label} onInspect={() => setOpenOverride(true)}>
+        <ActivityViewport active={isActive} label={label} keepCompactHeight onInspect={() => setOpenOverride(true)}>
           {items.flatMap((item, itemIndex) => {
             if (item.kind === 'thought') {
               return <ThoughtStreamGroup
@@ -4187,7 +4184,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
           <ActivityViewport
             active={isActive}
             label={label || 'Tool activity'}
-            compactTerminalOutput={hasGroup}
+            keepCompactHeight={hasGroup}
             onInspect={() => {
               manualDisclosureRef.current = true;
               setOpen(true);
