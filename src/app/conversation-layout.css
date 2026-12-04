@@ -84,9 +84,6 @@
   box-sizing: border-box;
   transition-property: background-color, color, border-color !important;
 }
-.eterx-chat-column[data-terminal-placement="right"] .eterx-composer-shell {
-  max-width: 100% !important;
-}
 .eterx-chat-column[data-terminal-placement="right"] > .eterx-terminal-dock {
   min-width: min(240px, 45%);
   max-width: calc(100% - min(320px, 55%));

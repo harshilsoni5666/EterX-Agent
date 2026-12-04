@@ -1,22 +1,58 @@
-/* EterX workspace: quiet surfaces, compact controls, and one independent pane. */
-/* Both halves use the same remaining workspace width. Clamp the displayed
-   size without changing the saved ratio as the sidebar opens or closes. */
-.eterx-main-panel[data-workspace-open="true"] { --eterx-side-pane-min:min(260px,45%); --eterx-side-pane-size:clamp(var(--eterx-side-pane-min),var(--eterx-side-workspace-width,65%),calc(100% - min(320px,45%))); }
-.eterx-main-panel[data-workspace-open="true"]:has(> .eterx-side-workspace[data-workspace-resizing="true"]) { --eterx-side-pane-min:0px; }
-.eterx-main-panel[data-workspace-open="true"] > .eterx-main-header,.eterx-main-panel[data-workspace-open="true"] .eterx-chat-column { width:calc(100% - var(--eterx-side-pane-size)) !important; max-width:calc(100% - var(--eterx-side-pane-size)); transition:none !important; }
-.eterx-main-panel[data-workspace-open="true"] > .eterx-side-workspace { position:absolute; inset:0 0 0 auto; height:100%; width:var(--eterx-side-pane-size) !important; min-width:0; max-width:none; z-index:60; }
-.eterx-main-panel[data-workspace-expanded="true"] { --eterx-side-pane-size:100%; }
-.eterx-main-panel[data-workspace-expanded="true"] > .eterx-main-header,.eterx-main-panel[data-workspace-expanded="true"] .eterx-chat-column { visibility:hidden; }
+@property --eterx-side-pane-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+@property --eterx-side-pane-expansion {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.eterx-main-panel[data-workspace-open] {
+  --eterx-side-pane-split: var(--eterx-side-pane-drag-width, clamp(min(260px, 45%), var(--eterx-side-workspace-width, 65%), calc(100% - min(320px, 45%))));
+  --eterx-side-pane-size: calc(var(--eterx-side-pane-progress) * (var(--eterx-side-pane-split) + var(--eterx-side-pane-expansion) * (100% - var(--eterx-side-pane-split))));
+  transition: --eterx-side-pane-progress 260ms cubic-bezier(.22, .8, .3, 1),
+    --eterx-side-pane-expansion 260ms cubic-bezier(.22, .8, .3, 1);
+}
+.eterx-main-panel[data-workspace-open="true"] { --eterx-side-pane-progress: 1; }
+.eterx-main-panel:has(> .eterx-side-workspace[data-expanded="true"]) { --eterx-side-pane-expansion: 1; }
+
+/* A single divider drives both sides throughout the transition. */
+.eterx-main-panel:has(> .eterx-side-workspace) > .eterx-main-header,
+.eterx-main-panel:has(> .eterx-side-workspace) .eterx-chat-column {
+  width: calc(100% - var(--eterx-side-pane-size)) !important;
+  max-width: calc(100% - var(--eterx-side-pane-size)) !important;
+  min-width: 0 !important;
+  transition: none !important;
+}
+.eterx-main-panel > .eterx-side-workspace {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--eterx-side-pane-size);
+  min-width: 0;
+  z-index: 60;
+  opacity: min(1, calc(3 * var(--eterx-side-pane-progress)));
+}
+.eterx-workspace-toggle[aria-expanded="true"] {
+  background: var(--sidebar-toggle-hover-bg);
+  border-color: var(--border);
+  color: var(--sidebar-hover-text);
+}
+@media (prefers-reduced-motion: reduce) {
+  .eterx-main-panel[data-workspace-open], .eterx-workspace-toggle { transition: none; }
+}
+
 .eterx-workspace-main-column { display:flex; flex-direction:column; flex:1 1 0%; min-width:0; min-height:0; width:100%; position:relative; }
 .eterx-chat-column[data-terminal-placement="right"] { flex-direction:row !important; }
 .eterx-chat-column[data-terminal-placement="right"] .eterx-workspace-main-column > .eterx-conversation-pane { overflow:clip; }
 .eterx-chat-column:has(> .eterx-side-workspace[data-expanded="true"]) > .eterx-workspace-main-column { display:none; }
-.eterx-side-workspace { --ws-bg:var(--background,#111); --ws-text:var(--foreground,#dedbd6); --ws-muted:var(--muted-foreground,#96938e); --ws-surface:color-mix(in srgb,var(--ws-bg) 94%,var(--ws-text) 6%); --ws-hover:color-mix(in srgb,var(--ws-bg) 89%,var(--ws-text) 11%); --ws-border:var(--border,#ffffff12); --ws-accent:var(--ws-muted); display:flex; flex-direction:column; flex:0 0 auto; min-width:min(260px,45%); max-width:calc(100% - min(320px,45%)); height:100%; min-height:0; position:relative; border-left:1px solid var(--ws-border); background:var(--ws-bg); color:var(--ws-text); container-type:inline-size; container-name:eterx-workspace; isolation:isolate; }
+.eterx-side-workspace { --ws-bg:var(--background,#111); --ws-text:var(--foreground,#dedbd6); --ws-muted:var(--muted-foreground,#96938e); --ws-surface:color-mix(in srgb,var(--ws-bg) 94%,var(--ws-text) 6%); --ws-hover:color-mix(in srgb,var(--ws-bg) 89%,var(--ws-text) 11%); --ws-border:var(--border,#ffffff12); --ws-accent:var(--ws-muted); display:flex; flex-direction:column; height:100%; min-height:0; border-left:1px solid var(--ws-border); background:var(--ws-bg); color:var(--ws-text); container-type:inline-size; container-name:eterx-workspace; isolation:isolate; }
 .eterx-side-workspace { --ws-divider:var(--eterx-main-panel-border,var(--ws-border)); border-left-color:var(--ws-divider); }
 html[data-theme="light"] .eterx-side-workspace { --ws-accent:var(--ws-muted); color-scheme:light; }
 .eterx-side-workspace { --ws-added:#78dda7; --ws-removed:#ff929c; --ws-modified:#75bdf0; --ws-added-bg:#38c78124; --ws-removed-bg:#f2687924; --ws-added-word:#39cf8860; --ws-removed-word:#f4778660; }
 html[data-theme="light"] .eterx-side-workspace { --ws-added:#157347; --ws-removed:#bc3349; --ws-modified:#1673aa; --ws-added-bg:#2ac77a1c; --ws-removed-bg:#e9577020; --ws-added-word:#18b56e38; --ws-removed-word:#e54c6b38; }
-.eterx-side-workspace[data-expanded="true"] { width:100% !important; max-width:100%; }
 .eterx-side-workspace[data-expanded="true"] > .eterx-workspace-resize { display:none; }
 .eterx-side-workspace[data-workspace-resizing="true"] { min-width:0; user-select:none; }
 .eterx-side-workspace[data-close-ready="true"] > :not(.eterx-workspace-resize) { visibility:hidden; }
