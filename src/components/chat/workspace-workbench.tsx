@@ -6,7 +6,7 @@ import { useAppVisibility } from '../../lib/app-visibility';
 import { createTerminal, showTerminal } from '../../lib/chat-terminal-store';
 import { stopManagedTerminal, type ManagedTerminalTask } from '../../lib/managed-terminal-client';
 import { formatTerminalProgram } from '../../lib/agent/terminal-invocation';
-import { addWorkspaceTab, openDevelopmentPreview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
+import { addWorkspaceTab, openDevelopmentPreview, updateWorkspaceTab, useSideWorkspace, type WorkspaceTab } from '../../lib/side-workspace-store';
 import { notifyWorkbenchClient, workbenchAction, workbenchJson, workbenchUrl, type WorkbenchActivity } from '../../lib/workbench/client';
 import { localWorkbenchUrl, workbenchRunKind, type ProjectScript, type WorkbenchTarget, type WorkbenchView } from '../../lib/workbench/contracts';
 import { useWorkbenchServiceHealth } from '../../lib/workbench/service-health';
@@ -143,12 +143,13 @@ function WorkbenchRuns({ chatId, owner, root, visible, activity, loading, active
   </div>;
 }
 
-function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, onOpen, onApi }: {
+function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, openPreviewUrls, onOpen, onApi }: {
   chatId: string;
   activity: WorkbenchActivity;
   loading: boolean;
   visible: boolean;
   selectedUrl?: string;
+  openPreviewUrls: ReadonlySet<string>;
   onOpen: (url: string, label?: string) => void;
   onApi: (url: string) => void;
 }) {
@@ -158,8 +159,9 @@ function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, on
   const targets = activity.targets;
   const list = useRef<HTMLDivElement>(null);
   const selected = useRef<HTMLLIElement>(null);
-  const selectedTarget = selectedUrl && (targets.find(target => target.url === selectedUrl) ||
-    targets.find(target => workbenchReceiptUrl(target.url) === workbenchReceiptUrl(selectedUrl)));
+  const selectedReceiptUrl = workbenchReceiptUrl(selectedUrl);
+  const selectedTarget = targets.find(target => target.url === selectedUrl) ??
+    (selectedReceiptUrl ? targets.find(target => workbenchReceiptUrl(target.url) === selectedReceiptUrl) : undefined);
   const selectedKey = selectedTarget ? selectedTarget.kind + selectedTarget.url : '';
   useEffect(() => {
     if (visible && selectedKey && list.current && selected.current) revealInWorkspaceScroller(list.current, selected.current);
@@ -204,9 +206,10 @@ function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, on
         const ready = probes[target.url];
         const isApi = target.kind === 'api';
         const address = target.url.replace(/^https?:\/\//, '');
-        const action = isApi ? 'Open in API explorer' : 'Open in browser';
+        const previewOpen = !isApi && openPreviewUrls.has(target.url);
+        const action = isApi ? 'Open in API explorer' : previewOpen ? 'Focus open preview' : 'Open in browser';
         const focused = target.kind + target.url === selectedKey;
-        return <li key={target.kind + target.url} ref={focused ? selected : undefined} className="eterx-wb-row eterx-wb-service-row" data-focused={focused || undefined}>
+        return <li key={target.kind + target.url} ref={focused ? selected : undefined} className="eterx-wb-row eterx-wb-service-row" data-focused={focused || undefined} data-open={previewOpen || undefined}>
           <button type="button" className="eterx-wb-row-main" title={target.url + '\n' + action} onClick={() => isApi ? onApi(target.url) : onOpen(target.url, target.label)}>
             <span className="eterx-wb-row-icon" aria-hidden="true">{isApi ? <Braces size={17} /> : <Globe size={17} />}</span>
             <span className="eterx-wb-row-copy">
@@ -237,12 +240,16 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
   const appVisible = useAppVisibility();
   const paneVisible = useWorkspacePaneVisible();
   const visible = appVisible && paneVisible && isActive;
+  const workspace = useSideWorkspace(owner);
   const current = useWorkbenchActivity(chatId, visible);
   const [error, setError] = useState('');
   const onShareChange = useCallback((workbenchWindow?: string) => updateWorkspaceTab(owner, tab.id, { workbenchWindow }), [owner, tab.id]);
   const view = tab.workbenchView || 'services';
   const activeSection = view === 'api' ? 'services' : view;
   const hasRuns = current.snapshot.tasks.length > 0 || view === 'runs';
+  const openPreviewUrls = new Set(workspace.tabs.flatMap(item =>
+    item.kind === 'browser' && item.developmentPreview && item.workbenchUrl ? [item.workbenchUrl] : []
+  ));
   const select = (next: WorkbenchView, url?: string) => updateWorkspaceTab(owner, tab.id, { workbenchView: next, ...(url && { workbenchUrl: url }) });
   const open = (url: string, label?: string) => {
     setError('');
@@ -273,7 +280,8 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
       activity={current.snapshot} loading={current.loading} activeTaskId={tab.workbenchTaskId}
       onSelectTask={workbenchTaskId => updateWorkspaceTab(owner, tab.id, { workbenchTaskId })}
       onOpenTarget={target => target.kind === 'api' ? select('api', target.url) : open(target.url, target.label)} />}
-    {view === 'services' && <WorkbenchServices key={chatId} chatId={chatId} activity={current.snapshot} loading={current.loading} visible={visible} selectedUrl={tab.workbenchUrl} onOpen={open} onApi={url => select('api', url)} />}
+    {view === 'services' && <WorkbenchServices key={chatId} chatId={chatId} activity={current.snapshot} loading={current.loading} visible={visible}
+      selectedUrl={tab.workbenchUrl} openPreviewUrls={openPreviewUrls} onOpen={open} onApi={url => select('api', url)} />}
     {view === 'api' && <WorkbenchApi key={chatId} chatId={chatId} initialUrl={tab.workbenchUrl} desktop={current.snapshot.desktop} onOpen={open} />}
     {view === 'devices' && <WorkbenchDevices key={chatId} chatId={chatId} selectedId={current.snapshot.deviceId} desktop={current.snapshot.desktop} visible={visible} onOpenConnections={onOpenConnections}
       mode={tab.workbenchDeviceMode || 'devices'} onModeChange={workbenchDeviceMode => updateWorkspaceTab(owner, tab.id, { workbenchDeviceMode })}
