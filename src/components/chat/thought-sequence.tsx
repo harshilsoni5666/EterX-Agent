@@ -2810,7 +2810,7 @@ const TerminalTraceCard = ({
           {durationLabel && <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>}
         </ActivityRowEnd>
       </button>
-      <ActivityDisclosure open={isExpanded} id={outputId}>
+      <ActivityDisclosure open={isExpanded} id={outputId} className="eterx-terminal-trace-details">
           <InlineConsole
             command={command}
             program={getTerminalInvocation(log, preview)?.program}
@@ -3667,7 +3667,10 @@ const ActionChip = ({
           {desktopDetail}
         </p>
       )}
-      <ActivityDisclosure open={Boolean(isExpanded && preview)} className="w-full">
+      <ActivityDisclosure
+        open={Boolean(isExpanded && preview)}
+        className={preview?.type === 'console_output' ? 'w-full eterx-terminal-trace-details' : 'w-full'}
+      >
             {preview && (preview.type === 'console_output'
               ? <InlineConsole command={preview.command || subtitle} content={preview.output || preview.content} exitCode={preview.exitCode} durationMs={preview.durationMs} flush />
               : preview.type === 'file_preview' && previewHasDiff
@@ -4190,10 +4193,15 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         </span>
       </button>
       <ActivityDisclosure open={!hasGroup || open} id={contentId} className={hasGroup ? 'eterx-activity-disclosure' : undefined}>
-          <ActivityViewport active={isActive} label={label || 'Tool activity'} onInspect={() => {
-            manualDisclosureRef.current = true;
-            setOpen(true);
-          }}>
+          <ActivityViewport
+            active={isActive}
+            label={label || 'Tool activity'}
+            compactTerminalOutput={hasGroup}
+            onInspect={() => {
+              manualDisclosureRef.current = true;
+              setOpen(true);
+            }}
+          >
             {children}
           </ActivityViewport>
       </ActivityDisclosure>

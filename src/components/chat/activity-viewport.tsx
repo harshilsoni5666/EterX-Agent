@@ -11,11 +11,12 @@ type ActivityReadingPosition = {
 };
 
 /** One scroll boundary for an activity phase. Never clips or removes its history. */
-export function ActivityViewport({ children, active, label, onInspect }: {
+export function ActivityViewport({ children, active, label, onInspect, compactTerminalOutput = false }: {
   children: React.ReactNode;
   active: boolean;
   label: string;
   onInspect?: () => void;
+  compactTerminalOutput?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -24,8 +25,9 @@ export function ActivityViewport({ children, active, label, onInspect }: {
   const inspectRef = useRef(onInspect);
   const lastScrollTopRef = useRef(0);
   const readingPositionRef = useRef<ActivityReadingPosition | null>(null);
+  const compactContentsHeightRef = useRef<number | undefined>(undefined);
   const [expanded, setExpanded] = useState(false);
-  const [edges, setEdges] = useState({ top: false, bottom: false, overflow: false });
+  const [edges, setEdges] = useState({ top: false, bottom: false, overflow: false, historyOverflow: false });
   const viewportId = React.useId();
   activeRef.current = active;
   inspectRef.current = onInspect;
@@ -33,13 +35,15 @@ export function ActivityViewport({ children, active, label, onInspect }: {
   const measure = useCallback(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-    const remaining = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    const { clientHeight, scrollHeight, scrollTop } = viewport;
     const next = {
-      top: viewport.scrollTop > 2,
-      bottom: remaining > 2,
-      overflow: viewport.scrollHeight - viewport.clientHeight > 2,
+      top: scrollTop > 2,
+      bottom: scrollHeight - clientHeight - scrollTop > 2,
+      overflow: scrollHeight - clientHeight > 2,
+      historyOverflow: (compactContentsHeightRef.current ?? scrollHeight) - clientHeight > 2,
     };
-    setEdges(previous => previous.top === next.top && previous.bottom === next.bottom && previous.overflow === next.overflow ? previous : next);
+    setEdges(previous => previous.top === next.top && previous.bottom === next.bottom &&
+      previous.overflow === next.overflow && previous.historyOverflow === next.historyOverflow ? previous : next);
   }, []);
 
   const pauseFollowing = useCallback(() => {
@@ -74,6 +78,26 @@ export function ActivityViewport({ children, active, label, onInspect }: {
     const sync = () => {
       frame = null;
       if (!isAppVisible() || !viewport.isConnected) return;
+
+      // Terminal output takes up scroll space without increasing the height
+      // of the compact action list. Keep the disclosure's opening/closing
+      // animation inside the same scroll region.
+      const terminalDetails = compactTerminalOutput
+        ? content.querySelectorAll<HTMLElement>('.eterx-terminal-trace-details')
+        : [];
+      let detailsHeight = 0;
+      for (const detail of terminalDetails) {
+        if (detail.closest('.eterx-activity-viewport') === viewport) detailsHeight += detail.getBoundingClientRect().height;
+      }
+      const compactHeight = compactTerminalOutput
+        ? Math.max(0, (content.getBoundingClientRect().height - detailsHeight) / (content.currentCSSZoom || 1))
+        : undefined;
+      if (compactHeight !== compactContentsHeightRef.current) {
+        compactContentsHeightRef.current = compactHeight;
+        if (compactHeight === undefined) viewport.style.removeProperty('--activity-compact-content-height');
+        else viewport.style.setProperty('--activity-compact-content-height', `${compactHeight}px`);
+      }
+
       const selection = window.getSelection();
       const selecting = selection && !selection.isCollapsed && (
         content.contains(selection.anchorNode) || content.contains(selection.focusNode)
@@ -101,7 +125,7 @@ export function ActivityViewport({ children, active, label, onInspect }: {
       window.removeEventListener('resize', schedule);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [expanded, measure, pauseFollowing]);
+  }, [compactTerminalOutput, expanded, measure, pauseFollowing]);
 
   const jumpToLatest = () => {
     const viewport = viewportRef.current;
@@ -173,16 +197,16 @@ export function ActivityViewport({ children, active, label, onInspect }: {
         {!expanded && edges.top && <div className="eterx-activity-edge eterx-activity-edge-top" aria-hidden="true" />}
         {!expanded && edges.bottom && <div className="eterx-activity-edge eterx-activity-edge-bottom" aria-hidden="true" />}
       </div>
-      {(edges.overflow || expanded) && (
+      {(edges.historyOverflow || expanded) && (
         <div className="eterx-activity-footer">
           <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={viewportId}>
             {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-            {expanded ? 'Compact view' : 'Show full activity'}
+            <span>{expanded ? 'Compact view' : 'Show full activity'}</span>
           </button>
           {!expanded && edges.bottom && (
             <button type="button" onClick={jumpToLatest}>
               <ArrowDown aria-hidden="true" />
-              {active ? 'Jump to latest' : 'Jump to end'}
+              <span>{active ? 'Jump to latest' : 'Jump to end'}</span>
             </button>
           )}
         </div>
