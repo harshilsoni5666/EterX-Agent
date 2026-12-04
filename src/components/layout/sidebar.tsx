@@ -1587,16 +1587,32 @@ const lightweightSidebarCss = `
     --tw-ring-shadow: 0 0 transparent !important;
   }
 
-  :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-settings-button:hover,
-  :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-settings-button:focus-visible {
-    background: #E7E7E7 !important;
-    color: #2B2B2B !important;
+  .eterx-sidebar-shell .eterx-sidebar-settings-trigger {
+    position: relative;
   }
 
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-settings-button:hover,
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-settings-button:focus-visible {
-    background: var(--sidebar-hover-bg) !important;
+  .eterx-sidebar-shell .eterx-sidebar-settings-trigger:is(:disabled, :not(:hover, :focus-visible))::before {
+    content: none;
+  }
+
+  :root[data-theme] .eterx-app-shell .eterx-sidebar-shell .eterx-sidebar-settings-trigger:not(:disabled):is(:hover, :focus-visible) {
+    background: var(--frosted-background) !important;
+    -webkit-backdrop-filter: var(--frosted-filter);
+    backdrop-filter: var(--frosted-filter);
     color: var(--sidebar-hover-text) !important;
+  }
+
+  :root[data-theme] .eterx-sidebar-shell .eterx-sidebar-settings-trigger:focus-visible {
+    outline: 2px solid var(--composer-focus) !important;
+    outline-offset: 2px;
+  }
+
+  :root[data-theme] .eterx-tooltip-card.eterx-sidebar-settings-tooltip {
+    background: var(--frosted-background) !important;
+    -webkit-backdrop-filter: var(--frosted-filter);
+    backdrop-filter: var(--frosted-filter);
+    color: var(--foreground) !important;
+    box-shadow: var(--composer-menu-shadow) !important;
   }
 
   /* The open desktop shell has a 32px geometry buffer behind the workspace.
@@ -3143,7 +3159,7 @@ export const Sidebar = React.memo<SidebarProps>(
           {/* Bottom Profile Area */}
           {isOpen ? (
             <div className="eterx-sidebar-profile relative z-10 px-2 py-2 border-t border-transparent bg-transparent">
-              <Tooltip text="Open settings" side="right">
+              <Tooltip text="Open settings" side="right" cardClassName="eterx-sidebar-settings-tooltip eterx-frosted-overlay">
                 <button
                   type="button"
                   onMouseDown={(e) => triggerGlassClick(e, 'profile-card')}
@@ -3153,7 +3169,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   disabled={!onSettingsClick}
                   aria-label="Open settings"
                 style={glassClickStyle('profile-card')}
-                className={`eterx-sidebar-click-surface eterx-sidebar-profile-card eterx-sidebar-settings-button ${ glassClickClass('profile-card') } flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group`}
+                className={`eterx-sidebar-click-surface eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-card') } flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group`}
                 >
                   <span className="eterx-sidebar-profile-action flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-transparent text-current transition-colors">
                     <PremiumSettings className="w-4 h-4 transition-colors duration-150" strokeWidth={2.15} />
@@ -3166,7 +3182,7 @@ export const Sidebar = React.memo<SidebarProps>(
             </div>
           ) : (
             <div className="eterx-sidebar-profile relative z-10 px-2 py-2 border-t border-transparent bg-transparent flex flex-col items-center">
-              <Tooltip text="Settings" side="right">
+              <Tooltip text="Settings" side="right" cardClassName="eterx-sidebar-settings-tooltip eterx-frosted-overlay">
                 <button
                   type="button"
                   onMouseDown={(e) => triggerGlassClick(e, 'profile-settings-collapsed')}
@@ -3176,7 +3192,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   aria-label="Open settings"
                   disabled={!onSettingsClick}
                   style={glassClickStyle('profile-settings-collapsed')}
-                  className={`eterx-sidebar-click-surface eterx-sidebar-profile-icon-button ${ glassClickClass('profile-settings-collapsed') } w-[38px] h-[38px] flex items-center justify-center rounded-[12px] text-[var(--sidebar-muted-text)] border border-transparent hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] transition-colors duration-150 group`}
+                  className={`eterx-sidebar-click-surface eterx-sidebar-profile-icon-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-settings-collapsed') } w-[38px] h-[38px] flex items-center justify-center rounded-[12px] text-[var(--sidebar-muted-text)] border border-transparent hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] transition-colors duration-150 group`}
                 >
                   <PremiumSettings className="w-[18px] h-[18px] transition-colors duration-150" strokeWidth={2.15} />
                 </button>
