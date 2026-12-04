@@ -525,6 +525,10 @@
   -webkit-backdrop-filter: blur(22px) saturate(100%) !important;
 }
 
+:root[data-theme="dark"] .eterx-composer-shell .eterx-slash-menu {
+  --composer-menu-surface: #131313;
+}
+
 :root[data-theme] .eterx-composer-shell :is(.eterx-agent-popout > button, .eterx-agent-popout .eterx-scrollbar button, .eterx-model-option-row > button, .eterx-status-menu-item, .eterx-coding-menu-row),
 :root[data-theme] .eterx-model-thinking-popout button {
   border: 0 !important;

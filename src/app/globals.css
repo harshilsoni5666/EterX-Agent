@@ -13370,6 +13370,10 @@ body.eterx-gateway-view section.mt-8 > main {
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-professional-answer > :first-child {
   margin-top: 0 !important;
 }
+.eterx-user-media-attachment {
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
 .eterx-user-attachments img { margin: 0; }
 
 .eterx-local-file-chip-open {

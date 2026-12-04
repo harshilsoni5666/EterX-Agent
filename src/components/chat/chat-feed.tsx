@@ -2167,7 +2167,7 @@ const ChatFeedMessageGroup = React.memo(({
                             else openChatImage(e.currentTarget, previewUrl, chatMedia.filter(item => item.mimeType.startsWith('image/')).map(item => item.previewUrl));
                           }
                         }}
-                        className={`relative group ${first.attachments.length === 1 ? 'h-[144px] w-[192px]' : 'h-[96px] w-[112px]'} max-w-full shrink-0 cursor-pointer overflow-hidden rounded-[14px] border border-[var(--border)] shadow-none transition-colors hover:opacity-90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current`}
+                        className={`eterx-user-media-attachment relative group ${first.attachments.length === 1 ? 'h-[144px] w-[192px]' : 'h-[96px] w-[112px]'} max-w-full shrink-0 cursor-pointer overflow-hidden rounded-[14px] shadow-none transition-colors hover:opacity-90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current`}
                         aria-label={`Preview ${ fileName }`}
                       >
                         {isVideo ? (

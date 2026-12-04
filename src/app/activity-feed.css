@@ -523,7 +523,7 @@
 /* The invocation stays outside the output viewport, including when expanded. */
 .eterx-terminal-console.eterx-activity-child-panel {
   min-width: 0;
-  --terminal-divider: color-mix(in srgb, var(--foreground) 9%, transparent);
+  --terminal-divider: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
 
 .eterx-terminal-command-header {
@@ -656,7 +656,7 @@
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-terminal-console {
   margin: 4px 0 10px;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--foreground) 13%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent) !important;
   border-radius: 10px !important;
   background: color-mix(in srgb, var(--activity-surface) 93%, var(--foreground)) !important;
 }
