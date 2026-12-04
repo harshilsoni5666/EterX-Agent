@@ -1,7 +1,7 @@
 /* EterX workspace: quiet surfaces, compact controls, and one independent pane. */
 /* Both halves use the same remaining workspace width. Clamp the displayed
    size without changing the saved ratio as the sidebar opens or closes. */
-.eterx-main-panel[data-workspace-open="true"] { --eterx-side-pane-min:min(260px,45%); --eterx-side-pane-size:clamp(var(--eterx-side-pane-min),var(--eterx-side-workspace-width,50%),calc(100% - min(320px,45%))); }
+.eterx-main-panel[data-workspace-open="true"] { --eterx-side-pane-min:min(260px,45%); --eterx-side-pane-size:clamp(var(--eterx-side-pane-min),var(--eterx-side-workspace-width,65%),calc(100% - min(320px,45%))); }
 .eterx-main-panel[data-workspace-open="true"]:has(> .eterx-side-workspace[data-workspace-resizing="true"]) { --eterx-side-pane-min:0px; }
 .eterx-main-panel[data-workspace-open="true"] > .eterx-main-header,.eterx-main-panel[data-workspace-open="true"] .eterx-chat-column { width:calc(100% - var(--eterx-side-pane-size)) !important; max-width:calc(100% - var(--eterx-side-pane-size)); transition:none !important; }
 .eterx-main-panel[data-workspace-open="true"] > .eterx-side-workspace { position:absolute; inset:0 0 0 auto; height:100%; width:var(--eterx-side-pane-size) !important; min-width:0; max-width:none; z-index:60; }
