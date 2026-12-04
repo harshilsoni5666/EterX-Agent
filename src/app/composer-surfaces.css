@@ -14,10 +14,13 @@
   --composer-surface: #0E0E0E;
   --composer-rail-surface: #0A0A0A;
   --composer-shadow: none;
-  --composer-surface-shadow: inset 0 1px 2px rgb(255 255 255 / 5%);
+  --composer-input-surface: #151619;
+  --composer-input-sheen: rgb(219 229 255 / 5%);
+  --composer-input-outline: #303238;
+  --composer-surface-shadow: inset 0 1px 0 rgb(236 242 255 / 7%), 0 8px 24px rgb(0 0 0 / 22%);
   --composer-outline: #1A1A1A;
-  --composer-outline-hover: var(--composer-outline);
-  --composer-outline-focus: var(--composer-outline);
+  --composer-outline-hover: #42464F;
+  --composer-outline-focus: #727C8A;
   --composer-menu-surface: rgba(38, 38, 38, 0.95);
   --composer-menu-ink: #E8E8E8;
   --composer-menu-muted: #A3A3A3;
@@ -45,9 +48,13 @@
   --composer-surface: #F4F4F4;
   --composer-rail-surface: #EBEBEB;
   --composer-shadow: 0 8px 28px #0000000A, 0 1px 4px #00000008;
+  --composer-input-surface: #FAFAFB;
+  --composer-input-sheen: rgb(255 255 255 / 62%);
+  --composer-input-outline: #DEDFE4;
+  --composer-surface-shadow: inset 0 1px 0 rgb(255 255 255 / 80%);
   --composer-outline: transparent;
-  --composer-outline-hover: transparent;
-  --composer-outline-focus: transparent;
+  --composer-outline-hover: #C9CDD4;
+  --composer-outline-focus: #878F9B;
   --composer-menu-surface: rgba(255, 255, 255, 0.97);
   --composer-menu-ink: #292929;
   --composer-menu-muted: #686868;
@@ -85,13 +92,24 @@
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
   border-radius: var(--composer-corner) !important;
-  border: 1px solid var(--composer-outline) !important;
-  background: var(--composer-surface) !important;
-  background-clip: padding-box;
-  box-shadow: var(--composer-surface-shadow, none) !important;
+  border: 1px solid var(--composer-input-outline) !important;
+  background: var(--composer-input-surface) !important;
+  background-clip: padding-box !important;
+  box-shadow: var(--composer-surface-shadow) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  transition-property: background-color, color !important;
+  transition-property: color, border-color !important;
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  @media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
+    :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
+      background: linear-gradient(180deg, var(--composer-input-sheen), transparent 62%),
+        color-mix(in srgb, var(--composer-input-surface) 92%, transparent) !important;
+      -webkit-backdrop-filter: blur(14px) saturate(108%) !important;
+      backdrop-filter: blur(14px) saturate(108%) !important;
+    }
+  }
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]):hover {
