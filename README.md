@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/screenshots/eterx-logo.png" width="96" height="96" alt="EterX-Agent logo" />
+</p>
+
 <h1 align="center">EterX-Agent</h1>
 
 <p align="center">
