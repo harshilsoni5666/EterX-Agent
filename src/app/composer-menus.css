@@ -37,9 +37,6 @@
   --composer-control-surface: #eeece8;
 }
 
-:root .eterx-composer-shell .eterx-status-popout-project {
-  width: 304px !important;
-}
 :root .eterx-composer-shell .eterx-status-popout-run {
   width: 284px !important;
 }
@@ -137,8 +134,9 @@
 
 /* Chat instruction chooser, which uses the status menu layout. */
 :root .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project {
-  padding: 7px;
-  gap: 2px;
+  width: 264px !important;
+  padding: 5px;
+  gap: 1px;
   border: 1px solid var(--composer-menu-line) !important;
   border-radius: 16px !important;
   background: var(--composer-menu-surface) !important;
@@ -187,13 +185,13 @@
 }
 
 :root .eterx-composer-shell .eterx-status-popout-project .eterx-status-menu-item {
-  min-height: 36px !important;
-  padding: 7px 10px !important;
+  min-height: 32px !important;
+  padding: 6px 9px !important;
   gap: 8px;
   border-radius: 9px !important;
   font-size: 13px !important;
   font-weight: 450;
-  line-height: 20px;
+  line-height: 18px;
   transition: background-color 120ms ease, color 120ms ease !important;
 }
 
@@ -213,9 +211,8 @@
   color: var(--composer-menu-ink);
 }
 
-:root .eterx-composer-shell .eterx-status-popout-project .eterx-status-menu-rule {
-  margin: 4px 9px;
-  background: var(--composer-menu-line);
+:root .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project > .eterx-status-menu-rule {
+  margin: 3px 9px;
 }
 
 :root .eterx-composer-shell .eterx-status-popout-project .eterx-project-action {
@@ -227,7 +224,7 @@
 }
 
 :root .eterx-composer-shell .eterx-status-popout-project .eterx-status-empty {
-  padding: 14px 10px;
+  padding: 10px 9px;
   text-align: center;
   font-size: 13px;
   color: var(--composer-menu-muted);
