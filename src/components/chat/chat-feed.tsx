@@ -71,6 +71,7 @@ interface ChatFeedProps {
   media?: ChatMediaItem[];
   workspacePath?: string | null;
   traceLogs: any[];
+  arrivingComposerRunId?: string;
   chatId: string | null;
   isThinking: boolean;
   messagesEndRef: React.RefObject<HTMLDivElement | null>;
@@ -2068,6 +2069,7 @@ function AskUserTraceCard({ log, status, onAnswer, sourceTitle, onHide }: {
 const ChatFeedMessageGroup = React.memo(({
   group,
   groupIdx,
+  arrivingFromComposer,
   pendingIndicatorMode,
   dateLabel,
   turnStartedAt,
@@ -2087,6 +2089,7 @@ const ChatFeedMessageGroup = React.memo(({
 }: {
   group: any[];
   groupIdx: number;
+  arrivingFromComposer?: boolean;
   pendingIndicatorMode?: TurnPendingMode;
   dateLabel?: string;
   turnStartedAt?: number | null;
@@ -2132,7 +2135,7 @@ const ChatFeedMessageGroup = React.memo(({
         {dateLabel && <ChatDateDivider label={dateLabel} />}
       <div data-chat-group-index={groupIdx} className="eterx-chat-message-group mt-8 mb-3 flex w-full scroll-m-20 justify-end group/user">
         <div className={`eterx-user-message-row relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
-          <div className="eterx-user-message-content flex min-w-0 flex-col items-end gap-2">
+          <div className="eterx-user-message-content flex min-w-0 flex-col items-end gap-2" data-composer-arrival={arrivingFromComposer || undefined}>
 
             {delegatedSource && (
               <div className="eterx-delegated-source-header mb-1.5 w-full border-b border-white/[0.09] pb-1.5 text-left text-[11px] font-medium tracking-[0.01em] text-white/55">
@@ -2659,6 +2662,7 @@ const ChatFeedMessageGroup = React.memo(({
   );
 }, (previous, next) => {
   if (previous.groupIdx !== next.groupIdx) return false;
+  if (previous.arrivingFromComposer !== next.arrivingFromComposer) return false;
   if (previous.pendingIndicatorMode !== next.pendingIndicatorMode) return false;
   if (previous.dateLabel !== next.dateLabel) return false;
   if (previous.turnStartedAt !== next.turnStartedAt) return false;
@@ -2757,6 +2761,7 @@ function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
 const ChatFeedContent = React.memo<ChatFeedProps>(({
   scrollContainerId = 'chat-container',
   focusedQuestion,
+  arrivingComposerRunId,
   traceLogs: incomingTraceLogs, chatId, isThinking, messagesEndRef, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
@@ -3673,6 +3678,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         dateLabel={dateLabel}
                         group={group}
                         groupIdx={groupIdx}
+                        arrivingFromComposer={Boolean(arrivingComposerRunId && group[0]?.admissionId === arrivingComposerRunId)}
                         pendingIndicatorMode={pendingIndicatorMode}
                         turnStartedAt={turnStartedAt}
                         isThinkingTurn={isThinkingTurn}

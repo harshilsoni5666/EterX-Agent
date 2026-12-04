@@ -2162,6 +2162,11 @@ function DeepWorkUI() {
     return next;
   }, [chats]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [lastComposerSend, setLastComposerSend] = useState<{
+    chatId: string;
+    runId: string;
+    fromFreshComposer: boolean;
+  } | null>(null);
   const [sidebarChatScope, setSidebarChatScopeState] = useState<ChatScope>(RECENTS_CHAT_SCOPE);
   const sidebarChatScopeRef = useRef(sidebarChatScope);
   const draftImportFolderRef = useRef<string | undefined>(undefined);
@@ -12910,6 +12915,10 @@ function DeepWorkUI() {
     runningChatsRef.current = new Set(runningChatsRef.current).add(chatIdToUse!);
     setRunningChats(prev => new Set(prev).add(chatIdToUse!));
 
+    if (shouldRestoreComposer && activeChatIdRef.current === chatIdToUse) {
+      setLastComposerSend({ chatId: chatIdToUse, runId: clientRunId, fromFreshComposer: sendTarget.fromFreshComposer });
+    }
+
     // Naming is independent metadata. Never hold agent startup, Send, Stop, or
     // steering behind a slow title provider request.
     void runPendingTitleGeneration(chatIdToUse!);
@@ -16370,6 +16379,13 @@ function DeepWorkUI() {
     };
   }, [sendSteeringMessage]);
 
+  const visibleComposerSend = activeView === 'chat' && !activeSubAgentTab && lastComposerSend?.chatId === activeChatId
+    ? lastComposerSend
+    : null;
+  useEffect(() => {
+    if (lastComposerSend && !visibleComposerSend) setLastComposerSend(null);
+  }, [lastComposerSend, visibleComposerSend]);
+
   const isNewChatSurface =
     activeView === 'chat' &&
     !activeChatId &&
@@ -17777,6 +17793,7 @@ function DeepWorkUI() {
                       workspacePath={activeWorkspacePath}
                       chatId={activeChatId}
                       traceLogs={effectiveDisplayLogs}
+                      arrivingComposerRunId={visibleComposerSend?.runId}
                       isThinking={effectiveIsThinking}
                       messagesEndRef={messagesEndRef}
                       setSidebarOpen={setSidebarOpen}
@@ -17815,6 +17832,7 @@ function DeepWorkUI() {
                       setAttachments={updateOwnedAttachments}
                       greeting={greeting}
                       traceLogsLength={traceLogs.length}
+                      enteringConversation={visibleComposerSend?.fromFreshComposer}
                       agentMode={activeSubAgentTab ? activeSubAgentMode : agentMode}
                       onModeChange={handleAgentModeChange}
                       thinkingLevel={activeSubAgentTab ? activeSubAgentThinkingLevel : thinkingLevel}

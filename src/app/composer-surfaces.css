@@ -1,4 +1,15 @@
 /* Shared composer palette for the main and side conversations. */
+@media (prefers-reduced-motion: no-preference) {
+  .eterx-composer-main[data-entering-conversation="true"] {
+    animation: eterx-composer-settle 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes eterx-composer-settle {
+  from { translate: 0 -8px; }
+  to { translate: 0 0; }
+}
+
 :root[data-theme="dark"] {
   --composer-surface: #0E0E0E;
   --composer-rail-surface: #0A0A0A;

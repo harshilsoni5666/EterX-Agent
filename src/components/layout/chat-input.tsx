@@ -239,6 +239,7 @@ export interface ChatInputProps {
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   greeting: string;
   traceLogsLength: number;
+  enteringConversation?: boolean;
   agentMode?: MainAgentMode;
   onModeChange?: (mode: MainAgentMode) => void;
   thinkingLevel?: MainAgentThinkingLevel;
@@ -843,7 +844,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   showVoiceControls = true,
   inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, dictation, handleSend, handleStop, handleSteer = () => { },
   approvalRunActive = isThinking,
-  toggleSpeech, attachments, setAttachments, greeting, traceLogsLength,
+  toggleSpeech, attachments, setAttachments, greeting, traceLogsLength, enteringConversation,
   agentMode = 'think', onModeChange = () => { },
   thinkingLevel = 'low', onThinkingLevelChange = () => { },
   pinnedItems = [], setPinnedItems = () => { },
@@ -3091,6 +3092,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           className={`eterx-composer-surface eterx-composer-main relative flex w-full flex-col overflow-visible bg-[#2D2D2D] backdrop-blur-[28px] shadow-none transition-all duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] ${surfaceRadiusClass} ${surfacePaddingClass} ${surfaceBorderClass} ${isNewChatHome ? 'eterx-new-chat-composer-surface' : ''}`}
           style={!isCompressed ? { width: '100%', alignSelf: 'center' } : undefined}
           data-live={isLiveActive ? 'true' : undefined}
+          data-entering-conversation={enteringConversation && !isEmptyHome && !isLiveActive ? 'true' : undefined}
         >
           <input type="file" multiple ref={fileInputRef} onChange={handleFileSelect} className="hidden" />
 
