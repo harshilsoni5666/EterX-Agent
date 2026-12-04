@@ -2694,7 +2694,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           handleMenuKeyboardNavigation(event);
                         }
                       }}
-                      className={pickerStyles.surface}
+                      className={pickerStyles.surface + ' ' + pickerStyles.scopeSurface}
                     >
                       {(importFolders.length > 0 || projectOptions.length > 0) && <ProjectPickerSearch
                         value={scopeSearch}

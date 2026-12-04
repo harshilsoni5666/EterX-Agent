@@ -12,6 +12,15 @@
   box-shadow: var(--composer-menu-shadow);
 }
 
+.surface.scopeSurface {
+  border: 0;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 22%);
+}
+
+:global(:root[data-theme='light']) .surface.scopeSurface {
+  box-shadow: var(--light-menu-shadow) !important;
+}
+
 .popover {
   position: absolute;
   inset-block-start: calc(100% + 8px);
