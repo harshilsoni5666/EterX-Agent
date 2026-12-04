@@ -1365,6 +1365,7 @@ class AgentRegistry {
     runtimeSettings?: ScopedRuntimeSettings | null,
     requestedRunId?: string,
     desktopAdmissionEpoch?: number,
+    fromFollowUpQueue = false,
   ): { status: 'started' | 'already_running' | 'no_keys' | 'cancelled'; chatId: string; runId?: string; message: string } {
 
     if (isManualCompactionActive(chatId) && !this.isRunning(chatId)) {
@@ -1783,6 +1784,7 @@ class AgentRegistry {
     const runUserEvent = {
       type: 'user_action',
       admissionId: execution.runId,
+      ...(fromFollowUpQueue ? { isSteered: true } : {}),
       _queuedFollowUp: false,
       id: proxyOrigin
         ? `proxy-task-${pinnedContext?.autonomy?.proxyTaskId || execution.runId}`
@@ -3231,6 +3233,8 @@ class AgentRegistry {
         runtimeSettings.preferredGeminiApiKey,
         runtimeSettings,
         next.runId,
+        undefined,
+        true,
       );
       if (result.status === 'started') {
         queue!.shift();

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
-import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight } from 'lucide-react';
+import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, CornerUpRight } from 'lucide-react';
 import { InlineRunNotice } from './inline-run-notice';
 import { UserMessageText } from './user-message-text';
 import { openChatImage } from './image-gallery';
@@ -32,7 +32,7 @@ import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../l
 import { buildFilePreviewUrl } from '../../lib/path-utils';
 import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { normalizeLifecycleTimestamp, useLifecycleElapsedMs } from './lifecycle-clock';
-import { projectSteeringDelivery, sameUserAdmission, userAdmissionKey } from '../../lib/steering-delivery';
+import { isSteeredUserMessage, projectSteeringDelivery, sameUserAdmission, userAdmissionKey } from '../../lib/steering-delivery';
 import { visibleUserRequest } from '../../lib/chat-user-payload';
 import { formatUnknownError } from '../../lib/agent/error-format';
 import { mergeFeedTracePayload } from '../../lib/chat-feed-lifecycle';
@@ -1945,7 +1945,7 @@ const ThoughtSequence = ({
 };
 
 const RENDER_RELEVANT_LOG_FIELDS = [
-  'id', 'admissionId', 'steeringIds', 'steeringMessages', 'deliveryState', '_queuedFollowUp', '_traceIdx', 'type', 'text', 'secondary', 'output', 'content',
+  'id', 'admissionId', 'steeringId', 'steeringIds', 'steeringMessages', 'isSteered', 'deliveryState', '_queuedFollowUp', '_traceIdx', 'type', 'text', 'secondary', 'output', 'content',
   'importedFrom', 'importPresentationVersion', 'importRevision', 'historical',
   'timestamp', 'startTime', 'endTime', 'streamStartedAt', 'isStreaming', 'isLiveTyping',
   'wasStreaming', 'isLive', 'streamState', 'final', 'done', 'answerId', 'spokenText', 'noteId', 'thoughtId',
@@ -2125,6 +2125,13 @@ const ChatFeedMessageGroup = React.memo(({
               <div className="eterx-delegated-source-header mb-1.5 w-full border-b border-white/[0.09] pb-1.5 text-left text-[11px] font-medium tracking-[0.01em] text-white/55">
                 {delegatedSource}
               </div>
+            )}
+
+            {!delegatedSource && isSteeredUserMessage(first) && (
+              <span className="eterx-user-steer-label -mb-1 inline-flex items-center gap-1 pr-1 text-xs leading-4 text-[var(--muted-foreground)]">
+                <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                Steer
+              </span>
             )}
 
             {first.attachments && first.attachments.length > 0 && (

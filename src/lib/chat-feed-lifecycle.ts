@@ -925,6 +925,8 @@ export const mergeUserTurnBoundaries = (previous: any, incoming: any): any => {
     _feedBoundaryId: previous?._feedBoundaryId || incoming?._feedBoundaryId || undefined,
     _feedBoundaryOrder: previous?._feedBoundaryOrder ?? incoming?._feedBoundaryOrder,
     text: visibleText,
+    ...(previous.isSteered === true || incoming.isSteered === true ||
+      previous._queuedFollowUp === true || incoming._queuedFollowUp === true ? { isSteered: true } : {}),
     _queuedFollowUp: previous?._queuedFollowUp === false || incoming?._queuedFollowUp === false ||
       (incoming?._queuedFollowUp !== true && incoming?._recoveredBoundary !== true && incoming?._traceIdx != null)
       ? false : merged?._queuedFollowUp,

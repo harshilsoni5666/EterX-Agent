@@ -5,12 +5,13 @@ import {
   isInternalWorkNoteNoise,
   isTerminalWorkTrace,
   isTurnWorkActive,
+  mergeUserTurnBoundaries,
   orderFeedTimelineLogs,
   shouldRenderContextCompactionEvent,
   shouldRenderProgressTrace,
   shouldShowWorkflowSequence,
 } from '../src/lib/chat-feed-lifecycle';
-import { projectSteeringDelivery } from '../src/lib/steering-delivery';
+import { isSteeredUserMessage, projectSteeringDelivery } from '../src/lib/steering-delivery';
 
 assert.equal(
   agentIdentitiesOverlap(
@@ -384,7 +385,21 @@ assert.equal(
   const cancelled = { type: 'steering_cancelled', steeringId: 'cancelled' };
   const { timeline, pending } = projectSteeringDelivery([queued, admitted, answer, cancelled]);
   assert.deepEqual(pending, []);
-  assert.deepEqual(timeline, [{ ...admitted, _queuedFollowUp: false, _hiddenRecoveredBoundary: undefined }, answer]);
+  assert.deepEqual(timeline, [{ ...admitted, isSteered: true, _queuedFollowUp: false, _hiddenRecoveredBoundary: undefined }, answer]);
+}
+
+assert.equal(isSteeredUserMessage({ type: 'steering_received' }), true);
+assert.equal(isSteeredUserMessage({ type: 'user_action', steeringId: 'legacy-steer' }), true);
+assert.equal(isSteeredUserMessage({ type: 'user_action', runId: 'steering-turn-legacy' }), true);
+assert.equal(isSteeredUserMessage({ type: 'user_action', runId: 'queued_legacy' }), true);
+assert.equal(isSteeredUserMessage({ type: 'user_action', runId: 'normal' }), false);
+
+{
+  const optimistic = { type: 'user_action', runId: 'queued-draft', _queuedFollowUp: true };
+  const admitted = { type: 'user_action', runId: 'queued-draft', _queuedFollowUp: false };
+  const merged = mergeUserTurnBoundaries(optimistic, admitted);
+  assert.equal(merged._queuedFollowUp, false);
+  assert.equal(isSteeredUserMessage(merged), true, 'polling should retain the queued origin of an admitted follow-up');
 }
 
 console.log('Chat feed lifecycle integration checks passed.');

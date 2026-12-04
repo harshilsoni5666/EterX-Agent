@@ -12324,6 +12324,7 @@ function DeepWorkUI() {
       chatInstructions?: ChatInstruction[];
       backgroundChat?: boolean;
       followUpBehavior?: 'queue' | 'steer';
+      fromFollowUpQueue?: boolean;
       clearComposer?: boolean;
       initialTitle?: string;
       pinnedItems?: PinnedItem[];
@@ -12609,6 +12610,7 @@ function DeepWorkUI() {
       type: 'user_action',
       text: promptText,
       source: runOptionsOverride?.userSource || 'human',
+      ...(directSteeringFrom || runOptionsOverride?.fromFollowUpQueue ? { isSteered: true } : {}),
       ...(runOptionsOverride?.delegatedBy ? { delegatedBy: runOptionsOverride.delegatedBy } : {}),
       ...(runOptionsOverride?.scheduledTaskId ? { scheduledTaskId: runOptionsOverride.scheduledTaskId } : {}),
       attachments: userLogAttachments,
@@ -13909,6 +13911,7 @@ function DeepWorkUI() {
         ...(item.runOptions || {}),
         clientRunId: item.id,
         clientCreatedAt: item.createdAt,
+        fromFollowUpQueue: true,
         clearComposer: false,
       });
       accepted = result === true || wasAdmitted();
