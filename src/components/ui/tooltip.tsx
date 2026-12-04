@@ -42,6 +42,7 @@ export const Tooltip = React.memo(({
   disabled = false,
   delay = 600,
   showOnFocus = false,
+  dismissOnClick = false,
 }: {
   children: React.ReactNode;
   text?: string;
@@ -54,6 +55,7 @@ export const Tooltip = React.memo(({
   disabled?: boolean;
   delay?: number;
   showOnFocus?: boolean;
+  dismissOnClick?: boolean;
 }) => {
   const workspaceVisible = useWorkspacePaneVisible();
   const suppressed = disabled || !workspaceVisible;
@@ -108,6 +110,15 @@ export const Tooltip = React.memo(({
     if (hoveredRef.current && !dismissedRef.current && !suppressed) return;
     if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
     hoverTimerRef.current = null;
+    setVisible(false);
+    setIsPositioned(false);
+  };
+
+  const handleClickCapture = () => {
+    if (!dismissOnClick) return;
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = null;
+    dismissedRef.current = true;
     setVisible(false);
     setIsPositioned(false);
   };
@@ -230,7 +241,7 @@ export const Tooltip = React.memo(({
   const hotkey = hotkeyMatch ? hotkeyMatch[0].trim() : '';
 
   return (
-    <div ref={ref} className="relative flex items-center justify-center shrink-0" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave} onFocusCapture={handleFocus} onBlurCapture={handleBlur} onKeyDownCapture={handleKeyDown}>
+    <div ref={ref} className="relative flex items-center justify-center shrink-0" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave} onFocusCapture={handleFocus} onBlurCapture={handleBlur} onKeyDownCapture={handleKeyDown} onClickCapture={handleClickCapture}>
       {children}
       {workspaceVisible && typeof document !== 'undefined' && createPortal(
         <AnimatePresence>

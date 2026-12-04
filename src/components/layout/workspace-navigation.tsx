@@ -51,7 +51,7 @@ const preloadDevelopment = () => preloadAppPanel('development');
 
 function NavigationButton({ label, children, ...props }: ComponentPropsWithoutRef<'button'> & { label: string }) {
   return (
-    <Tooltip text={label} side="left" delay={350} showOnFocus>
+    <Tooltip text={label} side="right" delay={350} showOnFocus dismissOnClick cardClassName={styles.tooltip}>
       <button {...props} type="button" className={styles.button} aria-label={label}>
         {children}
       </button>
