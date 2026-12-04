@@ -13,7 +13,8 @@ export type WorkspaceTab = { id: string; kind: WorkspaceKind; title: string; pla
 // Keep the user's split relative to the workspace after the sidebar is laid
 // out. Pixel widths become stale when the sidebar or window changes size.
 type WorkspaceState = { open: boolean; widthRatio: number; expanded: boolean; tabs: WorkspaceTab[]; activeId: string | null; folders?: string[] };
-const empty: WorkspaceState = { open: false, widthRatio: 0.5, expanded: false, tabs: [], activeId: null };
+export const DEFAULT_WORKSPACE_WIDTH_RATIO = 0.65;
+const empty: WorkspaceState = { open: false, widthRatio: DEFAULT_WORKSPACE_WIDTH_RATIO, expanded: false, tabs: [], activeId: null };
 const states = new Map<string, WorkspaceState>();
 const transferredOwners = new Map<string, string>();
 const disposedOwners = new Set<string>();

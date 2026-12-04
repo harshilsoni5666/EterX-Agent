@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic';
 import { Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, openWorkbenchView, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
+import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, DEFAULT_WORKSPACE_WIDTH_RATIO, openWorkbenchView, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
 import { openTerminalDock, useChatTerminalControls } from '../../lib/chat-terminal-store';
 import { ChatTerminalDock } from './chat-terminal-dock';
 import type { SideChatActions, SideChatSession } from './workspace-side-chat';
@@ -232,8 +232,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     };
   }, [menu, nativeMenu]);
   return <aside ref={panel} className="eterx-side-workspace" data-expanded={state.expanded} style={{ width: workspaceWidth }} aria-label="Side workspace">
-    <div className="eterx-workspace-resize" role="separator" aria-label="Resize side workspace" aria-orientation="vertical" aria-valuemin={Math.round(minWorkspaceWidth)} aria-valuemax={Math.round(maxWorkspaceWidth)} aria-valuenow={Math.round(Math.max(minWorkspaceWidth, Math.min(maxWorkspaceWidth, containerWidth * state.widthRatio)))} title="Drag to resize. Double-click to restore an equal split." tabIndex={0}
-      onDoubleClick={() => updateWorkspace(owner, { widthRatio: 0.5, expanded: false })}
+    <div className="eterx-workspace-resize" role="separator" aria-label="Resize side workspace" aria-orientation="vertical" aria-valuemin={Math.round(minWorkspaceWidth)} aria-valuemax={Math.round(maxWorkspaceWidth)} aria-valuenow={Math.round(Math.max(minWorkspaceWidth, Math.min(maxWorkspaceWidth, containerWidth * state.widthRatio)))} title="Drag to resize. Double-click to restore the default split." tabIndex={0}
+      onDoubleClick={() => updateWorkspace(owner, { widthRatio: DEFAULT_WORKSPACE_WIDTH_RATIO, expanded: false })}
       onKeyDown={event => {
         if (!['Escape','Home','End','ArrowLeft','ArrowRight'].includes(event.key)) return;
         event.preventDefault(); event.stopPropagation();
@@ -241,7 +241,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         const parent = panel.current?.parentElement?.clientWidth;
         if (!parent) return;
         const max = parent - Math.min(320, parent * .45), min = Math.min(260, parent * .45);
-        const size = event.key === 'Home' ? min : event.key === 'End' ? max : Math.max(min, Math.min(max, (panel.current?.clientWidth || parent / 2) + (event.key === 'ArrowLeft' ? 32 : -32)));
+        const size = event.key === 'Home' ? min : event.key === 'End' ? max : Math.max(min, Math.min(max, (panel.current?.clientWidth || parent * state.widthRatio) + (event.key === 'ArrowLeft' ? 32 : -32)));
         updateWorkspace(owner, { widthRatio: size / parent });
       }}
       onPointerDown={event => {
