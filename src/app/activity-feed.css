@@ -154,8 +154,6 @@
 }
 
 :root[data-theme] .eterx-activity-panel .eterx-sequence-heading > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
   font-family: var(--activity-font) !important;
 }
 
@@ -461,7 +459,7 @@
   }
 }
 
-.eterx-command-preview {
+.eterx-activity-text-preview {
   display: block;
   min-width: 0;
   overflow: hidden;
@@ -469,13 +467,13 @@
   text-overflow: clip;
 }
 
-.eterx-command-preview-text {
+.eterx-activity-text-preview-content {
   display: block;
   flex: none;
   inline-size: max-content;
 }
 
-.eterx-command-preview[data-fade-right]:not([data-expanded="true"]) {
+.eterx-activity-text-preview[data-fade-right]:not([data-expanded="true"]) {
   mask-image: linear-gradient(to right, #000 calc(100% - min(32px, 28%)), transparent);
 }
 
@@ -577,7 +575,7 @@
   user-select: text;
 }
 
-.eterx-terminal-console-command[data-expanded="true"] > .eterx-command-preview-text {
+.eterx-terminal-console-command[data-expanded="true"] > .eterx-activity-text-preview-content {
   inline-size: auto;
 }
 
@@ -1003,5 +1001,5 @@
     --activity-alert: CanvasText;
   }
   .eterx-activity-edge { display: none; }
-  .eterx-command-preview[data-fade-right]:not([data-expanded="true"]) { mask-image: none; }
+  .eterx-activity-text-preview[data-fade-right]:not([data-expanded="true"]) { mask-image: none; }
 }

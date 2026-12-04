@@ -856,7 +856,7 @@ const normalizeTerminalOutputForDisplay = (value: unknown): string => {
   return output;
 };
 
-function TerminalCommandPreview({ children, className, expanded = false }: {
+function ActivityTextPreview({ children, className, expanded = false }: {
   children: React.ReactNode;
   className: string;
   expanded?: boolean;
@@ -866,8 +866,8 @@ function TerminalCommandPreview({ children, className, expanded = false }: {
   useScrollFades(viewportRef, contentRef, true);
 
   return (
-    <span ref={viewportRef} className={`eterx-command-preview ${className}`} data-expanded={expanded || undefined} dir="ltr">
-      <span ref={contentRef} className="eterx-command-preview-text">{children}</span>
+    <span ref={viewportRef} className={`eterx-activity-text-preview ${className}`} data-expanded={expanded || undefined} dir="ltr">
+      <span ref={contentRef} className="eterx-activity-text-preview-content">{children}</span>
     </span>
   );
 }
@@ -939,7 +939,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
             className="eterx-terminal-command-toggle"
           >
             <span className="eterx-terminal-prompt" aria-hidden="true">$</span>
-            <TerminalCommandPreview className="eterx-terminal-console-command" expanded={commandExpanded}>{command}</TerminalCommandPreview>
+            <ActivityTextPreview className="eterx-terminal-console-command" expanded={commandExpanded}>{command}</ActivityTextPreview>
             <ChevronDown className="eterx-terminal-command-chevron" aria-hidden="true" />
           </button>
           <div className="eterx-terminal-command-copy">
@@ -2803,9 +2803,9 @@ const TerminalTraceCard = ({
         <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {compactTitle}
         </Shimmer>
-        <TerminalCommandPreview className="eterx-activity-row-detail eterx-trace-command text-[13.5px] leading-tight">
+        <ActivityTextPreview className="eterx-activity-row-detail eterx-trace-command text-[13.5px] leading-tight">
           {collapsedCommand || '(no command)'}
-        </TerminalCommandPreview>
+        </ActivityTextPreview>
         <ActivityRowEnd timestamp={actionTime} timeId={timeId} expandable>
           {durationLabel && <span className="eterx-trace-duration" aria-hidden="true">{durationLabel}</span>}
         </ActivityRowEnd>
@@ -4146,17 +4146,6 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const iconLog = currentAction || logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream');
   const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog) ?? ListTree;
   const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
-  const headingLabel = (
-    <Shimmer
-      active={headingIsLive}
-      stableSweep
-      durationMs={3000}
-      className="block"
-    >
-      {heading}
-    </Shimmer>
-  );
-
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
       <button
@@ -4180,10 +4169,12 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
             ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
             : <SummaryIcon size={15} strokeWidth={1.8} />}
         </span>
-        {commandHeading ? (
-          <TerminalCommandPreview className="eterx-sequence-heading select-none">{headingLabel}</TerminalCommandPreview>
-        ) : (
-          <span className="eterx-sequence-heading min-w-0 truncate select-none">{headingLabel}</span>
+        {hasGroup && (
+          <ActivityTextPreview className="eterx-sequence-heading select-none">
+            <Shimmer active={headingIsLive} stableSweep durationMs={3000} className="block">
+              {heading}
+            </Shimmer>
+          </ActivityTextPreview>
         )}
         <span className="eterx-sequence-caret" aria-hidden="true">
           <ChevronDown className={`h-3.5 w-3.5 ${ open ? '' : '-rotate-90' }`} />
