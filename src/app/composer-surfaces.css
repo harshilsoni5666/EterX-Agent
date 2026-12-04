@@ -438,7 +438,7 @@
   gap: 5px !important;
 }
 
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-rail-layout="compact"] .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell:is([data-rail-layout="compact"], [data-rail-layout="minimal"]) .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
   padding: 0 !important;
   gap: 0 !important;
 }

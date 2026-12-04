@@ -17,9 +17,9 @@ import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/
 import type { ChatMediaItem } from '../chat/chat-media';
 import { dispatchChatPreview, subscribeChatPreview } from '../chat/chat-preview';
 import { requestJson } from '../../lib/request-json';
-import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Lightbulb } from 'lucide-react';
+import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Lightbulb, Brain, CodeXml, MessageCircle } from 'lucide-react';
 import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/coding-modes';
 import { CodingModeDetails } from './coding-mode-details';
 import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
@@ -1113,6 +1113,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const agentMenuRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const composerShellRef = useRef<HTMLDivElement>(null);
+  const composerControlsRef = useRef<HTMLDivElement>(null);
+  const modelButtonContentRef = useRef<HTMLSpanElement>(null);
   const contextUsagePanelRef = useRef<HTMLElement>(null);
   const contextUsageTriggerRef = useRef<HTMLButtonElement>(null);
   const [sendingQueuedFollowUpIds, setSendingQueuedFollowUpIds] = useState<Set<string>>(new Set());
@@ -1431,28 +1433,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const isModelLocked = isThinking && !allowModelSelectionWhileThinking;
   const showComposerPermissions = showComposerControls && !isAgentBuilder && (!chatMode || approvalRunActive);
   const composerPermissions = useComposerPermissions(activeChatId);
+  const showAgentSelector = showComposerControls && !isAgentBuilder && !executionContextLocked;
+  const hasContextUsage = Boolean(contextUsage && Number.isFinite(contextUsage.contextWindow) && contextUsage.contextWindow > 0);
   const activeAgentDisplay = useMemo(() => {
     if (chatMode) {
       return {
         label: 'Chat',
         description: 'Direct conversation with current chat context',
-        activeClass: 'border-white/[0.16] bg-white/[0.055] text-white hover:bg-white/[0.08] hover:border-white/[0.24]',
+        Icon: MessageCircle,
       };
     }
-    if (!selectedAgent) {
-      return {
-        label: 'General',
-        description: 'Default EterX agent',
-        activeClass: 'border-white/[0.16] bg-white/[0.055] text-white hover:bg-white/[0.08] hover:border-white/[0.24]',
-      };
-    }
-    if (selectedAgent === 'autonomous') {
+    if (!selectedAgent || selectedAgent === 'autonomous') {
       return {
         // Legacy state is migrated by the parent. Keep the fallback neutral
         // during that migration so Autonomous is never shown as the worker.
         label: 'General',
         description: 'Default EterX agent',
-        activeClass: 'border-white/[0.16] bg-white/[0.055] text-white hover:bg-white/[0.08] hover:border-white/[0.24]',
+        Icon: Brain,
       };
     }
     const codingMode = getCodingMode(selectedAgent);
@@ -1460,7 +1457,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return {
         label: codingMode.label,
         description: codingMode.description,
-        activeClass: 'border-white/[0.16] bg-white/[0.055] text-white hover:bg-white/[0.08] hover:border-white/[0.24]',
+        Icon: codingMode.id === 'coding-lite' ? Terminal : CodeXml,
       };
     }
     const serverAgent = availableAgents.find(agent => agent.agentId === selectedAgent);
@@ -1468,7 +1465,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     return {
       label: serverAgent?.name || storedAgent?.name || selectedAgentName || selectedAgent,
       description: serverAgent?.presentation?.description || serverAgent?.mission || storedAgent?.description || 'Custom-built agent',
-      activeClass: 'border-white/[0.18] bg-white/[0.065] text-white hover:bg-white/[0.09] hover:border-white/[0.26]',
+      Icon: Bot,
     };
   }, [availableAgents, chatMode, selectedAgent, selectedAgentName, storedAgents]);
 
@@ -2523,6 +2520,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : undefined;
   }, [activeThinkingOptions, normalizedActiveThinkingLevel]);
   const modelDisplayLabel = selectedModel?.label ?? 'Select a model';
+  const modelFastEnabled = selectedModel ? getModelFastMode(selectedModel.optionKey) === true : false;
 
   // Normalize this composer's active level without rewriting model defaults.
   // Only an explicit thinking-level edit should persist a new default; a
@@ -2574,8 +2572,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       const rounded = Math.ceil(width);
       if (rounded === lastWidth) return;
       lastWidth = rounded;
-      const layout = width < 720 ? 'compact' : 'inline';
-      if (el.dataset.railLayout !== layout) el.dataset.railLayout = layout;
       dock?.style.setProperty('--eterx-composer-actual-width', `${rounded}px`);
     };
 
@@ -2593,6 +2589,44 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       dock?.style.removeProperty('--eterx-composer-actual-width');
     };
   }, []);
+
+  useLayoutEffect(() => {
+    const shell = composerShellRef.current;
+    const controls = composerControlsRef.current;
+    const modelContent = modelButtonContentRef.current;
+    if (!shell || !controls || !modelContent) return;
+
+    const fits = () => controls.scrollWidth <= controls.clientWidth
+      && modelContent.scrollWidth <= modelContent.clientWidth;
+    const updateRailLayout = () => {
+      if (!controls.clientWidth) return;
+
+      // Check the real labels and controls in priority order. Fixed breakpoints
+      // cannot account for the selected model, agent, or active dictation controls.
+      shell.dataset.railLayout = 'inline';
+      if (fits()) return;
+      if (showAgentSelector) {
+        shell.dataset.railLayout = 'compact';
+        if (fits()) return;
+      }
+      shell.dataset.railLayout = 'minimal';
+      setShowContextUsagePanel(false);
+    };
+
+    updateRailLayout();
+    const observer = new ResizeObserver(updateRailLayout);
+    observer.observe(controls);
+    const dictationControl = controls.querySelector('.eterx-composer-dictation-control');
+    if (dictationControl) observer.observe(dictationControl);
+    const fonts = document.fonts;
+    fonts.addEventListener('loadingdone', updateRailLayout);
+    return () => {
+      observer.disconnect();
+      fonts.removeEventListener('loadingdone', updateRailLayout);
+    };
+  }, [activeAgentDisplay.label, hasContextUsage, isCompressed, isLiveActive, modelDisplayLabel,
+    modelFastEnabled, selectedThinkingLevel?.label, showAgentSelector, showComposerControls,
+    showComposerPermissions, showVoiceControls]);
 
   // The composer is an absolute overlay. Keep the feed's bottom inset equal
   // to the complete dock height, including the queued-follow-up rail, so the
@@ -3767,7 +3801,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>)}
 
           {!isLiveActive && (
-          <div className={`eterx-chat-controls ${ isCompressed ? 'px-2.5' : 'px-3.5' } mt-0 relative z-10 transition-all duration-300`}>
+          <div ref={composerControlsRef} className={`eterx-chat-controls ${ isCompressed ? 'px-2.5' : 'px-3.5' } mt-0 relative z-10 transition-all duration-300`}>
             <div className="eterx-chat-controls-left">
               <Tooltip text="Attach images, PDFs, Office files, code, audio, or video" side="top">
                 <button
@@ -3833,7 +3867,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
             <div className="eterx-chat-controls-right flex items-center gap-1.5">
               {/* Context usage indicator: show the current chat's configured window and usage. */}
-              {contextUsage && Number.isFinite(contextUsage.contextWindow) && contextUsage.contextWindow > 0 && (() => {
+              {showComposerControls && hasContextUsage && (() => {
                 const safeContextWindow = Math.max(1, Math.round(contextUsage!.contextWindow));
                 const safeUsedTokens = Math.max(0, Math.round(
                   Number.isFinite(contextUsage!.usedTokens) ? contextUsage!.usedTokens : 0,
@@ -3904,7 +3938,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </Tooltip>
                 );
               })()}
-              {!isAgentBuilder && !executionContextLocked && (
+              {showAgentSelector && (
                 <div ref={agentSelectorRef} className="eterx-agent-selector relative min-w-0">
                   <button
                     type="button"
@@ -3922,18 +3956,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2.5 pr-1' : 'max-w-[232px] pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' } ${ showAgentMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                        <svg
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          className="eterx-agent-ui-icon eterx-selector-icon h-4 w-4 shrink-0 opacity-90 transition-opacity duration-200 text-[#F4F4F4]"
-                        >
-                          <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96-.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-4.16Z" />
-                          <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96-.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-4.16Z" />
-                        </svg>
+                        <activeAgentDisplay.Icon
+                          className="eterx-agent-ui-icon eterx-selector-icon h-4 w-4 shrink-0"
+                          strokeWidth={1.85}
+                          aria-hidden="true"
+                        />
                         <span className="eterx-selector-label min-w-0 truncate text-[14px] font-semibold tracking-normal transition-colors text-[#F4F4F4]">
                           {activeAgentDisplay.label}
                         </span>
@@ -4120,7 +4147,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
                   className={`eterx-model-button ${ isCompressed ? 'mr-0 max-w-[160px] pl-2.5 pr-1' : 'mr-1 pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                 >
-                  <span className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
+                  <span ref={modelButtonContentRef} className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
                     onWheel={event => {
                       const label = event.currentTarget;
                       if (event.ctrlKey || label.scrollWidth <= label.clientWidth) return;
@@ -4128,7 +4155,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       label.scrollLeft += delta * (event.deltaMode === 1 ? 16 : 1);
                       event.stopPropagation();
                     }}>
-                      {selectedModel && getModelFastMode(selectedModel.optionKey) === true && (
+                      {modelFastEnabled && (
                         <Zap role="img" aria-label="Speed mode enabled"
                           className="eterx-model-fast-indicator size-3.5 shrink-0 fill-current">
                           <title>Speed mode enabled</title>
