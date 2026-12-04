@@ -1729,9 +1729,7 @@ const isHiddenStatusOnlyLog = (log: any) => {
 };
 
 const formatWorkElapsed = (seconds: number | null) => {
-  if (seconds === null) return '';
-  const safeSeconds = Math.max(0, Math.floor(seconds));
-  if (safeSeconds === 0) return '<1s';
+  const safeSeconds = Math.max(1, Math.floor(seconds ?? 0));
   const hours = Math.floor(safeSeconds / 3600);
   const minutes = Math.floor((safeSeconds % 3600) / 60);
   const rest = safeSeconds % 60;
@@ -1909,7 +1907,7 @@ const ThoughtSequence = ({
       (log?.type !== 'thought_stream' || shouldRenderThoughtStream(log))
     )
   );
-  // Mount the pill immediately; begin counting only when work arrives.
+  // Use recorded work time when available, with a one-second display minimum.
   const workElapsedSeconds = useWorkElapsedSeconds(isLiveThinking, turnLogs, turnEndedAt, turnStartedAt);
   const workElapsedLabel = formatWorkElapsed(workElapsedSeconds);
 
@@ -1927,14 +1925,11 @@ const ThoughtSequence = ({
             className="eterx-worked-summary-button inline-flex shrink-0 items-center gap-1.5 rounded-md py-1 text-left outline-hidden transition-colors"
           >
             <span className="eterx-worked-summary-label py-[1px] text-[13px] font-semibold leading-[1.4] tracking-normal text-[var(--muted-foreground)]">
-              <span>{workElapsedLabel
-                ? isLiveThinking ? 'Working for\u00a0' : 'Worked for\u00a0'
-                : isLiveThinking ? 'Working' : 'Worked'}</span>
-              {workElapsedLabel && <RollingTimeDisplay label={workElapsedLabel} />}
+              <span>{isLiveThinking ? 'Working for\u00a0' : 'Worked for\u00a0'}</span>
+              <RollingTimeDisplay label={workElapsedLabel} />
             </span>
             <ChevronDown className={`eterx-worked-summary-chevron h-3.5 w-3.5 transition-transform ${ isOpen ? '' : '-rotate-90' }`} aria-hidden="true" />
           </button>
-          <div className="eterx-worked-summary-line h-px flex-1 bg-[var(--border)]" />
         </div>
       )}
 
