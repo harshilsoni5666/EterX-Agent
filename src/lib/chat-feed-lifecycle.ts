@@ -26,6 +26,7 @@ const NARRATIVE_TYPES = new Set(['thought', 'thought_stream', 'work_note', 'auto
 
 const TERMINAL_WORK_TEXT =
   /(?:generation stopped by user|agent stopped(?:\s*:|\b)|agent connection (?:failed|did not start)|agent start failed|custom agent (?:start|connection) failed)/i;
+const LEGACY_ANSWER_ERROR_PREFIX = /^Agent (?:Execution Failed|Error|Builder failed)\s*:\s*/i;
 
 export const AGENT_POLL_TIMEOUT_MESSAGES = {
   start: 'Agent connection did not start. Please retry this message.',
@@ -314,9 +315,20 @@ export const isFeedTraceOpen = (log: any): boolean => Boolean(
   )
 );
 
+export const getAnswerFailureStatus = (log: any): 'failed' | 'stopped' | null => {
+  if (log?.type !== 'answer') return null;
+  const status = String(log.status || log.state || log.agentStatus || log.phase || '').trim().toLowerCase();
+  const text = String(log.text || '').trim();
+  if (['stopped', 'cancelled', 'canceled'].includes(status) || /^Stopped by user\.?$/i.test(text)) return 'stopped';
+  if (['failed', 'error'].includes(status) || log.success === false || log.data?.success === false ||
+    LEGACY_ANSWER_ERROR_PREFIX.test(text) || /^Agent Builder returned no response\.?$/i.test(text)) return 'failed';
+  return null;
+};
+
 export const isSettledAnswerTrace = (log: any): boolean => Boolean(
   log?.type === 'answer' &&
   String(log.text || '').trim() &&
+  !getAnswerFailureStatus(log) &&
   !isFeedTraceOpen(log)
 );
 
@@ -367,7 +379,7 @@ export const isTerminalWorkTrace = (log: any): boolean => {
 
   const rawType = String(log.type || '').toLowerCase();
   const type = rawType.trim();
-  const terminalType = TERMINAL_WORK_TYPES.has(type);
+  const terminalType = TERMINAL_WORK_TYPES.has(type) || getAnswerFailureStatus(log) !== null;
   const terminalStatus = (log.mainTurnTerminal === true || TERMINAL_STATUS_TYPES.has(rawType)) &&
     TERMINAL_WORK_STATUSES.has(String(log.status || '').trim().toLowerCase());
   if (!terminalType && !terminalStatus && !TERMINAL_TEXT_TYPES.has(type)) return false;
@@ -408,7 +420,9 @@ export const reconcileTerminalRunNotices = (logs: any[]): any[] => {
   const result: any[] = [];
   const notices = new Map<string, number>();
   let boundary: any = null;
-  for (const log of logs) {
+  for (const trace of logs) {
+    const failedAnswer = getAnswerFailureStatus(trace);
+    const log = failedAnswer ? { ...trace, type: 'agent_status', status: failedAnswer, phase: undefined } : trace;
     if (isFeedTurnBoundary(log)) {
       boundary = log;
       // Even malformed legacy turns reusing IDs remain separate occurrences.
@@ -439,7 +453,7 @@ export const reconcileTerminalRunNotices = (logs: any[]): any[] => {
       !['completed', 'complete', 'success'].includes(status);
     const runId = String(log?.runId || boundary?.runId || '').trim();
     const turnId = String(log?.turnId || boundary?.turnId || log?._feedBoundaryId || '').trim();
-    const outcome = stopped ? 'stopped' : `error:${detail.replace(/^agent (?:stopped|error)\s*:\s*/i, '').toLowerCase()}`;
+    const outcome = stopped ? 'stopped' : `error:${detail.replace(LEGACY_ANSWER_ERROR_PREFIX, '').replace(/^agent stopped\s*:\s*/i, '').toLowerCase()}`;
     const key = isNotice && (runId || turnId) ? JSON.stringify([
       log?.ownerChatId || log?.chatId || boundary?.ownerChatId || boundary?.chatId || '',
       runId, turnId, outcome,
@@ -925,6 +939,8 @@ export const mergeUserTurnBoundaries = (previous: any, incoming: any): any => {
     _feedBoundaryId: previous?._feedBoundaryId || incoming?._feedBoundaryId || undefined,
     _feedBoundaryOrder: previous?._feedBoundaryOrder ?? incoming?._feedBoundaryOrder,
     text: visibleText,
+    ...(previous.isSteered === true || incoming.isSteered === true ||
+      previous._queuedFollowUp === true || incoming._queuedFollowUp === true ? { isSteered: true } : {}),
     _queuedFollowUp: previous?._queuedFollowUp === false || incoming?._queuedFollowUp === false ||
       (incoming?._queuedFollowUp !== true && incoming?._recoveredBoundary !== true && incoming?._traceIdx != null)
       ? false : merged?._queuedFollowUp,
@@ -1346,11 +1362,13 @@ const settleLifecycleTrace = (log: any, endedAt: number, status = 'completed'): 
     isStreaming: false,
     isLiveTyping: false,
     streamState: 'closed',
-    status: status === 'error'
-      ? 'error'
-      : ['stopped', 'cancelled', 'canceled'].includes(status)
-        ? 'stopped'
-        : 'completed',
+    status: log.type === 'answer' && status !== 'completed'
+      ? 'interrupted'
+      : status === 'error'
+        ? 'error'
+        : ['stopped', 'cancelled', 'canceled'].includes(status)
+          ? 'stopped'
+          : 'completed',
     endTime: safeEnd,
     ...(settledDuration !== undefined ? { durationMs: settledDuration } : {}),
   };

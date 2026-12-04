@@ -49,6 +49,12 @@ export function steeringMessageIds(log: any): string[] {
   return [...new Set(ids.map(id => String(id || '').trim()).filter(Boolean))];
 }
 
+export function isSteeredUserMessage(log: any): boolean {
+  return log?.type === 'steering_received' || (log?.type === 'user_action' && (
+    log.isSteered === true || steeringMessageIds(log).length > 0 || String(log.runId || '').startsWith('queued_')
+  ));
+}
+
 export function upsertQueuedSteering(logs: any[], incoming: any): void {
   const id = normalizeAdmissionId(String(incoming.steeringId || ''));
   const index = id ? logs.findIndex(log => log?.type === 'steering_queued' &&
@@ -149,7 +155,7 @@ export function reconcileQueuedTurnDelivery(logs: any[]): any[] {
     if (log?.type !== 'user_action' || log._queuedFollowUp !== true) return log;
     const turn = String(log.turnId || log.runId || '').trim();
     if (!turn || !activity.has(scope(log, turn))) return log;
-    return { ...log, _queuedFollowUp: false, _hiddenRecoveredBoundary: undefined };
+    return { ...log, isSteered: true, _queuedFollowUp: false, _hiddenRecoveredBoundary: undefined };
   });
 }
 

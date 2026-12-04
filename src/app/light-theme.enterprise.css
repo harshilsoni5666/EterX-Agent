@@ -2632,7 +2632,7 @@
 }
 
 :root[data-theme="dark"] .eterx-chat-feed-user-bubble {
-  background: #2D2D2D !important;
+  background: #0C0C0C !important;
 }
 
 :root[data-theme="light"] .eterx-assistant-answer-body,

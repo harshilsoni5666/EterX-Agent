@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
-import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight } from 'lucide-react';
+import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, ArrowLeftRight, CornerUpRight } from 'lucide-react';
 import { InlineRunNotice } from './inline-run-notice';
 import { UserMessageText } from './user-message-text';
 import { openChatImage } from './image-gallery';
@@ -25,14 +25,14 @@ import { markdownComponents, normalizeMarkdownForRendering, remarkPlugins, rehyp
 import { LocalFileLinkChip, LocalFileWorkspaceContext, LocalFilePathsContext, decodeLocalFileHref } from './local-file-link';
 import { collectWorkspaceTouches, isWorkspaceTouchTrace } from '../../lib/workspace-paths';
 import { useTraceSelection } from '../../lib/use-trace-selection';
-import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
+import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
 import { shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { isLiveUserVisibleTrace } from '../../lib/agent/trace-visibility';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
 import { isDocumentPreviewFile } from '../../lib/document-preview-types';
 import { normalizeLifecycleTimestamp, useLifecycleElapsedMs } from './lifecycle-clock';
-import { projectSteeringDelivery, sameUserAdmission, userAdmissionKey } from '../../lib/steering-delivery';
+import { isSteeredUserMessage, projectSteeringDelivery, sameUserAdmission, userAdmissionKey } from '../../lib/steering-delivery';
 import { visibleUserRequest } from '../../lib/chat-user-payload';
 import { formatUnknownError } from '../../lib/agent/error-format';
 import { mergeFeedTracePayload } from '../../lib/chat-feed-lifecycle';
@@ -45,6 +45,19 @@ import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-us
 import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useActivityScrollHandoff } from './use-activity-scroll-handoff';
+import { ModelProviderIconAsset } from '../ui/provider-icon';
+import { parseModelEntryKey } from '../../lib/agent/model-selector-store';
+import { formatModelName } from '../../lib/agent/model-presentation';
+import { subscriptionModelLabel } from '../../lib/subscription-models-client';
+
+export type ChatModelHandoff = {
+  type: 'model_handoff';
+  id: string;
+  timestamp: number;
+  fromModel: string;
+  toModel: string;
+  subAgentId?: string;
+};
 
 export interface FocusedQuestion extends FocusQuestionTarget {
   ledger: LiveChatLedger;
@@ -1714,12 +1727,6 @@ const countVisibleWorkflowActions = (logs: any[]) => {
   return identities.size;
 };
 
-/**
- * CollapsibleThinking â€” wraps ThinkingProcess.
- * While thinking: always open (live).
- * After answer delivered: auto-collapses to a compact "N steps" pill.
- * User can click to expand/re-read the full work.
- */
 const isHiddenStatusOnlyLog = (log: any) => {
   // These records carry state used elsewhere in the UI but have no standalone
   // chat representation. User-facing notes, progress, model status, errors,
@@ -1729,9 +1736,7 @@ const isHiddenStatusOnlyLog = (log: any) => {
 };
 
 const formatWorkElapsed = (seconds: number | null) => {
-  if (seconds === null) return '';
-  const safeSeconds = Math.max(0, Math.floor(seconds));
-  if (safeSeconds === 0) return '<1s';
+  const safeSeconds = Math.max(1, Math.floor(seconds ?? 0));
   const hours = Math.floor(safeSeconds / 3600);
   const minutes = Math.floor((safeSeconds % 3600) / 60);
   const rest = safeSeconds % 60;
@@ -1833,30 +1838,25 @@ const renderFeedContextCompaction = (log: any) => <ContextCompactionNotice log={
 const EMPTY_LIVE_SEQUENCE_LOGS: any[] = [];
 
 const ThoughtSequence = ({
-  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasAnswer, showLiveIndicator = false, pendingIndicatorMode, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
-}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasAnswer: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
+  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, pendingIndicatorMode, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
+}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, pendingIndicatorMode?: TurnPendingMode, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
   const showThinkingInContainer = React.useContext(ShowThinkingInContainerContext);
   // The trace stream is more precise than the briefly stale global running
   // flag. Scan the whole turn: terminal events are often followed by late
   // cleanup traces, and a final answer itself conclusively ends work timing.
   const turnLogs = React.useMemo(() => [...logs, ...liveLogs], [logs, liveLogs]);
   const isLiveThinking = React.useMemo(
-    () => isTurnWorkActive(isThinking, hasAnswer, turnLogs),
-    [hasAnswer, isThinking, turnLogs],
+    () => isTurnWorkActive(isThinking, hasSettledAnswer, turnLogs),
+    [hasSettledAnswer, isThinking, turnLogs],
   );
-  // Mount active work open on its first paint. Settled/restored work starts
-  // collapsed; it should not briefly expose its full history during hydration.
-  const [open, setOpen] = React.useState(() => isLiveThinking);
+  // Keep work visible when it is the only response. Answered history starts
+  // collapsed, and an answer arriving live keeps the current disclosure state.
+  const [open, setOpen] = React.useState(() => !hasSettledAnswer);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const anchorFrameRef = React.useRef<number | null>(null);
   const userControlledOpenRef = React.useRef(false);
 
-  const setOpenPreservingViewport = React.useCallback((nextOpen: boolean, preserveViewport = false) => {
-    if (!preserveViewport) {
-      setOpen(nextOpen);
-      return;
-    }
-
+  const setOpenPreservingViewport = React.useCallback((nextOpen: boolean) => {
     const collapsible = containerRef.current;
     const chatContainer = collapsible?.closest<HTMLElement>('.eterx-chat-feed-scroll') ?? null;
     const messageGroup = collapsible?.closest<HTMLElement>('.eterx-chat-message-group') ?? null;
@@ -1886,15 +1886,14 @@ const ThoughtSequence = ({
   }, []);
 
   React.useEffect(() => {
-    if (userControlledOpenRef.current) return;
-    if (isLiveThinking) {
-      setOpenPreservingViewport(true, false);
+    if (!hasSettledAnswer && !open && !userControlledOpenRef.current) {
+      setOpenPreservingViewport(true);
     }
-  }, [isLiveThinking, setOpenPreservingViewport]);
+  }, [hasSettledAnswer, open, setOpenPreservingViewport]);
 
   const toggleOpen = () => {
     userControlledOpenRef.current = true;
-    setOpenPreservingViewport(!open, true);
+    setOpenPreservingViewport(!open);
   };
 
   const isOpen = open;
@@ -1909,7 +1908,7 @@ const ThoughtSequence = ({
       (log?.type !== 'thought_stream' || shouldRenderThoughtStream(log))
     )
   );
-  // Mount the pill immediately; begin counting only when work arrives.
+  // Use recorded work time when available, with a one-second display minimum.
   const workElapsedSeconds = useWorkElapsedSeconds(isLiveThinking, turnLogs, turnEndedAt, turnStartedAt);
   const workElapsedLabel = formatWorkElapsed(workElapsedSeconds);
 
@@ -1927,14 +1926,11 @@ const ThoughtSequence = ({
             className="eterx-worked-summary-button inline-flex shrink-0 items-center gap-1.5 rounded-md py-1 text-left outline-hidden transition-colors"
           >
             <span className="eterx-worked-summary-label py-[1px] text-[13px] font-semibold leading-[1.4] tracking-normal text-[var(--muted-foreground)]">
-              <span>{workElapsedLabel
-                ? isLiveThinking ? 'Working for\u00a0' : 'Worked for\u00a0'
-                : isLiveThinking ? 'Working' : 'Worked'}</span>
-              {workElapsedLabel && <RollingTimeDisplay label={workElapsedLabel} />}
+              <span>{isLiveThinking ? 'Working for\u00a0' : 'Worked for\u00a0'}</span>
+              <RollingTimeDisplay label={workElapsedLabel} />
             </span>
             <ChevronDown className={`eterx-worked-summary-chevron h-3.5 w-3.5 transition-transform ${ isOpen ? '' : '-rotate-90' }`} aria-hidden="true" />
           </button>
-          <div className="eterx-worked-summary-line h-px flex-1 bg-[var(--border)]" />
         </div>
       )}
 
@@ -1962,7 +1958,7 @@ const ThoughtSequence = ({
 };
 
 const RENDER_RELEVANT_LOG_FIELDS = [
-  'id', 'admissionId', 'steeringIds', 'steeringMessages', 'deliveryState', '_queuedFollowUp', '_traceIdx', 'type', 'text', 'secondary', 'output', 'content',
+  'id', 'admissionId', 'steeringId', 'steeringIds', 'steeringMessages', 'isSteered', 'deliveryState', '_queuedFollowUp', '_traceIdx', 'type', 'text', 'secondary', 'output', 'content',
   'importedFrom', 'importPresentationVersion', 'importRevision', 'historical',
   'timestamp', 'startTime', 'endTime', 'streamStartedAt', 'isStreaming', 'isLiveTyping',
   'wasStreaming', 'isLive', 'streamState', 'final', 'done', 'answerId', 'spokenText', 'noteId', 'thoughtId',
@@ -2135,13 +2131,20 @@ const ChatFeedMessageGroup = React.memo(({
       <div className="eterx-feed-entry" data-message-role="user" data-date-divider={dateLabel ? 'true' : undefined}>
         {dateLabel && <ChatDateDivider label={dateLabel} />}
       <div data-chat-group-index={groupIdx} className="eterx-chat-message-group mt-8 mb-3 flex w-full scroll-m-20 justify-end group/user">
-        <div className={`relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
+        <div className={`eterx-user-message-row relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
           <div className="eterx-user-message-content flex min-w-0 flex-col items-end gap-2">
 
             {delegatedSource && (
               <div className="eterx-delegated-source-header mb-1.5 w-full border-b border-white/[0.09] pb-1.5 text-left text-[11px] font-medium tracking-[0.01em] text-white/55">
                 {delegatedSource}
               </div>
+            )}
+
+            {!delegatedSource && isSteeredUserMessage(first) && (
+              <span className="eterx-user-steer-label -mb-1 inline-flex items-center gap-1 pr-1 text-xs leading-4 text-[var(--muted-foreground)]">
+                <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                Steer
+              </span>
             )}
 
             {first.attachments && first.attachments.length > 0 && (
@@ -2177,7 +2180,7 @@ const ChatFeedMessageGroup = React.memo(({
                             else openChatImage(e.currentTarget, previewUrl, chatMedia.filter(item => item.mimeType.startsWith('image/')).map(item => item.previewUrl));
                           }
                         }}
-                        className={`relative group ${first.attachments.length === 1 ? 'h-[144px] w-[192px]' : 'h-[96px] w-[112px]'} max-w-full shrink-0 cursor-pointer overflow-hidden rounded-[14px] border border-[var(--border)] shadow-none transition-colors hover:opacity-90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current`}
+                        className={`eterx-user-media-attachment relative group ${first.attachments.length === 1 ? 'h-[144px] w-[192px]' : 'h-[96px] w-[112px]'} max-w-full shrink-0 cursor-pointer overflow-hidden rounded-[14px] shadow-none transition-colors hover:opacity-90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current`}
                         aria-label={`Preview ${ fileName }`}
                       >
                         {isVideo ? (
@@ -2320,7 +2323,7 @@ const ChatFeedMessageGroup = React.memo(({
   const answerTurnIsActive = isThinkingTurn || isLiveSessionActive;
   const cachedAnswer = lastKnownAnswerRef.current;
   const answerWasRetracted = cachedAnswer && group.some(log => {
-    if (!log || !['answer_cancel', 'work_note'].includes(log.type)) return false;
+    if (!log || !['answer_cancel', 'work_note', 'agent_status'].includes(log.type)) return false;
     if (cachedAnswer.runId && log.runId && cachedAnswer.runId !== log.runId) return false;
     if (cachedAnswer.turnId && log.turnId && cachedAnswer.turnId !== log.turnId) return false;
     const samePresentation = cachedAnswer._feedPresentationId && log._feedPresentationId === cachedAnswer._feedPresentationId;
@@ -2557,7 +2560,7 @@ const ChatFeedMessageGroup = React.memo(({
             ))}
             isThinking={groupIsThinking && isLastThoughts}
             isLast={isLastThoughts}
-            hasAnswer={hasSettledAnswer && isLastThoughts}
+            hasSettledAnswer={hasSettledAnswer}
             showLiveIndicator={!displayFinalAnswer && segIdx === segments.length - 1}
             pendingIndicatorMode={segIdx === 0 ? pendingIndicatorMode : undefined}
             stepCount={stepCount}
@@ -2726,6 +2729,31 @@ const ChatDateDivider = React.memo(({ label }: { label: string }) => (
   </div>
 ));
 
+function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
+  const previous = parseModelEntryKey(handoff.fromModel);
+  const next = parseModelEntryKey(handoff.toModel);
+  if (!next) return null;
+  return (
+    <div className="eterx-chat-model-handoff">
+      <div className="eterx-chat-model-handoff-label">
+        <span className="eterx-chat-model-handoff-part">
+          <ArrowLeftRight size={14} aria-hidden="true" />
+          Context handoff
+        </span>
+        <span className="eterx-chat-model-handoff-part eterx-chat-model-handoff-previous">
+          {previous && <ModelProviderIconAsset provider={previous.provider} className="size-4 shrink-0" />}
+          {previous ? subscriptionModelLabel(previous.provider, previous.modelId) || formatModelName(previous.modelId) : 'Automatic'}
+        </span>
+        <ArrowRight size={14} aria-hidden="true" />
+        <span className="eterx-chat-model-handoff-part">
+          <ModelProviderIconAsset provider={next.provider} className="size-4 shrink-0" />
+          {subscriptionModelLabel(next.provider, next.modelId) || formatModelName(next.modelId)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 const ChatFeedContent = React.memo<ChatFeedProps>(({
   scrollContainerId = 'chat-container',
   focusedQuestion,
@@ -2742,10 +2770,14 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const workspaceLogs = useTraceSelection(incomingTraceLogs, isWorkspaceTouchTrace);
   const localFilePaths = useMemo(() => collectWorkspaceTouches(workspaceLogs, chatId || '', workspacePath)
     .filter(item => item.kind === 'file').map(item => item.path), [workspaceLogs, chatId, workspacePath]);
-  const steeringDelivery = useMemo(
-    () => projectSteeringDelivery(Array.isArray(incomingTraceLogs) ? incomingTraceLogs : []),
-    [incomingTraceLogs],
-  );
+  const { steeringDelivery, modelHandoffs } = useMemo(() => {
+    const logs = Array.isArray(incomingTraceLogs) ? incomingTraceLogs : [];
+    return {
+      steeringDelivery: projectSteeringDelivery(logs.filter(log => log?.type !== 'model_handoff')),
+      modelHandoffs: logs.filter((log): log is ChatModelHandoff => log?.type === 'model_handoff')
+        .sort((left, right) => left.timestamp - right.timestamp),
+    };
+  }, [incomingTraceLogs]);
   // The selected chat ledger is already normalized and owner-stamped upstream.
   // Do not delete rows again at presentation time: a briefly stale owner field
   // used to make a query, Thought, or action vanish while the ledger repaired.
@@ -3007,8 +3039,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const conversationIdentity = String(chatId || 'new-chat');
 
   const userTurns = useMemo(() => {
-    const ERROR_PATTERNS = ['agent stopped', 'execution failed', 'agent execution', '*agent', 'error:', 'failed:'];
-    const isErrorText = (t: string) => ERROR_PATTERNS.some(p => t.toLowerCase().startsWith(p));
     let turnNumber = 0;
     return groups.map((g, idx) => {
       if (
@@ -3018,7 +3048,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         const nextGroup = groups[idx + 1] || [];
         const hasAssistantGroup = nextGroup.length > 0 && !isFeedTurnBoundary(nextGroup[0]);
         const answerLog = hasAssistantGroup
-          ? [...nextGroup].reverse().find((l: any) => l.type === 'answer' && l.text && !isErrorText(l.text))
+          ? nextGroup.findLast(log => log?.type === 'answer' && log.text && !getAnswerFailureStatus(log))
           : undefined;
         const workNoteLog = !answerLog && hasAssistantGroup
           ? [...nextGroup].reverse().find((log: any) =>
@@ -3093,7 +3123,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [userTurns.length, conversationIdentity, updateNavOverflow]);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const feedContentRef = useRef<HTMLDivElement>(null);
-  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0;
+  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0 || modelHandoffs.length > 0;
   const prevTraceActivityRef = useRef('');
   const shouldAutoFollowRef = useRef(false);
   const userScrollIntentUntilRef = useRef(0);
@@ -3351,6 +3381,22 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   // late-arriving turns, and silently windowing the head of the feed makes
   // users believe history was lost behind a "previous messages" affordance.
   const visibleGroups = groups;
+  const handoffsBeforeGroup = useMemo(() => {
+    const placement = new Map<number, ChatModelHandoff[]>();
+    let groupIndex = 0;
+    for (const handoff of modelHandoffs) {
+      while (groupIndex < visibleGroups.length) {
+        const boundary = visibleGroups[groupIndex][0];
+        if (isFeedTurnBoundary(boundary) && !isHiddenRecoveredUserBoundary(boundary) &&
+            (normalizeWorkTimestamp(boundary.startTime ?? boundary.timestamp) ?? 0) >= handoff.timestamp) break;
+        groupIndex += 1;
+      }
+      const slot = placement.get(groupIndex);
+      if (slot) slot.push(handoff);
+      else placement.set(groupIndex, [handoff]);
+    }
+    return placement;
+  }, [modelHandoffs, visibleGroups]);
   const firstPromptBoundaryGroupIndex = visibleGroups.findIndex(group =>
     group[0]?.type === 'user_action' && !isHiddenRecoveredUserBoundary(group[0])
   );
@@ -3381,7 +3427,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       return `assistant:${ currentOwner }`;
     });
   })();
-  const isEmptyNewChatFeed = traceLogs.length === 0 && !isThinking;
+  const isEmptyNewChatFeed = !hasFeedContent && !isThinking;
   const navigateToTurn = (turn: { idx: number; responseIdx?: number | null }, turnIndex: number) => {
     const scrollToTurn = () => {
       const container = scrollContainerRef.current;
@@ -3621,8 +3667,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   }
 
                   return (
+                    <React.Fragment key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}>
+                      {handoffsBeforeGroup.get(visibleGroupIdx)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
                       <ChatFeedMessageGroup
-                        key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}
                         dateLabel={dateLabel}
                         group={group}
                         groupIdx={groupIdx}
@@ -3642,8 +3689,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         setPreviewUserMessage={setPreviewUserMessage}
                         showTokenCount={showTokenCount}
                       />
+                    </React.Fragment>
                   );
                 })}
+                {handoffsBeforeGroup.get(visibleGroups.length)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
 
                 </TextPlaybackScope>
                 {/* Pending messages occupy ordinary document space. They do
