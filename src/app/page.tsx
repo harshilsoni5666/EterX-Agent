@@ -36,7 +36,7 @@ import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
 import { ChatInput } from '../components/layout/chat-input';
-import { ChatFeed, type FocusedQuestion } from '../components/chat/chat-feed';
+import { ChatFeed, type ChatModelHandoff, type FocusedQuestion } from '../components/chat/chat-feed';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
@@ -1451,6 +1451,7 @@ function DeepWorkUI() {
   // Keep the first render identical on the server and client. Browser-stored
   // model preferences are applied by the settings effect after hydration.
   const [activeModelSelection, setActiveModelSelection] = useState<string>(AUTO_MODEL_SELECTION);
+  const [draftModelHandoffs, setDraftModelHandoffs] = useState<Record<string, ChatModelHandoff[]>>({});
   const composerRuntimeSelectionRef = useRef({
     modelSelection: activeModelSelection,
     // Keep the complete composer selection stable during SSR hydration. The
@@ -1839,7 +1840,25 @@ function DeepWorkUI() {
     updateComposerState(state => ({ ...state, agentMode: mode }));
   }, [updateComposerState]);
 
-  const handleModelSelectionChange = useCallback((selection: string) => {
+  const recordModelHandoff = (chatId: string | null, fromModel: string, toModel: string, subAgentId?: string) => {
+    if (fromModel === toModel || !parseModelEntryKey(toModel)) return;
+    const handoff: ChatModelHandoff = {
+      type: 'model_handoff', id: crypto.randomUUID(), timestamp: Date.now(), fromModel, toModel,
+      ...(subAgentId ? { subAgentId } : {}),
+    };
+    if (chatId && chatsRef.current.some(chat => chat.id === chatId)) {
+      setChatLogsById(chatId, logs => [...logs, handoff]);
+    } else {
+      const owner = chatId || terminalDraftIdRef.current;
+      setDraftModelHandoffs(previous => ({ ...previous, [owner]: [...(previous[owner] || []), handoff] }));
+    }
+  };
+
+  const handleModelSelectionChange = useEventCallback((selection: string) => {
+    const owner = activeChatIdRef.current;
+    const previousSelection = composerStatesRef.current[composerStateKey(owner, 'main')]?.chatModelSelection
+      || effectiveMainModelSelection;
+    recordModelHandoff(owner, previousSelection, selection);
     const parsedSelection = parseModelEntryKey(selection);
     const nextMode = parsedSelection
       ? MODEL_PROVIDER_MODE[parsedSelection.provider]
@@ -1853,7 +1872,7 @@ function DeepWorkUI() {
       chatModelSelection: selection,
       agentMode: nextMode,
     }));
-  }, [updateComposerState]);
+  });
 
   useEffect(() => {
     const refreshProxyModels = () => {
@@ -12785,13 +12804,15 @@ function DeepWorkUI() {
       } else {
         pendingTemporaryTitlesRef.current.delete(chatIdToUse);
       }
+      const handoffOwner = sendTarget.fromFreshComposer ? draftOwnerAtSend : chatIdToUse;
+      const initialLogs = [...(draftModelHandoffs[handoffOwner] || []), userLog];
       const newChat: ChatSession = {
         id: chatIdToUse,
         title: initialTitle,
         titleState: hasRequestedInitialTitle ? 'manual' : 'temporary',
         titleUpdatedAt: Date.now(),
         updatedAt: Date.now(),
-        traceLogs: [userLog],
+        traceLogs: initialLogs,
         chatInstructions,
         modelSelection: requestedRunModelSelection,
         workspacePath: executionWorkspacePath,
@@ -12807,7 +12828,14 @@ function DeepWorkUI() {
         void persistChats();
         return updated;
       });
-      if (!runOptionsOverride?.backgroundChat) setTraceLogs([userLog]);
+      if (!runOptionsOverride?.backgroundChat) setTraceLogs(initialLogs);
+      if (draftModelHandoffs[handoffOwner]) {
+        setDraftModelHandoffs(previous => {
+          const next = { ...previous };
+          delete next[handoffOwner];
+          return next;
+        });
+      }
 
       const titleChatId = chatIdToUse;
       const initialTitleHistory = [{ role: 'user', parts: [{ text: promptText }] }];
@@ -14270,6 +14298,8 @@ function DeepWorkUI() {
   connectProxyRunRef.current = refreshSideProxyRun;
   const sideChatActions: SideChatActions = {
     openMain: id => loadChat(id),
+    onModelSelectionChange: recordModelHandoff,
+    modelHandoffs: id => draftModelHandoffs[id],
     loadProxy: loadProxySnapshot,
     syncProxyModel: async id => {
       await waitForProxyControlWrites(id);
@@ -15510,21 +15540,24 @@ function DeepWorkUI() {
     });
     return () => { cancelled = true; };
   }, [activeChatId, effectiveMainModelSelection, proxyEnabled, proxyFollowChatModel, proxyChatHistoryChatId]);
-  const handleSubAgentModelSelectionChange = useCallback((selection: string) => {
+  const handleSubAgentModelSelectionChange = useEventCallback((selection: string) => {
     if (!activeChatId || !activeSubAgentTab) {
       handleModelSelectionChange(selection);
       return;
     }
     const selectionKey = `${ activeChatId }::${ activeSubAgentTab }`;
+    const surfaceKey = composerStateKey(activeChatId, activeSubAgentTab);
+    const previousSelection = composerStatesRef.current[surfaceKey]?.chatModelSelection || effectiveSubAgentModelSelection;
+    recordModelHandoff(activeChatId, previousSelection, selection, activeSubAgentTab);
     setSubAgentNextModelSelections(previous => ({
       ...previous,
       [selectionKey]: selection,
     }));
     updateComposerStateAtKey(
-      composerStateKey(activeChatId, activeSubAgentTab),
+      surfaceKey,
       state => ({ ...state, chatModelSelection: selection }),
     );
-  }, [activeChatId, activeSubAgentTab, handleModelSelectionChange, updateComposerStateAtKey]);
+  });
   const activeSubAgentMode = activeSubAgentRuntime?.mode
     ? String(activeSubAgentRuntime.mode) as MainAgentMode
     : agentMode;
@@ -15978,7 +16011,11 @@ function DeepWorkUI() {
     measure();
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
   }, [workPanelOpen, showProxyChat, proxyAgentSelected, proxyChatWindow, activeChatId, workspaceControls.open]);
-  const effectiveDisplayLogs = activeSubAgentTab && !autonomousSelected ? subAgentDisplayLogs : displayTraceLogs;
+  const currentDraftHandoffs = activeChatId ? undefined : draftModelHandoffs[terminalDraftId];
+  const effectiveDisplayLogs = useMemo(() => {
+    if (activeSubAgentTab && !autonomousSelected) return subAgentDisplayLogs;
+    return currentDraftHandoffs?.length ? [...currentDraftHandoffs, ...displayTraceLogs] : displayTraceLogs;
+  }, [activeSubAgentTab, autonomousSelected, currentDraftHandoffs, displayTraceLogs, subAgentDisplayLogs]);
   const mainTurnWorkActive = useMemo(() => {
     let latestBoundaryIndex = -1;
     for (let index = displayTraceLogs.length - 1; index >= 0; index -= 1) {

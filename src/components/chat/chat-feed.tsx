@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
-import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, CornerUpRight } from 'lucide-react';
+import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, ArrowLeftRight, CornerUpRight } from 'lucide-react';
 import { InlineRunNotice } from './inline-run-notice';
 import { UserMessageText } from './user-message-text';
 import { openChatImage } from './image-gallery';
@@ -45,6 +45,19 @@ import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-us
 import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useActivityScrollHandoff } from './use-activity-scroll-handoff';
+import { ModelProviderIconAsset } from '../ui/provider-icon';
+import { parseModelEntryKey } from '../../lib/agent/model-selector-store';
+import { formatModelName } from '../../lib/agent/model-presentation';
+import { subscriptionModelLabel } from '../../lib/subscription-models-client';
+
+export type ChatModelHandoff = {
+  type: 'model_handoff';
+  id: string;
+  timestamp: number;
+  fromModel: string;
+  toModel: string;
+  subAgentId?: string;
+};
 
 export interface FocusedQuestion extends FocusQuestionTarget {
   ledger: LiveChatLedger;
@@ -2118,7 +2131,7 @@ const ChatFeedMessageGroup = React.memo(({
       <div className="eterx-feed-entry" data-message-role="user" data-date-divider={dateLabel ? 'true' : undefined}>
         {dateLabel && <ChatDateDivider label={dateLabel} />}
       <div data-chat-group-index={groupIdx} className="eterx-chat-message-group mt-8 mb-3 flex w-full scroll-m-20 justify-end group/user">
-        <div className={`relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
+        <div className={`eterx-user-message-row relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
           <div className="eterx-user-message-content flex min-w-0 flex-col items-end gap-2">
 
             {delegatedSource && (
@@ -2716,6 +2729,31 @@ const ChatDateDivider = React.memo(({ label }: { label: string }) => (
   </div>
 ));
 
+function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
+  const previous = parseModelEntryKey(handoff.fromModel);
+  const next = parseModelEntryKey(handoff.toModel);
+  if (!next) return null;
+  return (
+    <div className="eterx-chat-model-handoff">
+      <div className="eterx-chat-model-handoff-label">
+        <span className="eterx-chat-model-handoff-part">
+          <ArrowLeftRight size={14} aria-hidden="true" />
+          Context handoff
+        </span>
+        <span className="eterx-chat-model-handoff-part eterx-chat-model-handoff-previous">
+          {previous && <ModelProviderIconAsset provider={previous.provider} className="size-4 shrink-0" />}
+          {previous ? subscriptionModelLabel(previous.provider, previous.modelId) || formatModelName(previous.modelId) : 'Automatic'}
+        </span>
+        <ArrowRight size={14} aria-hidden="true" />
+        <span className="eterx-chat-model-handoff-part">
+          <ModelProviderIconAsset provider={next.provider} className="size-4 shrink-0" />
+          {subscriptionModelLabel(next.provider, next.modelId) || formatModelName(next.modelId)}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 const ChatFeedContent = React.memo<ChatFeedProps>(({
   scrollContainerId = 'chat-container',
   focusedQuestion,
@@ -2732,10 +2770,14 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const workspaceLogs = useTraceSelection(incomingTraceLogs, isWorkspaceTouchTrace);
   const localFilePaths = useMemo(() => collectWorkspaceTouches(workspaceLogs, chatId || '', workspacePath)
     .filter(item => item.kind === 'file').map(item => item.path), [workspaceLogs, chatId, workspacePath]);
-  const steeringDelivery = useMemo(
-    () => projectSteeringDelivery(Array.isArray(incomingTraceLogs) ? incomingTraceLogs : []),
-    [incomingTraceLogs],
-  );
+  const { steeringDelivery, modelHandoffs } = useMemo(() => {
+    const logs = Array.isArray(incomingTraceLogs) ? incomingTraceLogs : [];
+    return {
+      steeringDelivery: projectSteeringDelivery(logs.filter(log => log?.type !== 'model_handoff')),
+      modelHandoffs: logs.filter((log): log is ChatModelHandoff => log?.type === 'model_handoff')
+        .sort((left, right) => left.timestamp - right.timestamp),
+    };
+  }, [incomingTraceLogs]);
   // The selected chat ledger is already normalized and owner-stamped upstream.
   // Do not delete rows again at presentation time: a briefly stale owner field
   // used to make a query, Thought, or action vanish while the ledger repaired.
@@ -3081,7 +3123,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [userTurns.length, conversationIdentity, updateNavOverflow]);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const feedContentRef = useRef<HTMLDivElement>(null);
-  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0;
+  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0 || modelHandoffs.length > 0;
   const prevTraceActivityRef = useRef('');
   const shouldAutoFollowRef = useRef(false);
   const userScrollIntentUntilRef = useRef(0);
@@ -3339,6 +3381,22 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   // late-arriving turns, and silently windowing the head of the feed makes
   // users believe history was lost behind a "previous messages" affordance.
   const visibleGroups = groups;
+  const handoffsBeforeGroup = useMemo(() => {
+    const placement = new Map<number, ChatModelHandoff[]>();
+    let groupIndex = 0;
+    for (const handoff of modelHandoffs) {
+      while (groupIndex < visibleGroups.length) {
+        const boundary = visibleGroups[groupIndex][0];
+        if (isFeedTurnBoundary(boundary) && !isHiddenRecoveredUserBoundary(boundary) &&
+            (normalizeWorkTimestamp(boundary.startTime ?? boundary.timestamp) ?? 0) >= handoff.timestamp) break;
+        groupIndex += 1;
+      }
+      const slot = placement.get(groupIndex);
+      if (slot) slot.push(handoff);
+      else placement.set(groupIndex, [handoff]);
+    }
+    return placement;
+  }, [modelHandoffs, visibleGroups]);
   const firstPromptBoundaryGroupIndex = visibleGroups.findIndex(group =>
     group[0]?.type === 'user_action' && !isHiddenRecoveredUserBoundary(group[0])
   );
@@ -3369,7 +3427,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       return `assistant:${ currentOwner }`;
     });
   })();
-  const isEmptyNewChatFeed = traceLogs.length === 0 && !isThinking;
+  const isEmptyNewChatFeed = !hasFeedContent && !isThinking;
   const navigateToTurn = (turn: { idx: number; responseIdx?: number | null }, turnIndex: number) => {
     const scrollToTurn = () => {
       const container = scrollContainerRef.current;
@@ -3609,8 +3667,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   }
 
                   return (
+                    <React.Fragment key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}>
+                      {handoffsBeforeGroup.get(visibleGroupIdx)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
                       <ChatFeedMessageGroup
-                        key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}
                         dateLabel={dateLabel}
                         group={group}
                         groupIdx={groupIdx}
@@ -3630,8 +3689,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         setPreviewUserMessage={setPreviewUserMessage}
                         showTokenCount={showTokenCount}
                       />
+                    </React.Fragment>
                   );
                 })}
+                {handoffsBeforeGroup.get(visibleGroups.length)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
 
                 </TextPlaybackScope>
                 {/* Pending messages occupy ordinary document space. They do

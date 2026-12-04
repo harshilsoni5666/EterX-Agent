@@ -11682,8 +11682,56 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 .eterx-chat-feed-content > .eterx-feed-entry[data-message-role="user"] + .eterx-feed-entry[data-message-role="user"]:not([data-date-divider="true"]) {
-  padding-top: 8px;
+  padding-top: 10px;
 }
+
+/* Put the earlier message's actions alongside it so adjacent bubbles can sit closer. */
+.eterx-feed-entry[data-message-role="user"]:has(+ .eterx-feed-entry[data-message-role="user"]:not([data-date-divider="true"])) .eterx-user-message-row {
+  padding-bottom: 0;
+}
+
+.eterx-feed-entry[data-message-role="user"]:has(+ .eterx-feed-entry[data-message-role="user"]:not([data-date-divider="true"])) .eterx-user-message-actions {
+  position: static;
+  order: -1;
+  flex-shrink: 0;
+  align-self: flex-end;
+  margin-inline-end: 6px;
+  margin-bottom: 3px;
+}
+
+.eterx-chat-model-handoff {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted-foreground);
+  padding-block: 14px 4px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.eterx-chat-model-handoff::before,
+.eterx-chat-model-handoff::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.eterx-chat-model-handoff-label,
+.eterx-chat-model-handoff-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.eterx-chat-model-handoff-label {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.eterx-chat-model-handoff-previous { color: #6d9dce; }
+:root[data-theme="light"] .eterx-chat-model-handoff-previous { color: #2c679c; }
 
 .eterx-chat-feed-content > .eterx-feed-entry[data-message-role="user"] + .eterx-feed-entry[data-message-role="assistant"]:not([data-date-divider="true"]) {
   padding-top: 12px;
@@ -13371,7 +13419,7 @@ body.eterx-gateway-view section.mt-8 > main {
   margin-top: 0 !important;
 }
 .eterx-user-media-attachment {
-  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 .eterx-user-attachments img { margin: 0; }
