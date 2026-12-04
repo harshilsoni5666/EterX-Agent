@@ -26,7 +26,6 @@ import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissio
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
 import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ListTodo, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';
 import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
-import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { DictationButton } from '../ui/dictation-button';
@@ -4121,7 +4120,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
                   className={`eterx-model-button ${ isCompressed ? 'mr-0 max-w-[160px] pl-2.5 pr-1' : 'mr-1 pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                 >
-                  <div className="flex min-w-0 items-center gap-1.5"
+                  <span className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
                     onWheel={event => {
                       const label = event.currentTarget;
                       if (event.ctrlKey || label.scrollWidth <= label.clientWidth) return;
@@ -4129,24 +4128,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       label.scrollLeft += delta * (event.deltaMode === 1 ? 16 : 1);
                       event.stopPropagation();
                     }}>
-                      {selectedModel ? (
-                        <ModelProviderIconAsset provider={selectedModel.provider} className="eterx-model-provider-icon size-4" />
-                      ) : (
-                        <svg
-                          aria-hidden="true"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          className="eterx-agent-ui-icon eterx-selector-icon h-4 w-4 shrink-0 opacity-90 transition-opacity duration-200 text-[#F4F4F4]"
-                        >
-                          <path d="m12 3-10 5 10 5 10-5-10-5Z" />
-                          <path d="m2 17 10 5 10-5" />
-                          <path d="m2 12 10 5 10-5" />
-                        </svg>
-                      )}
                       {selectedModel && getModelFastMode(selectedModel.optionKey) === true && (
                         <Zap role="img" aria-label="Speed mode enabled"
                           className="eterx-model-fast-indicator size-3.5 shrink-0 fill-current">
@@ -4161,7 +4142,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           {selectedThinkingLevel.label}
                         </span>
                       )}
-                  </div>
+                  </span>
                   <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">
                     <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-[120ms] group-hover:text-white motion-reduce:transition-none ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
                   </span>

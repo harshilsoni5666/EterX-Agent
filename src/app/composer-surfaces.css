@@ -434,6 +434,10 @@
   color: var(--composer-menu-ink) !important;
 }
 
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-model-button {
+  gap: 5px !important;
+}
+
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-rail-layout="compact"] .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
   padding: 0 !important;
   gap: 0 !important;
