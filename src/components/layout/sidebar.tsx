@@ -11,9 +11,9 @@ import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
-import { readRecentProjects, RECENT_PROJECTS_KEY, type RecentProject } from '../../lib/project-folders';
+import { readRecentProjects, RECENT_PROJECTS_KEY, rememberProject, type RecentProject } from '../../lib/project-folders';
 import { buildSidebarNavigation, DEFAULT_SIDEBAR_PREFERENCES, getSidebarProjects, type SidebarChat, type SidebarPreferences } from '../../lib/sidebar-navigation';
-import { isSidebarNavigationPreference, readSidebarPreferences, setSidebarEntries } from '../../lib/sidebar-navigation-preferences';
+import { isSidebarNavigationPreference, readSidebarPreferences, saveSidebarProject, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
 import type { ActiveView } from './workspace-navigation';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
 import { chatWorkspaceKey, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
@@ -31,6 +31,7 @@ import pickerStyles from './project-folder-picker.module.css';
 import sidebarStyles from './sidebar-navigation.module.css';
 import { getPrimaryModifierLabel } from '../../lib/platform';
 import { SidebarHistory, SidebarNavigationDialog, SidebarOrganizationMenu, type SidebarEdit } from './sidebar-navigation';
+import { SidebarProjectDialog } from './sidebar-project-dialog';
 
 const SIDEBAR_DEFAULT_WIDTH = 308;
 const SIDEBAR_LEGACY_DEFAULT_WIDTH = 256;
@@ -1327,6 +1328,9 @@ export const Sidebar = React.memo<SidebarProps>(
   const [navigationPreferences, setNavigationPreferences] = React.useState<SidebarPreferences>(DEFAULT_SIDEBAR_PREFERENCES);
   const [recentProjects, setRecentProjects] = React.useState<RecentProject[]>([]);
   const [navigationEdit, setNavigationEdit] = React.useState<SidebarEdit | null>(null);
+  const [projectDialogTrigger, setProjectDialogTrigger] = React.useState<HTMLButtonElement | null>(null);
+  const [revealProjectKey, setRevealProjectKey] = React.useState<string | null>(null);
+  const clearRevealedProject = React.useCallback(() => setRevealProjectKey(null), []);
   React.useEffect(() => {
     const readPreferences = () => setNavigationPreferences(readSidebarPreferences());
     const readProjects = () => setRecentProjects(readRecentProjects());
@@ -2256,6 +2260,26 @@ export const Sidebar = React.memo<SidebarProps>(
       <SquareCheck size={15} aria-hidden="true" />
     </button>
   );
+  const addProjectButton = (
+    <button type="button" className={sidebarStyles.iconButton} aria-label="Create project" title="Create project"
+      aria-haspopup="dialog" aria-expanded={projectDialogTrigger !== null}
+      onClick={event => setProjectDialogTrigger(event.currentTarget)}>
+      <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+    </button>
+  );
+  const registerProject = (path: string, name: string) => {
+    const key = saveSidebarProject(path, name);
+    const groups = ['projects', `project:${key}`];
+    const sectionId = navigationPreferences.projectSections.get(key);
+    if (navigationPreferences.pinnedProjects.has(key)) groups.push('pinned');
+    else if (sectionId) groups.push(`section:${sectionId}`);
+    setSidebarEntries('hidden-project', [key], null);
+    setSidebarEntries('expanded', groups, 'true');
+    setSidebarOption('organization', 'project');
+    rememberProject(path);
+    setRevealProjectKey(key);
+    setProjectDialogTrigger(null);
+  };
 
   const renderChatSections = (renderChatRow: (chat: ChatSession, listId?: string) => React.ReactNode) => {
     const renderRemainingChats = (chatCount: number) => chatCount > visibleChatCount && (
@@ -2268,12 +2292,13 @@ export const Sidebar = React.memo<SidebarProps>(
       return <SidebarHistory model={navigation} preferences={navigationPreferences} activeChatIds={activeChatIds}
         runningChats={runningChats} onEdit={setNavigationEdit} onScope={handleScopeSelect}
         onCreate={path => { createNewChat(path); setActiveView("chat"); }} renderChat={renderChatRow}
-        projectActions={organizeSidebar}
+        projectActions={<>{organizeSidebar}{addProjectButton}</>}
+        revealProjectKey={revealProjectKey} onRevealProject={clearRevealedProject} showEmpty={historyStatus === 'ready'}
         recentActions={!showHistoryToolbar && (
           <>
             {renderScopePicker(true)}
             {selectChatsButton}
-            {!navigation.byProject && organizeSidebar}
+            {!navigation.byProject && <>{organizeSidebar}{addProjectButton}</>}
           </>
         )} />;
     }
@@ -2818,6 +2843,8 @@ export const Sidebar = React.memo<SidebarProps>(
         )}
 
       {navigationEdit && <SidebarNavigationDialog edit={navigationEdit} onClose={() => setNavigationEdit(null)} />}
+      {projectDialogTrigger && <SidebarProjectDialog trigger={projectDialogTrigger} onCreate={registerProject}
+        onClose={() => setProjectDialogTrigger(null)} />}
       {menuState && typeof document !== 'undefined' && createPortal(
         <div
           className="fixed inset-0 z-[999999]"

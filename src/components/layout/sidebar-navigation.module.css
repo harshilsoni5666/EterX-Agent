@@ -457,6 +457,154 @@
   outline-offset: 2px;
 }
 
+.dialog.projectDialog {
+  inset: 0;
+  width: min(460px, calc(100vw - 28px));
+  height: max-content;
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  margin: auto;
+  padding: 20px;
+  translate: none;
+}
+
+.dialogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block-end: 15px;
+}
+
+.dialogHeader .dialogTitle {
+  margin: 0;
+  font-size: 19px;
+}
+
+.projectDialog .iconButton {
+  color: var(--sidebar-popup-muted);
+}
+
+.projectDialog .iconButton:enabled:hover {
+  background: var(--sidebar-popup-hover);
+  color: var(--sidebar-popup-ink);
+}
+
+.dialog .projectNameField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-block-end: 14px;
+  padding: 3px 11px;
+  border: 1px solid var(--sidebar-popup-line);
+  border-radius: 8px;
+  color: var(--sidebar-popup-muted);
+}
+
+.dialog .projectNameField:focus-within {
+  border-color: var(--composer-focus);
+}
+
+.projectNameField svg,
+.sourceTrigger svg {
+  flex: none;
+}
+
+.dialog .projectNameField input {
+  min-width: 0;
+  padding: 8px 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--sidebar-popup-ink);
+}
+
+.sourceFields {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sourceFields legend {
+  margin-block-end: 6px;
+  color: var(--sidebar-popup-muted);
+  font-size: 12px;
+}
+
+.sourceCard {
+  display: grid;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--sidebar-popup-line);
+  border-radius: 9px;
+}
+
+.sourceTrigger {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: start;
+}
+
+.sourceTrigger:enabled:is(:hover, [data-state='open']),
+.folderChoice button:enabled:hover {
+  background: var(--sidebar-popup-hover);
+}
+
+.sourceTrigger svg:last-child {
+  margin-inline-start: auto;
+  color: var(--sidebar-popup-muted);
+}
+
+.folderChoice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 0 4px 4px;
+}
+
+.folderChoice span {
+  min-width: 0;
+  flex: 1 1 150px;
+  overflow: hidden;
+  color: var(--sidebar-popup-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderChoice button {
+  padding: 5px 8px;
+  border: 1px solid var(--sidebar-popup-line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.dialog .sourcePath {
+  background: transparent;
+}
+
+.projectError {
+  margin-block-start: 8px;
+  color: var(--sidebar-popup-ink);
+  font-size: 12px;
+}
+
+.projectDialog .dialogActions button[type='submit'] {
+  background: var(--sidebar-popup-ink);
+  color: var(--sidebar-popup-bg);
+}
+
+.projectDialog .dialogActions button[type='submit']:enabled:hover {
+  background: color-mix(in srgb, var(--sidebar-popup-ink) 87%, var(--sidebar-popup-bg));
+}
+
 @keyframes menuIn {
   from { opacity: 0; }
   to { opacity: 1; }

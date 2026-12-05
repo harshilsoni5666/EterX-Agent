@@ -1,4 +1,5 @@
 import { appStorage } from './client-storage';
+import { chatWorkspaceKey } from './chat-scope';
 import { DEFAULT_SIDEBAR_PREFERENCES } from './sidebar-navigation';
 
 const PREFIX = 'eterx.sidebar.navigation.';
@@ -30,6 +31,15 @@ export function setSidebarEntries(field: SidebarEntry, ids: readonly string[], v
   } else {
     appStorage.setItems(Object.fromEntries(ids.map(id => [entryKey(field, id), JSON.stringify([id, value])])));
   }
+}
+
+export function saveSidebarProject(path: string, name: string) {
+  const key = chatWorkspaceKey(path);
+  appStorage.setItems({
+    [entryKey('project-path', key)]: JSON.stringify([key, path]),
+    [entryKey('project-name', key)]: JSON.stringify([key, name]),
+  });
+  return key;
 }
 
 export function setSidebarOption(name: 'organization' | 'sort' | 'project-chats' | 'archived-chats', value: string) {

@@ -34,9 +34,11 @@ function useNameMenu(onEdit: (edit: SidebarEdit) => void) {
   };
 }
 
-export function NavigationMenu({ children, ...props }: React.ComponentProps<typeof Menu.Content>) {
+export function NavigationMenu({ children, container, ...props }: React.ComponentProps<typeof Menu.Content> & {
+  container?: React.ComponentProps<typeof Menu.Portal>['container'];
+}) {
   return (
-    <Menu.Portal>
+    <Menu.Portal container={container}>
       <Menu.Content data-sidebar-menu="" className={styles.menu} align="end" sideOffset={5} collisionPadding={8} {...props}>
         {children}
       </Menu.Content>
@@ -225,7 +227,7 @@ function SidebarChatList<T extends SidebarChat>({ chats, activeChatIds, renderCh
   );
 }
 
-function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences, activeChatIds, runningChats, expandedGroups, initiallyExpanded, onEdit, onScope, onCreate, renderChat, onError }: {
+function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences, activeChatIds, runningChats, expandedGroups, initiallyExpanded, reveal, onReveal, onEdit, onScope, onCreate, renderChat, onError }: {
   project: SidebarProject<T>;
   chats?: readonly T[];
   preferences: SidebarPreferences;
@@ -233,6 +235,8 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
   runningChats?: ReadonlySet<string>;
   expandedGroups: ReadonlyMap<string, boolean>;
   initiallyExpanded?: boolean;
+  reveal: boolean;
+  onReveal: () => void;
   onEdit: (edit: SidebarEdit) => void;
   onScope: (scope: ChatScope) => void;
   onCreate: (path: string) => void;
@@ -240,6 +244,7 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
   onError: (message: string) => void;
 }) {
   const id = React.useId();
+  const titleButton = React.useRef<HTMLButtonElement>(null);
   const active = project.chats.some(chat => activeChatIds.has(chat.id));
   const groupKey = `project:${project.key}`;
   const expanded = Boolean(chats && (expandedGroups.get(groupKey) ?? (active || initiallyExpanded)));
@@ -257,10 +262,22 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
     onCreate(project.path);
   };
 
+  React.useEffect(() => {
+    if (!reveal) return;
+    const frame = window.requestAnimationFrame(() => {
+      const button = titleButton.current;
+      if (!button) return;
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      button.focus({ preventScroll: true });
+      onReveal();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [onReveal, reveal]);
+
   return (
     <div>
       <div className={styles.projectRow}>
-        <button type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
+        <button ref={titleButton} type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
           aria-controls={chats ? id : undefined} title={project.hasSameName ? project.path : undefined}
           onClick={() => {
             if (chats) setSidebarEntries('expanded', [groupKey], String(!expanded));
@@ -333,7 +350,7 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
       {chats && (
         <div id={id} hidden={!expanded} className={styles.projectChats}>
           {expanded && (chats.length ? <SidebarChatList chats={chats} activeChatIds={activeChatIds} renderChat={renderChat} preview={5} />
-            : <p className={styles.empty}>{preferences.showProjectChats ? 'No chats to show' : 'Project chats are hidden'}</p>)}
+            : <p className={styles.empty}>{preferences.showProjectChats ? 'No chats' : 'Project chats are hidden'}</p>)}
         </div>
       )}
     </div>
@@ -370,7 +387,7 @@ function SidebarCustomSectionMenu({ section, preferences, onEdit }: {
   );
 }
 
-export function SidebarHistory<T extends SidebarChat>({ model, preferences, activeChatIds, runningChats, onEdit, onScope, onCreate, renderChat, projectActions, recentActions }: {
+export function SidebarHistory<T extends SidebarChat>({ model, preferences, activeChatIds, runningChats, onEdit, onScope, onCreate, renderChat, projectActions, recentActions, revealProjectKey, onRevealProject, showEmpty }: {
   model: ReturnType<typeof buildSidebarNavigation<T>>;
   preferences: SidebarPreferences;
   activeChatIds: ReadonlySet<string | null>;
@@ -381,6 +398,9 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   renderChat: (chat: T, listId: string) => React.ReactNode;
   projectActions?: React.ReactNode;
   recentActions?: React.ReactNode;
+  revealProjectKey: string | null;
+  onRevealProject: () => void;
+  showEmpty: boolean;
 }) {
   const [error, setError] = React.useState('');
   const [expandedGroups, setExpandedGroups] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -394,6 +414,7 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   const renderProject = (project: SidebarProject<T>) => (
     <SidebarProjectRow key={project.key} project={project} preferences={preferences} activeChatIds={activeChatIds} runningChats={runningChats}
       chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined} expandedGroups={expandedGroups}
+      reveal={project.key === revealProjectKey} onReveal={onRevealProject}
       initiallyExpanded={showFirstProject && firstProject === project} onEdit={onEdit} onScope={onScope}
       onCreate={onCreate} renderChat={renderChat} onError={setError} />
   );
@@ -430,7 +451,7 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
       ))}
       {(model.allChats || model.recents.length > 0) && (
         <SidebarSection label={model.allChats ? 'Recents' : 'Chats'} groupKey={model.allChats ? 'recents' : 'selected-chats'} expandedGroups={expandedGroups} action={recentActions}>
-          {model.recents.length ? renderList(model.recents) : <p className={styles.empty}>No recent chats</p>}
+          {model.recents.length ? renderList(model.recents) : showEmpty && <p className={styles.empty}>No recent chats</p>}
         </SidebarSection>
       )}
       {preferences.showArchivedChats && (
