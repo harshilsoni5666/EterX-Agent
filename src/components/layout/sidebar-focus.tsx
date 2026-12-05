@@ -1,6 +1,6 @@
 import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
-import { AlarmClock, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, MessageCircleQuestionMark, Server } from 'lucide-react';
+import { AlarmClock, Bot, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, MessageCircleQuestionMark, Server } from 'lucide-react';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
@@ -294,12 +294,16 @@ function FocusProvider({ model, fallback }: {
   fallback?: 'anthropic' | 'codex';
 }) {
   const provider = model?.provider || fallback;
+  const [failedProvider, setFailedProvider] = React.useState<string>();
   if (!provider) return null;
   const name = provider === 'anthropic' ? 'Claude' : providerLabel(provider);
   const label = model?.modelId ? name + ' · ' + model.modelId : name;
   return (
-    <span role="img" aria-label={label} title={label} className="eterx-sidebar-focus-provider">
-      {provider === 'anthropic' ? (
+    <span role="img" aria-label={label} title={label} className="eterx-sidebar-focus-provider"
+      onErrorCapture={() => setFailedProvider(provider)}>
+      {failedProvider === provider ? (
+        <Bot size={15} strokeWidth={1.7} aria-hidden="true" />
+      ) : provider === 'anthropic' ? (
         <span className="eterx-sidebar-focus-claude" aria-hidden="true" />
       ) : (
         <ProviderIconAsset provider={provider} className="size-[18px]"

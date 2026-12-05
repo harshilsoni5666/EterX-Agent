@@ -40,6 +40,7 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const CHAT_RENDER_BATCH = 160;
+const CHAT_SCROLL_SELECTOR = '[data-sidebar-chat-scroll]';
 
 function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }) {
   // The sidebar deliberately suppresses SVG transforms. Rotate a dedicated
@@ -518,21 +519,47 @@ const lightweightSidebarCss = `
     flex-direction: column;
     gap: 4px;
     padding: 3px 8px 6px;
+  }
+
+  .eterx-sidebar-focus-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-block-size: 0;
+    overflow: hidden auto;
     scrollbar-width: none;
     overscroll-behavior: contain;
   }
 
-  .eterx-sidebar-focus-section:not([hidden]) {
-    display: grid;
-    gap: 4px;
+  .eterx-sidebar-focus-scroll[hidden] {
+    display: none;
+  }
+
+  .eterx-sidebar-focus-scroll > * {
     flex-shrink: 0;
   }
 
+  .eterx-sidebar-focus-attention {
+    flex: 1 1 0;
+  }
+
   .eterx-sidebar-focus-shelves {
-    margin-block-start: auto;
-    display: grid;
-    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
     gap: 4px;
+    min-block-size: 0;
+    max-block-size: min(100%, max(50%, 120px));
+  }
+
+  .eterx-sidebar-focus-shelf {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 33px;
+  }
+
+  .eterx-sidebar-focus-shelf > .eterx-sidebar-focus-group {
+    flex-shrink: 0;
   }
 
   .eterx-sidebar-focus-row {
@@ -732,6 +759,7 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-group-count {
     margin-inline-start: auto;
+    font-weight: 400;
   }
 
   .eterx-sidebar-focus-options:hover {
@@ -1998,9 +2026,6 @@ export const Sidebar = React.memo<SidebarProps>(
   const menuRun = liveMenuChat ? readFocusTrace(liveMenuChat.traceLogs) : undefined;
   const menuRunId = menuRun?.snoozableRunId;
   const [visibleChatCount, setVisibleChatCount] = React.useState(CHAT_RENDER_BATCH);
-  const sectionLengths = focusMode ? focusSections.map(section => section.chats.length) : [displayedChats.length];
-  const maxSectionChatCount = Math.max(...sectionLengths);
-  const hiddenChatCount = sectionLengths.reduce((total, length) => total + Math.max(0, length - visibleChatCount), 0);
 
   React.useEffect(() => {
     if (!scopeMenuOpen) return;
@@ -2059,15 +2084,15 @@ export const Sidebar = React.memo<SidebarProps>(
     window.requestAnimationFrame(() => chatMenuButtonRefs.current[chatId]?.focus());
   }, []);
 
-  const handleRecentChatsScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
+  const handleChatScroll = (event: React.UIEvent<HTMLDivElement>, chatCount: number) => {
     const container = event.currentTarget;
     if (
-      visibleChatCount < maxSectionChatCount &&
+      visibleChatCount < chatCount &&
       container.scrollHeight - container.scrollTop - container.clientHeight < 320
     ) {
-      setVisibleChatCount(current => Math.min(maxSectionChatCount, current + CHAT_RENDER_BATCH));
+      setVisibleChatCount(current => current < chatCount ? Math.min(chatCount, current + CHAT_RENDER_BATCH) : current);
     }
-  }, [maxSectionChatCount, visibleChatCount]);
+  };
 
   const [now, setNow] = React.useState(() => Date.now());
   const resizeStartRef = React.useRef({ x: 0, width: SIDEBAR_DEFAULT_WIDTH });
@@ -2186,7 +2211,7 @@ export const Sidebar = React.memo<SidebarProps>(
     };
   }, [isResizingSidebar, setIsOpen]);
 
-  const scrollContainerRef = React.useRef<HTMLDivElement>(null);
+  const chatListRef = React.useRef<HTMLDivElement>(null);
   const dragPointerXRef = React.useRef<number | null>(null);
   const dragPointerYRef = React.useRef<number | null>(null);
   const lastDragTouchedChatRef = React.useRef<string | null>(null);
@@ -2210,10 +2235,10 @@ export const Sidebar = React.memo<SidebarProps>(
   const previousChatScopeRef = React.useRef<ChatScope | null>(null);
   const previousFocusGroupRef = React.useRef<FocusGroup | null>(null);
   const revealedActiveChatRef = React.useRef<string | null>(null);
+  const activeFocusGroup = activeChatId ? focusDetails.get(activeChatId)?.group : undefined;
 
   React.useEffect(() => {
-    const activeGroup = activeChatId ? focusDetails.get(activeChatId)?.group : undefined;
-    const activeSection = activeGroup ? focusSections.find(section => section.id === activeGroup)?.chats ?? [] : displayedChats;
+    const activeSection = activeFocusGroup ? focusSections.find(section => section.id === activeFocusGroup)?.chats ?? [] : displayedChats;
     const activeIndex = activeChatId ? activeSection.findIndex(chat => chat.id === activeChatId) : -1;
     const requiredCount = Math.max(CHAT_RENDER_BATCH, Math.ceil((activeIndex + 1) / CHAT_RENDER_BATCH) * CHAT_RENDER_BATCH);
     if (previousChatScopeRef.current !== chatScope || previousFocusGroupRef.current !== focusGroup) {
@@ -2226,29 +2251,33 @@ export const Sidebar = React.memo<SidebarProps>(
       setIsSelectMode(false);
       setSelectedChatIds(new Set());
       selectedChatIdsRef.current = new Set();
-      if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
+      const list = chatListRef.current;
+      if (list?.matches(CHAT_SCROLL_SELECTOR)) list.scrollTop = 0;
+      list?.querySelectorAll<HTMLElement>(CHAT_SCROLL_SELECTOR).forEach(container => { container.scrollTop = 0; });
     } else if (activeIndex >= visibleChatCount) {
       setVisibleChatCount(requiredCount);
     }
-  }, [activeChatId, chatScope, displayedChats, focusDetails, focusGroup, focusSections, visibleChatCount]);
+  }, [activeChatId, activeFocusGroup, chatScope, displayedChats, focusGroup, focusSections, visibleChatCount]);
 
   React.useEffect(() => {
     if (!isOpen || !activeChatId || activeView !== 'chat') {
       revealedActiveChatRef.current = null;
       return;
     }
-    if (revealedActiveChatRef.current === activeChatId) return;
-    const container = scrollContainerRef.current;
-    const row = container && Array.from(container.querySelectorAll<HTMLElement>('[data-chat-id]:not([data-focus-leaving] *)'))
+    const revealKey = (activeFocusGroup ?? 'recents') + ':' + activeChatId;
+    if (revealedActiveChatRef.current === revealKey) return;
+    const list = chatListRef.current;
+    const row = list && Array.from(list.querySelectorAll<HTMLElement>('[data-chat-id]:not([data-focus-leaving] *)'))
       .find(element => element.dataset.chatId === activeChatId);
+    const container = row?.closest<HTMLElement>(CHAT_SCROLL_SELECTOR);
     if (!container || !row) return;
     const top = row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
     if (top < container.scrollTop) container.scrollTop = top;
     else if (top + row.offsetHeight > container.scrollTop + container.clientHeight) {
       container.scrollTop = top + row.offsetHeight - container.clientHeight;
     }
-    revealedActiveChatRef.current = activeChatId;
-  }, [activeChatId, activeView, chatScope, displayedChats, focusGroup, isOpen, visibleChatCount]);
+    revealedActiveChatRef.current = revealKey;
+  }, [activeChatId, activeFocusGroup, activeView, chatScope, displayedChats, focusGroup, isOpen, visibleChatCount]);
 
   const isNewChatActive = activeView === 'chat' && !activeChatId;
   const [glassClick, setGlassClick] = React.useState<{ key: string; x: number; y: number; tick: number } | null>(null);
@@ -2364,16 +2393,29 @@ export const Sidebar = React.memo<SidebarProps>(
   React.useEffect(() => {
     let frameId: number | null = null;
     let lastTimestamp = 0;
+    let previousContainer: HTMLElement | null = null;
 
-    const applySelectionAtPointer = (pointerX: number, pointerY: number) => {
-      const container = scrollContainerRef.current;
-      if (!container) return;
+    const scrollContainerAtPointer = (pointerY: number) => {
+      const list = chatListRef.current;
+      if (!list || list.matches(CHAT_SCROLL_SELECTOR)) return list;
+      const rect = list.getBoundingClientRect();
+      const containers = Array.from(list.querySelectorAll<HTMLElement>(CHAT_SCROLL_SELECTOR))
+        .filter(container => container.clientHeight > 0);
+      if (pointerY < rect.top) return containers[0] ?? null;
+      if (pointerY > rect.bottom) return containers.at(-1) ?? null;
+      return containers.find(container => {
+        const area = container.getBoundingClientRect();
+        return pointerY >= area.top && pointerY <= area.bottom;
+      }) ?? null;
+    };
 
+    const applySelectionAtPointer = (container: HTMLElement, pointerX: number, pointerY: number) => {
       const rect = container.getBoundingClientRect();
       if (pointerX < rect.left - 18 || pointerX > rect.right + 18) return;
 
       const sampleX = Math.min(rect.right - 14, Math.max(rect.left + 14, Number.isFinite(pointerX) ? pointerX : rect.left + rect.width / 2));
-      const sampleY = Math.min(rect.bottom - 12, Math.max(rect.top + 12, pointerY));
+      const inset = Math.min(12, rect.height / 2);
+      const sampleY = Math.min(rect.bottom - inset, Math.max(rect.top + inset, pointerY));
       const target = document.elementFromPoint(sampleX, sampleY);
       let row = target?.closest('[data-chat-id]');
       if (!row || !container.contains(row)) {
@@ -2406,14 +2448,18 @@ export const Sidebar = React.memo<SidebarProps>(
     };
 
     const tick = (timestamp: number) => {
-      const container = scrollContainerRef.current;
       const pointerX = dragPointerXRef.current;
       const pointerY = dragPointerYRef.current;
+      const container = pointerY === null ? null : scrollContainerAtPointer(pointerY);
+      if (container !== previousContainer) {
+        dragEdgeStateRef.current = { direction: null, enteredAt: timestamp };
+        previousContainer = container;
+      }
 
       if (container && pointerX !== null && pointerY !== null) {
         const rect = container.getBoundingClientRect();
         const isHorizontallyInside = pointerX >= rect.left - 18 && pointerX <= rect.right + 18;
-        const edgeZone = Math.min(86, Math.max(58, rect.height * 0.18));
+        const edgeZone = Math.min(86, rect.height / 3, Math.max(58, rect.height * 0.18));
         const outsideLimit = 72;
         const maxVelocity = 1040;
         const topDistance = pointerY - rect.top;
@@ -2443,7 +2489,7 @@ export const Sidebar = React.memo<SidebarProps>(
           const delta = lastTimestamp ? Math.min(32, timestamp - lastTimestamp) / 1000 : 1 / 60;
           container.scrollTop += velocity * dwellFactor * delta;
         }
-        applySelectionAtPointer(pointerX, pointerY);
+        applySelectionAtPointer(container, pointerX, pointerY);
       }
 
       lastTimestamp = timestamp;
@@ -2579,7 +2625,17 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [menuState]);
 
   const renderChatSections = (renderChatRow: (chat: ChatSession) => React.ReactNode) => {
-    if (!focusMode) return displayedChats.slice(0, visibleChatCount).map(renderChatRow);
+    const renderRemainingChats = (chatCount: number) => chatCount > visibleChatCount && (
+      <div className="px-3 py-2 text-center text-[11px] text-[var(--sidebar-muted-text)]">
+        Scroll for {chatCount - visibleChatCount} older chats
+      </div>
+    );
+    if (!focusMode) return (
+      <>
+        {displayedChats.slice(0, visibleChatCount).map(renderChatRow)}
+        {renderRemainingChats(displayedChats.length)}
+      </>
+    );
 
     const renderFocusRows = (section: typeof focusSections[number]) => (
       <>
@@ -2595,15 +2651,16 @@ export const Sidebar = React.memo<SidebarProps>(
           />
         )))}
         {preserveFocusRows('chats', section.chats.slice(0, visibleChatCount).map(renderChatRow))}
+        {renderRemainingChats(section.chats.length)}
       </>
     );
 
     const renderFocusShelf = (section: typeof focusSections[number]) => {
-      const { id: shelf, expanded, label, count } = section;
-      if (shelf === 'attention' || count === 0) return null;
+      const { id: shelf, expanded, label, count, empty } = section;
+      if (shelf === 'attention' || (count === 0 && shelf !== 'settled')) return null;
       const sectionId = 'eterx-sidebar-focus-' + shelf;
       return (
-        <section key={shelf}>
+        <section key={shelf} className="eterx-sidebar-focus-shelf">
           <button
             ref={button => { focusGroupButtons.current[shelf] = button; }}
             type="button"
@@ -2623,7 +2680,16 @@ export const Sidebar = React.memo<SidebarProps>(
             <span className="eterx-sidebar-focus-group-count">{count}</span>
             <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </button>
-          <div id={sectionId} className="eterx-sidebar-focus-section" hidden={!expanded && section.chats.length === 0}>
+          <div
+            id={sectionId}
+            className="eterx-sidebar-focus-scroll"
+            data-sidebar-chat-scroll
+            onScroll={event => handleChatScroll(event, section.chats.length)}
+            hidden={!expanded && section.chats.length === 0}
+          >
+            {expanded && count === 0 && (
+              <p className="px-3 py-2 text-[12.5px] text-[var(--sidebar-muted-text)]">{empty}</p>
+            )}
             {renderFocusRows(section)}
           </div>
         </section>
@@ -2633,12 +2699,16 @@ export const Sidebar = React.memo<SidebarProps>(
     const [attention, ...shelves] = focusSections;
     return (
       <>
-        {renderFocusRows(attention)}
-        {shelves.some(section => section.count > 0) && (
-          <div className="eterx-sidebar-focus-shelves">
-            {shelves.map(renderFocusShelf)}
-          </div>
-        )}
+        <div
+          className="eterx-sidebar-focus-scroll eterx-sidebar-focus-attention"
+          data-sidebar-chat-scroll
+          onScroll={event => handleChatScroll(event, attention.chats.length)}
+        >
+          {renderFocusRows(attention)}
+        </div>
+        <div className="eterx-sidebar-focus-shelves">
+          {shelves.map(renderFocusShelf)}
+        </div>
       </>
     );
   };
@@ -2942,11 +3012,12 @@ export const Sidebar = React.memo<SidebarProps>(
                 id="eterx-sidebar-recent-chats"
                 role={focusMode ? 'region' : undefined}
                 aria-label={focusMode ? 'Focus mode threads' : undefined}
-                ref={scrollContainerRef}
-                onScroll={handleRecentChatsScroll}
-                className={`eterx-sidebar-recents-scroll relative z-10 min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto ${focusMode
-                  ? 'eterx-sidebar-focus-list'
-                  : 'eterx-scrollbar space-y-0.5 overscroll-contain px-2'}`}
+                ref={chatListRef}
+                data-sidebar-chat-scroll={focusMode ? undefined : true}
+                onScroll={focusMode ? undefined : event => handleChatScroll(event, displayedChats.length)}
+                className={`relative z-10 min-h-0 min-w-0 flex-1 ${focusMode
+                  ? 'eterx-sidebar-focus-list overflow-hidden'
+                  : 'eterx-sidebar-recents-scroll eterx-scrollbar space-y-0.5 overflow-x-hidden overflow-y-auto overscroll-contain px-2'}`}
                 style={{ scrollBehavior: isDragSelecting ? 'auto' : undefined }}
               >
                 <ChatHistoryNotice status={historyStatus} onRetry={retryHistory}
@@ -2978,7 +3049,8 @@ export const Sidebar = React.memo<SidebarProps>(
                     const activityAt = focusChat?.settledAt ?? chat.updatedAt;
                     const timeLabel = formatChatUpdatedAt(activityAt, now);
                     const updatedTime = timeLabel && new Date(activityAt).toLocaleString();
-                    const focusStatus = focusChat?.status === 'done' && !hasUnread ? undefined : focusChat?.status;
+                    const focusStatus = focusChat?.status === 'stopped' || (focusChat?.status === 'done' && !hasUnread)
+                      ? undefined : focusChat?.status;
                     const task = focusChat?.task;
                     const canSettle = focusChat && !runningChats?.has(chat.id) && canSettleFocusItem(focusChat.status);
                     const focusActions = focusChat && !isSelectMode && (task || canSettle) ? (
@@ -3096,7 +3168,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           setMenuState({ id: chat.id, x: e.clientX, y: e.clientY });
                         }}
                         data-chat-id={chat.id}
-                        data-focus-status={focusChat?.status}
+                        data-focus-status={focusStatus}
                         data-focus-unread={focusMode && hasUnread ? 'true' : undefined}
                         data-menu-open={isMenuOpen ? 'true' : undefined}
                         aria-current={isActive && !isSelectMode ? 'page' : undefined}
@@ -3210,11 +3282,6 @@ export const Sidebar = React.memo<SidebarProps>(
                       </FocusChatHover>
                     ) : row;
                 })}
-                {hiddenChatCount > 0 && (
-                  <div className="px-3 py-2 text-center text-[11px] text-[var(--sidebar-muted-text)]">
-                    Scroll for {hiddenChatCount} older chats
-                  </div>
-                )}
               </div>
             </div>
           ) : (
