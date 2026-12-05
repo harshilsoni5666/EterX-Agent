@@ -1,31 +1,34 @@
 .eterx-frosted-overlay {
-  --frosted-tint: color-mix(in srgb, var(--background) 96%, var(--foreground));
-  --frosted-opacity: 72%;
-  --frosted-light: rgb(255 255 255 / 4.5%);
-  --frosted-edge: rgb(255 255 255 / 14%);
-  --frosted-shade: rgb(0 0 0 / 22%);
-  --frosted-lighting: brightness(.92);
-  --frosted-background: color-mix(in srgb, var(--background) 92%, var(--foreground));
+  --frosted-tint: color-mix(in srgb, #0a0a0a 97%, #ffffff);
+  --frosted-opacity: 82%;
+  --frosted-edge: rgb(255 255 255 / 10%);
+  --frosted-rim: rgb(255 255 255 / 5%);
+  --frosted-shade: rgb(0 0 0 / 18%);
+  --frosted-background: var(--frosted-tint);
   --frosted-filter: none;
 }
 
 :root[data-theme="light"] .eterx-frosted-overlay {
-  --frosted-tint: color-mix(in srgb, var(--background) 98%, var(--foreground));
-  --frosted-opacity: 80%;
-  --frosted-light: rgb(255 255 255 / 54%);
-  --frosted-edge: rgb(255 255 255 / 82%);
-  --frosted-shade: rgb(28 35 49 / 5%);
-  --frosted-lighting: brightness(1.02);
+  --frosted-tint: #ffffff;
+  --frosted-opacity: 82%;
+  --frosted-edge: rgb(0 0 0 / 10%);
+  --frosted-rim: rgb(255 255 255 / 72%);
+  --frosted-shade: rgb(0 0 0 / 4%);
 }
 
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   @media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
     .eterx-frosted-overlay {
-      --frosted-background:
-        linear-gradient(180deg, var(--frosted-light), transparent 36%),
-        linear-gradient(155deg, transparent 58%, var(--frosted-shade)),
-        color-mix(in srgb, var(--frosted-tint) var(--frosted-opacity), transparent);
-      --frosted-filter: blur(28px) saturate(135%) var(--frosted-lighting);
+      --frosted-background: color-mix(
+        in srgb,
+        var(--frosted-tint) 16%,
+        color-mix(in srgb, var(--frosted-tint) var(--frosted-opacity), transparent)
+      );
+      --frosted-filter: blur(16px) saturate(108%);
+    }
+
+    :root[data-theme="light"] .eterx-frosted-overlay {
+      --frosted-filter: blur(12px) saturate(114%);
     }
 
     @supports (mask-composite: exclude) {
@@ -35,7 +38,7 @@
         inset: 0;
         padding: 1px;
         border-radius: inherit;
-        background: linear-gradient(160deg, var(--frosted-edge), transparent 42%, var(--frosted-shade));
+        background: linear-gradient(180deg, var(--frosted-rim), transparent 36%);
         mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         mask-composite: exclude;
         pointer-events: none;

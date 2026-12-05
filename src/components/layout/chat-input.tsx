@@ -2557,7 +2557,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const instructionSegment = contextUsageRows.find(row => row.key === 'instructions');
   const dockPositionClass = isEmptyHome
     ? 'top-[45%] -translate-y-1/2'
-    : `eterx-chat-input-dock-active top-auto bottom-0 ${isCompressed ? 'pb-4 pt-8' : 'pb-5 pt-10'} bg-[linear-gradient(180deg,transparent_0%,var(--background)_32%,var(--background)_100%)]`;
+    : `eterx-chat-input-dock-active top-auto bottom-0 ${isCompressed ? 'pb-4 pt-8' : 'pb-5 pt-10'}`;
   const surfaceRadiusClass = isLiveActive
     ? inputValue.includes('\n') || inputValue.length > 55 ? 'rounded-[22px]' : 'rounded-full'
     : composerRadius;
