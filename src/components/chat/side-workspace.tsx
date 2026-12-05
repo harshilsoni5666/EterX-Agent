@@ -56,6 +56,8 @@ const Git = dynamic(() => import('./workspace-git').then(module => module.Worksp
   loading: () => <div className="eterx-workspace-empty"><Loader2 size={22} className="animate-spin" /><p>Opening Git…</p></div>,
 });
 const emptyFolders: string[] = [];
+const resolveTabTitle = (tab: { kind: WorkspaceKind; chatId?: string; title: string }, chats: SideChatSession[]) =>
+  tab.kind === 'chat' && tab.chatId ? chats.find(chat => chat.id === tab.chatId)?.title || tab.title : tab.title;
 
 export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections, restoreTriggerFocus, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void; restoreTriggerFocus: () => void; development: DevelopmentWorkspaceActions }) {
   const state = useSideWorkspace(owner);
@@ -186,19 +188,26 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, [menu, nativeMenu]);
-  useEffect(() => {
+  const tabLabelsKey = useMemo(() => state.tabs.map(tab => {
+    const label = resolveTabTitle(tab, chats);
+    const spinning = tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) ? '1' : '0';
+    return `${tab.id}:${label}:${spinning}`;
+  }).join('\0'), [state.tabs, chats, runningChats]);
+  useLayoutEffect(() => {
     const rail = strip.current;
     if (!rail) return;
+    let cancelled = false;
     const sync = () => {
+      if (cancelled) return;
       rail.dataset.fadeLeft = String(rail.scrollLeft > 2);
       rail.dataset.fadeRight = String(rail.scrollWidth - rail.clientWidth - rail.scrollLeft > 2);
-      for (const title of rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)')) title.dataset.overflow = String(title.scrollWidth > title.clientWidth + 1);
+      for (const title of rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)')) title.dataset.overflow = String(title.scrollWidth > title.clientWidth);
     };
     const observer = new ResizeObserver(sync); observer.observe(rail);
     for (const child of rail.children) observer.observe(child);
+    for (const title of rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)')) observer.observe(title);
     rail.addEventListener('scroll', sync, { passive: true }); sync();
-    const selected = rail.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (selected) revealInWorkspaceScroller(rail, selected);
+    void document.fonts?.ready?.then(sync);
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || rail.scrollWidth <= rail.clientWidth) return;
       event.stopPropagation();
@@ -209,7 +218,12 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       rail.scrollBy({ left: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rail.clientWidth : 1), behavior: 'auto' });
     };
     rail.addEventListener('wheel', wheel, { passive: false });
-    return () => { observer.disconnect(); rail.removeEventListener('scroll', sync); rail.removeEventListener('wheel', wheel); };
+    return () => { cancelled = true; observer.disconnect(); rail.removeEventListener('scroll', sync); rail.removeEventListener('wheel', wheel); };
+  }, [state.tabs, state.activeId, tabLabelsKey]);
+  useEffect(() => {
+    const rail = strip.current;
+    const selected = rail?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (rail && selected) revealInWorkspaceScroller(rail, selected);
   }, [state.tabs, state.activeId]);
   useEffect(() => {
     if (!present) return;
@@ -340,7 +354,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     <div className="eterx-workspace-toolbar" data-empty={!state.tabs.length}>
       
       <div ref={strip} className="eterx-workspace-tabs" role="tablist" aria-label="Workspace tabs">
-        {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{tab.kind === 'chat' && tab.chatId ? chats.find(chat => chat.id === tab.chatId)?.title || tab.title : tab.title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${tab.title}`} onClick={() => closeWorkspaceTab(owner, tab.id)}><X size={13} /></button></div>; })}
+        {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); const title = resolveTabTitle(tab, chats); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${title}`} onClick={() => closeWorkspaceTab(owner, tab.id)}><X size={13} /></button></div>; })}
       </div>
       {state.tabs.length > 0 && <div ref={menuRef} className="eterx-workspace-add">
         <button type="button" aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => void toggleMenu()}><Plus size={18} /></button>
