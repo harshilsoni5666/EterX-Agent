@@ -32,6 +32,7 @@ import { ChatHeaderPrompts, useFirstTaskPrompt } from '../components/layout/firs
 import { Sidebar } from '../components/layout/sidebar';
 import { WorkspaceNavigation, type ActiveView } from '../components/layout/workspace-navigation';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
+import { clearSidebarChatPreferences } from '../lib/sidebar-navigation-preferences';
 import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
@@ -7545,7 +7546,7 @@ function DeepWorkUI() {
         ? workspaceSelectionsRef.current.get(id)! : chat.workspacePath || null;
       setActiveWorkspacePath(workspacePath);
       const scopedChat = { ...chat, workspacePath };
-      if (!id.startsWith('agent_builder_') && !chatMatchesScope(scopedChat, sidebarChatScopeRef.current)) {
+      if (!sidebarFocusGroupRef.current && !id.startsWith('agent_builder_') && !chatMatchesScope(scopedChat, sidebarChatScopeRef.current)) {
         setSidebarChatScope(chatScopeForChat(scopedChat));
       }
       const storedState = composerStatesRef.current[id];
@@ -7943,12 +7944,16 @@ function DeepWorkUI() {
     updateInputValue('');
   }, [handleAgentChange, showFreshWorkspace, updateInputValue]);
 
-  const createNewChat = useCallback(() => {
+  const createNewChat = useCallback((projectPath?: string) => {
     setRequestedWindowChatId(null);
     setIsUsageOpen(false);
     setNewChatEntryId(previous => previous + 1);
     const scope = sidebarChatScopeRef.current;
-    draftImportFolderRef.current = scope.kind === 'folder' ? scope.name : undefined;
+    draftImportFolderRef.current = !projectPath && scope.kind === 'folder' ? scope.name : undefined;
+    if (projectPath) {
+      workspaceSelectionsRef.current.set(terminalDraftIdRef.current, projectPath);
+      rememberFreshWorkspace(projectPath, 'local');
+    }
     showFreshWorkspace();
     syncProjectScope(readFreshWorkspacePath());
     setChats(previous => {
@@ -7993,13 +7998,14 @@ function DeepWorkUI() {
     }
     setBuildingAgentId(null);
     setBuildingAgentName(null);
-  }, [applyComposerState, readFreshWorkspacePath, showFreshWorkspace, syncProjectScope, updateComposerState]);
+  }, [applyComposerState, readFreshWorkspacePath, rememberFreshWorkspace, showFreshWorkspace, syncProjectScope, updateComposerState]);
 
   const deleteChats = useCallback((ids: string[]) => {
     ids.forEach(disposeChatTerminals);
     ids.forEach(disposeWorkspace);
     const idsToDelete = [...new Set(ids)].filter(Boolean);
     if (idsToDelete.length === 0) return;
+    clearSidebarChatPreferences(idsToDelete);
 
     const deleteSet = new Set(idsToDelete);
     setQueuedFollowUps(previous => {
