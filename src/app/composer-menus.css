@@ -311,7 +311,7 @@
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-frosted-overlay[data-adaptive-menu="true"] {
-  border: 1px solid color-mix(in srgb, var(--composer-menu-ink) 14%, transparent) !important;
+  border: 1px solid color-mix(in srgb, var(--composer-menu-ink) 12%, transparent) !important;
   border-radius: 16px !important;
   background: var(--frosted-background) !important;
   color: var(--composer-menu-ink) !important;
@@ -322,17 +322,32 @@
 
 :root .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
   --adaptive-menu-translate: 0 calc(var(--adaptive-menu-offset, 0px) * var(--model-picker-direction, -1));
-  --composer-menu-muted: color-mix(in srgb, var(--composer-menu-ink) 87%, var(--frosted-tint));
-  --model-picker-divider: color-mix(in srgb, var(--composer-menu-line) 66%, transparent);
-  --model-picker-pane: color-mix(in srgb, var(--foreground) 3%, transparent);
-  --model-picker-focus-line: #619ff3;
+  --frosted-tint: rgb(11 12 15);
+  --frosted-opacity: 72%;
+  --frosted-light: rgb(255 255 255 / 4%);
+  --frosted-shade: rgb(0 0 0 / 24%);
+  --frosted-lighting: brightness(.95);
+  --composer-menu-muted: color-mix(in srgb, var(--composer-menu-ink) 62%, transparent);
+  --composer-menu-line: rgb(255 255 255 / 9%);
+  --model-picker-divider: rgb(255 255 255 / 9%);
+  --model-picker-pane: transparent;
+  --model-picker-row-hover: rgb(255 255 255 / 6%);
+  --model-picker-row-selected: rgb(255 255 255 / 9.5%);
+  --model-picker-row-ring: rgb(255 255 255 / 7%);
+  --model-picker-focus-line: #4f8ff7;
   --model-picker-check-ink: #fff;
-  --model-picker-favorite: #edb86e;
+  --model-picker-favorite: #f5b942;
   container: chat-model-picker / inline-size;
   display: flex !important;
   flex-direction: column !important;
   width: 584px !important;
   padding: 0 !important;
+  border: 1px solid rgb(255 255 255 / 12%) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 22px 56px rgb(0 0 0 / 58%), 0 4px 16px rgb(0 0 0 / 32%) !important;
+}
+
+.eterx-composer-menu-portal .eterx-chat-model-picker.eterx-frosted-overlay::before {
+  display: none;
 }
 
 .eterx-chat-model-picker[data-side="top"] {
@@ -344,9 +359,32 @@
 }
 
 :root[data-theme="light"] .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
-  --model-picker-focus-line: #216bc0;
+  --frosted-tint: rgb(250 250 249);
+  --frosted-opacity: 80%;
+  --frosted-light: rgb(255 255 255 / 65%);
+  --frosted-shade: rgb(24 24 28 / 4%);
+  --frosted-lighting: brightness(1.02);
+  --composer-menu-muted: color-mix(in srgb, var(--composer-menu-ink) 58%, transparent);
+  --composer-menu-line: rgb(24 24 28 / 9%);
+  --model-picker-divider: rgb(24 24 28 / 9%);
+  --model-picker-row-hover: rgb(24 24 28 / 4.5%);
+  --model-picker-row-selected: rgb(24 24 28 / 7.5%);
+  --model-picker-row-ring: rgb(24 24 28 / 8%);
+  --model-picker-focus-line: #2563eb;
   --model-picker-check-ink: var(--composer-menu-ink);
-  --model-picker-favorite: #89551e;
+  --model-picker-favorite: #9a5812;
+  border-color: rgb(24 24 28 / 11%) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 85%), 0 18px 44px rgb(20 20 24 / 14%), 0 4px 12px rgb(20 20 24 / 7%) !important;
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
+    --frosted-background: #121316;
+  }
+
+  :root[data-theme="light"] .eterx-composer-menu-portal .eterx-chat-model-picker[data-adaptive-menu="true"] {
+    --frosted-background: #fafaf9;
+  }
 }
 
 .eterx-model-picker-search {
@@ -354,10 +392,11 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 8px;
-  min-height: 39px;
-  padding-inline: 7px 2px;
-  border-block-end: 1px solid var(--composer-menu-line);
+  min-height: 40px;
+  padding-inline: 8px 4px;
+  border-block-end: 1px solid var(--model-picker-divider);
   color: var(--composer-menu-muted);
+  transition: border-color 120ms ease;
 }
 
 .eterx-model-picker-search:focus-within {
@@ -493,8 +532,9 @@
   width: 100%;
   min-height: 40px;
   place-items: center;
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--composer-menu-ink);
+  transition: background-color 120ms ease;
   touch-action: manipulation;
 }
 
@@ -503,9 +543,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  min-height: 40px;
-  padding: 6px 8px;
-  border-radius: 8px;
+  min-height: 38px;
+  padding: 6px 9px;
+  border-radius: 9px;
   color: var(--composer-menu-ink);
   font-size: 13px;
   font-weight: 550;
@@ -520,21 +560,22 @@
 
 .eterx-model-picker-provider:is(:hover, :focus-visible),
 .eterx-model-picker-entry:is(:hover, :has(:focus-visible)) {
-  background: var(--composer-menu-active);
+  background: var(--model-picker-row-hover);
 }
 
 .eterx-model-picker-entry[data-selected] {
-  background: var(--eterx-menu-selected);
+  background: var(--model-picker-row-selected);
+  box-shadow: inset 0 0 0 1px var(--model-picker-row-ring);
 }
 
 .eterx-model-picker-provider[aria-pressed="true"] {
-  background: var(--composer-menu-active);
+  background: var(--model-picker-row-selected);
 }
 
 .eterx-model-picker-provider[aria-pressed="true"]::before {
   position: absolute;
-  inset-inline-end: 2px;
-  inset-block: 28%;
+  inset-inline-end: 1px;
+  inset-block: 24%;
   inline-size: 2px;
   border-radius: 2px;
   background: var(--model-picker-focus-line);
@@ -559,14 +600,22 @@
   gap: 3px;
   max-inline-size: min(240px, var(--radix-tooltip-content-available-width, 100vw));
   padding: 7px 9px;
-  border: 1px solid var(--composer-menu-line);
-  border-radius: 8px;
-  background: var(--composer-menu-surface);
-  box-shadow: 0 6px 18px rgb(0 0 0 / .18);
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 9px;
+  background: rgb(14 15 19 / 84%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  backdrop-filter: blur(20px) saturate(135%);
+  box-shadow: 0 12px 28px rgb(0 0 0 / .42);
   color: var(--composer-menu-ink);
   font-size: 12px;
   line-height: 16px;
   overflow-wrap: anywhere;
+}
+
+:root[data-theme="light"] .eterx-model-picker-provider-tooltip {
+  border-color: rgb(24 24 28 / 11%);
+  background: rgb(250 250 249 / 88%);
+  box-shadow: 0 10px 26px rgb(20 20 24 / .12);
 }
 
 .eterx-model-picker-provider-tooltip strong {
@@ -592,7 +641,7 @@
   inset-inline: 5px;
   inset-block-end: -5px;
   height: 1px;
-  background: var(--composer-menu-line);
+  background: var(--model-picker-divider);
   content: '';
 }
 
@@ -603,7 +652,8 @@
 
 .eterx-model-picker-entry {
   min-width: 0;
-  border-radius: 7px;
+  border-radius: 9px;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 
 .eterx-model-picker-row {
@@ -611,7 +661,7 @@
   align-items: center;
   gap: 3px;
   min-width: 0;
-  min-height: 40px;
+  min-height: 38px;
   padding-inline-end: 4px;
 }
 
@@ -622,7 +672,7 @@
 
 .eterx-model-picker-provider:active,
 .eterx-model-picker-entry:has(.eterx-model-picker-model:not(:disabled):active) {
-  background: var(--eterx-menu-selected);
+  background: var(--model-picker-row-selected);
 }
 
 .eterx-model-picker-check {
@@ -661,7 +711,7 @@
 }
 
 .eterx-model-picker-favorite-toggle:is(:hover, :focus-visible) {
-  background: var(--eterx-menu-selected);
+  background: var(--model-picker-row-hover);
   color: var(--composer-menu-ink);
 }
 
@@ -694,7 +744,7 @@
   gap: 8px;
   min-width: 0;
   padding: 4px 3px 8px;
-  border-block-end: 1px solid var(--composer-menu-line);
+  border-block-end: 1px solid var(--model-picker-divider);
   color: var(--composer-menu-muted);
   font-size: 11.5px;
 }
@@ -707,7 +757,7 @@
   margin: 0;
   color: var(--composer-menu-ink);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
 .eterx-model-picker-level-options {
@@ -723,15 +773,22 @@
   gap: 4px;
   min-width: 0;
   min-height: 32px;
-  padding: 4px 7px;
-  border-radius: 7px;
+  padding: 4px 8px;
+  border-radius: 8px;
   color: var(--composer-menu-ink);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: start;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 
-.eterx-model-picker-level-options button:is(:hover, :focus-visible, [aria-pressed="true"]) {
-  background: var(--composer-menu-active);
+.eterx-model-picker-level-options button:is(:hover, :focus-visible) {
+  background: var(--model-picker-row-hover);
+}
+
+.eterx-model-picker-level-options button[aria-pressed="true"] {
+  background: var(--model-picker-row-selected);
+  box-shadow: inset 0 0 0 1px var(--model-picker-row-ring);
+  font-weight: 550;
 }
 
 .eterx-model-picker-settings-controls {
@@ -744,7 +801,7 @@
 
 .eterx-model-picker-level-options + .eterx-model-picker-settings-controls {
   padding-block-start: 7px;
-  border-block-start: 1px solid var(--composer-menu-line);
+  border-block-start: 1px solid var(--model-picker-divider);
 }
 
 .eterx-model-picker-settings-bottom {
@@ -774,8 +831,9 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--composer-menu-ink) 6%, transparent);
+  border: 1px solid var(--model-picker-divider);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--composer-menu-ink) 4%, transparent);
 }
 
 .eterx-model-picker-segments button {
@@ -790,6 +848,7 @@
   color: var(--composer-menu-muted);
   font-size: 11.5px;
   font-weight: 600;
+  transition: background-color 120ms ease, color 120ms ease;
   touch-action: manipulation;
 }
 
@@ -798,7 +857,8 @@
 }
 
 .eterx-model-picker-segments button[aria-pressed="true"] {
-  background: var(--eterx-menu-selected);
+  background: var(--model-picker-row-selected);
+  box-shadow: inset 0 0 0 1px var(--model-picker-row-ring);
   color: var(--composer-menu-ink);
 }
 
