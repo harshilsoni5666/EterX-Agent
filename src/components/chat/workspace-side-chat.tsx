@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpLeft, Folder, Loader2, Search } from 'lucide-react';
 import { MessagesCircle } from './workspace-icons';
 import { PremiumEdit } from '../ui/premium-icons';
-import { ChatFeed, type ChatModelHandoff } from './chat-feed';
+import { ChatFeed, type ChatFeedHandle, type ChatModelHandoff } from './chat-feed';
 import { ChatHistoryNotice, type ChatHistoryStatus } from './chat-history-notice';
 import { ChatInput, type ChatInputProps } from '../layout/chat-input';
 import type { MainAgentMode, MainAgentThinkingLevel } from '../../lib/agent/model-routing';
@@ -149,8 +149,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   const handleFeedScroll = useCallback((node: HTMLDivElement) => {
     setShowBottom(node.scrollHeight - node.scrollTop - node.clientHeight > 100);
   }, []);
-  const end = useRef<HTMLDivElement>(null);
-  const pane = useRef<HTMLDivElement>(null);
+  const chatFeedRef = useRef<ChatFeedHandle>(null);
   const submitLock = useRef(false);
   const submitSequence = useRef(0);
   const updateTextDraft = useCallback((value: string) => {
@@ -272,7 +271,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       running,
     });
   }, [ownedLogs, contextLogs, contextHistory, controls.chatInstructions, id, running, settings.modelSelection, text, contextSettingsRevision]);
-  const scrollBottom = () => pane.current?.querySelector('.eterx-chat-feed-scroll')?.scrollTo({ top: Number.MAX_SAFE_INTEGER, behavior: 'smooth' });
+  const scrollBottom = () => chatFeedRef.current?.scrollToLatest();
   const selectWorkspace = (workspacePath: string | null, runLocation: SideChatSettings['runLocation']) => {
     actionsRef.current.workspace(id, workspacePath, runLocation);
     updateSettings({ workspacePath, runLocation });
@@ -284,11 +283,11 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   };
   return <FilePanelReveal value={() => actions.openMain(id)}><div className="eterx-conversation-layout eterx-workspace-side-layout">
     {proxyControls.enabled && <WorkspaceProxyControls key={id} chatId={id} controls={proxyControls} load={() => actionsRef.current.loadProxy(id)} send={(request, onProgress) => actionsRef.current.sendProxy(id, request, onProgress)} refreshRun={() => actionsRef.current.refreshProxyRun(id)} />}
-    <div ref={pane} className="eterx-workspace-side-conversation eterx-conversation-pane">
+    <div className="eterx-workspace-side-conversation eterx-conversation-pane">
     <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
     {proxyControls.enabled && proxyConnectionError && <div className="eterx-workspace-inline-error" role="alert">{proxyConnectionError}<button onClick={() => setProxyConnectionRevision(revision => revision + 1)}>Retry Proxy connection</button></div>}
     {error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}
-    <ChatFeed workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={feedLogs} chatId={id} isThinking={running || sending} messagesEndRef={end} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
+    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={feedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
     <ChatInput
       {...controls}
       compacting={Boolean(controls.compacting || contextUsage?.compactionInProgress)}

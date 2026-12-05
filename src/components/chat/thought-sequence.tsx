@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useContext } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useLiveFeedFlow } from './use-live-feed-flow';
 import { ActivityViewport, TerminalOutputScrollsWithActivity } from './activity-viewport';
 import { ActivityDisclosure } from './activity-disclosure';
 import { ActivityRowEnd, getActivityTimestamp } from './activity-row-end';
@@ -3946,7 +3945,7 @@ const ControlActivityGroup = ({
   let actionIndex = 0;
 
   return (
-    <div className="eterx-activity-panel eterx-browser-activity-group" data-open={open ? 'true' : 'false'} data-active={isActive ? 'true' : undefined}>
+    <div className="eterx-activity-panel eterx-browser-activity-group" data-feed-arrival-group="true" data-open={open ? 'true' : 'false'} data-active={isActive ? 'true' : undefined}>
       <button
         type="button"
         aria-expanded={open}
@@ -4151,7 +4150,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog) ?? ListTree;
   const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
   return (
-    <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
+    <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-feed-arrival-group={hasGroup || undefined} data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
       <button
         type="button"
         hidden={!hasGroup}
@@ -4248,21 +4247,21 @@ const ActionGroupRows = ({
   return (
     <div className="w-full">
       {cards}
-      {progressLogs.map((log, i) => (
-        <div
-          key={getActionIdentity(log, i)}
-          className={`w-full ${ isActiveGroup && i === currentProgressIndex ? 'eterx-live-feed-arrival' : '' }`}
-        >
-          <ActionChip
-            log={log}
-            isLastChip={i === currentProgressIndex}
-            isActiveGroup={isActiveGroup}
-            allLogs={allLogs}
-            isNested={false}
-            inCard={false}
-          />
-        </div>
-      ))}
+      {progressLogs.map((log, i) => {
+        const actionId = getActionIdentity(log, i);
+        return (
+          <div key={actionId} data-feed-action-id={actionId} className="w-full">
+            <ActionChip
+              log={log}
+              isLastChip={i === currentProgressIndex}
+              isActiveGroup={isActiveGroup}
+              allLogs={allLogs}
+              isNested={false}
+              inCard={false}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -4621,7 +4620,6 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 
 
 export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, showInitialPendingIndicator = false, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
-  const containerRef = useLiveFeedFlow(isThinking && isLast);
   const isFlowLog = (l: any) => {
     if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !mediaGenerationKind(l)) return false;
     if (l?.type === 'progress' && String(l?.text || '').startsWith('This chat history differs from its saved working context.')) return false;
@@ -4872,7 +4870,7 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
     index = cursor - 1;
   }
   return (
-    <div ref={containerRef} className="eterx-thinking-process-stack w-full flex flex-col gap-3 py-0">
+    <div className="eterx-thinking-process-stack w-full flex flex-col gap-3 py-0">
       {displaySegs.map((seg, i) => {
         const phaseIsLastVisible = i === displaySegs.length - 1;
         const phaseIsActive = isThinking && isLast && phaseIsLastVisible;

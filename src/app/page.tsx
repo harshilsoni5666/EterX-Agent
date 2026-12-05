@@ -36,7 +36,7 @@ import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
 import { ChatInput } from '../components/layout/chat-input';
-import { ChatFeed, type ChatModelHandoff, type FocusedQuestion } from '../components/chat/chat-feed';
+import { ChatFeed, type ChatFeedHandle, type ChatModelHandoff, type FocusedQuestion } from '../components/chat/chat-feed';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
@@ -2977,7 +2977,7 @@ function DeepWorkUI() {
     return visibleRuns;
   }, [runningChats, liveChatId, liveState]);
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatFeedRef = useRef<ChatFeedHandle>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   // Chat-mode requests use their own API path and never register as agent
   // executions. This lets stop/reconcile logic leave the existing agent path
@@ -17802,7 +17802,7 @@ function DeepWorkUI() {
                       arrivingComposerRunId={visibleComposerSend?.followUp ? undefined : visibleComposerSend?.runId}
                       arrivingFollowUpId={arrivingFollowUpId}
                       isThinking={effectiveIsThinking}
-                      messagesEndRef={messagesEndRef}
+                      ref={chatFeedRef}
                       setSidebarOpen={setSidebarOpen}
                       sidebarOpen={sidebarOpen}
                       onScrollPositionChange={handleFeedScroll}
@@ -17939,14 +17939,7 @@ function DeepWorkUI() {
                          return item ? removeQueuedFollowUp(item) : true;
                        }}
                        showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
-                       onScrollToBottom={() => {
-                         const container = document.getElementById('chat-container');
-                         if (container) {
-                           container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
-                         } else if (messagesEndRef.current) {
-                           messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
-                         }
-                       }}
+                       onScrollToBottom={() => chatFeedRef.current?.scrollToLatest()}
                      />
 
                     {/* Disclaimer Text */}

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import { useBottomFollow } from './use-bottom-follow';
 
 type ActivityReadingPosition = {
   feed: HTMLElement | null;
@@ -25,7 +26,9 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const followingRef = useRef(active);
+  const followingRef = useRef(true);
+  const [following, setFollowing] = useState(true);
+  const bottomFollow = useBottomFollow(viewportRef);
   const activeRef = useRef(active);
   const inspectRef = useRef(onInspect);
   const lastScrollTopRef = useRef(0);
@@ -53,9 +56,16 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
   }, []);
 
   const pauseFollowing = useCallback(() => {
+    bottomFollow.cancel();
+    if (!followingRef.current) return;
     followingRef.current = false;
+    setFollowing(false);
     inspectRef.current?.();
-  }, []);
+  }, [bottomFollow]);
+
+  useLayoutEffect(() => {
+    if (active && !expanded && followingRef.current) bottomFollow.schedule();
+  }, [active, bottomFollow, expanded]);
 
   useLayoutEffect(() => {
     const position = readingPositionRef.current;
@@ -111,8 +121,7 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
       if (selecting) pauseFollowing();
       // A reader inspecting output keeps their position as later tools arrive.
       if (!expanded && activeRef.current && followingRef.current) {
-        viewport.scrollTop = viewport.scrollHeight;
-        lastScrollTopRef.current = viewport.scrollTop;
+        bottomFollow.schedule();
       }
 
       // When a row opens at the bottom, scroll just enough to show the start
@@ -146,7 +155,10 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     observer?.observe(viewport);
     observer?.observe(content);
-    const unsubscribe = subscribeAppVisibility(schedule);
+    const unsubscribe = subscribeAppVisibility(() => {
+      if (isAppVisible()) schedule();
+      else bottomFollow.cancel();
+    });
     window.addEventListener('resize', schedule);
     sync();
     return () => {
@@ -155,17 +167,16 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
       window.removeEventListener('resize', schedule);
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [keepCompactHeight, expanded, measure, pauseFollowing]);
+  }, [bottomFollow, keepCompactHeight, expanded, measure, pauseFollowing]);
 
   const jumpToLatest = () => {
     const viewport = viewportRef.current;
     if (!viewport) return;
     followingRef.current = true;
-    viewport.scrollTop = viewport.scrollHeight;
-    lastScrollTopRef.current = viewport.scrollTop;
+    setFollowing(true);
+    bottomFollow.schedule();
     // The button disappears at the end, so leave focus on the scroll region.
     viewport.focus({ preventScroll: true });
-    measure();
   };
 
   const toggleExpanded = () => {
@@ -188,6 +199,8 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
     setExpanded(value => !value);
   };
 
+  const showJumpToLatest = !expanded && (active ? !following && edges.overflow : edges.bottom);
+
   return (
     <div className="eterx-activity-body" data-expanded={expanded ? 'true' : 'false'}>
       <div className="eterx-activity-scroll-frame">
@@ -203,17 +216,13 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
             const movement = viewport.scrollTop - lastScrollTopRef.current;
             const atEnd = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
             if (movement < -1 && !atEnd) pauseFollowing();
-            const selection = window.getSelection();
-            if (movement > 0 && atEnd && !contentRef.current?.contains(document.activeElement) && (!selection || selection.isCollapsed)) {
-              followingRef.current = true;
-            }
             lastScrollTopRef.current = viewport.scrollTop;
             measure();
           }}
           onWheelCapture={event => {
             if (!event.ctrlKey && !event.metaKey && !event.shiftKey && -event.deltaY > Math.abs(event.deltaX)) pauseFollowing();
           }}
-          onTouchStart={pauseFollowing}
+          onTouchMove={pauseFollowing}
           onPointerDownCapture={pauseFollowing}
           onKeyDownCapture={event => {
             if (['ArrowUp', 'PageUp', 'Home', 'Enter', ' '].includes(event.key)) pauseFollowing();
@@ -231,13 +240,15 @@ export function ActivityViewport({ children, active, label, onInspect, keepCompa
         {!expanded && edges.top && <div className="eterx-activity-edge eterx-activity-edge-top" aria-hidden="true" />}
         {!expanded && edges.bottom && <div className="eterx-activity-edge eterx-activity-edge-bottom" aria-hidden="true" />}
       </div>
-      {(edges.historyOverflow || expanded) && (
+      {(edges.historyOverflow || expanded || showJumpToLatest) && (
         <div className="eterx-activity-footer">
-          <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={viewportId}>
-            {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
-            <span>{expanded ? 'Compact view' : 'Show full activity'}</span>
-          </button>
-          {!expanded && edges.bottom && (
+          {(edges.historyOverflow || expanded) && (
+            <button type="button" onClick={toggleExpanded} aria-expanded={expanded} aria-controls={viewportId}>
+              {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+              <span>{expanded ? 'Compact view' : 'Show full activity'}</span>
+            </button>
+          )}
+          {showJumpToLatest && (
             <button type="button" onClick={jumpToLatest}>
               <ArrowDown aria-hidden="true" />
               <span>{active ? 'Jump to latest' : 'Jump to end'}</span>

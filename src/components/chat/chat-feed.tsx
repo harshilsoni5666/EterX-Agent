@@ -45,6 +45,8 @@ import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useActivityScrollHandoff } from './use-activity-scroll-handoff';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
+import { useBottomFollow } from './use-bottom-follow';
+import { useLiveFeedFlow } from './use-live-feed-flow';
 import { parseModelEntryKey } from '../../lib/agent/model-selector-store';
 import { formatModelName } from '../../lib/agent/model-presentation';
 import { subscriptionModelLabel } from '../../lib/subscription-models-client';
@@ -64,7 +66,12 @@ export interface FocusedQuestion extends FocusQuestionTarget {
   onHide: (restoreFocus?: boolean) => void;
 }
 
+export interface ChatFeedHandle {
+  scrollToLatest: () => void;
+}
+
 interface ChatFeedProps {
+  ref?: React.Ref<ChatFeedHandle>;
   workspaceOwner?: string;
   scrollContainerId?: string;
   media?: ChatMediaItem[];
@@ -74,7 +81,6 @@ interface ChatFeedProps {
   arrivingFollowUpId?: string;
   chatId: string | null;
   isThinking: boolean;
-  messagesEndRef: React.RefObject<HTMLDivElement | null>;
   setSidebarOpen: (o: boolean) => void;
   sidebarOpen: boolean;
   onScrollPositionChange: (container: HTMLDivElement) => void;
@@ -2763,7 +2769,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   focusedQuestion,
   arrivingComposerRunId,
   arrivingFollowUpId,
-  traceLogs: incomingTraceLogs, chatId, isThinking, messagesEndRef, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
+  ref, traceLogs: incomingTraceLogs, chatId, isThinking, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
   const questionSource = useLiveChat(focusedQuestion?.ledger, focusedQuestion?.chatId || '');
@@ -3133,13 +3139,15 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const prevTraceActivityRef = useRef('');
   const shouldAutoFollowRef = useRef(false);
   const userScrollIntentUntilRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
   const lastFaceTraceRef = useRef('');
   const lastFaceLiveNotifyAtRef = useRef(0);
   const scrollUpdateFrameRef = useRef<number | null>(null);
-  const autoFollowFrameRef = useRef<number | null>(null);
+  const bottomFollow = useBottomFollow(scrollContainerRef);
   const restoredScrollIdentityRef = useRef<string | null>(null);
   const [previewUserMessage, setPreviewUserMessage] = useState<{ text: string; index: number } | null>(null);
   const workspaceVisible = useWorkspacePaneVisible();
+  useLiveFeedFlow(feedContentRef, hasFeedContent && feedWorkActive && workspaceVisible, conversationIdentity);
   const [hoveredTurn, setHoveredTurn] = useState<{ turn: any; rect: DOMRect } | null>(null);
   const hoveredTurnHideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showHoveredTurn = useCallback((next: { turn: any; rect: DOMRect }) => {
@@ -3167,43 +3175,32 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     setActiveTurnIdx(current => shouldAutoFollowRef.current ? lastTurnIdx : Math.min(current, lastTurnIdx));
   }, [conversationIdentity, userTurns.length]);
 
-  const pinLatestMessage = useCallback(() => {
-    const container = scrollContainerRef.current;
-    if (!container || !shouldAutoFollowRef.current || !isAppVisible()) return;
-    const nextScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
-    // Work panels and the floating composer can both shrink during a live
-    // transition. Never issue an upward scroll for that temporary geometry;
-    // the browser will clamp naturally if the document really became shorter.
-    if (nextScrollTop > container.scrollTop + 1) container.scrollTop = nextScrollTop;
-  }, []);
-
   const scheduleAutoFollow = useCallback(() => {
-    if (!shouldAutoFollowRef.current || !isAppVisible() || autoFollowFrameRef.current !== null) return;
-    autoFollowFrameRef.current = window.requestAnimationFrame(() => {
-      autoFollowFrameRef.current = null;
-      pinLatestMessage();
-    });
-  }, [pinLatestMessage]);
+    if (workspaceVisible && shouldAutoFollowRef.current) bottomFollow.schedule();
+  }, [bottomFollow, workspaceVisible]);
 
   useEffect(() => subscribeAppVisibility(() => {
-    if (isAppVisible()) {
-      scheduleAutoFollow();
-    } else if (autoFollowFrameRef.current !== null) {
-      window.cancelAnimationFrame(autoFollowFrameRef.current);
-      autoFollowFrameRef.current = null;
-    }
-  }), [scheduleAutoFollow]);
+    if (isAppVisible()) scheduleAutoFollow();
+    else bottomFollow.cancel();
+  }), [bottomFollow, scheduleAutoFollow]);
 
   const pauseAutoFollow = useCallback(() => {
     shouldAutoFollowRef.current = false;
     userScrollIntentUntilRef.current = performance.now() + 700;
-    if (autoFollowFrameRef.current !== null) {
-      window.cancelAnimationFrame(autoFollowFrameRef.current);
-      autoFollowFrameRef.current = null;
-    }
-  }, []);
+    bottomFollow.cancel();
+  }, [bottomFollow]);
+
+  React.useImperativeHandle(ref, () => ({
+    scrollToLatest() {
+      shouldAutoFollowRef.current = true;
+      userScrollIntentUntilRef.current = 0;
+      scheduleAutoFollow();
+    },
+  }), [scheduleAutoFollow]);
 
   useActivityScrollHandoff(scrollContainerRef, pauseAutoFollow);
+
+  React.useLayoutEffect(() => () => bottomFollow.cancel(), [bottomFollow, conversationIdentity, workspaceVisible]);
 
   React.useLayoutEffect(() => {
     const container = scrollContainerRef.current;
@@ -3214,6 +3211,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     if (position !== undefined) {
       container.scrollTop = position === 'bottom' ? container.scrollHeight : position;
     }
+    lastScrollTopRef.current = container.scrollTop;
+    userScrollIntentUntilRef.current = 0;
     shouldAutoFollowRef.current = container.scrollHeight - container.scrollTop - container.clientHeight <= AUTO_FOLLOW_THRESHOLD;
     restoredScrollIdentityRef.current = conversationIdentity;
     onScrollPositionChange(container);
@@ -3301,10 +3300,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         window.cancelAnimationFrame(scrollUpdateFrameRef.current);
         scrollUpdateFrameRef.current = null;
       }
-      if (autoFollowFrameRef.current !== null) {
-        window.cancelAnimationFrame(autoFollowFrameRef.current);
-        autoFollowFrameRef.current = null;
-      }
     };
   }, []);
 
@@ -3335,18 +3330,18 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 
   const handleScrollWrap = (e: React.UIEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
-    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (distanceFromBottom <= AUTO_FOLLOW_THRESHOLD) {
+    const { scrollTop, scrollHeight, clientHeight } = container;
+    const movement = scrollTop - lastScrollTopRef.current;
+    lastScrollTopRef.current = scrollTop;
+    const distanceFromBottom = scrollHeight - scrollTop - clientHeight;
+    if (movement < -1 && distanceFromBottom > AUTO_FOLLOW_THRESHOLD && performance.now() <= userScrollIntentUntilRef.current) {
+      pauseAutoFollow();
+    } else if (!shouldAutoFollowRef.current && movement > 0 && distanceFromBottom <= AUTO_FOLLOW_THRESHOLD) {
       shouldAutoFollowRef.current = true;
-    } else if (performance.now() <= userScrollIntentUntilRef.current) {
-      // Pointer, wheel, touch, and keyboard handlers establish intent before
-      // scrolling. Geometry-only scroll events must not disable live follow.
-      shouldAutoFollowRef.current = false;
-      if (autoFollowFrameRef.current !== null) {
-        window.cancelAnimationFrame(autoFollowFrameRef.current);
-        autoFollowFrameRef.current = null;
-      }
+      scheduleAutoFollow();
     }
+    // Avoid updating navigation while the viewport catches up to a large arrival.
+    if (shouldAutoFollowRef.current && bottomFollow.isPending() && distanceFromBottom > AUTO_FOLLOW_THRESHOLD) return;
     if (hasFeedContent && workspaceVisible) onScrollPositionChange(container);
 
     if (scrollUpdateFrameRef.current !== null) return;
@@ -3433,7 +3428,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       const container = scrollContainerRef.current;
       const target = container ? getTurnNavigationTarget(container, turn) : null;
       if (!container || !target) return;
-      shouldAutoFollowRef.current = false;
+      pauseAutoFollow();
       const containerRect = container.getBoundingClientRect();
       const targetRect = target.getBoundingClientRect();
       const targetTop = container.scrollTop + targetRect.top - containerRect.top;
@@ -3594,14 +3589,19 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
               // Expanding details or selecting text is reader intent too.
               // Cancel a queued bottom jump before the disclosure changes size.
               if (event.target instanceof Element && event.target.closest('.eterx-chat-message-group')) pauseAutoFollow();
+              else if (event.target === event.currentTarget) userScrollIntentUntilRef.current = performance.now() + 700;
             }}
             onWheel={(e) => {
               if (e.ctrlKey || e.metaKey || e.shiftKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
-              const container = e.currentTarget;
-              const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-              userScrollIntentUntilRef.current = performance.now() + 500;
-              if (e.deltaY < 0 || distanceFromBottom > AUTO_FOLLOW_THRESHOLD) {
-                pauseAutoFollow();
+              // The live tail can briefly be below the viewport while easing.
+              // Only an upward gesture takes control from following.
+              if (e.deltaY < 0) pauseAutoFollow();
+              else if (!shouldAutoFollowRef.current) {
+                const { scrollTop, scrollHeight, clientHeight } = e.currentTarget;
+                if (scrollHeight - scrollTop - clientHeight <= 1) {
+                  shouldAutoFollowRef.current = true;
+                  scheduleAutoFollow();
+                }
               }
             }}
             onTouchMove={pauseAutoFollow}
@@ -3715,7 +3715,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                 </ChatMediaContext.Provider>
                 </LocalFilePathsContext.Provider>
                 </LocalFileWorkspaceContext.Provider>
-                <div ref={messagesEndRef} className="h-[2px]" />
+                <div className="h-[2px]" />
               </div>
             )}
           </div>
