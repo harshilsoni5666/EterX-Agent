@@ -63,33 +63,6 @@
   color: var(--rail-selected-color);
 }
 
-.homeDoor {
-  display: none;
-}
-
-.button[aria-current="page"] .home {
-  fill: currentColor;
-}
-
-.button[aria-current="page"] .homeDoor {
-  display: block;
-  fill: var(--rail-selected-background);
-  stroke: none;
-}
-
-.plug {
-  display: grid;
-  place-items: center;
-  width: 19px;
-  height: 19px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-}
-
-.plug svg {
-  transform: rotate(-40deg);
-}
-
 .divider {
   width: 22px;
   height: 1px;

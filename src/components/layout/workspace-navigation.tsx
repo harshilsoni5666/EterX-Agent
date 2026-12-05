@@ -1,7 +1,7 @@
 'use client';
 
 import { memo, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
-import { CalendarCheck, CircleDot, Gauge, GitPullRequest, House, Plug, Users } from 'lucide-react';
+import { Bot, Cable, CalendarCheck2, ChartNoAxesColumnIncreasing, CircleAlert, GitPullRequest, House } from 'lucide-react';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { developmentViewNames, type DevelopmentView } from '../../lib/development/types';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
@@ -27,26 +27,17 @@ function readProfileName() {
 }
 
 const primaryViews = [
-  {
-    view: 'chat',
-    label: 'Home',
-    icon: <House size={20} strokeWidth={1.8} aria-hidden="true" className={styles.home}>
-      <rect key="door" className={styles.homeDoor} x="9" y="12" width="6" height="10" rx="1.4" />
-    </House>,
-  },
-  { view: 'projects', label: 'Tasks', icon: <CalendarCheck size={20} strokeWidth={1.8} aria-hidden="true" /> },
-  { view: 'agents', label: 'Agents', icon: <Users size={20} strokeWidth={1.8} aria-hidden="true" /> },
-  {
-    view: 'channels',
-    label: 'Channels',
-    icon: <span className={styles.plug} aria-hidden="true"><Plug size={13} strokeWidth={2} /></span>,
-  },
+  { view: 'chat', label: 'Home', Icon: House },
+  { view: 'projects', label: 'Tasks', Icon: CalendarCheck2 },
+  { view: 'agents', label: 'Agents', Icon: Bot },
+  { view: 'channels', label: 'Channels', Icon: Cable },
 ] as const;
 
 const developmentViews = [
   { view: 'pull-requests', Icon: GitPullRequest },
-  { view: 'issues', Icon: CircleDot },
+  { view: 'issues', Icon: CircleAlert },
 ] as const;
+const navigationIconProps = { size: 20, strokeWidth: 1.75, 'aria-hidden': true } as const;
 const preloadDevelopment = () => preloadAppPanel('development');
 
 function NavigationButton({ label, children, ...props }: ComponentPropsWithoutRef<'button'> & { label: string }) {
@@ -73,13 +64,13 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation({
 
   return (
     <nav aria-label="Workspace navigation" className={styles.rail}>
-      {primaryViews.map(({ view, label, icon }) => {
+      {primaryViews.map(({ view, label, Icon }) => {
         const preload = view !== 'chat' ? () => preloadAppPanel(view) : undefined;
         return (
           <NavigationButton key={view} label={label}
             aria-current={activeView === view ? 'page' : undefined}
             onPointerEnter={preload} onFocus={preload} onClick={() => onNavigate(view)}>
-            {icon}
+            <Icon {...navigationIconProps} />
           </NavigationButton>
         );
       })}
@@ -88,13 +79,13 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation({
         <NavigationButton key={view} label={developmentViewNames[view]}
           aria-current={activeView === view ? 'page' : undefined}
           onPointerEnter={preloadDevelopment} onFocus={preloadDevelopment} onClick={() => onNavigate(view)}>
-          <Icon size={20} strokeWidth={1.8} aria-hidden="true" />
+          <Icon {...navigationIconProps} />
         </NavigationButton>
       ))}
       <div className={styles.utility}>
         <NavigationButton label="Usage" aria-pressed={usageOpen}
           aria-controls={usageOpen ? 'eterx-usage-dashboard' : undefined} onClick={onToggleUsage}>
-          <Gauge size={20} strokeWidth={1.8} aria-hidden="true" />
+          <ChartNoAxesColumnIncreasing {...navigationIconProps} />
         </NavigationButton>
         <NavigationButton label={`Profile settings · ${profileName}`} aria-haspopup="dialog"
           aria-current={profileOpen ? 'page' : undefined} onClick={onOpenProfile}
