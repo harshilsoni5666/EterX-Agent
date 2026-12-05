@@ -3,7 +3,9 @@ import { DEFAULT_SIDEBAR_PREFERENCES } from './sidebar-navigation';
 
 const PREFIX = 'eterx.sidebar.navigation.';
 const OPTIONS = `${PREFIX}option.`;
-type SidebarEntry = 'pinned-chat' | 'archived-chat' | 'pinned-project' | 'hidden-project' | 'project-name' | 'project-section' | 'section';
+const EXPANSIONS = `${PREFIX}expanded.`;
+type SidebarEntry = 'pinned-chat' | 'archived-chat' | 'pinned-project' | 'hidden-project' | 'project-path'
+  | 'project-name' | 'project-section' | 'chat-section' | 'section' | 'expanded';
 
 function entryKey(field: SidebarEntry, id: string) {
   const prefix = `${PREFIX}${field}.`;
@@ -35,12 +37,36 @@ export function setSidebarOption(name: 'organization' | 'sort' | 'project-chats'
 }
 
 export function isSidebarNavigationPreference(key: string) {
-  return key.startsWith(PREFIX);
+  return key.startsWith(PREFIX) && !isSidebarExpansionPreference(key);
+}
+
+export function isSidebarExpansionPreference(key: string) {
+  return key.startsWith(EXPANSIONS);
+}
+
+function readPreferenceEntry(value: string): [string, string] | null {
+  try {
+    const entry: unknown = JSON.parse(value);
+    if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string') return [entry[0], entry[1]];
+  } catch {
+    // A malformed preference should never prevent the rest of the sidebar from loading.
+  }
+  return null;
+}
+
+export function readSidebarExpandedGroups() {
+  const expandedGroups = new Map<string, boolean>();
+  for (const [, value] of appStorage.entries(EXPANSIONS)) {
+    const entry = readPreferenceEntry(value);
+    if (entry && (entry[1] === 'true' || entry[1] === 'false')) expandedGroups.set(entry[0], entry[1] === 'true');
+  }
+  return expandedGroups;
 }
 
 export function clearSidebarChatPreferences(ids: readonly string[]) {
   setSidebarEntries('pinned-chat', ids, null);
   setSidebarEntries('archived-chat', ids, null);
+  setSidebarEntries('chat-section', ids, null);
 }
 
 export function readSidebarPreferences() {
@@ -50,28 +76,28 @@ export function readSidebarPreferences() {
   const archivedChats = new Set<string>();
   const pinnedProjects = new Set<string>();
   const hiddenProjects = new Set<string>();
+  const projectPaths = new Map<string, string>();
   const projectNames = new Map<string, string>();
   const projectSections = new Map<string, string>();
+  const chatSections = new Map<string, string>();
   const sections = new Map<string, string>();
   const flags: Partial<Record<SidebarEntry, Set<string>>> = {
     'pinned-chat': pinnedChats, 'archived-chat': archivedChats,
     'pinned-project': pinnedProjects, 'hidden-project': hiddenProjects,
   };
   const labels: Partial<Record<SidebarEntry, Map<string, string>>> = {
-    'project-name': projectNames, 'project-section': projectSections, section: sections,
+    'project-path': projectPaths, 'project-name': projectNames, 'project-section': projectSections,
+    'chat-section': chatSections, section: sections,
   };
 
   for (const [key, value] of appStorage.entries(PREFIX)) {
-    if (key.startsWith(OPTIONS)) continue;
+    if (key.startsWith(OPTIONS) || isSidebarExpansionPreference(key)) continue;
     const field = key.slice(PREFIX.length).split('.', 1)[0] as SidebarEntry;
-    try {
-      const entry: unknown = JSON.parse(value);
-      if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue;
-      if (entry[1] === '1') flags[field]?.add(entry[0]);
-      if (entry[1]) labels[field]?.set(entry[0], entry[1]);
-    } catch {
-      // A malformed preference should never prevent the rest of the sidebar from loading.
-    }
+    if (!Object.hasOwn(flags, field) && !Object.hasOwn(labels, field)) continue;
+    const entry = readPreferenceEntry(value);
+    if (!entry) continue;
+    if (entry[1] === '1') flags[field]?.add(entry[0]);
+    if (entry[1]) labels[field]?.set(entry[0], entry[1]);
   }
 
   return {
@@ -80,6 +106,6 @@ export function readSidebarPreferences() {
     sort: sort === 'oldest' || sort === 'title' ? sort : 'recent',
     showProjectChats: appStorage.getItem(OPTIONS + 'project-chats') !== 'false',
     showArchivedChats: appStorage.getItem(OPTIONS + 'archived-chats') === 'true',
-    pinnedChats, archivedChats, pinnedProjects, hiddenProjects, projectNames, projectSections, sections,
+    pinnedChats, archivedChats, pinnedProjects, hiddenProjects, projectPaths, projectNames, projectSections, chatSections, sections,
   } satisfies typeof DEFAULT_SIDEBAR_PREFERENCES;
 }
