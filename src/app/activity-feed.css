@@ -13,6 +13,7 @@
   --activity-detail: #a3a29e;
   --activity-focus: #a6a6a2;
   --activity-alert: #e6ac97;
+  --activity-failure-ink: #fca5a5;
   --activity-live-ink: #a7a8a4;
   --activity-live-highlight: #e8e9e6;
   --activity-height: min(320px, 42dvh);
@@ -33,6 +34,7 @@
   --activity-detail: #62625e;
   --activity-focus: #666660;
   --activity-alert: #a0412a;
+  --activity-failure-ink: #a12d2d;
   --activity-live-ink: #62635f;
   --activity-live-highlight: #242522;
 }
@@ -486,9 +488,8 @@
   max-width: 13rem;
 }
 
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-terminal-trace[data-status="failed"] > .eterx-terminal-trace-row > :is(.eterx-action-icon, .eterx-trace-label),
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-terminal-trace[data-status="unknown"] > .eterx-terminal-trace-row > .eterx-trace-label {
-  color: var(--activity-alert) !important;
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-terminal-trace[data-status="failed"] > .eterx-terminal-trace-row > :is(.eterx-action-icon, .eterx-trace-label) {
+  color: var(--activity-failure-ink) !important;
 }
 
 /* Pending statuses and thought disclosures share the row dimensions and text inset. */
@@ -522,6 +523,7 @@
 
 /* The invocation stays outside the output viewport, including when expanded. */
 .eterx-terminal-console.eterx-activity-child-panel {
+  height: auto;
   min-width: 0;
   --terminal-divider: color-mix(in srgb, var(--foreground) 6%, transparent);
 }
@@ -529,7 +531,7 @@
 .eterx-terminal-command-header {
   flex: none;
   min-width: 0;
-  max-height: 45%;
+  max-height: calc(var(--activity-child-height-limit) * 0.45);
   overflow-y: auto;
   scrollbar-width: thin;
   padding: 6px 10px;
@@ -604,8 +606,6 @@
   transform: rotate(180deg);
 }
 
-.eterx-terminal-command-copy { flex: none; }
-
 .eterx-terminal-console .eterx-terminal-output-frame {
   flex: 1 1 auto;
   overflow: hidden;
@@ -639,12 +639,29 @@
 .eterx-terminal-console-footer > span { flex: 1 1 0%; }
 .eterx-terminal-console-footer > div { flex-shrink: 0; }
 
-.eterx-terminal-command-copy button {
+:root[data-theme] .eterx-terminal-console .eterx-terminal-console-status {
+  color: inherit !important;
+  font-family: var(--activity-font, var(--font-sans, "Segoe UI", sans-serif)) !important;
+}
+
+:root[data-theme] .eterx-terminal-console .eterx-terminal-console-status[data-failed="true"] {
+  color: var(--activity-failure-ink, #fca5a5) !important;
+}
+
+.eterx-terminal-command-copy {
   width: 26px;
   height: 26px;
   min-height: 0;
-  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--activity-muted, var(--muted-foreground));
 }
+
+.eterx-terminal-command-copy:is(:hover, :focus-visible) {
+  color: var(--activity-ink, var(--foreground));
+}
+
+.eterx-terminal-command-copy svg { color: inherit; }
 
 @media (prefers-reduced-motion: reduce) {
   .eterx-terminal-command-toggle,
@@ -670,26 +687,25 @@
   font-variant-ligatures: none;
 }
 
-/* Every expanded result shares the same footprint, including its own chrome.
-   Content scrolls inside that budget instead of resizing the activity feed.
+/* Expanded results share a height budget for content and chrome.
    Fullscreen file viewers do not carry these classes. */
 .eterx-activity-child-panel,
 .eterx-activity-child-scroll {
+  --activity-child-height-limit: var(--activity-child-height, max(0px, calc(var(--activity-height, min(320px, 42dvh)) - 80px)));
   min-height: 0;
-  max-height: var(--activity-child-height, max(0px, calc(var(--activity-height, min(320px, 42dvh)) - 80px)));
+  max-height: var(--activity-child-height-limit);
 }
 
 .eterx-activity-child-panel {
   display: flex;
   flex-direction: column;
-  height: var(--activity-child-height, max(0px, calc(var(--activity-height, min(320px, 42dvh)) - 80px)));
+  height: var(--activity-child-height-limit);
   min-width: 0;
   overflow: hidden;
 }
 
 /* The compact list supplies scrolling and fades for the whole terminal card. */
 .eterx-terminal-console[data-scroll-with-activity="true"] {
-  height: auto;
   max-height: none;
 }
 
@@ -1024,6 +1040,7 @@
     --activity-detail: CanvasText;
     --activity-focus: Highlight;
     --activity-alert: CanvasText;
+    --activity-failure-ink: CanvasText;
   }
   .eterx-activity-edge { display: none; }
   .eterx-activity-text-preview[data-fade-right]:not([data-expanded="true"]) { mask-image: none; }

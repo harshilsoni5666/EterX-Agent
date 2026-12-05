@@ -749,7 +749,7 @@ const FullScreenModal = ({ onClose, children, title }: { onClose: () => void, ch
   );
 };
 
-const IconCopyButton = ({ content, label = 'Copy content' }: { content: string, label?: string }) => {
+const IconCopyButton = ({ content, label = 'Copy content', plain = false }: { content: string, label?: string, plain?: boolean }) => {
   const [copied, setCopied] = useState(false);
   const handle = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -765,7 +765,9 @@ const IconCopyButton = ({ content, label = 'Copy content' }: { content: string, 
       type="button"
       onClick={handle}
       aria-label={copied ? 'Copied' : label}
-      className="eterx-action-icon-button flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-white/[0.06] bg-white/[0.028] text-[#9A9389] transition-colors hover:border-white/[0.10] hover:bg-white/[0.05] hover:text-[#DAD4CA]"
+      className={`flex shrink-0 items-center justify-center transition-colors ${ plain
+        ? 'eterx-terminal-command-copy'
+        : 'eterx-action-icon-button h-7 w-7 rounded-[8px] border border-white/[0.06] bg-white/[0.028] text-[#9A9389] hover:border-white/[0.10] hover:bg-white/[0.05] hover:text-[#DAD4CA]' }`}
     >
       {copied ? <Check className="h-3.5 w-3.5 text-white" /> : <Copy className="h-3.5 w-3.5" />}
     </button>
@@ -923,6 +925,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
     return newlineCount >= 8;
   }, [displayContent]);
   const success = !isUnknown && status !== 'stopped' && (exitCode === 0 || status === 'completed');
+  const failed = !isRunning && !isUnknown && status !== 'stopped' && !success;
   const shellLabel = String(shell || '').split(/[\\/]/).pop()?.replace(/\.exe$/i, '') || '';
   const executionLabel = [shellLabel, cwd, isRunning && pid ? `PID ${ pid }` : ''].filter(Boolean).join(' · ');
   const durationLabel = formatTerminalMetaDuration(durationMs);
@@ -945,9 +948,11 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
             <ActivityTextPreview className="eterx-terminal-console-command" expanded={commandExpanded}>{command}</ActivityTextPreview>
             <ChevronDown className="eterx-terminal-command-chevron" aria-hidden="true" />
           </button>
-          <div className="eterx-terminal-command-copy">
-            <IconCopyButton content={program ? JSON.stringify({ program, args: args || [] }, null, 2) : command} label={program ? 'Copy invocation' : 'Copy command'} />
-          </div>
+          <IconCopyButton
+            content={program ? JSON.stringify({ program, args: args || [] }, null, 2) : command}
+            label={program ? 'Copy invocation' : 'Copy command'}
+            plain
+          />
         </div>
       </div>
       <div className="eterx-activity-child-frame eterx-terminal-output-frame relative" data-at-top={atTop} data-at-bottom={atBottom}>
@@ -960,7 +965,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
           className="eterx-terminal-console-scroll eterx-activity-child-scroll eterx-scrollbar"
         >
         <div
-          className="eterx-terminal-console-output min-h-[56px] px-2.5 py-2 text-[11.5px] leading-[1.48] text-[#CDC5BB]"
+          className="eterx-terminal-console-output px-2.5 py-2 text-[11.5px] leading-[1.48] text-[#CDC5BB]"
         >
           <div className="min-w-0 pr-1">
             <div className="eterx-terminal-console-body whitespace-pre-wrap break-words text-[#CDC5BB]">
@@ -983,19 +988,17 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
       <div className="eterx-terminal-console-footer flex items-center justify-between gap-2 border-t border-white/[0.045] bg-white/[0.012] px-2.5 py-1 text-[10.5px] font-medium text-[#A9A196]">
         <span className="min-w-0 truncate text-[#777168]">{executionLabel}</span>
         <div className="flex items-center gap-2.5">
-          {durationLabel && (
+          {!isRunning && durationLabel && (
             <span className="text-[#807970]">{durationLabel}</span>
           )}
-          <span className={`inline-flex items-center gap-1.5 ${ success ? 'text-[#BDB8AF]' : 'text-red-300' }`}>
-            {isRunning ? (
-              <Terminal className="h-3.5 w-3.5 text-[#67C58A]" />
-            ) : isUnknown ? (
-              <AlertTriangle className="h-3.5 w-3.5 text-amber-300" />
+          <span className="eterx-terminal-console-status inline-flex items-center gap-1.5" data-failed={failed || undefined}>
+            {!isRunning && (isUnknown ? (
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
             ) : success ? (
-              <CheckCircle className="h-3.5 w-3.5 text-emerald-400" />
+              <CheckCircle className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
             ) : (
-              <CornerDownLeft className="h-3.5 w-3.5 text-red-300" />
-            )}
+              <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            ))}
             {isRunning ? 'Running' : isUnknown ? historical ? 'Exit status not recorded' : 'Result unavailable' : status === 'stopped' ? 'Stopped' : success ? 'Success' : exitCode !== undefined ? `Exit ${ exitCode }` : 'Failed'}
           </span>
         </div>
