@@ -11,6 +11,7 @@ import { formatScheduledDateTime, hasActiveTaskSchedule, isScheduledTaskDue, sch
 import type { IdentityAvatarDescriptor } from '../ui/identity-avatar';
 import { assignWorkspaceAvatars, useWorkspaceIcon, WorkspaceAvatar, workspaceIdentity, type WorkspaceIdentity, type WorkspaceSource } from '../ui/workspace-avatar';
 import { ProviderIconAsset } from '../ui/provider-icon';
+import { useLifecycleElapsedMs } from '../chat/lifecycle-clock';
 import { modelLabel, providerLabel } from '../usage/usage-format';
 import { FocusRowActions } from './sidebar-focus-actions';
 import { FocusChatHover } from './sidebar-focus-hover';
@@ -73,13 +74,24 @@ function scheduledTaskFocus(task: ScheduledTaskRecord, clock: number): {
 
 export const formatFocusDate = (at: number) => formatScheduledDateTime(at);
 
-export function formatFocusElapsed(startedAt: number | undefined, now: number) {
+function formatFocusAge(startedAt: number | undefined, now: number) {
   if (!startedAt || !Number.isFinite(startedAt)) return undefined;
   const minutes = Math.max(0, Math.floor((now - startedAt) / 60_000));
   if (minutes < 1) return '<1m';
   if (minutes < 60) return minutes + 'm';
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? hours + 'h' : Math.floor(hours / 24) + 'd';
+}
+
+function FocusWorkingDuration({ startedAt }: { startedAt: number }) {
+  const elapsedMs = useLifecycleElapsedMs({ active: true, startedAt, allowLiveFallback: false });
+  if (elapsedMs === null) return null;
+  const seconds = Math.floor(elapsedMs / 1_000);
+  const minutes = Math.floor(seconds / 60);
+  const label = seconds < 60 ? `${seconds}s` : minutes < 60
+    ? `${minutes}m`
+    : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return <span aria-hidden="true">{label}</span>;
 }
 
 let titleResizeObserver: ResizeObserver | undefined;
@@ -362,7 +374,7 @@ export function FocusChatPreview({
 }
 
 export function FocusRowContent({
-  rowId, workspace, status, age, date, title, deviceName, elapsed, model, fallback, options, commits, actions, input,
+  rowId, workspace, status, age, date, title, deviceName, startedAt, model, fallback, options, commits, actions, input,
 }: {
   rowId: string;
   workspace: FocusWorkspace;
@@ -371,7 +383,7 @@ export function FocusRowContent({
   date?: string;
   title: React.ReactNode;
   deviceName: string;
-  elapsed?: string;
+  startedAt?: number;
   model?: ModelSelectorEntry | null;
   fallback?: 'anthropic' | 'codex';
   options?: React.ReactNode;
@@ -395,9 +407,12 @@ export function FocusRowContent({
               {indicator && Icon ? (
                 <span className="eterx-sidebar-focus-status" data-status={displayStatus} title={date}>
                   <span className="eterx-sidebar-focus-status-icon" aria-hidden="true">
-                    <Icon size={15} strokeWidth={1.9} />
+                    <Icon size={displayStatus === 'working' ? 16 : 15} strokeWidth={1.9} />
                   </span>
-                  {indicator.label}{displayStatus === 'working' && elapsed ? ' ' + elapsed : ''}
+                  {indicator.label}
+                  {displayStatus === 'working' && startedAt !== undefined && startedAt > 0 && (
+                    <FocusWorkingDuration startedAt={startedAt} />
+                  )}
                 </span>
               ) : age && <span className="eterx-sidebar-focus-age" title={date}>{age}</span>}
             </span>
@@ -473,11 +488,11 @@ export function FocusTaskRow({ task, workspace, status, deviceName, now, onOpen 
           rowId={'task:' + task.id}
           workspace={workspace}
           status={status}
-          age={formatFocusElapsed(settledAt, now)}
+          age={formatFocusAge(settledAt, now)}
           date={eventTime}
           title={<FocusRowTitle title={task.title} />}
           deviceName={deviceName}
-          elapsed={formatFocusElapsed(lastRun?.startedAt, now)}
+          startedAt={lastRun?.startedAt}
           model={model}
           actions={(
             <FocusRowActions

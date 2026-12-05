@@ -17,7 +17,7 @@ import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposi
 import { getAskUserResponseKey } from '../../lib/ask-user';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
 import { formatScheduledDateTime, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
-import { FocusChatPreview, FocusRowContent, FocusRowTitle, FocusTaskRow, formatFocusElapsed, useFocusDeviceName, useSidebarFocus } from './sidebar-focus';
+import { FocusChatPreview, FocusRowContent, FocusRowTitle, FocusTaskRow, useFocusDeviceName, useSidebarFocus } from './sidebar-focus';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { FocusChatHover } from './sidebar-focus-hover';
@@ -708,14 +708,8 @@ const lightweightSidebarCss = `
     color: var(--sidebar-focus-working);
   }
 
-  .eterx-sidebar-focus-status[data-status="working"] .eterx-sidebar-focus-status-icon {
-    animation: eterx-sidebar-spin 1s linear infinite;
-  }
-
   @media (prefers-reduced-motion: reduce) {
-    .eterx-sidebar-focus-row,
-    .eterx-sidebar-focus-status-icon {
-      animation: none !important;
+    .eterx-sidebar-focus-row {
       transition: none !important;
     }
   }
@@ -2986,7 +2980,6 @@ export const Sidebar = React.memo<SidebarProps>(
                     const updatedTime = timeLabel && new Date(activityAt).toLocaleString();
                     const focusStatus = focusChat?.status === 'done' && !hasUnread ? undefined : focusChat?.status;
                     const task = focusChat?.task;
-                    const focusElapsed = formatFocusElapsed(focusChat?.startedAt, now);
                     const canSettle = focusChat && !runningChats?.has(chat.id) && canSettleFocusItem(focusChat.status);
                     const focusActions = focusChat && !isSelectMode && (task || canSettle) ? (
                       <FocusRowActions
@@ -3158,7 +3151,7 @@ export const Sidebar = React.memo<SidebarProps>(
                             date={updatedTime}
                             title={chatTitle}
                             deviceName={focusDeviceName}
-                            elapsed={focusElapsed}
+                            startedAt={focusChat?.startedAt}
                             actions={focusActions}
                             input={focusInput}
                             model={focusChat?.model}

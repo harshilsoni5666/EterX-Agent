@@ -75,6 +75,10 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
   const startAt = Number(turn?.timestamp || 0);
   const belongsToRun = (log: any) => Boolean(runId && (
     log.runId === runId || log.turnId === runId || log.rootRunId === runId || log.rootTurnId === runId));
+  // A steering message can start a new display phase inside the same run.
+  const firstRunTurn = runId && logs.find(log => isMainTrace(log) && log.type === 'user_action' &&
+    !log._queuedFollowUp && !log.isLive && belongsToRun(log));
+  const startedAt = Number(firstRunTurn?.timestamp) || startAt;
   const turnLogs = logs.slice(boundary + 1).filter(log => log &&
     (!runId || (!log.runId && !log.turnId) || belongsToRun(log)));
   const mainLogs = turnLogs.filter(isMainTrace);
@@ -114,7 +118,7 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
     logs.slice(0, boundary).findLast(log => isMainTrace(log) && readTraceModel(log)),
   );
   const state: FocusTraceState = {
-    activityAt, startedAt: startAt, status, question, pendingQuestions, turnModel, previousModel, snoozableRunId, threadSnooze,
+    activityAt, startedAt, status, question, pendingQuestions, turnModel, previousModel, snoozableRunId, threadSnooze,
   };
   traceCache.set(logs, state);
   return state;
