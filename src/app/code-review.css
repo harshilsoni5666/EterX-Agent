@@ -92,15 +92,6 @@
   --eterx-md-inline-code-bg: #2D2D2D;
 }
 
-:root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-recents {
-  background: linear-gradient(
-    180deg,
-    rgba(28, 30, 32, 0.82) 0%,
-    rgba(21, 23, 24, 0.73) 46%,
-    rgba(16, 18, 19, 0.62) 100%
-  ) !important;
-}
-
 :root[data-theme="light"] {
   --background: #FFFFFF;
   --light-chrome: #F5F5F5;

@@ -114,12 +114,6 @@
   font-weight: 500;
 }
 
-:root[data-theme="light"] .eterx-sidebar-recents {
-  background: transparent !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-}
-
 :root[data-theme="light"] .eterx-sidebar-profile {
   background: transparent !important;
   border-top-color: transparent !important;
@@ -188,12 +182,6 @@
 :root[data-theme="dark"] .eterx-sidebar-shell {
   background: var(--sidebar-bg) !important;
   border-right-color: transparent !important;
-  box-shadow: none !important;
-}
-
-:root[data-theme="dark"] .eterx-sidebar-recents {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.018)) !important;
-  border-color: transparent !important;
   box-shadow: none !important;
 }
 
@@ -4880,10 +4868,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
   border-right-color: rgba(55, 86, 116, 0.10) !important;
 }
 
-:root[data-theme="light"] .eterx-sidebar-recents {
-  background: rgba(229, 236, 242, 0.48) !important;
-}
-
 :root[data-theme="light"] .eterx-sidebar-brand span,
 :root[data-theme="light"] .eterx-sidebar-profile-name,
 :root[data-theme="light"] .eterx-sidebar-settings-button,
@@ -5141,7 +5125,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
   color: #2B2B2B !important;
 }
 
-:root[data-theme="light"] .eterx-sidebar-recents,
 :root[data-theme="light"] .eterx-sidebar-profile {
   background: #F3F3F3 !important;
   border-color: transparent !important;
@@ -5393,11 +5376,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
 :root[data-theme="light"] .eterx-app-shell .eterx-global-topbar,
 :root[data-theme="light"] .eterx-app-shell .eterx-sidebar-profile {
   background: #F3F3F3 !important;
-}
-
-:root[data-theme="light"] .eterx-app-shell .eterx-sidebar-shell .eterx-sidebar-recents {
-  background: #FFFFFF !important;
-  border-color: rgba(32, 32, 32, 0.07) !important;
 }
 
 :root[data-theme="light"] .eterx-app-shell .eterx-sidebar-shell .eterx-sidebar-toggle,

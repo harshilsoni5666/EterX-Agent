@@ -184,11 +184,6 @@
   background: var(--light-chrome) !important;
 }
 
-:root[data-theme="light"] .eterx-app-shell .eterx-sidebar-shell .eterx-sidebar-recents {
-  background: linear-gradient(180deg, var(--light-canvas), #F6F7F9) !important;
-  border-color: var(--light-line) !important;
-}
-
 :root[data-theme="light"] :is(.eterx-main-panel, .eterx-main-header, .eterx-chat-feed, .eterx-chat-feed-scroll, .eterx-chat-feed-content) {
   background: var(--light-canvas) !important;
   border-color: var(--light-line) !important;
