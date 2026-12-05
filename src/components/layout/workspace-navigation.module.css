@@ -23,6 +23,7 @@
 
 .button {
   display: grid;
+  flex-shrink: 0;
   place-items: center;
   width: var(--rail-button-size);
   height: var(--rail-button-size);
@@ -44,18 +45,18 @@
   outline-offset: 2px;
 }
 
-:global(.eterx-tooltip-card).tooltip {
-  min-height: 30px;
-  padding: 6px 13px;
-  border: 1px solid color-mix(in srgb, var(--sidebar-strong-text) 16%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--sidebar-bg) 88%, var(--sidebar-strong-text) 12%);
+.tooltip {
+  z-index: 10002;
+  max-inline-size: min(15rem, var(--radix-tooltip-content-available-width, 100vw));
+  padding: 5px 9px;
+  border: 1px solid color-mix(in srgb, var(--sidebar-strong-text) 14%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--sidebar-bg) 90%, var(--sidebar-strong-text) 10%);
   color: var(--sidebar-strong-text);
-  box-shadow: none;
-  font-size: 13px;
-  font-weight: 550;
-  letter-spacing: 0;
-  line-height: 1;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .button:is([aria-current="page"], [aria-pressed="true"]) {
