@@ -22,6 +22,7 @@ import { swarmCoordinator, SWARM_LIMITS, type SwarmContract } from '../swarm-coo
 import { SUB_AGENT_MODEL_SELECTION_GUIDANCE } from '../sub-agent-model-guidance';
 import { PREFERRED_SUB_AGENT_NAME_LENGTH, SUB_AGENT_SPAWN_GUIDANCE } from '../sub-agent-spawn-guidance';
 import { publicTelemetryModel, recordTelemetry, updateTelemetryTurn, withTelemetryScope } from '../../telemetry/runtime';
+import { formatSubAgentLiveAction } from '../../sub-agent-live-action';
 
 type SubAgentRuntimeState = {
   cancelFlags: Map<string, boolean>;
@@ -1531,19 +1532,22 @@ export class SubAgentSpawner {
             // Time-based throttling stays bounded even when several agents emit
             // bursts at very different rates.
             const statusWriteAt = Date.now();
-            if (statusWriteAt - lastStatusWriteAt >= SUB_AGENT_STATUS_WRITE_INTERVAL_MS) {
+            const traceType = String(trace?.type || '').trim();
+            const isMetadataTrace = ['model_usage', 'context_usage', 'evidence', 'inter_agent_message', 'reasoning_budget'].includes(traceType);
+            if (!isMetadataTrace && statusWriteAt - lastStatusWriteAt >= SUB_AGENT_STATUS_WRITE_INTERVAL_MS) {
               lastStatusWriteAt = statusWriteAt;
+              const liveProgress = formatSubAgentLiveAction(trace) || '';
               interAgentMailbox.updateAgentPresence(context.projectId, name, {
                 status: executionStatus,
                 task,
-                progress: trace.text || 'Working...',
+                progress: liveProgress,
                 ...resolveFeedOwnership(context, subAgentChatId),
           ...lineage,
               });
               agentMessageBus.writeAgentStatus(name, {
                 status: executionStatus, agentId, subAgentChatId,
                 task,
-                progress: trace.text || 'Working...',
+                progress: liveProgress,
                 traceLog: traceLog.slice(-10),
                 startedAt: instance.startedAt,
                 ...resolveFeedOwnership(context, subAgentChatId),
