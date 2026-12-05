@@ -16669,12 +16669,12 @@ function DeepWorkUI() {
             toggleFavorite={toggleFavorite}
             moveChatToProject={moveChatToProject}
             onSearchClick={openChatSearch}
+            isSearchOpen={cmdPaletteOpen}
             activeView={activeView}
             setActiveView={setActiveView}
             runningChats={sidebarRunningChats}
             unreadChats={unreadChatIds}
             onSettingsClick={openSettingsWindow}
-            isThinking={isThinking}
             />
         </>
       )}

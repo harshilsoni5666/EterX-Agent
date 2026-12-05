@@ -988,13 +988,8 @@
 }
 
 :root[data-theme="light"] .eterx-sidebar-shell {
-  background: #ECEBE9 !important;
   border-right-color: rgba(31, 31, 29, 0.075) !important;
   box-shadow: inset -1px 0 0 rgba(31, 31, 29, 0.045), 8px 0 22px rgba(31, 31, 29, 0.055) !important;
-}
-
-:root[data-theme="light"] .eterx-sidebar-sheen {
-  background: transparent !important;
 }
 
 :root[data-theme="light"] .eterx-sidebar-brand span {

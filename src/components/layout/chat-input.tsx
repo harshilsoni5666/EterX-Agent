@@ -2417,10 +2417,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const modelContent = modelButtonContentRef.current;
     if (!shell || !controls || !modelContent) return;
 
-    const fits = () => controls.scrollWidth <= controls.clientWidth
-      && modelContent.scrollWidth <= modelContent.clientWidth;
+    const fits = () => controls.scrollWidth <= controls.clientWidth + 1
+      && modelContent.scrollWidth <= modelContent.clientWidth + 1;
     const updateRailLayout = () => {
       if (!controls.clientWidth) return;
+
+      // Reset any horizontal overflow scroll before measuring so returned space
+      // always lets the label and context meter expand smoothly.
+      modelContent.scrollLeft = 0;
 
       // Check the real labels and controls in priority order. Fixed breakpoints
       // cannot account for the selected model, agent, or active dictation controls.
@@ -2435,19 +2439,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
 
     updateRailLayout();
-    const observer = new ResizeObserver(updateRailLayout);
-    observer.observe(controls);
+    const resizeObserver = new ResizeObserver(updateRailLayout);
+    resizeObserver.observe(controls);
     const dictationControl = controls.querySelector('.eterx-composer-dictation-control');
-    if (dictationControl) observer.observe(dictationControl);
+    if (dictationControl) resizeObserver.observe(dictationControl);
+    // Re-run whenever dynamic controls inside the groups mount/unmount (e.g. async permissions).
+    const mutationObserver = new MutationObserver(updateRailLayout);
+    for (const group of controls.querySelectorAll('.eterx-chat-controls-left, .eterx-chat-controls-right')) {
+      mutationObserver.observe(group, { childList: true });
+    }
     const fonts = document.fonts;
     fonts.addEventListener('loadingdone', updateRailLayout);
     return () => {
-      observer.disconnect();
+      resizeObserver.disconnect();
+      mutationObserver.disconnect();
       fonts.removeEventListener('loadingdone', updateRailLayout);
     };
-  }, [activeAgentDisplay.label, hasContextUsage, isCompressed, isLiveActive, modelDisplayLabel,
-    modelFastEnabled, selectedThinkingLevel?.label, showAgentSelector, showComposerControls,
-    showComposerPermissions, showVoiceControls]);
+  }, [activeAgentDisplay.label, composerPermissions.defaultToFullAccess, hasContextUsage, isCompressed,
+    isLiveActive, modelDisplayLabel, modelFastEnabled, selectedThinkingLevel?.label,
+    showAgentSelector, showComposerControls, showComposerPermissions, showVoiceControls]);
 
   // The composer is an absolute overlay. Keep the feed's bottom inset equal
   // to the complete dock height, including the queued-follow-up rail, so the
@@ -3615,7 +3625,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>)}
 
           {!isLiveActive && (
-          <div ref={composerControlsRef} className={`eterx-chat-controls ${ isCompressed ? 'px-2.5' : 'px-3.5' } mt-0 relative z-10 transition-all duration-300`}>
+          <div ref={composerControlsRef} className={`eterx-chat-controls ${ isCompressed ? 'px-2.5' : 'px-3.5' } mt-0 relative z-10`}>
             <div className="eterx-chat-controls-left">
               <Tooltip text="Attach images, PDFs, Office files, code, audio, or video" side="top">
                 <button
@@ -3944,7 +3954,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               {/* The Agent Builder uses the same turn-scoped model selection as every
                   other agent chat. Keeping this control mounted lets a builder chat
                   switch provider/model immediately for its next turn. */}
-              <div ref={modelSelectorRef} className="eterx-model-selector relative min-w-0">
+              <div ref={modelSelectorRef} className="eterx-model-selector relative w-fit max-w-full min-w-0">
                 <button
                   type="button"
                   disabled={isModelLocked}
@@ -3959,7 +3969,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   aria-haspopup="dialog"
                   aria-controls={showModelMenu ? modelPickerDialogId : undefined}
                   aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
-                  className={`eterx-model-button ${ isCompressed ? 'mr-0 max-w-[160px] pl-2.5 pr-1' : 'mr-1 pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
+                  className={`eterx-model-button inline-flex h-[34px] w-fit max-w-full min-w-0 items-center justify-start gap-1 rounded-full border border-transparent bg-[#2D2D2D] px-2 text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                 >
                   <span ref={modelButtonContentRef} className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
                     onWheel={event => {

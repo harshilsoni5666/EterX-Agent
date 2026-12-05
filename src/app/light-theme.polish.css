@@ -176,10 +176,10 @@
   color: var(--light-muted);
 }
 
-/* Neutral chrome frames an unbroken white workspace. */
-:root[data-theme="light"] .eterx-app-shell :is(.eterx-sidebar-shell, .eterx-sidebar-topbar, .eterx-sidebar-profile),
-:root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell,
-:root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content,
+:root[data-theme="light"] .eterx-sidebar-shell {
+  --sidebar-canvas: var(--light-chrome);
+}
+
 :root[data-theme="light"] .eterx-app-shell .eterx-global-topbar .eterx-topbar-actions {
   background: var(--light-chrome) !important;
 }
