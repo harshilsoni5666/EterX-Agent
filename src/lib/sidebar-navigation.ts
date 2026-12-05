@@ -2,6 +2,7 @@ import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, type ChatScope }
 import { IMPORT_LABELS, type ImportOrigin } from './imports/types';
 import type { RunLocation } from './managed-workspaces';
 import { labelProjectFolders, type ProjectFolderChoice, type RecentProject } from './project-folders';
+import { sortChatsWithOrderKeys } from './sidebar-sort';
 
 export type SidebarOrganization = 'project' | 'connection' | 'list';
 export type SidebarSort = 'recent' | 'oldest' | 'title';
@@ -35,6 +36,8 @@ export interface SidebarPreferences {
   projectNames: ReadonlyMap<string, string>;
   projectSections: ReadonlyMap<string, string>;
   chatSections: ReadonlyMap<string, string>;
+  pinOrderKeys: ReadonlyMap<string, string>;
+  activeOrderKeys: ReadonlyMap<string, string>;
   sections: ReadonlyMap<string, string>;
 }
 
@@ -51,6 +54,8 @@ export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
   projectNames: new Map(),
   projectSections: new Map(),
   chatSections: new Map(),
+  pinOrderKeys: new Map(),
+  activeOrderKeys: new Map(),
   sections: new Map(),
 };
 
@@ -126,10 +131,18 @@ export function buildSidebarNavigation<T extends SidebarChat>(
   };
   const scoped = chats.filter(chat => chatMatchesScope(chat, scope)).sort(compare);
   const archivedChats = scoped.filter(chat => archiveIds.has(chat.id));
-  const pinnedChats = scoped.filter(chat => pinIds.has(chat.id) && !archiveIds.has(chat.id));
+  const pinnedChats = sortChatsWithOrderKeys(
+    scoped.filter(chat => pinIds.has(chat.id) && !archiveIds.has(chat.id)),
+    chat => preferences.pinOrderKeys.get(chat.id),
+    sort,
+  );
   const recents = scoped.filter(chat => !archiveIds.has(chat.id)
     && (!allChats || preferences.showProjectChats || !chatWorkspaceKey(chat.workspacePath)));
-  const regularChats = recents.filter(chat => !pinIds.has(chat.id));
+  const regularChats = sortChatsWithOrderKeys(
+    recents.filter(chat => !pinIds.has(chat.id)),
+    chat => preferences.activeOrderKeys.get(chat.id),
+    sort,
+  );
   const projectsByPath = new Map<string, T[]>();
   const connections = new Map<string, { id: string; label: string; chats: T[] }>();
   const sections = new Map(Array.from(preferences.sections, ([id, name]) => [id, {

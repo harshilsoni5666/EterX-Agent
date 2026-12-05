@@ -1790,7 +1790,7 @@ export const Sidebar = React.memo<SidebarProps>(
   const [sidebarWidth, setSidebarWidth] = React.useState(SIDEBAR_DEFAULT_WIDTH);
   const [isResizingSidebar, setIsResizingSidebar] = React.useState(false);
   const focusMode = focusGroup !== null;
-  const [focusShelves, setFocusShelves] = React.useState({ working: false, snoozed: false, settled: false });
+  const [focusShelves, setFocusShelves] = React.useState({ pinned: true, working: false, snoozed: false, settled: false });
   const focusShelvesChanged = React.useRef(false);
   const focusDeviceName = useFocusDeviceName(focusMode && isOpen);
   React.useEffect(() => {
@@ -1802,6 +1802,7 @@ export const Sidebar = React.memo<SidebarProps>(
       if (saved !== null) {
         const expanded = saved.split(',');
         setFocusShelves({
+          pinned: !saved.split(',').includes('pinned:collapsed'),
           working: expanded.includes('working'),
           snoozed: expanded.includes('snoozed'),
           settled: expanded.includes('settled'),
@@ -2718,6 +2719,7 @@ export const Sidebar = React.memo<SidebarProps>(
               focusShelvesChanged.current = true;
               setFocusShelves(next);
               const expandedShelves = (['working', 'snoozed', 'settled'] as const).filter(key => next[key]);
+              if (!next.pinned) expandedShelves.push('pinned:collapsed' as never);
               appStorage.setItem(FOCUS_SHELVES_STORAGE_KEY, expandedShelves.join(','));
             }}
             className="eterx-sidebar-focus-group"
@@ -2742,9 +2744,12 @@ export const Sidebar = React.memo<SidebarProps>(
       );
     };
 
-    const [attention, ...shelves] = focusSections;
+    const pinned = focusSections.find(section => section.id === 'pinned');
+    const attention = focusSections.find(section => section.id === 'attention')!;
+    const shelves = focusSections.filter(section => section.id !== 'pinned' && section.id !== 'attention');
     return (
       <>
+        {pinned && renderFocusShelf(pinned)}
         <div
           className="eterx-sidebar-focus-scroll eterx-sidebar-focus-attention"
           data-sidebar-chat-scroll

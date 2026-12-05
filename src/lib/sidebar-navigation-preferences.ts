@@ -5,7 +5,7 @@ const PREFIX = 'eterx.sidebar.navigation.';
 const OPTIONS = `${PREFIX}option.`;
 const EXPANSIONS = `${PREFIX}expanded.`;
 type SidebarEntry = 'pinned-chat' | 'archived-chat' | 'pinned-project' | 'hidden-project' | 'project-path'
-  | 'project-name' | 'project-section' | 'chat-section' | 'section' | 'expanded';
+  | 'project-name' | 'project-section' | 'chat-section' | 'pin-order' | 'active-order' | 'section' | 'expanded';
 
 function entryKey(field: SidebarEntry, id: string) {
   const prefix = `${PREFIX}${field}.`;
@@ -67,6 +67,8 @@ export function clearSidebarChatPreferences(ids: readonly string[]) {
   setSidebarEntries('pinned-chat', ids, null);
   setSidebarEntries('archived-chat', ids, null);
   setSidebarEntries('chat-section', ids, null);
+  setSidebarEntries('pin-order', ids, null);
+  setSidebarEntries('active-order', ids, null);
 }
 
 export function readSidebarPreferences() {
@@ -80,6 +82,8 @@ export function readSidebarPreferences() {
   const projectNames = new Map<string, string>();
   const projectSections = new Map<string, string>();
   const chatSections = new Map<string, string>();
+  const pinOrderKeys = new Map<string, string>();
+  const activeOrderKeys = new Map<string, string>();
   const sections = new Map<string, string>();
   const flags: Partial<Record<SidebarEntry, Set<string>>> = {
     'pinned-chat': pinnedChats, 'archived-chat': archivedChats,
@@ -87,7 +91,7 @@ export function readSidebarPreferences() {
   };
   const labels: Partial<Record<SidebarEntry, Map<string, string>>> = {
     'project-path': projectPaths, 'project-name': projectNames, 'project-section': projectSections,
-    'chat-section': chatSections, section: sections,
+    'chat-section': chatSections, 'pin-order': pinOrderKeys, 'active-order': activeOrderKeys, section: sections,
   };
 
   for (const [key, value] of appStorage.entries(PREFIX)) {
@@ -106,6 +110,7 @@ export function readSidebarPreferences() {
     sort: sort === 'oldest' || sort === 'title' ? sort : 'recent',
     showProjectChats: appStorage.getItem(OPTIONS + 'project-chats') !== 'false',
     showArchivedChats: appStorage.getItem(OPTIONS + 'archived-chats') === 'true',
-    pinnedChats, archivedChats, pinnedProjects, hiddenProjects, projectPaths, projectNames, projectSections, chatSections, sections,
+    pinnedChats, archivedChats, pinnedProjects, hiddenProjects, projectPaths, projectNames,
+    projectSections, chatSections, pinOrderKeys, activeOrderKeys, sections,
   } satisfies typeof DEFAULT_SIDEBAR_PREFERENCES;
 }

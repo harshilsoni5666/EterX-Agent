@@ -1,6 +1,6 @@
 import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
-import { AlarmClock, Bot, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, MessageCircleQuestionMark, Server } from 'lucide-react';
+import { AlarmClock, Bot, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, Clock3, Gauge, GitBranch, GitCommitHorizontal, Hourglass, MessageCircleQuestionMark, RefreshCw, Server, ShieldAlert, Target } from 'lucide-react';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
@@ -188,9 +188,9 @@ export function useSidebarFocus<T extends FocusChat>({
   }, [enabled, chats, schedules]);
 
   const focusState = React.useMemo(() => {
-    const groups: Record<FocusGroup, T[]> = { working: [], attention: [], snoozed: [], settled: [] };
+    const groups: Record<FocusGroup, T[]> = { pinned: [], working: [], attention: [], snoozed: [], settled: [] };
     const details = new Map<string, FocusChatDetails>();
-    const unlinkedTasks: Record<FocusGroup, ScheduledTaskRecord[]> = { working: [], attention: [], snoozed: [], settled: [] };
+    const unlinkedTasks: Record<FocusGroup, ScheduledTaskRecord[]> = { pinned: [], working: [], attention: [], snoozed: [], settled: [] };
     const taskStates = new Map<string, ReturnType<typeof scheduledTaskFocus>>();
     if (!enabled) return { groups, details, unlinkedTasks, taskStates };
 
@@ -277,7 +277,11 @@ export function useSidebarFocus<T extends FocusChat>({
 
 const statusStyles = {
   working: { label: 'Working', icon: CircleDashed },
+  approval: { label: 'Approval', icon: ShieldAlert },
   input: { label: 'Input', icon: MessageCircleQuestionMark },
+  waiting: { label: 'Waiting', icon: Hourglass },
+  goal: { label: 'Goal', icon: Target },
+  limited: { label: 'Limited', icon: Gauge },
   done: { label: 'Done', icon: CircleCheck },
   failed: { label: 'Failed', icon: CircleAlert },
   stopped: { label: 'Stopped', icon: CircleStop },
@@ -287,6 +291,7 @@ const statusStyles = {
   snoozed: { label: 'Snoozed', icon: AlarmClock },
   woke: { label: 'Woke', icon: AlarmClock },
   settled: { label: 'Settled', icon: CircleCheck },
+  pending: { label: 'Pending', icon: RefreshCw },
 } satisfies Record<FocusStatus, { label: string; icon: typeof CircleCheck }>;
 
 function FocusProvider({ model, fallback }: {
