@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Shimmer } from '../ui/shimmer';
+import { ActivityShimmer } from '../ui/shimmer';
 
 export function LivePendingIndicator({ className = '' }: { className?: string }) {
   return (
@@ -11,13 +11,9 @@ export function LivePendingIndicator({ className = '' }: { className?: string })
       aria-atomic="true"
     >
       <span className="eterx-thought-state-label">
-        <Shimmer
-          stableSweep
-          durationMs={3000}
-          className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]"
-        >
+        <ActivityShimmer className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]">
           Working
-        </Shimmer>
+        </ActivityShimmer>
       </span>
     </div>
   );

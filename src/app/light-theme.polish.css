@@ -617,9 +617,6 @@
 :root[data-theme="light"] .eterx-chat-feed .eterx-thought-toggle .eterx-thinking-shimmer {
   color: var(--chat-activity-ink) !important;
   font-weight: 400 !important;
-  --shimmer-base: #939393;
-  --shimmer-color: #606060;
-  --shimmer-surface: #ffffff;
 }
 
 /* LineIcon paints its stroke on a child group. Recolor those neutral glyphs

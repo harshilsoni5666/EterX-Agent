@@ -4,7 +4,7 @@ import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
 // Share observation across active labels. Nothing runs per frame in React,
 // and completed labels do not keep observers or compositor hints alive.
-const shimmerLabels = new Map<HTMLElement, { visible: boolean; duration: number; once: boolean }>();
+const shimmerLabels = new Map<HTMLElement, { visible: boolean; cycleMs?: number }>();
 let shimmerVisibility: IntersectionObserver | null = null;
 let shimmerSizes: ResizeObserver | null = null;
 let stopAppVisibility: (() => void) | null = null;
@@ -14,19 +14,19 @@ function updateShimmerVisibility(element: HTMLElement) {
   if (!state) return;
   const visible = state.visible && isAppVisible();
   element.dataset.shimmerVisible = visible ? 'true' : 'false';
-  if (visible && !state.once) {
+  if (visible && state.cycleMs !== undefined) {
     // Resuming a label follows the current live cycle instead of replaying it.
-    const phase = performance.now() % state.duration;
+    const phase = performance.now() % state.cycleMs;
     for (const animation of element.getAnimations({ subtree: true })) {
       const name = (animation as CSSAnimation).animationName;
-      if (name === 'tw-shimmer' || name === 'eterx-shimmer-stable' || name === 'eterx-shimmer-band' || name === 'eterx-shimmer-copy') animation.currentTime = phase;
+      if (name === 'tw-shimmer' || name === 'eterx-shimmer-band' || name === 'eterx-shimmer-copy') animation.currentTime = phase;
     }
   }
 }
 
 function resumeShimmers() { shimmerLabels.forEach((_, element) => updateShimmerVisibility(element)); }
 
-function observeShimmer(element: HTMLElement, duration: number, once: boolean) {
+function observeShimmer(element: HTMLElement, defaultCycleMs?: number) {
   if (!shimmerLabels.size) {
     shimmerVisibility = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -48,17 +48,23 @@ function observeShimmer(element: HTMLElement, duration: number, once: boolean) {
     });
     stopAppVisibility = subscribeAppVisibility(resumeShimmers);
   }
-  // Follow the rendered duration, including scoped heading styles, on resume.
-  const cssDuration = getComputedStyle(element).getPropertyValue('--shimmer-duration').trim();
-  const cssDurationMs = Number.parseFloat(cssDuration) * (cssDuration.endsWith('ms') ? 1 : 1000);
-  shimmerLabels.set(element, { visible: !shimmerVisibility, duration: Number.isFinite(cssDurationMs) && cssDurationMs > 0 ? cssDurationMs : duration, once });
+  let cycleMs = defaultCycleMs;
+  if (defaultCycleMs !== undefined) {
+    // Follow the rendered duration, including scoped heading styles, on resume.
+    const cssDuration = getComputedStyle(element).getPropertyValue('--shimmer-duration').trim();
+    const cssDurationMs = Number.parseFloat(cssDuration) * (cssDuration.endsWith('ms') ? 1 : 1000);
+    if (Number.isFinite(cssDurationMs) && cssDurationMs > 0) cycleMs = cssDurationMs;
+  }
+  shimmerLabels.set(element, { visible: !shimmerVisibility, cycleMs });
   updateShimmerVisibility(element);
   shimmerVisibility?.observe(element);
-  const measuredText = element.querySelector<HTMLElement>('.eterx-shimmer-base') || element;
-  if (element.classList.contains('eterx-shimmer-composite')) shimmerSizes?.observe(measuredText);
+  const measuredText = element.classList.contains('eterx-shimmer-composite')
+    ? element.querySelector<HTMLElement>('.eterx-shimmer-base') ?? element
+    : null;
+  if (measuredText) shimmerSizes?.observe(measuredText);
   return () => {
     shimmerVisibility?.unobserve(element);
-    shimmerSizes?.unobserve(measuredText);
+    if (measuredText) shimmerSizes?.unobserve(measuredText);
     shimmerLabels.delete(element);
     element.removeAttribute('data-shimmer-visible');
     element.removeAttribute('data-shimmer-ready');
@@ -68,6 +74,34 @@ function observeShimmer(element: HTMLElement, duration: number, once: boolean) {
       stopAppVisibility?.(); stopAppVisibility = null;
     }
   };
+}
+
+function observeActivityShimmer(element: HTMLSpanElement | null) {
+  if (element) return observeShimmer(element);
+}
+
+export function ActivityShimmer({ children, className = '', active = true }: {
+  children: string;
+  className?: string;
+  active?: boolean;
+}) {
+  return (
+    <span
+      ref={active ? observeActivityShimmer : undefined}
+      className={active ? `eterx-activity-shimmer ${className}` : className}
+    >
+      {children}
+      {active && (
+        <span className="eterx-activity-shimmer-overlay" aria-hidden="true">
+          <span className="eterx-activity-shimmer-mask">
+            <span className="eterx-activity-shimmer-counter">
+              <span className="eterx-activity-shimmer-copy">{children}</span>
+            </span>
+          </span>
+        </span>
+      )}
+    </span>
+  );
 }
 
 function plainShimmerText(children: React.ReactNode): string | null {
@@ -85,8 +119,6 @@ type ShimmerProps = {
   active?: boolean;
   as?: 'span' | 'div' | 'p';
   durationMs?: number;
-  /** Keep the sweep distance fixed when a live label changes length. */
-  stableSweep?: boolean;
   angle?: number;
   spread?: string;
   color?: string;
@@ -110,8 +142,7 @@ type ShimmerStyle = React.CSSProperties & {
  * Local React adaptation of the shadcn-style shimmer CSS utility.
  * Reference: https://www.shadcn-svelte.com/docs/utils/shimmer
  *
- * Call sites can override the palette and timing; activity-feed.css supplies
- * the shared live-activity colors. Text updates do not restart a stable sweep.
+ * Call sites can override the palette and timing.
  */
 export const Shimmer = React.memo(({
   children,
@@ -120,7 +151,6 @@ export const Shimmer = React.memo(({
   active = true,
   as: Tag = 'span',
   durationMs,
-  stableSweep = false,
   angle,
   spread,
   color,
@@ -132,16 +162,14 @@ export const Shimmer = React.memo(({
 }: ShimmerProps) => {
   const elementRef = useRef<HTMLElement | null>(null);
   const plainText = plainShimmerText(children);
-  const composite = plainText !== null && !once && !stableSweep;
-  const observationMode = stableSweep ? 'stable' : composite ? 'composite' : 'text';
+  const composite = plainText !== null && !once;
   useLayoutEffect(() => {
     if (!active || !elementRef.current) return;
-    return observeShimmer(elementRef.current, Math.max(1, durationMs ?? 2400), once);
-  }, [active, durationMs, once, observationMode]);
+    return observeShimmer(elementRef.current, once ? undefined : Math.max(1, durationMs ?? 2400));
+  }, [active, durationMs, once, composite]);
   const classes = [
     active ? 'shimmer' : '',
     active && composite ? 'eterx-shimmer-composite' : '',
-    active && stableSweep ? 'eterx-shimmer-stable' : '',
     active && once ? 'shimmer-once' : '',
     active && reverse ? 'shimmer-reverse' : '',
     className,

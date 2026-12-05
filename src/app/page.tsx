@@ -74,7 +74,7 @@ import { UsageLoadingFallback } from '../components/usage/usage-loading';
 import { safeCopyTextToClipboard } from '../components/ui/copy-button';
 import { getNativeFilePath } from '../lib/path-utils';
 import { captureProxyScreenshot, hasPendingProxyControlWrites, prepareProxyAttachments, readProxyManagerResponse, readProxyManagerSnapshot, waitForProxyControlWrites, writeProxyControl, type ProxyControlSettings, type ProxyManagerSnapshot } from '../lib/proxy-chat-client';
-import { Shimmer } from '../components/ui/shimmer';
+import { ActivityShimmer } from '../components/ui/shimmer';
 import { motion, AnimatePresence } from 'framer-motion';
 import { InteractiveGrid } from '../components/ui/interactive-grid';
 import { LiveSessionState, type LiveSession } from '../lib/live/agent-live';
@@ -17490,16 +17490,16 @@ function DeepWorkUI() {
                                       return (
                                         <div key={`${event.timestamp}-${eventIndex}`} className="flex min-w-0 items-start gap-2 text-[10.5px] leading-4 text-white/38">
                                           <EventIcon className="mt-[1px] h-3.5 w-3.5 shrink-0 text-white/28" />
-                                          {isLast && proxyChatLoading
-                                            ? <Shimmer className="text-[var(--eterx-ui-working-text)]">{event.text}</Shimmer>
-                                            : <span className="break-words">{event.text}</span>}
+                                          <ActivityShimmer active={isLast && proxyChatLoading} className="min-w-0 break-words">
+                                            {event.text}
+                                          </ActivityShimmer>
                                         </div>
                                       );
                                     })}
                                     {proxyLiveTurn.events.length === 0 && (
                                       <div className="flex items-center gap-2 text-[10.5px] text-white/38">
                                         <Sparkles className="h-3.5 w-3.5 text-white/28" />
-                                        <Shimmer className="text-[var(--eterx-ui-working-text)]">Connecting the side agent</Shimmer>
+                                        <ActivityShimmer>Connecting the side agent</ActivityShimmer>
                                       </div>
                                     )}
                                   </div>
@@ -17507,7 +17507,7 @@ function DeepWorkUI() {
                                 {proxyChatLoading && proxyLiveTurn?.chatId !== activeChatId && (
                                   <div className="self-start flex items-center gap-2 px-0 py-1 text-[10.5px] text-white/42">
                                     <Sparkles className="h-3.5 w-3.5 text-white/28" />
-                                    <Shimmer className="text-[var(--eterx-ui-working-text)]">Restoring live work</Shimmer>
+                                    <ActivityShimmer>Restoring live work</ActivityShimmer>
                                   </div>
                                 )}
                                 <div ref={proxyMessagesEndRef} className="h-px shrink-0" />

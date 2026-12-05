@@ -10,7 +10,7 @@ import { WEB_ACTIVITY_LABELS, type WebActivity, type WebSource } from '../../lib
 import { ActivityDisclosure } from './activity-disclosure';
 import { ActivityRowEnd } from './activity-row-end';
 import { ToolResultScroll } from './tool-result-scroll';
-import { Shimmer } from '../ui/shimmer';
+import { ActivityShimmer } from '../ui/shimmer';
 
 function FaviconImage({ source }: { source: WebSource }) {
   const candidates = useMemo(() => [...new Set([
@@ -77,7 +77,7 @@ export function WebSourceActivity({ activity, sources, live, failed, timestamp, 
   const expanded = expandable && open;
   const contents = <>
     <span className="eterx-action-icon"><Globe size={15} strokeWidth={1.8} aria-hidden="true" /></span>
-    <Shimmer active={live} className="eterx-action-verb">{label}</Shimmer>
+    <ActivityShimmer active={live} className="eterx-action-verb">{label}</ActivityShimmer>
     {expandable && <span className="eterx-source-summary" aria-hidden="true">
       <span className="eterx-source-stack">{sites.slice(0, 3).map(source => <SourceFavicon key={source.hostname} source={source} />)}</span>
       {sites.length > 3 && <span className="eterx-source-more">+{sites.length - 3}</span>}

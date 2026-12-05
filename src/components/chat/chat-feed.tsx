@@ -17,7 +17,7 @@ import { readFocusTrace, type FocusQuestionTarget } from '../../lib/chat-focus';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
-import { Shimmer } from '../ui/shimmer';
+import { ActivityShimmer } from '../ui/shimmer';
 import { notifyAgentFaceTraceLog } from './agent-face-controller';
 import ReactMarkdown from 'react-markdown';
 import { markdownComponents, normalizeMarkdownForRendering, remarkPlugins, rehypePlugins } from './markdown-renderer';
@@ -1653,9 +1653,9 @@ const ContextCompactionNotice = ({ log }: { log: any }) => {
     >
       <span className="eterx-context-compaction-content min-w-0 text-[11.5px] leading-5">
         <Info className="mr-1.5 inline-block h-[15px] w-[15px] align-[-3px] text-[var(--muted-foreground)]" strokeWidth={1.7} aria-hidden="true" />
-        <Shimmer active={active} className="eterx-context-compaction-label font-semibold">
+        <ActivityShimmer active={active} className="eterx-context-compaction-label font-semibold">
           {label}
-        </Shimmer>
+        </ActivityShimmer>
         {detail && <>{' '}<span className="eterx-context-compaction-detail">{detail}</span></>}
       </span>
     </div>
@@ -3592,9 +3592,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 
             {traceLogs.length === 0 && liveState === 'connecting' && (
               <div className="flex-1 flex flex-col items-center justify-center min-h-[380px] p-6 my-auto text-center select-none bg-transparent">
-                <Shimmer className="inline-block text-2xl font-semibold tracking-wide text-white">
+                <ActivityShimmer className="text-2xl font-semibold tracking-wide">
                   Connecting...
-                </Shimmer>
+                </ActivityShimmer>
               </div>
             )}
 

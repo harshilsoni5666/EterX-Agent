@@ -32,7 +32,7 @@ import { ReplyImage } from './image-gallery';
 import { SubAgentIdentityIcon, ConnectorIcon, getConnectorId, isConnectorTrace } from './agent-icons';
 import { resolveToolTraceIcon } from './tool-trace-icons';
 import { TaskPlanCard } from './task-plan-card';
-import { Shimmer } from '../ui/shimmer';
+import { ActivityShimmer } from '../ui/shimmer';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { useScrollFades } from '../ui/scroll-fades';
 import { canGroupThoughtStreams, isThoughtStreamOpen, shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
@@ -544,12 +544,12 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
             className="eterx-thought-toggle group flex h-[30px] min-h-[30px] w-full items-center gap-1.5 px-0 py-0 text-left transition-colors focus-visible:outline-hidden"
           >
             <span className="eterx-thought-state-label">
-                <Shimmer
+                <ActivityShimmer
                   active={isLive}
                   className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]"
                 >
                   {thoughtLabel}
-                </Shimmer>
+                </ActivityShimmer>
             </span>
             <ChevronRight aria-hidden="true" className={`eterx-thought-chevron h-3.5 w-3.5 shrink-0 text-[#77736C] group-hover:text-[#A8A198] transition-all ${ open ? 'rotate-90' : '' }`} />
           </button>
@@ -617,9 +617,9 @@ const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false }: {
     const heading = getRecentThoughtHeading(logs) || (live ? 'Thinking' : 'Working');
     return (
       <span className="eterx-live-working-indicator eterx-thought-state-label w-fit max-w-full" role="status" aria-atomic="true">
-        <Shimmer stableSweep durationMs={3000} className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]">
+        <ActivityShimmer className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]">
           {heading}
-        </Shimmer>
+        </ActivityShimmer>
       </span>
     );
   }
@@ -2767,9 +2767,9 @@ const TerminalTraceCard = ({
           <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
             <Timer size={15} strokeWidth={1.8} aria-hidden="true" color={isStreaming ? '#67C58A' : 'currentColor'} />
           </span>
-          <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
+          <ActivityShimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
             {headerLabel}
-          </Shimmer>
+          </ActivityShimmer>
           <span className="min-w-0 truncate font-mono text-[11.5px] leading-tight text-[#857E73]">{displayCollapsed}</span>
           <ActivityRowEnd timestamp={actionTime} />
         </div>
@@ -2804,9 +2804,9 @@ const TerminalTraceCard = ({
         <span className="eterx-action-icon eterx-terminal-icon flex h-5 w-5 shrink-0 items-center justify-center text-[#A39B91]">
           {connectorId ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} /> : <SquareTerminal size={15} strokeWidth={1.8} aria-hidden="true" />}
         </span>
-        <Shimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
+        <ActivityShimmer active={isStreaming} className="eterx-trace-label min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {compactTitle}
-        </Shimmer>
+        </ActivityShimmer>
         <ActivityTextPreview className="eterx-activity-row-detail eterx-trace-command text-[13.5px] leading-tight">
           {collapsedCommand || '(no command)'}
         </ActivityTextPreview>
@@ -3187,9 +3187,9 @@ const FileChangeTraceCard = ({
         <span className="eterx-action-icon eterx-file-change-icon flex h-5 w-5 shrink-0 items-center justify-center">
           <ActionIcon size={15} strokeWidth={1.8} aria-hidden="true" color={effectiveIsLiveChip ? '#E8E6E3' : '#DAD6CF'} />
         </span>
-          <Shimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-max whitespace-nowrap text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
+        <ActivityShimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-max whitespace-nowrap text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {title}
-        </Shimmer>
+        </ActivityShimmer>
         <span className="eterx-activity-row-detail eterx-file-change-detail flex min-w-0 items-center gap-1.5 overflow-hidden">
           {targetLabel ? (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
@@ -3624,7 +3624,7 @@ const ActionChip = ({
             ? <ConnectorIcon connectorId={connectorId} size={15} showTooltip={false} />
             : ActionIcon && <ActionIcon size={15} strokeWidth={1.8} color={isLiveChip ? '#E8E6E3' : '#DAD6CF'} />)}
         </span>
-        <Shimmer active={isLiveChip} className="eterx-action-verb shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">{displayVerbLabel}</Shimmer>
+        <ActivityShimmer active={isLiveChip} className="eterx-action-verb shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">{displayVerbLabel}</ActivityShimmer>
         {hasFile && (
           <span className="eterx-activity-row-detail flex min-w-0 items-center gap-2">
             <LocalFileIcon fileName={fileName} size="sm" />
@@ -3884,9 +3884,9 @@ const AskUserTimelineCard = ({ log, isLive }: { log: any; isLive: boolean }) => 
             <MessageSquareMore size={16} strokeWidth={1.8} aria-hidden="true" color="#DAD6CF" />
           )}
         </span>
-        <Shimmer active={!answered && isLive} className="shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
+        <ActivityShimmer active={!answered && isLive} className="shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {answered ? 'Asked user' : `Asking user${ isLive ? '...' : '' }`}
-        </Shimmer>
+        </ActivityShimmer>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-[#918A80]">
           {questionLabel}
         </span>
@@ -3961,14 +3961,12 @@ const ControlActivityGroup = ({
             <SurfaceIcon size={15} strokeWidth={1.8} />
           )}
         </span>
-        <Shimmer
+        <ActivityShimmer
           active={isActive}
-          stableSweep
-          durationMs={3000}
           className="min-w-0 flex-1 truncate text-[12.75px] font-medium tracking-[-0.01em] text-[#D5CFC7]"
         >
           {label}
-        </Shimmer>
+        </ActivityShimmer>
         <span className="eterx-sequence-caret" aria-hidden="true">
           <ChevronDown className={`h-3.5 w-3.5 ${ open ? '' : '-rotate-90' }`} />
         </span>
@@ -4175,9 +4173,9 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         </span>
         {hasGroup && (
           <ActivityTextPreview className="eterx-sequence-heading select-none">
-            <Shimmer active={headingIsLive} stableSweep durationMs={3000} className="block">
+            <ActivityShimmer active={headingIsLive} className="block">
               {heading}
-            </Shimmer>
+            </ActivityShimmer>
           </ActivityTextPreview>
         )}
         <span className="eterx-sequence-caret" aria-hidden="true">

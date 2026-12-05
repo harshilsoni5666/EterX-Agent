@@ -1471,19 +1471,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   --shimmer-text-fill: currentColor;
 }
 
-/* Changing live headings use a fixed-distance sweep. Its position and speed
-   do not depend on the current text width, so new labels never restart it. */
-.shimmer.eterx-shimmer-stable {
-  --_spread: 38px;
-  background-size: 640px 100%;
-  animation-name: eterx-shimmer-stable;
-}
-
-@keyframes eterx-shimmer-stable {
-  from { background-position: 0 0; }
-  to { background-position: 320px 0; }
-}
-
 /* Plain text uses counter-moving masked layers: the glyphs remain fixed,
    while only transforms advance the highlight. Width is observed on resize,
    never measured during the sweep. Rich children retain the CSS fallback. */
@@ -11668,17 +11655,11 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 :root[data-theme="light"] :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-thinking-shimmer {
-  --shimmer-base: var(--chat-detail-ink, #939393);
-  --shimmer-color: #606060;
-  --shimmer-surface: #FFFFFF;
   color: var(--chat-activity-ink, #808080) !important;
 }
 
 :root[data-theme="dark"] :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-thinking-shimmer,
 .dark :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-thinking-shimmer {
-  --shimmer-base: #9A9A9A;
-  --shimmer-color: #F2F2F2;
-  --shimmer-surface: var(--background);
   color: #9A9A9A !important;
 }
 
@@ -12687,15 +12668,6 @@ body.eterx-gateway-view section.mt-8 > main {
   margin-top: 8px;
 }
 
-:is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-action-sequence-header .shimmer {
-  --shimmer-duration: 2.4s;
-}
-
-:is(.eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-trace-label, .eterx-file-change-title, .eterx-action-verb, .eterx-sequence-heading > span).shimmer {
-  --shimmer-duration: 2.4s;
-  --shimmer-base: currentColor;
-}
-
 :root[data-theme="dark"] :is(.eterx-chat-column, .eterx-workspace-side-conversation) .shimmer {
   --shimmer-color: #f2f2f2;
 }
@@ -12923,7 +12895,6 @@ body.eterx-gateway-view section.mt-8 > main {
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-thought-toggle .eterx-thinking-shimmer {
   display: block;
   line-height: 20px;
-  --shimmer-duration: 2.4s;
 }
 
 /* Thought streams keep the live row quiet and put elapsed time in the

@@ -159,38 +159,99 @@
   font-family: var(--activity-font) !important;
 }
 
-:root[data-theme] .eterx-activity-panel .eterx-browser-activity-header > .shimmer {
+:root[data-theme] .eterx-activity-panel .eterx-browser-activity-header > .eterx-activity-shimmer {
   flex: 1 1 0;
   font: inherit !important;
 }
 
-/* One palette for live activity text. Brighten in dark mode and deepen in
-   light mode, so the passing highlight never washes out the words. */
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel, .eterx-thought-block) .shimmer {
-  --shimmer-base: var(--activity-live-ink);
-  --shimmer-color: var(--activity-live-highlight);
-  --shimmer-duration: 3s;
+.eterx-activity-shimmer {
+  --activity-shimmer-band: 4.5rem;
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: middle;
+  color: var(--activity-live-ink, var(--eterx-ui-working-text));
 }
 
-/* Startup, waiting and generic group labels share the heading typography.
-   The text-sized sweep stays visible even on a short Thinking/Working label. */
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-live-status-label.shimmer {
-  --shimmer-duration: 3s;
-  --shimmer-base: var(--activity-live-ink, #a7a8a4);
-  --shimmer-color: var(--activity-live-highlight, #e8e9e6);
-  --shimmer-band-width: clamp(28px, calc(var(--shimmer-width, 120px) * .5), 100px);
-  color: var(--activity-live-ink, #a7a8a4) !important;
-  font-family: var(--activity-font, var(--font-sans)) !important;
-  font-size: var(--activity-font-size, 13.5px) !important;
-  font-weight: 500 !important;
-  line-height: 22px !important;
-  letter-spacing: normal !important;
+/* Use the clipped heading width when the full command exceeds the row. */
+.eterx-sequence-heading {
+  position: relative;
 }
 
-:root[data-theme="light"] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-live-status-label.shimmer {
-  --shimmer-base: var(--activity-live-ink, #62635f);
-  --shimmer-color: var(--activity-live-highlight, #242522);
-  color: var(--activity-live-ink, #62635f) !important;
+.eterx-sequence-heading .eterx-activity-shimmer {
+  position: static;
+  display: block;
+}
+
+.eterx-activity-shimmer[data-shimmer-visible="true"] {
+  --activity-shimmer-state: running;
+  --activity-shimmer-will-change: transform;
+}
+
+.eterx-activity-shimmer-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+  text-overflow: inherit;
+}
+
+.eterx-activity-shimmer-mask {
+  --activity-shimmer-gradient: linear-gradient(
+    to right,
+    transparent,
+    rgb(0 0 0 / 12%) 15%,
+    rgb(0 0 0 / 55%) 35%,
+    black 50%,
+    rgb(0 0 0 / 55%) 65%,
+    rgb(0 0 0 / 12%) 85%,
+    transparent
+  );
+  position: absolute;
+  inset: 0 auto 0 calc(-1 * var(--activity-shimmer-band));
+  width: calc(100% + 2 * var(--activity-shimmer-band));
+  -webkit-mask: var(--activity-shimmer-gradient) left / var(--activity-shimmer-band) 100% no-repeat;
+  mask: var(--activity-shimmer-gradient) left / var(--activity-shimmer-band) 100% no-repeat;
+  animation-name: eterx-activity-shimmer-sweep;
+}
+
+.eterx-activity-shimmer-counter {
+  display: block;
+  animation-name: eterx-activity-shimmer-counter;
+}
+
+.eterx-activity-shimmer-mask,
+.eterx-activity-shimmer-counter {
+  animation-duration: 2.2s;
+  animation-timing-function: steps(30);
+  animation-iteration-count: infinite;
+  animation-play-state: var(--activity-shimmer-state, paused);
+  will-change: var(--activity-shimmer-will-change, auto);
+  text-overflow: inherit;
+}
+
+.eterx-activity-shimmer-copy {
+  display: block;
+  margin-inline: var(--activity-shimmer-band);
+  overflow: hidden;
+  text-overflow: inherit;
+  color: var(--activity-live-highlight, var(--eterx-ui-working-highlight));
+}
+
+/* Move the mask and cancel the motion of the text underneath it. */
+@keyframes eterx-activity-shimmer-sweep {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+
+@keyframes eterx-activity-shimmer-counter {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .eterx-activity-shimmer-overlay { display: none; }
 }
 
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-sequence-caret {
@@ -370,7 +431,7 @@
   color: var(--foreground);
 }
 
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel :is(.eterx-action-sequence-header, .eterx-browser-activity-header) :is(.shimmer, svg) {
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel :is(.eterx-action-sequence-header, .eterx-browser-activity-header) :is(.eterx-activity-shimmer, svg) {
   color: inherit !important;
 }
 
