@@ -390,14 +390,16 @@
   box-shadow: none !important;
 }
 
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button) {
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
   padding: 0 10px !important;
   gap: 8px !important;
   color: var(--composer-menu-ink) !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-model-button {
-  gap: 5px !important;
+  padding: 0 7px 0 8px !important;
+  gap: 4px !important;
+  color: var(--composer-menu-ink) !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell:is([data-rail-layout="compact"], [data-rail-layout="minimal"]) .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
