@@ -1038,17 +1038,6 @@
   opacity: 1 !important;
 }
 
-:root[data-theme="light"] .eterx-sidebar-recents {
-  background: #F6F5F2 !important;
-  border-color: rgba(31, 31, 29, 0.075) !important;
-  box-shadow: 0 10px 24px rgba(31, 31, 29, 0.035), inset 0 1px 0 rgba(255, 255, 255, 0.78) !important;
-}
-
-:root[data-theme="light"] .eterx-sidebar-recents [class*="text-[#8E918F]"],
-:root[data-theme="light"] .eterx-sidebar-recents [class*="text-[#555350]"] {
-  color: #807C75 !important;
-}
-
 :root[data-theme="light"] .eterx-sidebar-chat-row {
   color: #4D4A45 !important;
   border-color: transparent !important;

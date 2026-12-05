@@ -4864,7 +4864,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-sidebar-shell,
-.eterx-sidebar-recents,
 .eterx-connectors-panel,
 .eterx-pet-monitor,
 .eterx-ide-container,
@@ -5145,12 +5144,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 .eterx-sidebar-brand span {
   color: var(--sidebar-strong-text) !important;
   letter-spacing: 0;
-}
-
-.eterx-sidebar-recents {
-  background: var(--sidebar-surface-bg) !important;
-  border-color: var(--sidebar-surface-border) !important;
-  box-shadow: var(--sidebar-surface-shadow) !important;
 }
 
 .eterx-sidebar-profile {
