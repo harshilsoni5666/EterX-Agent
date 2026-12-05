@@ -1595,6 +1595,19 @@ const lightweightSidebarCss = `
   }
 
   /* Settings follows the same quiet interaction language as primary nav. */
+  .eterx-sidebar-shell .eterx-sidebar-settings-footer::before {
+    content: '';
+    position: absolute;
+    inset: -14px 0 auto;
+    height: 14px;
+    background: linear-gradient(to top, var(--sidebar-bg), transparent);
+    pointer-events: none;
+  }
+
+  .eterx-sidebar-shell .eterx-sidebar-settings-footer {
+    border-top: 1px solid color-mix(in srgb, var(--sidebar-muted-text) 14%, transparent);
+  }
+
   .eterx-sidebar-shell .eterx-sidebar-settings-button,
   .eterx-sidebar-shell .eterx-sidebar-settings-button:hover,
   .eterx-sidebar-shell .eterx-sidebar-settings-button:active,
@@ -2613,7 +2626,6 @@ export const Sidebar = React.memo<SidebarProps>(
 
   const toggleFocusMode = () => {
     changeFocusGroup(focusMode ? null : 'attention');
-    if (!focusMode) startProjectTransition(() => onChatScopeChange(RECENTS_CHAT_SCOPE));
   };
 
   React.useEffect(() => {
@@ -2633,7 +2645,6 @@ export const Sidebar = React.memo<SidebarProps>(
     if (!focusMode) return (
       <>
         {displayedChats.slice(0, visibleChatCount).map(renderChatRow)}
-        {renderRemainingChats(displayedChats.length)}
       </>
     );
 
@@ -2776,7 +2787,7 @@ export const Sidebar = React.memo<SidebarProps>(
           {/* Navigation Actions */}
           <nav aria-label="Chat actions" className={`px-3 pb-1 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
             {isOpen ? (
-              <div className="relative">
+              <div className="flex flex-col gap-1">
                 <Tooltip text="Start a fresh conversation" side="right">
                   <button
                     type="button"
@@ -2784,7 +2795,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     onMouseDown={(e) => triggerGlassClick(e, 'new-chat-expanded')}
                     onClick={() => { createNewChat(); setActiveView('chat'); }}
                     style={glassClickStyle('new-chat-expanded')}
-                    className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-expanded') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center justify-between rounded-[13px] bg-transparent pl-3 pr-[68px] text-[13.5px] font-medium transition-colors duration-150 ease-out group relative overflow-hidden`}
+                    className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-expanded') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center rounded-[13px] bg-transparent px-3 text-[13.5px] font-medium transition-colors duration-150 ease-out group relative overflow-hidden`}
                   >
                     <span className="flex items-center gap-3 relative z-10 whitespace-nowrap">
                       <PremiumEdit className={`w-[16px] h-[16px] transition-colors duration-150 ease-out ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={2.0} />
@@ -2792,7 +2803,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     </span>
                   </button>
                 </Tooltip>
-                <div className="pointer-events-none absolute inset-y-0 right-1 z-20 flex items-center gap-0.5">
+                <div className="grid grid-cols-2 gap-1">
                   <Tooltip text="Focus mode" side="right">
                     <button
                       type="button"
@@ -2800,9 +2811,10 @@ export const Sidebar = React.memo<SidebarProps>(
                       aria-pressed={focusMode}
                       aria-controls="eterx-sidebar-recent-chats"
                       onClick={toggleFocusMode}
-                      className="eterx-sidebar-new-chat-tool eterx-sidebar-focus-toggle pointer-events-auto inline-flex size-7 items-center justify-center rounded-full transition-colors"
+                      className="eterx-sidebar-new-chat-tool eterx-sidebar-focus-toggle flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors"
                     >
-                      <ListFilter size={16} strokeWidth={1.8} aria-hidden="true" />
+                      <ListFilter size={15} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">Focus mode</span>
                     </button>
                   </Tooltip>
                   <Tooltip text="Search all chats · Ctrl K" side="right">
@@ -2811,9 +2823,10 @@ export const Sidebar = React.memo<SidebarProps>(
                       aria-label="Search all chats"
                       aria-haspopup="dialog"
                       onClick={onSearchClick}
-                      className="eterx-sidebar-new-chat-tool pointer-events-auto inline-flex size-7 items-center justify-center rounded-full transition-colors"
+                      className="eterx-sidebar-new-chat-tool flex h-8 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors"
                     >
-                      <Search size={14} strokeWidth={1.8} aria-hidden="true" />
+                      <Search size={14} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
+                      <span className="truncate">Search chats</span>
                     </button>
                   </Tooltip>
                 </div>
@@ -2835,12 +2848,9 @@ export const Sidebar = React.memo<SidebarProps>(
             )}
           </nav>
 
-          {/* Expanded Recents List */}
+          {/* Expanded chat list */}
           {isOpen ? (
-            <div className={`relative flex min-h-0 flex-1 flex-col overflow-hidden pt-2 ${ focusMode
-              ? ''
-              : 'eterx-sidebar-recents mx-1 mb-1 rounded-[16px] border border-transparent bg-transparent pb-3' }`}>
-              {!focusMode && <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-transparent" />}
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden pt-2">
               <div className="flex items-center justify-between pl-3.5 pr-1.5 mb-1.5 min-h-[26px] relative z-30">
                 <div ref={scopeMenuAnchorRef} className="relative flex min-w-0 flex-1">
                   {isSelectMode ? (
@@ -3139,7 +3149,7 @@ export const Sidebar = React.memo<SidebarProps>(
                         key={chat.id}
                         role="button"
                         tabIndex={0}
-                        aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : hasUnread ? ', unread agent update' : '' }`}
+                        aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : isWorking ? ', working' : hasUnread ? ', unread agent update' : '' }`}
                         aria-describedby={!focusMode && !isSelectMode ? `sidebar-chat-status-${chat.id}` : undefined}
                         aria-pressed={isSelectMode ? isSelected : undefined}
                         onPointerDown={(e) => {
@@ -3244,7 +3254,13 @@ export const Sidebar = React.memo<SidebarProps>(
                                 <SidebarChatQuestion chatId={chat.id} title={chat.title}
                                   ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
                                 <div className="relative w-7 h-7 shrink-0 flex items-center justify-center">
-                                  {!hasUnread && timeLabel && (
+                                  {isWorking ? (
+                                    <span
+                                      className="eterx-sidebar-chat-time absolute inset-0 flex items-center justify-center pointer-events-none"
+                                      title="Working"
+                                      aria-hidden="true"
+                                    ><SidebarLoadingSpinner className="size-3.5" /></span>
+                                  ) : !hasUnread && timeLabel && (
                                     <span
                                       className="eterx-sidebar-chat-time tabular-nums transition-opacity duration-150 absolute inset-0 flex items-center justify-center pointer-events-none whitespace-nowrap"
                                       title={updatedTime}
@@ -3290,7 +3306,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
           {/* Bottom Profile Area */}
           {isOpen ? (
-            <div className="eterx-sidebar-profile relative z-10 px-2 py-2 border-t border-transparent bg-transparent">
+            <div className="eterx-sidebar-profile eterx-sidebar-settings-footer relative z-10 shrink-0 px-2 py-2">
               <Tooltip text="Open settings" side="right" cardClassName="eterx-sidebar-settings-tooltip eterx-frosted-overlay">
                 <button
                   type="button"
