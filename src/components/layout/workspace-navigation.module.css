@@ -1,7 +1,7 @@
 .rail {
   --rail-button-size: 36px;
-  --rail-selected-color: var(--foreground);
-  --rail-selected-background: color-mix(in srgb, var(--rail-selected-color) 9%, var(--sidebar-bg));
+  --rail-highlight-color: var(--foreground);
+  --rail-selected-background: color-mix(in srgb, var(--rail-highlight-color) 9%, var(--sidebar-bg));
   display: flex;
   flex: 0 0 52px;
   flex-direction: column;
@@ -17,8 +17,9 @@
   -webkit-app-region: no-drag;
 }
 
-:global([data-theme="dark"]) .rail {
-  --rail-selected-color: #fff;
+:global(:root[data-theme="dark"]) .rail,
+:global(:root.dark:not([data-theme="light"])) .rail {
+  --rail-highlight-color: #fff;
 }
 
 .button {
@@ -35,13 +36,16 @@
   transition: color 120ms ease, background-color 120ms ease;
 }
 
-.button:hover {
+.button:is(:hover, :active, :focus-visible) {
   background: var(--sidebar-hover-bg);
-  color: var(--rail-selected-color);
+}
+
+.button:is(:hover, :active, :focus-visible, [aria-current="page"], [aria-pressed="true"]) {
+  color: var(--rail-highlight-color);
 }
 
 .button:focus-visible {
-  outline: 1px solid var(--rail-selected-color);
+  outline: 1px solid var(--rail-highlight-color);
   outline-offset: 2px;
 }
 
@@ -61,7 +65,20 @@
 
 .button:is([aria-current="page"], [aria-pressed="true"]) {
   background: var(--rail-selected-background);
-  color: var(--rail-selected-color);
+}
+
+.homeDoor {
+  display: none;
+}
+
+.button[aria-current="page"] .homeIcon {
+  fill: currentColor;
+}
+
+.button[aria-current="page"] .homeDoor {
+  display: block;
+  fill: var(--rail-selected-background);
+  stroke: none;
 }
 
 .divider {

@@ -2,7 +2,7 @@
 
 import { memo, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { Bot, Cable, CalendarCheck2, ChartNoAxesColumnIncreasing, CircleAlert, GitPullRequest, House } from 'lucide-react';
+import { Bot, Cable, CalendarCheck2, CircleAlert, Gauge, GitPullRequest, House, type LucideProps } from 'lucide-react';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { developmentViewNames, type DevelopmentView } from '../../lib/development/types';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
@@ -26,8 +26,16 @@ function readProfileName() {
   return defaultProfileName;
 }
 
+function HomeIcon(props: LucideProps) {
+  return (
+    <House {...props} className={styles.homeIcon}>
+      <rect key="door" className={styles.homeDoor} x="9" y="12" width="6" height="10" rx="1.4" />
+    </House>
+  );
+}
+
 const primaryViews = [
-  { view: 'chat', label: 'Home', Icon: House },
+  { view: 'chat', label: 'Home', Icon: HomeIcon },
   { view: 'projects', label: 'Tasks', Icon: CalendarCheck2 },
   { view: 'agents', label: 'Agents', Icon: Bot },
   { view: 'channels', label: 'Channels', Icon: Cable },
@@ -91,7 +99,7 @@ export const WorkspaceNavigation = memo(function WorkspaceNavigation({
         <div className={styles.utility}>
           <NavigationButton label="Usage" aria-pressed={usageOpen}
             aria-controls={usageOpen ? 'eterx-usage-dashboard' : undefined} onClick={onToggleUsage}>
-            <ChartNoAxesColumnIncreasing {...navigationIconProps} />
+            <Gauge {...navigationIconProps} />
           </NavigationButton>
           <NavigationButton label={`Profile settings · ${profileName}`} aria-haspopup="dialog"
             aria-current={profileOpen ? 'page' : undefined} onClick={onOpenProfile}
