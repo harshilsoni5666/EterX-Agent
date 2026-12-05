@@ -3977,7 +3977,7 @@ const ControlActivityGroup = ({
       </button>
 
       <ActivityDisclosure open={open} id={contentId} className="eterx-activity-disclosure eterx-control-activity-details">
-        <ActivityViewport active={isActive} label={label} keepCompactHeight onInspect={() => setOpenOverride(true)}>
+        <ActivityViewport active={isActive} label={label} scrollTerminalWithActivity onInspect={() => setOpenOverride(true)}>
           {items.flatMap((item, itemIndex) => {
             if (item.kind === 'thought') {
               return <ThoughtStreamGroup
@@ -4190,7 +4190,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
           <ActivityViewport
             active={isActive}
             label={label || 'Tool activity'}
-            keepCompactHeight={hasGroup}
+            scrollTerminalWithActivity={hasGroup}
             onInspect={() => {
               manualDisclosureRef.current = true;
               setOpen(true);

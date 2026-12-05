@@ -245,7 +245,7 @@
   --eterx-sb-thumb: color-mix(in srgb, var(--activity-muted) 34%, transparent);
   --eterx-sb-thumb-hover: color-mix(in srgb, var(--activity-muted) 60%, transparent);
   --eterx-sb-thumb-active: var(--activity-muted);
-  max-height: min(var(--activity-height), var(--activity-compact-content-height, var(--activity-height)));
+  max-height: var(--activity-height);
   overflow-x: hidden;
   overflow-y: auto;
   /* The chat can continue scrolling at the ends of a short activity region. */
