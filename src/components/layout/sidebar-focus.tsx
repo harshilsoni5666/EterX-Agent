@@ -34,6 +34,7 @@ interface FocusChatDetails {
   model?: ModelSelectorEntry | null;
   nextRunAt?: number;
   startedAt?: number;
+  settledAt?: number;
   task?: ScheduledTaskRecord;
   question?: any;
   commits: ChatCommitReceipt[];
@@ -84,7 +85,7 @@ export function formatFocusElapsed(startedAt: number | undefined, now: number) {
 let titleResizeObserver: ResizeObserver | undefined;
 
 function updateTitleFade(element: Element) {
-  element.toggleAttribute('data-overflow', element.scrollWidth > element.clientWidth);
+  element.toggleAttribute('data-overflow', element.scrollWidth - element.clientWidth > 1);
 }
 
 export function FocusRowTitle({ title }: { title: string }) {
@@ -175,9 +176,9 @@ export function useSidebarFocus<T extends FocusChat>({
   }, [enabled, chats, schedules]);
 
   const focusState = React.useMemo(() => {
-    const groups: Record<FocusGroup, T[]> = { working: [], attention: [], settled: [] };
+    const groups: Record<FocusGroup, T[]> = { working: [], attention: [], snoozed: [], settled: [] };
     const details = new Map<string, FocusChatDetails>();
-    const unlinkedTasks: Record<FocusGroup, ScheduledTaskRecord[]> = { working: [], attention: [], settled: [] };
+    const unlinkedTasks: Record<FocusGroup, ScheduledTaskRecord[]> = { working: [], attention: [], snoozed: [], settled: [] };
     const taskStates = new Map<string, ReturnType<typeof scheduledTaskFocus>>();
     if (!enabled) return { groups, details, unlinkedTasks, taskStates };
 
@@ -218,21 +219,23 @@ export function useSidebarFocus<T extends FocusChat>({
       const task = scheduleByChat.get(chat.id);
       const taskState = task && taskStates.get(task.id);
       const awaitingInput = trace?.status === 'input';
-      const working = !awaitingInput && (runningChats?.has(chat.id) || taskState?.group === 'working');
       const activityAt = Math.max(trace?.activityAt || 0, taskState?.activityAt || 0);
       const focusUpdatedAt = chat.focusUpdatedAt || 0;
-      const wakeAt = !task && chat.focusWakeAt && activityAt <= focusUpdatedAt
-        ? chat.focusWakeAt : undefined;
+      const runWakeAt = trace?.threadSnooze?.wakeAt;
+      const savedWakeAt = !task && chat.focusWakeAt && activityAt <= focusUpdatedAt ? chat.focusWakeAt : undefined;
+      const wakeAt = runWakeAt || savedWakeAt;
+      const snoozed = !awaitingInput && wakeAt !== undefined && wakeAt > clock;
+      const working = !awaitingInput && !snoozed && (runningChats?.has(chat.id) || taskState?.group === 'working');
       const taskSettledAt = taskState?.group === 'settled' ? task?.focusSettledAt || 0 : 0;
       const settledAt = taskSettledAt > focusUpdatedAt ? taskSettledAt : chat.focusSettled ? focusUpdatedAt : 0;
       const settled = !awaitingInput && settledAt > 0 && activityAt <= settledAt;
-      const group = working ? 'working' : settled ? 'settled' : 'attention';
+      const group = working ? 'working' : snoozed ? 'snoozed' : settled ? 'settled' : 'attention';
       const scheduledStatus = taskState?.attentionStatus;
       const hasPendingSchedule = scheduledStatus === 'scheduled' || scheduledStatus === 'queued' ||
         scheduledStatus === 'paused' || scheduledStatus === 'woke';
       const hasCurrentTaskResult = taskState && taskState.activityAt >= (trace?.activityAt || 0);
-      const status: FocusStatus | undefined = working ? 'working' : awaitingInput ? 'input' : settled ? 'settled'
-        : wakeAt ? (wakeAt > clock ? 'snoozed' : 'woke')
+      const status: FocusStatus | undefined = working ? 'working' : awaitingInput ? 'input' : snoozed ? 'snoozed'
+        : settled ? 'settled' : savedWakeAt ? 'woke'
           : hasPendingSchedule || hasCurrentTaskResult ? scheduledStatus : trace?.status || scheduledStatus;
 
       groups[group].push(chat);
@@ -244,6 +247,7 @@ export function useSidebarFocus<T extends FocusChat>({
         model: (task && !working && taskState?.attentionStatus ? parseModelEntryKey(task.model) : null) ||
           resolveFocusModel(trace, liveChat?.modelSelection || chat.modelSelection),
         startedAt: working ? (task?.status === 'running' ? task.history?.at(-1)?.startedAt : trace?.startedAt) : undefined,
+        settledAt: group === 'settled' ? settledAt : undefined,
         nextRunAt: wakeAt || (task && (task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined))),
         commits: mergeChatCommitReceipts(
           liveChat?.workspaceCommits,
@@ -251,6 +255,8 @@ export function useSidebarFocus<T extends FocusChat>({
         ),
       });
     }
+    groups.snoozed.sort((a, b) => (details.get(a.id)?.nextRunAt || 0) - (details.get(b.id)?.nextRunAt || 0));
+    groups.settled.sort((a, b) => (details.get(b.id)?.settledAt || 0) - (details.get(a.id)?.settledAt || 0));
     return { groups, details, unlinkedTasks, taskStates };
   }, [enabled, liveChats, chats, chatScope, runningChats, schedules, clock]);
 
@@ -376,7 +382,7 @@ export function FocusRowContent({
   const present = useIsPresent();
   const exitStatuses = usePresenceData() as ReadonlyMap<string, FocusStatus | undefined> | undefined;
   const displayStatus = present ? status : exitStatuses?.get(rowId) || status;
-  const indicator = displayStatus && statusStyles[displayStatus];
+  const indicator = displayStatus && displayStatus !== 'settled' && statusStyles[displayStatus];
   const Icon = indicator ? indicator.icon : null;
   return (
     <span className="eterx-sidebar-focus-card">
@@ -435,7 +441,8 @@ export function FocusTaskRow({ task, workspace, status, deviceName, now, onOpen 
   const nextRunAt = task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined);
   const lastRun = task.history?.at(-1);
   const model = parseModelEntryKey(nextRunAt !== undefined ? task.model : lastRun?.model) || parseModelEntryKey(task.model);
-  const eventAt = nextRunAt ?? lastRun?.completedAt ?? lastRun?.startedAt ?? task.updatedAt ?? task.createdAt;
+  const settledAt = status === 'settled' ? task.focusSettledAt ?? undefined : undefined;
+  const eventAt = settledAt ?? nextRunAt ?? lastRun?.completedAt ?? lastRun?.startedAt ?? task.updatedAt ?? task.createdAt;
   const eventTime = formatFocusDate(eventAt);
   return (
     <FocusChatHover
@@ -466,6 +473,7 @@ export function FocusTaskRow({ task, workspace, status, deviceName, now, onOpen 
           rowId={'task:' + task.id}
           workspace={workspace}
           status={status}
+          age={formatFocusElapsed(settledAt, now)}
           date={eventTime}
           title={<FocusRowTitle title={task.title} />}
           deviceName={deviceName}

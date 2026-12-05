@@ -19,8 +19,9 @@ export function mergeChatFocusDisposition(
 }
 
 export const FOCUS_GROUPS = [
-  { id: 'working', label: 'Working', empty: 'No chats or scheduled tasks are running.' },
   { id: 'attention', label: 'Attention Needed', empty: 'Nothing needs your attention.' },
+  { id: 'working', label: 'Working', empty: 'No chats or scheduled tasks are running.' },
+  { id: 'snoozed', label: 'Snoozed', empty: 'No chats are snoozed.' },
   { id: 'settled', label: 'Settled', empty: 'Chats and tasks you settle will appear here.' },
 ] as const;
 
