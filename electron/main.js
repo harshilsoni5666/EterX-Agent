@@ -4104,6 +4104,10 @@ ipcMain.handle('app-close', async (event) => {
 });
 
 ipcMain.handle('native-theme-get', () => readNativeTheme());
+ipcMain.handle('device-name-get', (event) => {
+  if (event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender)) return null;
+  return require('node:os').hostname();
+});
 
 ipcMain.on('native-theme-bootstrap', (event) => {
   event.returnValue = readNativeTheme();

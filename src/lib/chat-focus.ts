@@ -38,6 +38,7 @@ export function canSettleFocusItem(status?: FocusStatus): boolean {
 
 interface FocusTraceState {
   activityAt: number;
+  startedAt: number;
   status?: 'input' | 'done' | 'failed' | 'stopped';
   question?: any;
   pendingQuestions: ReadonlyMap<string, any>;
@@ -112,7 +113,7 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
     logs.slice(0, boundary).findLast(log => isMainTrace(log) && readTraceModel(log)),
   );
   const state: FocusTraceState = {
-    activityAt, status, question, pendingQuestions, turnModel, previousModel, snoozableRunId, threadSnooze,
+    activityAt, startedAt: startAt, status, question, pendingQuestions, turnModel, previousModel, snoozableRunId, threadSnooze,
   };
   traceCache.set(logs, state);
   return state;

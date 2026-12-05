@@ -1,6 +1,6 @@
 import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
-import { AlarmClock, CircleAlert, CircleCheck, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, LoaderCircle, MessageCircleQuestionMark } from 'lucide-react';
+import { AlarmClock, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop, Clock3, GitBranch, GitCommitHorizontal, MessageCircleQuestionMark, Server } from 'lucide-react';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
@@ -33,6 +33,7 @@ interface FocusChatDetails {
   status?: FocusStatus;
   model?: ModelSelectorEntry | null;
   nextRunAt?: number;
+  startedAt?: number;
   task?: ScheduledTaskRecord;
   question?: any;
   commits: ChatCommitReceipt[];
@@ -71,9 +72,53 @@ function scheduledTaskFocus(task: ScheduledTaskRecord, clock: number): {
 
 export const formatFocusDate = (at: number) => formatScheduledDateTime(at);
 
-export function shortFocusTaskTitle(title: string) {
-  const words = title.trim().split(/\s+/);
-  return words.slice(0, 3).join(' ') + (words.length > 3 ? '…' : '');
+export function formatFocusElapsed(startedAt: number | undefined, now: number) {
+  if (!startedAt || !Number.isFinite(startedAt)) return undefined;
+  const minutes = Math.max(0, Math.floor((now - startedAt) / 60_000));
+  if (minutes < 1) return '<1m';
+  if (minutes < 60) return minutes + 'm';
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? hours + 'h' : Math.floor(hours / 24) + 'd';
+}
+
+let titleResizeObserver: ResizeObserver | undefined;
+
+function updateTitleFade(element: Element) {
+  element.toggleAttribute('data-overflow', element.scrollWidth > element.clientWidth);
+}
+
+export function FocusRowTitle({ title }: { title: string }) {
+  const titleRef = React.useRef<HTMLSpanElement>(null);
+  React.useLayoutEffect(() => {
+    const element = titleRef.current;
+    if (!element) return;
+    updateTitleFade(element);
+    if (typeof ResizeObserver === 'undefined') return;
+    titleResizeObserver ??= new ResizeObserver(entries => {
+      entries.forEach(entry => updateTitleFade(entry.target));
+    });
+    titleResizeObserver.observe(element);
+    return () => titleResizeObserver?.unobserve(element);
+  }, [title]);
+
+  return <span ref={titleRef} dir="auto" className="eterx-sidebar-focus-title" title={title}>{title}</span>;
+}
+
+export function useFocusDeviceName(enabled: boolean) {
+  const [name, setName] = React.useState<string>();
+  React.useEffect(() => {
+    if (!enabled || name) return;
+    const bridge = (window as Window & {
+      electronAPI?: { getDeviceName?: () => Promise<string | null> };
+    }).electronAPI;
+    let mounted = true;
+    void bridge?.getDeviceName?.().then(deviceName => {
+      const trimmedName = deviceName?.trim();
+      if (mounted && trimmedName) setName(trimmedName);
+    }).catch(() => undefined);
+    return () => { mounted = false; };
+  }, [enabled, name]);
+  return name ?? 'Local device';
 }
 
 export function useSidebarFocus<T extends FocusChat>({
@@ -198,6 +243,7 @@ export function useSidebarFocus<T extends FocusChat>({
         question: awaitingInput ? trace?.question : undefined,
         model: (task && !working && taskState?.attentionStatus ? parseModelEntryKey(task.model) : null) ||
           resolveFocusModel(trace, liveChat?.modelSelection || chat.modelSelection),
+        startedAt: working ? (task?.status === 'running' ? task.history?.at(-1)?.startedAt : trace?.startedAt) : undefined,
         nextRunAt: wakeAt || (task && (task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined))),
         commits: mergeChatCommitReceipts(
           liveChat?.workspaceCommits,
@@ -212,7 +258,7 @@ export function useSidebarFocus<T extends FocusChat>({
 }
 
 const statusStyles = {
-  working: { label: 'Working', icon: LoaderCircle },
+  working: { label: 'Working', icon: CircleDashed },
   input: { label: 'Input', icon: MessageCircleQuestionMark },
   done: { label: 'Done', icon: CircleCheck },
   failed: { label: 'Failed', icon: CircleAlert },
@@ -310,7 +356,7 @@ export function FocusChatPreview({
 }
 
 export function FocusRowContent({
-  rowId, workspace, status, age, date, title, metadata, model, fallback, options, commits, actions, input,
+  rowId, workspace, status, age, date, title, deviceName, elapsed, model, fallback, options, commits, actions, input,
 }: {
   rowId: string;
   workspace: FocusWorkspace;
@@ -318,7 +364,8 @@ export function FocusRowContent({
   age?: string;
   date?: string;
   title: React.ReactNode;
-  metadata?: string;
+  deviceName: string;
+  elapsed?: string;
   model?: ModelSelectorEntry | null;
   fallback?: 'anthropic' | 'codex';
   options?: React.ReactNode;
@@ -331,7 +378,6 @@ export function FocusRowContent({
   const displayStatus = present ? status : exitStatuses?.get(rowId) || status;
   const indicator = displayStatus && statusStyles[displayStatus];
   const Icon = indicator ? indicator.icon : null;
-  const detail = metadata || (model?.modelId ? modelLabel(model.modelId) : undefined);
   return (
     <span className="eterx-sidebar-focus-card">
       <span className="eterx-sidebar-focus-row-header">
@@ -345,7 +391,7 @@ export function FocusRowContent({
                   <span className="eterx-sidebar-focus-status-icon" aria-hidden="true">
                     <Icon size={15} strokeWidth={1.9} />
                   </span>
-                  {indicator.label}
+                  {indicator.label}{displayStatus === 'working' && elapsed ? ' ' + elapsed : ''}
                 </span>
               ) : age && <span className="eterx-sidebar-focus-age" title={date}>{age}</span>}
             </span>
@@ -355,7 +401,10 @@ export function FocusRowContent({
       </span>
       <span className="eterx-sidebar-focus-title-line">{title}</span>
       <span className="eterx-sidebar-focus-row-footer">
-        <span className="eterx-sidebar-focus-detail" title={metadata || model?.modelId}>{detail}</span>
+        <span className="eterx-sidebar-focus-machine" title={deviceName}>
+          <Server size={15} strokeWidth={1.65} aria-hidden="true" />
+          <span className="eterx-sidebar-focus-detail">{deviceName}</span>
+        </span>
         {!!commits?.length && (
           <button
             type="button"
@@ -375,10 +424,12 @@ export function FocusRowContent({
   );
 }
 
-export function FocusTaskRow({ task, workspace, status, onOpen }: {
+export function FocusTaskRow({ task, workspace, status, deviceName, now, onOpen }: {
   task: ScheduledTaskRecord;
   workspace: FocusWorkspace;
   status?: FocusStatus;
+  deviceName: string;
+  now: number;
   onOpen: (task: ScheduledTaskRecord) => void;
 }) {
   const nextRunAt = task.runNowRequestedAt ?? (hasActiveTaskSchedule(task) ? task.scheduledTimestamp : undefined);
@@ -416,8 +467,9 @@ export function FocusTaskRow({ task, workspace, status, onOpen }: {
           workspace={workspace}
           status={status}
           date={eventTime}
-          title={<span className="eterx-sidebar-focus-title" title={task.title}>{shortFocusTaskTitle(task.title)}</span>}
-          metadata={eventTime}
+          title={<FocusRowTitle title={task.title} />}
+          deviceName={deviceName}
+          elapsed={formatFocusElapsed(lastRun?.startedAt, now)}
           model={model}
           actions={(
             <FocusRowActions

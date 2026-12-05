@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       : process.platform === 'linux'
         ? 'linux'
         : 'unknown',
+  getDeviceName: () => ipcRenderer.invoke('device-name-get'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   selectFiles: () => ipcRenderer.invoke('select-files'),
   getFileIcon: (path) => ipcRenderer.invoke('get-file-icon', path),
