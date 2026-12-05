@@ -5311,7 +5311,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   border-color: color-mix(in srgb, var(--sidebar-icon) 28%, transparent) !important;
 }
 
-.eterx-sidebar-chat-selected .eterx-sidebar-select-check {
+.eterx-sidebar-shell [aria-pressed="true"] > .eterx-sidebar-select-check {
   background: var(--sidebar-active-accent) !important;
   border-color: transparent !important;
   color: var(--sidebar-bg) !important;

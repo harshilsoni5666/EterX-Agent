@@ -2,8 +2,8 @@ import * as React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import {
-  Archive, ArrowDownUp, Check, ChevronRight, Eye, FolderClosed, FolderOpen, LayoutList, List,
-  Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, Settings2, SquarePen, X, type LucideIcon,
+  Archive, ArrowDownUp, Check, ChevronDown, ChevronRight, Eye, FolderClosed, FolderOpen, LayoutList, List,
+  Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, SlidersHorizontal, SquarePen, X, type LucideIcon,
 } from 'lucide-react';
 import { chatWorkspaceName, type ChatScope } from '../../lib/chat-scope';
 import { subscribeAppStorageKeys } from '../../lib/client-storage';
@@ -34,10 +34,10 @@ function useNameMenu(onEdit: (edit: SidebarEdit) => void) {
   };
 }
 
-function NavigationMenu({ children, ...props }: React.ComponentProps<typeof Menu.Content>) {
+export function NavigationMenu({ children, ...props }: React.ComponentProps<typeof Menu.Content>) {
   return (
     <Menu.Portal>
-      <Menu.Content className={styles.menu} align="end" sideOffset={6} collisionPadding={8} {...props}>
+      <Menu.Content data-sidebar-menu="" className={styles.menu} align="end" sideOffset={5} collisionPadding={8} {...props}>
         {children}
       </Menu.Content>
     </Menu.Portal>
@@ -51,7 +51,7 @@ function NavigationSubmenu({ icon: Icon, label, children }: { icon: LucideIcon; 
         <Icon aria-hidden="true" /><span>{label}</span><ChevronRight aria-hidden="true" className={styles.trailing} />
       </Menu.SubTrigger>
       <Menu.Portal>
-        <Menu.SubContent className={styles.menu} sideOffset={6} collisionPadding={8}>
+        <Menu.SubContent data-sidebar-menu="" className={styles.menu} sideOffset={5} collisionPadding={8}>
           {children}
         </Menu.SubContent>
       </Menu.Portal>
@@ -75,7 +75,7 @@ export function SidebarOrganizationMenu({ preferences, projects, onEdit, onOrgan
     <Menu.Root modal={false}>
       <Menu.Trigger asChild>
         <button ref={nameMenu.trigger} type="button" className={styles.iconButton} aria-label="Organize sidebar" title="Organize sidebar">
-          <Settings2 size={16} aria-hidden="true" />
+          <SlidersHorizontal size={16} aria-hidden="true" />
         </button>
       </Menu.Trigger>
       <NavigationMenu aria-label="Sidebar options" onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
@@ -186,9 +186,9 @@ function SidebarSection({ label, groupKey, expandedGroups, children, action }: {
       <div className={styles.sectionHeader}>
         <button type="button" className={styles.sectionHeading} id={`${id}-heading`} aria-expanded={expanded} aria-controls={id}
           onClick={() => setSidebarEntries('expanded', [groupKey], String(!expanded))}>
-          <ChevronRight size={13} aria-hidden="true" /><span>{label}</span>
+          <span>{label}</span><ChevronDown size={13} aria-hidden="true" />
         </button>
-        {action}
+        {action && <div className={styles.sectionActions}>{action}</div>}
       </div>
       <div id={id} hidden={!expanded}>{expanded && children}</div>
     </section>
@@ -259,7 +259,7 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
 
   return (
     <div>
-      <div className={styles.projectRow} data-active={active || undefined}>
+      <div className={styles.projectRow}>
         <button type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
           aria-controls={chats ? id : undefined} title={project.hasSameName ? project.path : undefined}
           onClick={() => {
@@ -275,7 +275,7 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
               <MoreHorizontal size={16} aria-hidden="true" />
             </button>
           </Menu.Trigger>
-          <NavigationMenu aria-label={`Project options for ${project.label}`} onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
+          <NavigationMenu align="start" alignOffset={-5} aria-label={`Project options for ${project.label}`} onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
             <Menu.Item className={styles.item} onSelect={() => {
               rememberFolder();
               setSidebarEntries('pinned-project', [project.key], pinned ? null : '1');
@@ -370,7 +370,7 @@ function SidebarCustomSectionMenu({ section, preferences, onEdit }: {
   );
 }
 
-export function SidebarHistory<T extends SidebarChat>({ model, preferences, activeChatIds, runningChats, onEdit, onScope, onCreate, renderChat }: {
+export function SidebarHistory<T extends SidebarChat>({ model, preferences, activeChatIds, runningChats, onEdit, onScope, onCreate, renderChat, projectActions, recentActions }: {
   model: ReturnType<typeof buildSidebarNavigation<T>>;
   preferences: SidebarPreferences;
   activeChatIds: ReadonlySet<string | null>;
@@ -379,6 +379,8 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   onScope: (scope: ChatScope) => void;
   onCreate: (path: string) => void;
   renderChat: (chat: T, listId: string) => React.ReactNode;
+  projectActions?: React.ReactNode;
+  recentActions?: React.ReactNode;
 }) {
   const [error, setError] = React.useState('');
   const [expandedGroups, setExpandedGroups] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -416,8 +418,8 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
           {section.projects.length === 0 && section.chats.length === 0 && <p className={styles.empty}>No chats or projects in this section</p>}
         </SidebarSection>
       ))}
-      {model.visibleProjects.length > 0 && (
-        <SidebarSection label="Projects" groupKey="projects" expandedGroups={expandedGroups}>
+      {model.byProject && (
+        <SidebarSection label="Projects" groupKey="projects" expandedGroups={expandedGroups} action={projectActions}>
           {model.visibleProjects.map(renderProject)}
         </SidebarSection>
       )}
@@ -426,9 +428,9 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
           {renderList(connection.chats)}
         </SidebarSection>
       ))}
-      {model.recents.length > 0 && (
-        <SidebarSection label={model.allChats ? 'Recents' : 'Chats'} groupKey={model.allChats ? 'recents' : 'selected-chats'} expandedGroups={expandedGroups}>
-          {renderList(model.recents)}
+      {(model.allChats || model.recents.length > 0) && (
+        <SidebarSection label={model.allChats ? 'Recents' : 'Chats'} groupKey={model.allChats ? 'recents' : 'selected-chats'} expandedGroups={expandedGroups} action={recentActions}>
+          {model.recents.length ? renderList(model.recents) : <p className={styles.empty}>No recent chats</p>}
         </SidebarSection>
       )}
       {preferences.showArchivedChats && (
