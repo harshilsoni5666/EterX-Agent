@@ -3,20 +3,24 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import {
   Archive, ArrowDownUp, Check, ChevronDown, ChevronRight, Eye, FolderClosed, FolderOpen, LayoutList, List,
-  Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, SlidersHorizontal, SquarePen, X, type LucideIcon,
+  MessageCircle, Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, SlidersHorizontal, SquarePen, X, type LucideIcon,
 } from 'lucide-react';
-import { chatWorkspaceName, type ChatScope } from '../../lib/chat-scope';
+import type { ChatScope } from '../../lib/chat-scope';
 import { subscribeAppStorageKeys } from '../../lib/client-storage';
+import { getClientPlatform } from '../../lib/platform';
 import type { buildSidebarNavigation, SidebarChat, SidebarPreferences, SidebarProject } from '../../lib/sidebar-navigation';
-import { isSidebarExpansionPreference, readSidebarExpandedGroups, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
+import { isSidebarExpansionPreference, readSidebarExpandedGroups, saveSidebarProject, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
+import { openLocalFilePath } from '../chat/local-file-link';
+import { Tooltip } from '../ui/tooltip';
 import styles from './sidebar-navigation.module.css';
 
-type SidebarEdit = { trigger?: HTMLButtonElement | null } & (
-  | { kind: 'project'; id: string; path: string; name: string }
-  | { kind: 'section'; id?: string; name: string; assign?: { id: string } & (
-    { field: 'chat-section' } | { field: 'project-section'; path: string }
-  ) }
-);
+type SidebarEdit = {
+  kind: 'section';
+  id?: string;
+  name: string;
+  trigger?: HTMLButtonElement | null;
+  assign?: { id: string; field: 'chat-section' };
+};
 
 function useNameMenu(onEdit: (edit: SidebarEdit) => void) {
   const trigger = React.useRef<HTMLButtonElement>(null);
@@ -65,6 +69,27 @@ function MenuCheck() {
   return <Menu.ItemIndicator className={styles.trailing}><Check aria-hidden="true" /></Menu.ItemIndicator>;
 }
 
+function MenuShortcut({ letter }: { letter: string }) {
+  return <kbd className={styles.shortcut} aria-hidden="true">{letter}</kbd>;
+}
+
+function activateProjectShortcut(event: React.KeyboardEvent<HTMLDivElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+  const shortcut = event.key.toLowerCase();
+  if (!/^[peoa]$/.test(shortcut)) return;
+  const item = event.currentTarget.querySelector<HTMLElement>(`[data-shortcut="${shortcut}"]:not([data-disabled])`);
+  if (!item) return;
+  event.preventDefault();
+  item.click();
+}
+
+function getProjectFolderActionLabel() {
+  const platform = getClientPlatform();
+  if (platform === 'windows') return 'Open in Explorer';
+  if (platform === 'macos') return 'Open in Finder';
+  return 'Open folder';
+}
+
 export function SidebarOrganizationMenu({ preferences, projects, onEdit, onOrganize }: {
   preferences: SidebarPreferences;
   projects: readonly SidebarProject<SidebarChat>[];
@@ -111,7 +136,7 @@ export function SidebarOrganizationMenu({ preferences, projects, onEdit, onOrgan
           </Menu.CheckboxItem>
         </NavigationSubmenu>
         {hiddenProjects.length > 0 && (
-          <NavigationSubmenu label="Restore hidden project" icon={FolderOpen}>
+          <NavigationSubmenu label="Restore removed project" icon={FolderOpen}>
             {hiddenProjects.map(project => (
               <Menu.Item key={project.key} className={styles.item} onSelect={() => setSidebarEntries('hidden-project', [project.key], null)}>
                 <FolderClosed /><span>{project.label}</span>
@@ -130,23 +155,15 @@ export function SidebarOrganizationMenu({ preferences, projects, onEdit, onOrgan
 
 export function SidebarNavigationDialog({ edit, onClose }: { edit: SidebarEdit; onClose: () => void }) {
   const [name, setName] = React.useState(edit.name);
-  const title = edit.kind === 'project' ? 'Edit project name' : edit.id ? 'Rename section' : 'New section';
+  const title = edit.id ? 'Rename section' : 'New section';
   const nameInputId = React.useId();
   const saveName = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    if (edit.kind === 'project') {
-      setSidebarEntries('project-path', [edit.id], edit.path);
-      setSidebarEntries('project-name', [edit.id], trimmed === chatWorkspaceName(edit.path) ? null : trimmed);
-    } else {
-      const sectionId = edit.id ?? crypto.randomUUID();
-      setSidebarEntries('section', [sectionId], trimmed);
-      if (edit.assign) {
-        if (edit.assign.field === 'project-section') setSidebarEntries('project-path', [edit.assign.id], edit.assign.path);
-        setSidebarEntries(edit.assign.field, [edit.assign.id], sectionId);
-      }
-    }
+    const sectionId = edit.id ?? crypto.randomUUID();
+    setSidebarEntries('section', [sectionId], trimmed);
+    if (edit.assign) setSidebarEntries(edit.assign.field, [edit.assign.id], sectionId);
     onClose();
   };
   return (
@@ -160,12 +177,12 @@ export function SidebarNavigationDialog({ edit, onClose }: { edit: SidebarEdit; 
         }}>
           <Dialog.Title className={styles.dialogTitle}>{title}</Dialog.Title>
           <form onSubmit={saveName}>
-            <label htmlFor={nameInputId}>{edit.kind === 'project' ? 'Project name' : 'Section name'}</label>
+            <label htmlFor={nameInputId}>Section name</label>
             <input id={nameInputId} value={name} onChange={event => setName(event.target.value)}
               onFocus={event => event.currentTarget.select()} autoComplete="off" maxLength={80} required />
             <div className={styles.dialogActions}>
               <Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close>
-              <button type="submit" disabled={!name.trim()}>{edit.kind === 'section' && !edit.id ? 'Create' : 'Save'}</button>
+              <button type="submit" disabled={!name.trim()}>{edit.id ? 'Save' : 'Create'}</button>
             </div>
           </form>
         </Dialog.Content>
@@ -184,7 +201,7 @@ function SidebarSection({ label, groupKey, expandedGroups, children, action }: {
   const expanded = expandedGroups.get(groupKey) ?? true;
   const id = React.useId();
   return (
-    <section aria-labelledby={`${id}-heading`}>
+    <section aria-labelledby={`${id}-heading`} data-sidebar-section={groupKey}>
       <div className={styles.sectionHeader}>
         <button type="button" className={styles.sectionHeading} id={`${id}-heading`} aria-expanded={expanded} aria-controls={id}
           onClick={() => setSidebarEntries('expanded', [groupKey], String(!expanded))}>
@@ -227,7 +244,10 @@ function SidebarChatList<T extends SidebarChat>({ chats, activeChatIds, renderCh
   );
 }
 
-function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences, activeChatIds, runningChats, expandedGroups, initiallyExpanded, reveal, onReveal, onEdit, onScope, onCreate, renderChat, onError }: {
+function SidebarProjectRow<T extends SidebarChat>({
+  project, chats, preferences, activeChatIds, runningChats, expandedGroups, initiallyExpanded,
+  reveal, onReveal, onScope, onCreate, renderChat, onError, onProjectMoved,
+}: {
   project: SidebarProject<T>;
   chats?: readonly T[];
   preferences: SidebarPreferences;
@@ -237,30 +257,60 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
   initiallyExpanded?: boolean;
   reveal: boolean;
   onReveal: () => void;
-  onEdit: (edit: SidebarEdit) => void;
   onScope: (scope: ChatScope) => void;
   onCreate: (path: string) => void;
   renderChat: (chat: T, listId: string) => React.ReactNode;
   onError: (message: string) => void;
+  onProjectMoved: () => void;
 }) {
   const id = React.useId();
   const titleButton = React.useRef<HTMLButtonElement>(null);
+  const nameInput = React.useRef<HTMLInputElement>(null);
+  const skipMenuFocusRestore = React.useRef(false);
+  const renameFinished = React.useRef(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [draftName, setDraftName] = React.useState<string | null>(null);
+  const editingName = draftName !== null;
   const active = project.chats.some(chat => activeChatIds.has(chat.id));
   const groupKey = `project:${project.key}`;
   const expanded = Boolean(chats && (expandedGroups.get(groupKey) ?? (active || initiallyExpanded)));
-  const nameMenu = useNameMenu(onEdit);
   const pinned = preferences.pinnedProjects.has(project.key);
-  const sectionId = preferences.projectSections.get(project.key) ?? '';
   const archivable = project.chats.filter(chat => !preferences.archivedChats.has(chat.id) && !runningChats?.has(chat.id));
-  const openPath = typeof window === 'undefined' ? undefined : (window as Window & {
-    electronAPI?: { openPath?: (path: string) => Promise<boolean> };
-  }).electronAPI?.openPath;
-  const browseProject = () => onScope({ kind: 'project', path: project.path });
+  const runningCount = project.chats.filter(chat => runningChats?.has(chat.id)).length;
+  const chatCount = `${project.chats.length} ${project.chats.length === 1 ? 'chat' : 'chats'}`;
+  const projectActivity = runningCount ? `${chatCount} · ${runningCount} working` : chatCount;
   const rememberFolder = () => setSidebarEntries('project-path', [project.key], project.path);
   const startProjectChat = () => {
     if (chats) setSidebarEntries('expanded', [groupKey], 'true');
     onCreate(project.path);
   };
+
+  const finishRename = (save: boolean, restoreFocus: boolean) => {
+    if (renameFinished.current) return;
+    renameFinished.current = true;
+    const name = draftName?.trim();
+    if (save && name && name !== project.name) saveSidebarProject(project.path, name);
+    setDraftName(null);
+    if (restoreFocus) window.requestAnimationFrame(() => titleButton.current?.focus({ preventScroll: true }));
+  };
+
+  const openProjectFolder = async () => {
+    onError('');
+    if (!await openLocalFilePath(project.path)) onError(`Could not open the folder for ${project.label}.`);
+  };
+
+  const moveProject = (field: 'pinned-project' | 'hidden-project', value: string | null) => {
+    skipMenuFocusRestore.current = true;
+    rememberFolder();
+    setSidebarEntries(field, [project.key], value);
+    onProjectMoved();
+  };
+
+  React.useLayoutEffect(() => {
+    if (!editingName) return;
+    nameInput.current?.focus({ preventScroll: true });
+    nameInput.current?.select();
+  }, [editingName]);
 
   React.useEffect(() => {
     if (!reveal) return;
@@ -276,77 +326,86 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
 
   return (
     <div>
-      <div className={styles.projectRow}>
-        <button ref={titleButton} type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
-          aria-controls={chats ? id : undefined} title={project.hasSameName ? project.path : undefined}
-          onClick={() => {
-            if (chats) setSidebarEntries('expanded', [groupKey], String(!expanded));
-            else browseProject();
-          }}>
-          {expanded ? <FolderOpen size={16} aria-hidden="true" /> : <FolderClosed size={16} aria-hidden="true" />}
-          <span>{project.label}</span>
-        </button>
-        <Menu.Root modal={false}>
-          <Menu.Trigger asChild>
-            <button ref={nameMenu.trigger} type="button" className={`${styles.iconButton} ${styles.rowAction}`} aria-label={`Options for ${project.label}`}>
-              <MoreHorizontal size={16} aria-hidden="true" />
-            </button>
-          </Menu.Trigger>
-          <NavigationMenu align="start" alignOffset={-5} aria-label={`Project options for ${project.label}`} onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
-            <Menu.Item className={styles.item} onSelect={() => {
-              rememberFolder();
-              setSidebarEntries('pinned-project', [project.key], pinned ? null : '1');
-            }}>
-              {pinned ? <PinOff /> : <Pin />}<span>{pinned ? 'Unpin project' : 'Pin project'}</span>
-            </Menu.Item>
-            <Menu.Item className={styles.item} onSelect={() => {
-              nameMenu.edit({ kind: 'project', id: project.key, path: project.path, name: project.name });
-            }}>
-              <PencilLine /><span>Edit name</span>
-            </Menu.Item>
-            <NavigationSubmenu label="Section" icon={LayoutList}>
-              <Menu.RadioGroup value={preferences.sections.has(sectionId) ? sectionId : ''} onValueChange={value => {
-                rememberFolder();
-                setSidebarEntries('project-section', [project.key], value || null);
+      <Tooltip side="right" delay={320} disabled={menuOpen || editingName} contentWidth={270} contentHeight={112}
+        cardClassName={styles.projectPreview} content={
+          <div className={styles.projectSummary}>
+            <div className={styles.projectSummaryTitle}>
+              <FolderOpen size={16} aria-hidden="true" />
+              <strong>{project.label}</strong>
+              {pinned && <Pin size={13} className={styles.trailing} aria-hidden="true" />}
+            </div>
+            <div><MessageCircle size={14} aria-hidden="true" /><span>{projectActivity}</span></div>
+            <div className={styles.projectSummaryPath}><FolderClosed size={14} aria-hidden="true" /><span dir="auto">{project.path}</span></div>
+          </div>
+        }>
+        <div className={styles.projectRow}>
+          {editingName ? (
+            <label className={styles.projectTitle + ' ' + styles.projectNameEditor}>
+              <FolderOpen size={16} aria-hidden="true" />
+              <input ref={nameInput} value={draftName} maxLength={80} aria-label="Project name" autoComplete="off"
+                onChange={event => setDraftName(event.target.value)}
+                onBlur={() => finishRename(true, false)}
+                onKeyDown={event => {
+                  if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  finishRename(event.key === 'Enter', true);
+                }} />
+            </label>
+          ) : (
+            <button ref={titleButton} type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
+              aria-controls={chats ? id : undefined} aria-describedby={`${id}-project-details`}
+              onClick={() => {
+                if (chats) setSidebarEntries('expanded', [groupKey], String(!expanded));
+                else onScope({ kind: 'project', path: project.path });
               }}>
-                <Menu.RadioItem value="" className={styles.item}><span>Projects</span><MenuCheck /></Menu.RadioItem>
-                {Array.from(preferences.sections, ([sectionId, name]) => (
-                  <Menu.RadioItem key={sectionId} value={sectionId} className={styles.item}><span>{name}</span><MenuCheck /></Menu.RadioItem>
-                ))}
-              </Menu.RadioGroup>
+              {expanded ? <FolderOpen size={16} aria-hidden="true" /> : <FolderClosed size={16} aria-hidden="true" />}
+              <span>{project.label}</span>
+            </button>
+          )}
+          <span id={`${id}-project-details`} className="sr-only">{projectActivity}. {project.path}</span>
+          <Menu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+            <Menu.Trigger asChild>
+              <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} aria-label={`Options for ${project.label}`}>
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </button>
+            </Menu.Trigger>
+            <NavigationMenu align="start" alignOffset={-5} aria-label={`Project options for ${project.label}`}
+              onCloseAutoFocus={event => {
+                if (skipMenuFocusRestore.current) event.preventDefault();
+                skipMenuFocusRestore.current = false;
+              }} onKeyDown={activateProjectShortcut}>
+              <Menu.Item className={styles.item} aria-keyshortcuts="P" data-shortcut="p"
+                onSelect={() => moveProject('pinned-project', pinned ? null : '1')}>
+                {pinned ? <PinOff /> : <Pin />}<span>{pinned ? 'Unpin project' : 'Pin project'}</span><MenuShortcut letter="P" />
+              </Menu.Item>
+              <Menu.Item className={styles.item} aria-keyshortcuts="E" data-shortcut="e" onSelect={() => {
+                skipMenuFocusRestore.current = true;
+                renameFinished.current = false;
+                setDraftName(project.name);
+              }}>
+                <PencilLine /><span>Edit name</span><MenuShortcut letter="E" />
+              </Menu.Item>
               <Menu.Separator className={styles.separator} />
-              <Menu.Item className={styles.item} onSelect={() => {
-                nameMenu.edit({ kind: 'section', name: '', assign: { field: 'project-section', id: project.key, path: project.path } });
-              }}><Plus /><span>New section</span></Menu.Item>
-            </NavigationSubmenu>
-            <Menu.Separator className={styles.separator} />
-            <Menu.Item className={styles.item} onSelect={startProjectChat}><SquarePen /><span>New chat</span></Menu.Item>
-            <Menu.Item className={styles.item} onSelect={browseProject}><List /><span>View project chats</span></Menu.Item>
-            {openPath && (
-              <Menu.Item className={styles.item} onSelect={() => {
-                void openPath(project.path).then(opened => {
-                  if (!opened) onError(`Could not open ${project.label}.`);
-                }).catch(() => onError(`Could not open ${project.label}.`));
-              }}><FolderOpen /><span>Open folder</span></Menu.Item>
-            )}
-            <Menu.Item className={styles.item} disabled={archivable.length === 0}
-              onSelect={() => setSidebarEntries('archived-chat', archivable.map(chat => chat.id), '1')}>
-              <Archive /><span>Archive chats</span>
-            </Menu.Item>
-            <Menu.Separator className={styles.separator} />
-            <Menu.Item className={styles.item} onSelect={() => {
-              rememberFolder();
-              setSidebarEntries('hidden-project', [project.key], '1');
-            }}>
-              <X /><span>Hide project</span>
-            </Menu.Item>
-          </NavigationMenu>
-        </Menu.Root>
-        <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} title="New project chat"
-          aria-label={`New chat in ${project.label}`} onClick={startProjectChat}>
-          <SquarePen size={14} aria-hidden="true" />
-        </button>
-      </div>
+              <Menu.Item className={styles.item} aria-keyshortcuts="O" data-shortcut="o" onSelect={() => void openProjectFolder()}>
+                <FolderOpen /><span>{getProjectFolderActionLabel()}</span><MenuShortcut letter="O" />
+              </Menu.Item>
+              <Menu.Item className={styles.item} aria-keyshortcuts="A" data-shortcut="a" disabled={archivable.length === 0}
+                onSelect={() => setSidebarEntries('archived-chat', archivable.map(chat => chat.id), '1')}>
+                <Archive /><span>Archive chats</span><MenuShortcut letter="A" />
+              </Menu.Item>
+              <Menu.Separator className={styles.separator} />
+              <Menu.Item className={styles.item} onSelect={() => moveProject('hidden-project', '1')}>
+                <X /><span>Remove project</span>
+              </Menu.Item>
+            </NavigationMenu>
+          </Menu.Root>
+          <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} title="New project chat"
+            aria-label={`New chat in ${project.label}`} onClick={startProjectChat}>
+            <SquarePen size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </Tooltip>
       {chats && (
         <div id={id} hidden={!expanded} className={styles.projectChats}>
           {expanded && (chats.length ? <SidebarChatList chats={chats} activeChatIds={activeChatIds} renderChat={renderChat} preview={5} />
@@ -404,6 +463,7 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
 }) {
   const [error, setError] = React.useState('');
   const [expandedGroups, setExpandedGroups] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const history = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
     const update = () => setExpandedGroups(readSidebarExpandedGroups());
     update();
@@ -411,16 +471,24 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   }, []);
   const firstProject = model.pinnedProjects[0] ?? model.sections.find(section => section.projects.length)?.projects[0] ?? model.visibleProjects[0];
   const showFirstProject = !Array.from(activeChatIds).some(Boolean);
+  const focusProjectList = () => {
+    window.requestAnimationFrame(() => {
+      const heading = history.current?.querySelector<HTMLButtonElement>(
+        '[data-sidebar-section="projects"] button[aria-expanded], [data-sidebar-section="recents"] button[aria-expanded]',
+      );
+      heading?.focus({ preventScroll: true });
+    });
+  };
   const renderProject = (project: SidebarProject<T>) => (
     <SidebarProjectRow key={project.key} project={project} preferences={preferences} activeChatIds={activeChatIds} runningChats={runningChats}
       chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined} expandedGroups={expandedGroups}
       reveal={project.key === revealProjectKey} onReveal={onRevealProject}
-      initiallyExpanded={showFirstProject && firstProject === project} onEdit={onEdit} onScope={onScope}
-      onCreate={onCreate} renderChat={renderChat} onError={setError} />
+      initiallyExpanded={showFirstProject && firstProject === project} onScope={onScope}
+      onCreate={onCreate} renderChat={renderChat} onError={setError} onProjectMoved={focusProjectList} />
   );
   const renderList = (chats: T[]) => <SidebarChatList chats={chats} activeChatIds={activeChatIds} renderChat={renderChat} />;
   return (
-    <div className={styles.history}>
+    <div ref={history} className={styles.history}>
       {error && <div role="alert" className={styles.notice}>{error}
         <button type="button" className={styles.iconButton} aria-label="Dismiss message" onClick={() => setError('')}><X size={14} /></button>
       </div>}

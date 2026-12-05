@@ -1465,13 +1465,17 @@ export const Sidebar = React.memo<SidebarProps>(
   );
   const navigation = React.useMemo(() => buildSidebarNavigation(chats, projectOptions, chatScope, navigationPreferences),
     [chats, projectOptions, chatScope, navigationPreferences]);
+  const visibleProjectOptions = React.useMemo(
+    () => projectOptions.filter(project => !navigationPreferences.hiddenProjects.has(project.key)),
+    [projectOptions, navigationPreferences.hiddenProjects],
+  );
   const moveQuery = destinationSearch.trim().toLowerCase();
-  const matchingMoveProjects = projectOptions.filter(project => project.label.toLowerCase().includes(moveQuery) || project.path.toLowerCase().includes(moveQuery));
+  const matchingMoveProjects = visibleProjectOptions.filter(project => project.label.toLowerCase().includes(moveQuery) || project.path.toLowerCase().includes(moveQuery));
   const moveCurrentPath = destinationMenu ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
   const matchingSections = destinationKind === 'section' ? Array.from(navigationPreferences.sections)
     .filter(([, name]) => name.toLowerCase().includes(moveQuery)) : [];
   const scopeQuery = scopeSearch.trim().toLowerCase();
-  const matchingScopeProjects = projectOptions.filter(project => project.label.toLowerCase().includes(scopeQuery) || project.path.toLowerCase().includes(scopeQuery));
+  const matchingScopeProjects = visibleProjectOptions.filter(project => project.label.toLowerCase().includes(scopeQuery) || project.path.toLowerCase().includes(scopeQuery));
   const matchingScopeFolders = importFolders.filter(folder => folder.toLowerCase().includes(scopeQuery));
   const destinationMenuStacked = destinationMenu?.side === 'stacked';
   React.useLayoutEffect(() => {
@@ -2207,7 +2211,7 @@ export const Sidebar = React.memo<SidebarProps>(
           }}
           className={sidebarStyles.menu + " " + pickerStyles.surface}
         >
-          {(importFolders.length > 0 || projectOptions.length > 0) && <ProjectPickerSearch
+          {(importFolders.length > 0 || visibleProjectOptions.length > 0) && <ProjectPickerSearch
             value={scopeSearch}
             placeholder="Search folders and projects"
             onChange={value => {
@@ -2252,7 +2256,12 @@ export const Sidebar = React.memo<SidebarProps>(
   );
   const organizeSidebar = (
     <SidebarOrganizationMenu preferences={navigationPreferences} projects={projectOptions} onEdit={setNavigationEdit}
-      onOrganize={() => { if (!navigation.allChats) handleScopeSelect(RECENTS_CHAT_SCOPE); }} />
+      onOrganize={() => {
+        if (!navigation.allChats) handleScopeSelect(RECENTS_CHAT_SCOPE);
+        window.requestAnimationFrame(() => {
+          chatListRef.current?.querySelector<HTMLButtonElement>('[aria-label="Organize sidebar"]')?.focus({ preventScroll: true });
+        });
+      }} />
   );
   const selectChatsButton = (
     <button type="button" className={sidebarStyles.iconButton} aria-label="Select chats" title="Select chats"
