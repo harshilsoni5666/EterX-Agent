@@ -33,6 +33,7 @@ import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import { ChatModelPicker, type ModelPickerScrollPositions, type ModelPickerViews } from './chat-model-picker';
+import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { safeReadImageFromClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import { AgentFace } from '../chat/agent-face';
 import { notifyAgentFaceFiles, notifyAgentFaceInputChange, notifyAgentFaceSend } from '../chat/agent-face-controller';
@@ -3968,11 +3969,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       label.scrollLeft += delta * (event.deltaMode === 1 ? 16 : 1);
                       event.stopPropagation();
                     }}>
-                      {modelFastEnabled && (
-                        <Zap role="img" aria-label="Speed mode enabled"
-                          className="eterx-model-fast-indicator size-3.5 shrink-0 fill-current">
-                          <title>Speed mode enabled</title>
-                        </Zap>
+                      {selectedModel && (
+                        <ModelProviderIconAsset
+                          provider={selectedModel.provider}
+                          className="eterx-model-provider-icon size-4 shrink-0"
+                        />
                       )}
                       <span className="eterx-selector-label min-w-0 truncate text-[14px] font-semibold tracking-normal transition-colors">
                         {modelDisplayLabel}
@@ -3981,6 +3982,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         <span className="eterx-model-thinking-closed-label shrink-0 truncate text-[13px] font-medium leading-4">
                           {selectedThinkingLevel.label}
                         </span>
+                      )}
+                      {modelFastEnabled && (
+                        <Zap role="img" aria-label="Speed mode enabled"
+                          className="eterx-model-fast-indicator size-3 shrink-0 fill-current">
+                          <title>Speed mode enabled</title>
+                        </Zap>
                       )}
                   </span>
                   <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">

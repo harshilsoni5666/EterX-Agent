@@ -584,7 +584,7 @@ export function ChatModelPicker<Model extends PickerModel>({
               <button type="button" aria-pressed={!fast} onClick={() => { if (fast) onChangeFastMode(activeModel, false); }}>Standard</button>
               <button type="button" aria-pressed={fast} onClick={() => { if (!fast) onChangeFastMode(activeModel, true); }}
                 title={activeModel.provider === 'openai' ? 'Higher API rates' : 'Uses plan or credits faster'}>
-                <Zap className="size-3 shrink-0" aria-hidden="true" /> Fast
+                <Zap className="size-3 shrink-0 fill-current" aria-hidden="true" /> Fast
               </button>
             </div>
           )}

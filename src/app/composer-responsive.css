@@ -50,14 +50,22 @@
   display: flex !important;
   flex: 0 1 auto !important;
   flex-wrap: nowrap !important;
+  align-items: center !important;
   min-width: 0 !important;
-  gap: 5px !important;
+  gap: 6px !important;
   overflow-x: auto !important;
   overflow-y: hidden !important;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
 }
 .eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button-content::-webkit-scrollbar {
+  display: none !important;
+}
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button .eterx-model-provider-icon,
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button .eterx-model-fast-indicator {
+  flex: 0 0 auto !important;
+}
+.eterx-chat-input-dock .eterx-composer-shell[data-rail-layout="minimal"] .eterx-model-button .eterx-model-provider-icon {
   display: none !important;
 }
 .eterx-chat-input-dock .eterx-composer-shell[data-rail-layout] .eterx-model-button .eterx-selector-label {

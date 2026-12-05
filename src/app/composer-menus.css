@@ -747,6 +747,11 @@
 }
 
 .eterx-model-fast-indicator {
+  color: var(--composer-menu-muted);
+  transition: color 120ms ease;
+}
+
+.eterx-model-button:is(:hover, [data-open="true"]) .eterx-model-fast-indicator {
   color: var(--composer-menu-ink);
 }
 
