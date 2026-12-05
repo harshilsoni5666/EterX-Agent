@@ -1570,6 +1570,29 @@ const lightweightSidebarCss = `
     display: none !important;
   }
 
+  .eterx-sidebar-new-chat-tool {
+    color: var(--sidebar-muted-text);
+  }
+
+  .eterx-sidebar-new-chat-tool:hover {
+    background: color-mix(in srgb, var(--sidebar-active-bg), var(--sidebar-active-text) 12%);
+    color: var(--sidebar-hover-text);
+  }
+
+  .eterx-sidebar-new-chat-tool:focus-visible {
+    outline: 2px solid var(--sidebar-status-blue);
+    outline-offset: -2px;
+  }
+
+  .eterx-sidebar-focus-toggle {
+    background: color-mix(in srgb, var(--sidebar-active-bg), var(--sidebar-active-text) 6%);
+  }
+
+  .eterx-sidebar-focus-toggle[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--sidebar-status-blue) 16%, var(--sidebar-bg));
+    color: var(--sidebar-status-blue);
+  }
+
   /* Settings follows the same quiet interaction language as primary nav. */
   .eterx-sidebar-shell .eterx-sidebar-settings-button,
   .eterx-sidebar-shell .eterx-sidebar-settings-button:hover,
@@ -2542,10 +2565,15 @@ export const Sidebar = React.memo<SidebarProps>(
     }, 180);
   };
 
-  const handleScopeSelect = (scope: ChatScope, group: FocusGroup | null = null) => {
+  const handleScopeSelect = (scope: ChatScope) => {
     closeScopeMenu(true);
-    changeFocusGroup(group);
+    changeFocusGroup(null);
     startProjectTransition(() => onChatScopeChange(scope));
+  };
+
+  const toggleFocusMode = () => {
+    changeFocusGroup(focusMode ? null : 'attention');
+    if (!focusMode) startProjectTransition(() => onChatScopeChange(RECENTS_CHAT_SCOPE));
   };
 
   React.useEffect(() => {
@@ -2616,25 +2644,51 @@ export const Sidebar = React.memo<SidebarProps>(
           {/* Navigation Actions */}
           <nav aria-label="Chat actions" className={`px-3 pb-1 ${ isOpen ? 'pt-1.5' : 'pt-0' }`}>
             {isOpen ? (
-              // Expanded "New Chat" Button
-              <Tooltip text="Start a fresh conversation" side="right">
-                <button
-                  type="button"
-                  aria-current={isNewChatActive ? 'page' : undefined}
-                  onMouseDown={(e) => triggerGlassClick(e, 'new-chat-expanded')}
-                  onClick={() => { createNewChat(); setActiveView('chat'); }}
-                  style={glassClickStyle('new-chat-expanded')}
-                  className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-expanded') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center justify-between px-3 text-[13.5px] font-medium transition-colors duration-150 ease-out group relative overflow-hidden ${ isNewChatActive
-                      ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)] rounded-[13px]'
-                      : 'text-[var(--sidebar-text)] bg-transparent rounded-[13px]'
-                    }`}
-                >
-                  <div className="flex items-center gap-3 relative z-10">
-                    <PremiumEdit className={`w-[16px] h-[16px] transition-colors duration-150 ease-out ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={2.0} />
-                    New chat
-                  </div>
-                </button>
-              </Tooltip>
+              <div className="relative">
+                <Tooltip text="Start a fresh conversation" side="right">
+                  <button
+                    type="button"
+                    aria-current={isNewChatActive ? 'page' : undefined}
+                    onMouseDown={(e) => triggerGlassClick(e, 'new-chat-expanded')}
+                    onClick={() => { createNewChat(); setActiveView('chat'); }}
+                    style={glassClickStyle('new-chat-expanded')}
+                    className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-expanded') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center justify-between pl-3 pr-[76px] text-[13.5px] font-medium transition-colors duration-150 ease-out group relative overflow-hidden ${ isNewChatActive
+                        ? 'text-[var(--sidebar-active-text)] bg-[var(--sidebar-active-bg)] rounded-[13px]'
+                        : 'text-[var(--sidebar-text)] bg-transparent rounded-[13px]'
+                      }`}
+                  >
+                    <span className="flex items-center gap-3 relative z-10 whitespace-nowrap">
+                      <PremiumEdit className={`w-[16px] h-[16px] transition-colors duration-150 ease-out ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={2.0} />
+                      New chat
+                    </span>
+                  </button>
+                </Tooltip>
+                <div className="pointer-events-none absolute inset-y-0 right-1 z-20 flex items-center gap-0.5">
+                  <Tooltip text="Focus mode" side="right">
+                    <button
+                      type="button"
+                      aria-label="Focus mode"
+                      aria-pressed={focusMode}
+                      aria-controls="eterx-sidebar-recent-chats"
+                      onClick={toggleFocusMode}
+                      className="eterx-sidebar-new-chat-tool eterx-sidebar-focus-toggle pointer-events-auto inline-flex size-8 items-center justify-center rounded-full transition-colors"
+                    >
+                      <ListFilter size={18} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip text="Search all chats · Ctrl K" side="right">
+                    <button
+                      type="button"
+                      aria-label="Search all chats"
+                      aria-haspopup="dialog"
+                      onClick={onSearchClick}
+                      className="eterx-sidebar-new-chat-tool pointer-events-auto inline-flex size-8 items-center justify-center rounded-full transition-colors"
+                    >
+                      <Search size={16} strokeWidth={2.1} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                </div>
+              </div>
             ) : (
               // Collapsed Circular "New Chat" Button
               <Tooltip text="New chat" side="right">
@@ -2731,12 +2785,6 @@ export const Sidebar = React.memo<SidebarProps>(
                           selected={!focusMode && chatScope.kind === 'recents'}
                           onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
                         />
-                        <SidebarScopeMenuItem
-                          label="Focus mode"
-                          icon={<ListFilter className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
-                          selected={focusMode}
-                          onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE, focusGroup ?? 'attention')}
-                        />
                         {matchingScopeFolders.length > 0 && <div className="px-2 pt-2 pb-1 text-[11px] text-[var(--composer-menu-muted)]">Folders</div>}
                         {matchingScopeFolders.map(folder => (
                           <SidebarScopeMenuItem
@@ -2765,18 +2813,6 @@ export const Sidebar = React.memo<SidebarProps>(
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <Tooltip text="Search all chats · Ctrl K" side="right">
-                    <button
-                      type="button"
-                      aria-label="Search all chats"
-                      onMouseDown={(event) => triggerGlassClick(event, 'search-chats')}
-                      onClick={(event) => { event.stopPropagation(); onSearchClick(); }}
-                      style={glassClickStyle('search-chats')}
-                      className={`eterx-sidebar-click-surface ${ glassClickClass('search-chats') } h-7 w-7 inline-flex items-center justify-center rounded-[8px] border border-transparent text-[var(--sidebar-muted-text)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)]`}
-                    >
-                      <Search className="w-[14px] h-[14px]" strokeWidth={2.1} aria-hidden="true" />
-                    </button>
-                  </Tooltip>
                   <AnimatePresence mode="popLayout">
                     {isSelectMode ? (
                       <motion.div
