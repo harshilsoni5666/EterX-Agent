@@ -41,24 +41,15 @@ import { WorkbenchChatContext } from './workbench-chat-action';
 import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { mediaGenerationKind } from '../../lib/media-generation-activity';
 import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-usage';
+import { projectChatModelHandoffs, type ChatModelHandoff } from '../../lib/chat-model-handoff';
 import { mergeContextCompactionSnapshot } from '../../lib/context-usage-snapshot';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useActivityScrollHandoff } from './use-activity-scroll-handoff';
 import { ModelProviderIconAsset } from '../ui/provider-icon';
 import { useBottomFollow } from './use-bottom-follow';
 import { useLiveFeedFlow } from './use-live-feed-flow';
-import { parseModelEntryKey } from '../../lib/agent/model-selector-store';
 import { formatModelName } from '../../lib/agent/model-presentation';
 import { subscriptionModelLabel } from '../../lib/subscription-models-client';
-
-export type ChatModelHandoff = {
-  type: 'model_handoff';
-  id: string;
-  timestamp: number;
-  fromModel: string;
-  toModel: string;
-  subAgentId?: string;
-};
 
 export interface FocusedQuestion extends FocusQuestionTarget {
   ledger: LiveChatLedger;
@@ -2740,9 +2731,7 @@ const ChatDateDivider = React.memo(({ label }: { label: string }) => (
 ));
 
 function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
-  const previous = parseModelEntryKey(handoff.fromModel);
-  const next = parseModelEntryKey(handoff.toModel);
-  if (!next) return null;
+  const { fromModel: previous, toModel: next } = handoff;
   return (
     <div className="eterx-chat-model-handoff">
       <div className="eterx-chat-model-handoff-label">
@@ -2751,8 +2740,8 @@ function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
           Context handoff
         </span>
         <span className="eterx-chat-model-handoff-part eterx-chat-model-handoff-previous">
-          {previous && <ModelProviderIconAsset provider={previous.provider} className="size-4 shrink-0" />}
-          {previous ? subscriptionModelLabel(previous.provider, previous.modelId) || formatModelName(previous.modelId) : 'Automatic'}
+          <ModelProviderIconAsset provider={previous.provider} className="size-4 shrink-0" />
+          {subscriptionModelLabel(previous.provider, previous.modelId) || formatModelName(previous.modelId)}
         </span>
         <ArrowRight size={14} aria-hidden="true" />
         <span className="eterx-chat-model-handoff-part">
@@ -2782,13 +2771,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const workspaceLogs = useTraceSelection(incomingTraceLogs, isWorkspaceTouchTrace);
   const localFilePaths = useMemo(() => collectWorkspaceTouches(workspaceLogs, chatId || '', workspacePath)
     .filter(item => item.kind === 'file').map(item => item.path), [workspaceLogs, chatId, workspacePath]);
-  const { steeringDelivery, modelHandoffs } = useMemo(() => {
+  const steeringDelivery = useMemo(() => {
     const logs = Array.isArray(incomingTraceLogs) ? incomingTraceLogs : [];
-    return {
-      steeringDelivery: projectSteeringDelivery(logs.filter(log => log?.type !== 'model_handoff')),
-      modelHandoffs: logs.filter((log): log is ChatModelHandoff => log?.type === 'model_handoff')
-        .sort((left, right) => left.timestamp - right.timestamp),
-    };
+    // Saved picker changes predate runtime-derived handoffs.
+    return projectSteeringDelivery(logs.filter(log => log?.type !== 'model_handoff'));
   }, [incomingTraceLogs]);
   // The selected chat ledger is already normalized and owner-stamped upstream.
   // Do not delete rows again at presentation time: a briefly stale owner field
@@ -3135,7 +3121,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [userTurns.length, conversationIdentity, updateNavOverflow]);
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const feedContentRef = useRef<HTMLDivElement>(null);
-  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0 || modelHandoffs.length > 0;
+  const hasFeedContent = traceLogs.length > 0 || steeringDelivery.pending.length > 0;
   const prevTraceActivityRef = useRef('');
   const shouldAutoFollowRef = useRef(false);
   const userScrollIntentUntilRef = useRef(0);
@@ -3382,22 +3368,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   // late-arriving turns, and silently windowing the head of the feed makes
   // users believe history was lost behind a "previous messages" affordance.
   const visibleGroups = groups;
-  const handoffsBeforeGroup = useMemo(() => {
-    const placement = new Map<number, ChatModelHandoff[]>();
-    let groupIndex = 0;
-    for (const handoff of modelHandoffs) {
-      while (groupIndex < visibleGroups.length) {
-        const boundary = visibleGroups[groupIndex][0];
-        if (isFeedTurnBoundary(boundary) && !isHiddenRecoveredUserBoundary(boundary) &&
-            (normalizeWorkTimestamp(boundary.startTime ?? boundary.timestamp) ?? 0) >= handoff.timestamp) break;
-        groupIndex += 1;
-      }
-      const slot = placement.get(groupIndex);
-      if (slot) slot.push(handoff);
-      else placement.set(groupIndex, [handoff]);
-    }
-    return placement;
-  }, [modelHandoffs, visibleGroups]);
+  const handoffsBeforeGroup = useMemo(
+    () => projectChatModelHandoffs(visibleGroups, chatId, isSubAgentTab),
+    [chatId, isSubAgentTab, visibleGroups],
+  );
   const visibleGroupMountKeys = (() => {
     const ownerOccurrences = new Map<string, number>();
     let currentOwner = 'preamble';
@@ -3633,6 +3607,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                 <TextPlaybackScope key={conversationIdentity} logs={traceLogs}>
                 {visibleGroups.map((group, visibleGroupIdx) => {
                   const groupIdx = visibleGroupIdx;
+                  const groupKey = `group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`;
+                  const handoff = handoffsBeforeGroup.get(visibleGroupIdx);
                   let turnStartedAt: number | null = null;
                   for (let priorIndex = visibleGroupIdx - 1; priorIndex >= 0; priorIndex -= 1) {
                     const boundary = visibleGroups[priorIndex]?.[0];
@@ -3647,7 +3623,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   // user messages and must never render an "Agent request" or
                   // "Recovered request" bubble. The following work group stays
                   // mounted, so genuine thoughts and actions remain visible.
-                  if (isHiddenRecoveredUserBoundary(group[0])) return null;
+                  if (isHiddenRecoveredUserBoundary(group[0])) {
+                    return handoff ? <ChatModelHandoffDivider key={groupKey} handoff={handoff} /> : null;
+                  }
                   const isThinkingTurn = feedWorkActive && !waitingForQuestion && groupIdx === activeWorkGroupIndex;
                   const isLiveSessionActive =
                     liveTransportActive && group.some(log => log?.isLive === true
@@ -3664,8 +3642,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   const showInitialPendingIndicator = isFeedTurnBoundary(previousBoundary) && !isHiddenRecoveredUserBoundary(previousBoundary);
 
                   return (
-                    <React.Fragment key={`group-${ conversationIdentity }-${ visibleGroupMountKeys[visibleGroupIdx] }`}>
-                      {handoffsBeforeGroup.get(visibleGroupIdx)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
+                    <React.Fragment key={groupKey}>
+                      {handoff && <ChatModelHandoffDivider handoff={handoff} />}
                       <ChatFeedMessageGroup
                         dateLabel={dateLabel}
                         group={group}
@@ -3690,8 +3668,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                     </React.Fragment>
                   );
                 })}
-                {handoffsBeforeGroup.get(visibleGroups.length)?.map(handoff => <ChatModelHandoffDivider key={handoff.id} handoff={handoff} />)}
-
                 </TextPlaybackScope>
                 {/* Pending messages occupy ordinary document space. They do
                     not own an agent phase until delivery is acknowledged. */}

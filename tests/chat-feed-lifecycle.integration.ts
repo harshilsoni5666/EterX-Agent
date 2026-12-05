@@ -14,6 +14,7 @@ import {
   shouldShowWorkflowSequence,
 } from '../src/lib/chat-feed-lifecycle';
 import { isSteeredUserMessage, projectSteeringDelivery } from '../src/lib/steering-delivery';
+import { projectChatModelHandoffs } from '../src/lib/chat-model-handoff';
 
 assert.equal(
   agentIdentitiesOverlap(
@@ -426,6 +427,58 @@ assert.equal(isSteeredUserMessage({ type: 'user_action', runId: 'normal' }), fal
   const merged = mergeUserTurnBoundaries(optimistic, admitted);
   assert.equal(merged._queuedFollowUp, false);
   assert.equal(isSteeredUserMessage(merged), true, 'polling should retain the queued origin of an admitted follow-up');
+}
+
+{
+  const chatId = 'model-handoff-chat';
+  const firstModel = { provider: 'openai', modelId: 'gpt-example' };
+  const unusedModel = { provider: 'gemini', modelId: 'gemini-example' };
+  const nextModel = { provider: 'anthropic', modelId: 'claude-example' };
+  const prompt = (model: typeof firstModel) => ({ type: 'user_action', ownerChatId: chatId,
+    selectedModelProvider: model.provider, selectedModelName: model.modelId });
+  const usage = (model: typeof firstModel) => ({ type: 'model_usage', ownerChatId: chatId,
+    provider: model.provider, model: model.modelId });
+  const selection = (model: typeof firstModel) => ({ ...usage(model), type: 'model_selection', source: 'turn-scoped' });
+  const answer = { type: 'answer', text: 'A reply', ownerChatId: chatId };
+  const liveThought = { type: 'thought_stream', text: 'Checking the request', uiOnly: true, isStreaming: true, ownerChatId: chatId };
+  const oldPickerNotice = { type: 'model_handoff', fromModel: 'openai:gpt-example', toModel: 'gemini:gemini-example' };
+  const project = (groups: any[][], worker = false) => Array.from(projectChatModelHandoffs(groups, chatId, worker));
+  const firstTurn = [[prompt(firstModel)], [answer]];
+
+  assert.deepEqual(project([[oldPickerNotice]]), [], 'picker changes in a fresh chat produce no divider');
+  assert.deepEqual(project([[oldPickerNotice], [prompt(nextModel)], [usage(nextModel)]]), [],
+    'the first real model run establishes the baseline');
+  assert.deepEqual(project([...firstTurn, [oldPickerNotice]]), [], 'an unused pick after an executed turn produces no divider');
+  assert.deepEqual(project([...firstTurn, [prompt(firstModel)], [answer]]), [],
+    'returning to the model that already ran produces no divider');
+
+  const failedTurn = [[prompt(unusedModel)], [selection(unusedModel), { ...answer, status: 'failed' }]];
+  const queuedTurn = [[{ ...prompt(unusedModel), _queuedFollowUp: true }]];
+  const admittedNext = [...firstTurn, ...failedTurn, ...queuedTurn, [prompt(nextModel)]];
+  const preflight = [selection(nextModel), { ...usage(unusedModel), type: 'context_usage' },
+    { ...usage(unusedModel), phase: 'chat_title' }, { ...usage(unusedModel), auxiliaryRuntime: true },
+    { ...usage(unusedModel), subAgentId: 'worker' }, { ...usage(unusedModel), ownerChatId: 'another-chat' }];
+  assert.deepEqual(project([...admittedNext, preflight]), [], 'preflight, title, worker, and unrelated usage cannot start a handoff');
+
+  const expected = [[5, { fromModel: firstModel, toModel: nextModel }]];
+  const streaming = [...admittedNext, [...preflight, liveThought]];
+  assert.deepEqual(project(streaming), expected, 'only the model that produced live output appears in the handoff');
+  assert.deepEqual(project([...firstTurn, [prompt(unusedModel)], [usage(nextModel)]]),
+    [[2, { fromModel: firstModel, toModel: nextModel }]], 'a provider receipt identifies the model that ran');
+  const staleLegacyGroups = streaming.map(group => group.map(log => ({ ...log, ownerChatId: undefined })));
+  assert.equal(projectChatModelHandoffs(staleLegacyGroups, null, false).size, 0,
+    'a fresh composer cannot inherit handoffs from ownerless legacy rows');
+  const restored = [...admittedNext, [...preflight, oldPickerNotice, usage(nextModel), usage(nextModel), answer],
+    [prompt(nextModel)], [usage(nextModel)]];
+  assert.deepEqual(project(restored), expected, 'saved picker changes and replayed usage do not repeat the real handoff');
+  assert.deepEqual(project([...restored, [prompt(firstModel)], [usage(firstModel)]]),
+    [...expected, [9, { fromModel: nextModel, toModel: firstModel }]], 'a subsequent model run can switch back');
+
+  const workerTurns = [[prompt(firstModel)], [liveThought, { ...selection(unusedModel), source: 'direct-user' }],
+    [{ ...prompt(nextModel), requestedModelProvider: unusedModel.provider, requestedModelName: unusedModel.modelId }],
+    [liveThought]];
+  assert.deepEqual(project(workerTurns, true), [[2, { fromModel: firstModel, toModel: nextModel }]],
+    'a live worker uses the applied model for its own turn and skips the unexecuted selection');
 }
 
 console.log('Chat feed lifecycle integration checks passed.');

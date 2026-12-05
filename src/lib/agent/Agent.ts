@@ -1622,6 +1622,8 @@ export class GeminiAgentClient {
             requestedModelSelection: message.requestedModelSelection,
             requestedModelProvider: message.requestedModelProvider,
             requestedModelName: message.requestedModelName,
+            selectedModelProvider: this.activeProvider,
+            selectedModelName: this.activeProvider === 'gemini' ? this.modelName : this.mistralModelName,
             turnId: directTurnId,
             timestamp: message.timestamp,
             startTime: message.timestamp,

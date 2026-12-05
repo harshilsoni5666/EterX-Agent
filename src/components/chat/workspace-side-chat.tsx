@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, ArrowUpLeft, Folder, Loader2, Search } from 'lucide-react';
 import { MessagesCircle } from './workspace-icons';
 import { PremiumEdit } from '../ui/premium-icons';
-import { ChatFeed, type ChatFeedHandle, type ChatModelHandoff } from './chat-feed';
+import { ChatFeed, type ChatFeedHandle } from './chat-feed';
 import { ChatHistoryNotice, type ChatHistoryStatus } from './chat-history-notice';
 import { ChatInput, type ChatInputProps } from '../layout/chat-input';
 import type { MainAgentMode, MainAgentThinkingLevel } from '../../lib/agent/model-routing';
@@ -45,8 +45,6 @@ export type SideChatActions = {
   getHistoryStatus: (id: string) => ChatHistoryStatus;
   draft: (id: string) => SideChatDraft;
   saveDraft: (id: string, draft: SideChatDraft, persist?: boolean) => void;
-  onModelSelectionChange: (id: string, from: string, to: string) => void;
-  modelHandoffs: (id: string) => ChatModelHandoff[] | undefined;
   controls: (id: string, settings: SideChatSettings) => SideChatControls;
   proxyControls: (id: string, settings: SideChatSettings) => ProxyAgentControlState;
   loadProxy: (id: string) => Promise<ProxyManagerSnapshot>;
@@ -139,8 +137,6 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   const ownedLogs = useMemo(() => (chat?.traceLogs || emptyLogs).filter(log =>
     traceBelongsToUsageChat(log, id)
   ), [chat?.traceLogs, id]);
-  const draftHandoffs = hasChat ? undefined : actions.modelHandoffs(id);
-  const feedLogs = useMemo(() => draftHandoffs?.length ? [...draftHandoffs, ...ownedLogs] : ownedLogs, [draftHandoffs, ownedLogs]);
   const historyStatus = hasChat && !running && ownedLogs.length === 0 ? actions.getHistoryStatus(id) : 'ready';
   const historyLoading = historyStatus === 'loading';
   const dictation = useLocalDictation({ getOwner: () => id, getText: () => textRef.current, onText: setText, onError: setError });
@@ -287,7 +283,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
     <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
     {proxyControls.enabled && proxyConnectionError && <div className="eterx-workspace-inline-error" role="alert">{proxyConnectionError}<button onClick={() => setProxyConnectionRevision(revision => revision + 1)}>Retry Proxy connection</button></div>}
     {error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}
-    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={feedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
+    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
     <ChatInput
       {...controls}
       compacting={Boolean(controls.compacting || contextUsage?.compactionInProgress)}
@@ -323,7 +319,6 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       modelSelectionScope="surface"
       chatModelSelection={settings.modelSelection}
       onModelSelectionChange={modelSelection => {
-        actionsRef.current.onModelSelectionChange(id, latest.current.settings.modelSelection, modelSelection);
         const entry = parseModelEntryKey(modelSelection);
         updateSettings({ modelSelection, agentMode: entry ? MODEL_PROVIDER_MODE[entry.provider] : latest.current.settings.agentMode });
       }}
