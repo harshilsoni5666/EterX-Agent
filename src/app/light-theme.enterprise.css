@@ -80,7 +80,6 @@
 }
 
 :root[data-theme="light"] .eterx-sidebar-shell {
-  background: var(--sidebar-bg) !important;
   border-right-color: rgba(31, 31, 29, 0.08) !important;
   box-shadow: none !important;
 }
@@ -103,10 +102,6 @@
   background: #242424 !important;
   border-color: rgba(255, 255, 255, 0.10) !important;
   box-shadow: none !important;
-}
-
-:root[data-theme="light"] .eterx-sidebar-sheen {
-  background: transparent !important;
 }
 
 :root[data-theme="light"] .eterx-sidebar-brand span {
@@ -180,7 +175,6 @@
 }
 
 :root[data-theme="dark"] .eterx-sidebar-shell {
-  background: var(--sidebar-bg) !important;
   border-right-color: transparent !important;
   box-shadow: none !important;
 }
@@ -269,10 +263,6 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.84) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
-}
-
-:root[data-theme="light"] .ambient-glow-layer {
-  display: block !important;
 }
 
 :root[data-theme="light"] .eterx-composer-textarea {
@@ -672,7 +662,6 @@
 }
 
 .eterx-sidebar-shell {
-  background: var(--sidebar-bg) !important;
   border-right-color: transparent !important;
   box-shadow: none !important;
   width: var(--eterx-shell-sidebar-width) !important;
@@ -897,7 +886,7 @@
   overflow: visible !important;
 }
 
-.eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell>div:not(.eterx-sidebar-sheen):not(.eterx-sidebar-resize-handle) {
+.eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
   width: var(--eterx-shell-sidebar-width) !important;
 }
 
@@ -1673,7 +1662,7 @@
     box-shadow: 4px 0 32px rgba(0,0,0,0.18), 1px 0 0 rgba(0,0,0,0.06) !important;
   }
 
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > div:not(.eterx-sidebar-sheen):not(.eterx-sidebar-resize-handle) {
+  .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
     width: var(--eterx-shell-sidebar-width) !important;
   }
 
@@ -4864,7 +4853,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
 }
 
 :root[data-theme="light"] .eterx-sidebar-shell {
-  background: #F0F3F7 !important;
   border-right-color: rgba(55, 86, 116, 0.10) !important;
 }
 
@@ -5104,8 +5092,7 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
 :root[data-theme="light"] .eterx-app-shell,
 :root[data-theme="light"] .eterx-workspace-shell,
 :root[data-theme="light"] .eterx-app-shell[data-sidebar-open="false"] .eterx-workspace-shell,
-:root[data-theme="light"] .eterx-global-topbar,
-:root[data-theme="light"] .eterx-sidebar-shell {
+:root[data-theme="light"] .eterx-global-topbar {
   background: #F3F3F3 !important;
   color: #2B2B2B !important;
 }
@@ -5369,12 +5356,7 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
   color: #4A4A4A !important;
 }
 
-/* Light sidebar balance: only the complete Recents panel is white; the
-   surrounding chrome stays on the same neutral background. */
-:root[data-theme="light"] .eterx-app-shell .eterx-sidebar-shell,
-:root[data-theme="light"] .eterx-app-shell .eterx-sidebar-topbar,
-:root[data-theme="light"] .eterx-app-shell .eterx-global-topbar,
-:root[data-theme="light"] .eterx-app-shell .eterx-sidebar-profile {
+:root[data-theme="light"] .eterx-app-shell .eterx-global-topbar {
   background: #F3F3F3 !important;
 }
 
@@ -5548,20 +5530,6 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
   display: none !important;
 }
 
-/* Use the same continuous shell geometry as the dark theme. The workspace's
-   transparent inset reveals this sidebar surface instead of adding a separate
-   overlapping color block. */
-:root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell {
-  z-index: 1 !important;
-  background: #F3F3F3 !important;
-}
-
-:root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
-  background: #F3F3F3 !important;
-}
-
-/* Keep the inset lane clear: the sidebar and Recents surfaces remain visible
-   beneath it, while the gray shell buffer still supplies the curve backdrop. */
 :root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-workspace-shell {
   background: transparent !important;
 }

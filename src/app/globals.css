@@ -101,8 +101,6 @@
     --sidebar-shell-bg: #FAFAF8;
     --sidebar-shell-border: rgba(31, 31, 29, 0.07);
     --sidebar-shell-shadow: none;
-    --sidebar-shell-sheen: linear-gradient(90deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.22) 36%, transparent 100%);
-    --sidebar-glow-start: clamp(320px, 36vh, 430px);
     --eterx-main-panel-border: rgba(31, 31, 29, 0.075);
     --sidebar-shell-radius: 24px;
     --eterx-shell-sidebar-width: 308px;
@@ -187,8 +185,6 @@
     --sidebar-shell-bg: var(--sidebar-bg);
     --sidebar-shell-border: rgba(255, 255, 255, 0.045);
     --sidebar-shell-shadow: none;
-    --sidebar-shell-sheen: linear-gradient(90deg, rgba(255, 255, 255, 0.036), rgba(255, 255, 255, 0.012) 34%, transparent 100%);
-    --sidebar-glow-start: 0px;
     --eterx-main-panel-border: rgba(255, 255, 255, 0.09);
     --sidebar-shell-radius: 24px;
     --eterx-shell-sidebar-width: 308px;
@@ -4778,13 +4774,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 :root[data-theme="dark"] .eterx-app-shell[data-active-view="channels"] .eterx-sidebar-shell {
-  background: var(--sidebar-bg) !important;
   border-right-color: transparent !important;
   box-shadow: none !important;
-}
-
-:root[data-theme="dark"] .eterx-app-shell[data-active-view="channels"] .eterx-sidebar-sheen {
-  background: transparent !important;
 }
 
 :root[data-theme="dark"] .eterx-app-shell[data-active-view="channels"] .eterx-sidebar-profile {
@@ -4972,7 +4963,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-sidebar-shell {
-  background: var(--sidebar-bg) !important;
+  --sidebar-canvas: #0c0c0c;
+  background: var(--sidebar-canvas) !important;
   border-right-color: transparent !important;
   border-top-right-radius: var(--sidebar-shell-radius) !important;
   border-bottom-right-radius: var(--sidebar-shell-radius) !important;
@@ -5112,25 +5104,11 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   pointer-events: auto !important;
 }
 
-.eterx-sidebar-sheen {
-  background: transparent !important;
-  top: var(--sidebar-glow-start) !important;
-  bottom: 0 !important;
-  height: auto !important;
-  border-top-right-radius: var(--sidebar-shell-radius) !important;
-  border-bottom-right-radius: var(--sidebar-shell-radius) !important;
-}
-
 @media (min-width: 769px) {
   .eterx-sidebar-shell {
     border-top-right-radius: 0 !important;
     border-bottom-right-radius: 0 !important;
     margin-right: -8px;
-  }
-
-  .eterx-sidebar-sheen {
-    border-top-right-radius: 0 !important;
-    border-bottom-right-radius: 0 !important;
   }
 
   .eterx-main-panel>.eterx-chat-top-fade {
@@ -7567,80 +7545,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   animation: eterx-spin 1s linear infinite;
 }
 
-/* ── Ambient Glow Sheen Styles ── */
-/* Typed, inherited colors blend continuously on the shared sheen. Both glow
-   layers stay on the same palette when the agent enters or leaves thinking. */
-@property --eterx-sidebar-glow-upper {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #17252B;
-}
-
-@property --eterx-sidebar-glow-middle {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #1B3035;
-}
-
-@property --eterx-sidebar-glow-lower {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #18362E;
-}
-
-@property --eterx-sidebar-glow-edge {
-  syntax: '<color>';
-  inherits: true;
-  initial-value: #375D4B;
-}
-
-.ambient-glow-layer {
-  pointer-events: none;
-  mix-blend-mode: screen;
-  transition: opacity 3000ms cubic-bezier(0.4, 0, 0.2, 1);
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.045) 12%, rgba(0, 0, 0, 0.30) 30%, rgba(0, 0, 0, 0.80) 58%, #000 100%);
-  mask-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.045) 12%, rgba(0, 0, 0, 0.30) 30%, rgba(0, 0, 0, 0.80) 58%, #000 100%);
-}
-
-/* Keep the last gradient in the corner behind the rounded workspace while the other layers drift. */
-:root[data-theme="dark"] .ambient-glow-idle {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.016) 0%, rgba(255, 255, 255, 0.008) 42%, rgba(255, 255, 255, 0.012) 100%),
-    radial-gradient(ellipse at 104% 34%, rgba(255, 255, 255, 0.016) 0%, rgba(255, 255, 255, 0.007) 34%, transparent 64%),
-    radial-gradient(ellipse at 112% 52%, color-mix(in srgb, var(--eterx-sidebar-glow-upper) 8%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-upper) 3%, transparent) 36%, transparent 70%),
-    radial-gradient(ellipse at 104% 68%, color-mix(in srgb, var(--eterx-sidebar-glow-middle) 13%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-middle) 5%, transparent) 38%, transparent 72%),
-    radial-gradient(ellipse at 96% 84%, color-mix(in srgb, var(--eterx-sidebar-glow-lower) 22%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-lower) 9%, transparent) 38%, transparent 74%),
-    radial-gradient(ellipse 42% 28% at right bottom, color-mix(in srgb, var(--eterx-sidebar-glow-edge) 22%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-edge) 8%, transparent) 40%, transparent 100%);
-  background-size: 100% 100%, 100% 100%, 126% 100%, 138% 100%, 132% 100%, 100% 100%;
-  animation: ambientSidebarCycle 16s ease-in-out infinite;
-}
-
-:root[data-theme="dark"] .ambient-glow-thinking {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.020) 0%, rgba(255, 255, 255, 0.010) 42%, rgba(255, 255, 255, 0.016) 100%),
-    radial-gradient(ellipse at 104% 34%, rgba(255, 255, 255, 0.020) 0%, rgba(255, 255, 255, 0.009) 34%, transparent 64%),
-    radial-gradient(ellipse at 112% 52%, color-mix(in srgb, var(--eterx-sidebar-glow-upper) 11%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-upper) 4%, transparent) 36%, transparent 70%),
-    radial-gradient(ellipse at 104% 68%, color-mix(in srgb, var(--eterx-sidebar-glow-middle) 17%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-middle) 6.5%, transparent) 38%, transparent 72%),
-    radial-gradient(ellipse at 96% 84%, color-mix(in srgb, var(--eterx-sidebar-glow-lower) 28%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-lower) 12%, transparent) 38%, transparent 74%),
-    radial-gradient(ellipse 42% 28% at right bottom, color-mix(in srgb, var(--eterx-sidebar-glow-edge) 27%, transparent) 0%, color-mix(in srgb, var(--eterx-sidebar-glow-edge) 10%, transparent) 40%, transparent 100%);
-  background-size: 100% 100%, 100% 100%, 126% 100%, 138% 100%, 132% 100%, 100% 100%;
-  animation: ambientSidebarCycle 13s ease-in-out infinite;
-}
-
-:root[data-theme="light"] .ambient-glow-idle {
-  background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0.32)),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 42%, rgba(255, 255, 255, 0.16) 100%),
-    radial-gradient(ellipse at 72% 22%, rgba(239, 194, 214, 0.085) 0%, rgba(239, 194, 214, 0.028) 32%, transparent 66%),
-    radial-gradient(ellipse at 38% 40%, rgba(250, 228, 173, 0.16) 0%, rgba(250, 228, 173, 0.050) 34%, transparent 68%),
-    radial-gradient(ellipse at 70% 54%, rgba(239, 210, 181, 0.15) 0%, rgba(239, 210, 181, 0.048) 34%, transparent 68%),
-    radial-gradient(ellipse at 44% 66%, rgba(190, 199, 229, 0.16) 0%, rgba(190, 199, 229, 0.056) 36%, transparent 70%),
-    radial-gradient(ellipse at 76% 80%, rgba(207, 188, 224, 0.15) 0%, rgba(207, 188, 224, 0.052) 38%, transparent 72%),
-    radial-gradient(ellipse at 34% 94%, rgba(246, 196, 188, 0.115) 0%, rgba(246, 196, 188, 0.036) 38%, transparent 72%);
-  background-size: 100% 100%, 100% 100%, 120% 100%, 126% 100%, 132% 100%, 138% 100%, 132% 100%, 128% 100%;
-  animation: ambientSidebarLightCycle 16s ease-in-out infinite;
-}
-
 /* Keep the desktop composer roomy enough for the large, easy-to-scan control
    rail. The compact variant remains intentionally tighter below. */
 @media (min-width: 769px) {
@@ -7680,161 +7584,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   }
 }
 
-:root[data-theme="light"] .ambient-glow-thinking {
-  background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.36)),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.10) 42%, rgba(255, 255, 255, 0.18) 100%),
-    radial-gradient(ellipse at 72% 22%, rgba(239, 194, 214, 0.11) 0%, rgba(239, 194, 214, 0.036) 32%, transparent 66%),
-    radial-gradient(ellipse at 38% 40%, rgba(250, 228, 173, 0.22) 0%, rgba(250, 228, 173, 0.070) 34%, transparent 68%),
-    radial-gradient(ellipse at 70% 54%, rgba(239, 210, 181, 0.20) 0%, rgba(239, 210, 181, 0.065) 34%, transparent 68%),
-    radial-gradient(ellipse at 44% 66%, rgba(190, 199, 229, 0.22) 0%, rgba(190, 199, 229, 0.080) 36%, transparent 70%),
-    radial-gradient(ellipse at 76% 80%, rgba(207, 188, 224, 0.20) 0%, rgba(207, 188, 224, 0.072) 38%, transparent 72%),
-    radial-gradient(ellipse at 34% 94%, rgba(246, 196, 188, 0.16) 0%, rgba(246, 196, 188, 0.050) 38%, transparent 72%);
-  background-size: 100% 100%, 100% 100%, 120% 100%, 126% 100%, 132% 100%, 138% 100%, 132% 100%, 128% 100%;
-  animation: ambientSidebarLightCycle 13s ease-in-out infinite;
-}
-
-:root[data-theme="light"] .ambient-glow-layer {
-  mix-blend-mode: normal;
-  opacity: 0.72;
-}
-
-@keyframes ambientPulse {
-  0% {
-    opacity: 0.75;
-  }
-
-  100% {
-    opacity: 1;
-  }
-}
-
-@keyframes ambientSidebarLightCycle {
-  0%,
-  100% {
-    opacity: 0.72;
-    background-position: 0 0, 0 0, 42% 0, 34% 0, 100% 0, 78% 0, 24% 0, 66% 0;
-    filter: hue-rotate(0deg) saturate(0.92);
-  }
-
-  28% {
-    opacity: 0.88;
-    background-position: 0 0, 0 0, 12% 0, 0% 0, 70% 0, 46% 0, 72% 0, 18% 0;
-    filter: hue-rotate(22deg) saturate(1.04);
-  }
-
-  58% {
-    opacity: 0.78;
-    background-position: 0 0, 0 0, 0% 0, 18% 0, 34% 0, 18% 0, 100% 0, 52% 0;
-    filter: hue-rotate(68deg) saturate(1.02);
-  }
-
-  82% {
-    opacity: 0.80;
-    background-position: 0 0, 0 0, 28% 0, 52% 0, 12% 0, 0% 0, 58% 0, 84% 0;
-    filter: hue-rotate(118deg) saturate(0.98);
-  }
-}
-
 /* Six tints on the shared 96s timeline. Match the first and last stops so
    the lower glow returns smoothly to graphite jade. */
-@keyframes ambientSidebarPaletteCycle {
-  /* Graphite jade */
-  0%,
-  100% {
-    --eterx-sidebar-glow-upper: #17252B;
-    --eterx-sidebar-glow-middle: #1B3035;
-    --eterx-sidebar-glow-lower: #18362E;
-    --eterx-sidebar-glow-edge: #375D4B;
-  }
-
-  /* Petrol teal */
-  16.666667% {
-    --eterx-sidebar-glow-upper: #15272D;
-    --eterx-sidebar-glow-middle: #19363B;
-    --eterx-sidebar-glow-lower: #163A3B;
-    --eterx-sidebar-glow-edge: #315C60;
-  }
-
-  /* Steel blue */
-  33.333333% {
-    --eterx-sidebar-glow-upper: #192535;
-    --eterx-sidebar-glow-middle: #21324B;
-    --eterx-sidebar-glow-lower: #233B55;
-    --eterx-sidebar-glow-edge: #3D5872;
-  }
-
-  /* Smoky violet */
-  50% {
-    --eterx-sidebar-glow-upper: #222338;
-    --eterx-sidebar-glow-middle: #302847;
-    --eterx-sidebar-glow-lower: #352E4F;
-    --eterx-sidebar-glow-edge: #5C4D72;
-  }
-
-  /* Muted plum */
-  66.666667% {
-    --eterx-sidebar-glow-upper: #2B222C;
-    --eterx-sidebar-glow-middle: #3B293A;
-    --eterx-sidebar-glow-lower: #422E3D;
-    --eterx-sidebar-glow-edge: #664F60;
-  }
-
-  /* Smoked bronze */
-  83.333333% {
-    --eterx-sidebar-glow-upper: #2C2820;
-    --eterx-sidebar-glow-middle: #3B3326;
-    --eterx-sidebar-glow-lower: #413829;
-    --eterx-sidebar-glow-edge: #675A42;
-  }
-}
-
-@keyframes ambientSidebarCycle {
-
-  0%,
-  100% {
-    opacity: 0.72;
-    background-position: 0 0, 0 0, 42% 0, 34% 0, 100% 0, 0 0;
-    filter: saturate(0.9);
-  }
-
-  26% {
-    opacity: 0.86;
-    background-position: 0 0, 0 0, 12% 0, 0% 0, 70% 0, 0 0;
-    filter: saturate(1.02);
-  }
-
-  52% {
-    opacity: 0.80;
-    background-position: 0 0, 0 0, 0% 0, 18% 0, 34% 0, 0 0;
-    filter: saturate(1);
-  }
-
-  78% {
-    opacity: 0.80;
-    background-position: 0 0, 0 0, 28% 0, 52% 0, 12% 0, 0% 0;
-    filter: saturate(0.98);
-  }
-}
-
-@keyframes lightSidebarShellCycle {
-  0%,
-  100% {
-    background-position: 0 0, 100% 0, 42% 0, 34% 0, 100% 0, 78% 0, 24% 0, 0 0;
-  }
-
-  26% {
-    background-position: 0 0, 24% 0, 12% 0, 0% 0, 70% 0, 46% 0, 72% 0, 0 0;
-  }
-
-  52% {
-    background-position: 0 0, 0% 0, 0% 0, 18% 0, 34% 0, 18% 0, 100% 0, 0 0;
-  }
-
-  78% {
-    background-position: 0 0, 42% 0, 28% 0, 52% 0, 12% 0, 0% 0, 58% 0, 0 0;
-  }
-}
 
 .eterx-app-shell[data-sidebar-open="false"] .eterx-new-chat-motion-field {
   clip-path: inset(0 0 0 0 round 0) !important;
@@ -7848,7 +7599,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   overflow: visible !important;
 }
 
-.eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell>div:not(.eterx-sidebar-sheen):not(.eterx-sidebar-resize-handle) {
+.eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
   width: var(--eterx-shell-sidebar-width) !important;
 }
 
@@ -8170,7 +7921,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   }
 
   /* Inner sidebar div: full width (no extra padding from open-state rule) */
-  .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell>div:not(.eterx-sidebar-sheen):not(.eterx-sidebar-resize-handle) {
+  .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
     width: var(--eterx-shell-sidebar-width) !important;
   }
 

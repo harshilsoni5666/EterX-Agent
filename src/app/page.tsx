@@ -16674,7 +16674,6 @@ function DeepWorkUI() {
             runningChats={sidebarRunningChats}
             unreadChats={unreadChatIds}
             onSettingsClick={openSettingsWindow}
-            isThinking={isThinking}
             />
         </>
       )}

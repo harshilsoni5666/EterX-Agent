@@ -418,32 +418,27 @@ function SidebarScopeMenuItem({ label, title, icon, selected, onSelect }: {
 
 const lightweightSidebarCss = `
 :root[data-theme="dark"] .eterx-sidebar-shell {
-    --sidebar-hover-bg: #262626;
-    --sidebar-chat-hover-bg: #282A29;
-    --sidebar-chat-active-bg: #2D302F;
-    --sidebar-toggle-hover-bg: #262626;
-    --sidebar-active-bg: #262626;
+    --sidebar-hover-bg: #191919;
+    --sidebar-chat-hover-bg: #191919;
+    --sidebar-chat-active-bg: #222222;
+    --sidebar-toggle-hover-bg: #191919;
+    --sidebar-active-bg: #222222;
     --sidebar-toggle-active-bg: rgba(255, 255, 255, 0.105);
     --sidebar-active-border: rgba(255, 255, 255, 0.08);
     --sidebar-active-fade: rgba(15, 15, 15, 0.96);
     --sidebar-menu-bg: #121212;
     --sidebar-menu-border: transparent;
-    --sidebar-active-shadow: 0 4px 12px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+    --sidebar-active-shadow: none;
     --sidebar-unread-dot: #77BCFF;
     --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
-    --sidebar-time-text: rgba(210, 206, 197, 0.56);
+    --sidebar-time-text: #a0a0a0;
     --sidebar-status-blue: #9ccaff;
-    background: var(--sidebar-bg) !important;
-  }
-
-  :root[data-theme="dark"] .eterx-sidebar-shell[data-focus-mode="true"] {
-    background: #080808 !important;
   }
 
   :root[data-theme="light"] .eterx-sidebar-shell {
     --sidebar-hover-bg: #E8E8E8;
-    --sidebar-chat-hover-bg: #ECEDEC;
-    --sidebar-chat-active-bg: #E2E4E3;
+    --sidebar-chat-hover-bg: #ececec;
+    --sidebar-chat-active-bg: #e5e5e5;
     --sidebar-toggle-hover-bg: #E8E8E8;
     --sidebar-active-bg: #E8E8E8;
     --sidebar-toggle-active-bg: #DEDEDE;
@@ -453,17 +448,14 @@ const lightweightSidebarCss = `
     --sidebar-active-fade: #E8E8E8;
     --sidebar-menu-bg: #FFFFFF;
     --sidebar-menu-border: transparent;
-    --sidebar-active-shadow: 0 3px 10px rgba(31, 31, 29, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.58);
+    --sidebar-active-shadow: none;
     --sidebar-unread-dot: #228BE6;
     --sidebar-unread-dot-ring: rgba(34, 139, 230, 0.16);
     --sidebar-time-text: rgba(75, 73, 69, 0.62);
     --sidebar-status-blue: #215d9a;
-    background: linear-gradient(180deg, #FFFFFF 0%, var(--sidebar-bg) 72%, #F7F7F5 100%) !important;
     animation: none !important;
-    will-change: auto;
   }
 
-  .eterx-sidebar-shell .eterx-sidebar-sheen,
   .eterx-sidebar-shell .eterx-sidebar-profile,
   .eterx-sidebar-shell .eterx-sidebar-profile-card,
   .eterx-sidebar-shell .eterx-sidebar-profile-avatar,
@@ -472,26 +464,6 @@ const lightweightSidebarCss = `
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     box-shadow: none !important;
-  }
-
-  :root[data-theme="dark"] .eterx-sidebar-shell .eterx-sidebar-sheen,
-  .eterx-sidebar-shell .eterx-sidebar-sheen {
-    background: transparent !important;
-    top: var(--sidebar-glow-start) !important;
-    bottom: 0 !important;
-    height: auto !important;
-    opacity: 1;
-    /* Keep one palette timeline while the child layers crossfade on thinking. */
-    animation: ambientSidebarPaletteCycle 96s ease-in-out infinite;
-  }
-
-  :root[data-theme="light"] .eterx-sidebar-shell .eterx-sidebar-sheen {
-    background: transparent !important;
-    top: 0 !important;
-    bottom: 0 !important;
-    height: auto !important;
-    opacity: 1;
-    animation: none;
   }
 
   .eterx-sidebar-focus-list {
@@ -1620,9 +1592,9 @@ const lightweightSidebarCss = `
   .eterx-sidebar-shell .eterx-sidebar-settings-footer::before {
     content: '';
     position: absolute;
-    inset: -14px 0 auto;
-    height: 14px;
-    background: linear-gradient(to top, var(--sidebar-bg), transparent);
+    inset: -10px 0 auto;
+    height: 10px;
+    background: linear-gradient(to top, var(--sidebar-canvas), transparent);
     pointer-events: none;
   }
 
@@ -1655,34 +1627,13 @@ const lightweightSidebarCss = `
   }
 
   :root[data-theme] .eterx-app-shell .eterx-sidebar-shell .eterx-sidebar-settings-trigger:not(:disabled):is(:hover, :focus-visible) {
-    background: var(--frosted-background) !important;
-    -webkit-backdrop-filter: var(--frosted-filter);
-    backdrop-filter: var(--frosted-filter);
+    background: var(--sidebar-hover-bg) !important;
     color: var(--sidebar-hover-text) !important;
   }
 
   :root[data-theme] .eterx-sidebar-shell .eterx-sidebar-settings-trigger:focus-visible {
     outline: 2px solid var(--composer-focus) !important;
     outline-offset: 2px;
-  }
-
-  :root[data-theme] .eterx-tooltip-card.eterx-sidebar-settings-tooltip {
-    background: var(--frosted-background) !important;
-    -webkit-backdrop-filter: var(--frosted-filter);
-    backdrop-filter: var(--frosted-filter);
-    color: var(--foreground) !important;
-    box-shadow: var(--composer-menu-shadow) !important;
-  }
-
-  /* The open desktop shell has a 32px geometry buffer behind the workspace.
-     Keep it continuous with the real sidebar; the transparent workspace lane
-     can then reveal Recents without placing a white block over the feed. */
-  :root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell {
-    background: #F3F3F3 !important;
-  }
-
-  :root[data-theme="light"] .eterx-app-shell[data-sidebar-open="true"] .eterx-sidebar-shell > #eterx-sidebar-content {
-    background: #F3F3F3 !important;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1744,12 +1695,11 @@ interface SidebarProps {
   runningChats?: Set<string>;
   unreadChats?: Set<string>;
   onSettingsClick?: () => void;
-  isThinking?: boolean;
 }
 
 export const Sidebar = React.memo<SidebarProps>(
   ({
-    isOpen, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, activeView, setActiveView, runningChats, unreadChats, onSettingsClick, isThinking,
+    isOpen, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, activeView, setActiveView, runningChats, unreadChats, onSettingsClick,
     liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
 }) => {
   const reduceMotion = useReducedMotion();
@@ -2769,24 +2719,8 @@ export const Sidebar = React.memo<SidebarProps>(
         }}
         transition={reduceMotion ? { duration: 0 } : { duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
         data-focus-mode={focusMode || undefined}
-        className="eterx-sidebar-shell relative bg-[var(--sidebar-bg)] shadow-none flex flex-col shrink-0 z-[100] h-full overflow-hidden [-webkit-app-region:no-drag]"
+        className="eterx-sidebar-shell relative shadow-none flex flex-col shrink-0 z-[100] h-full overflow-hidden [-webkit-app-region:no-drag]"
       >
-        {!focusMode && (
-          <div className="eterx-sidebar-sheen pointer-events-none absolute inset-0 bg-transparent overflow-hidden">
-            <div
-              className="ambient-glow-layer ambient-glow-idle absolute inset-0"
-              style={{ animationPlayState: isThinking ? 'paused' : 'running' }}
-            />
-            <div
-              className={`absolute inset-0 transition-opacity duration-[3000ms] ease-in-out ${isThinking ? 'opacity-100' : 'opacity-0'}`}
-            >
-              <div
-                className="ambient-glow-layer ambient-glow-thinking absolute inset-0"
-                style={{ animationPlayState: isThinking ? 'running' : 'paused' }}
-              />
-            </div>
-          </div>
-        )}
 
         <div id="eterx-sidebar-content" className="relative z-10 flex flex-col h-full w-full overflow-hidden">
           {titlebarExternal ? (
@@ -3365,17 +3299,15 @@ export const Sidebar = React.memo<SidebarProps>(
           {/* Bottom Profile Area */}
           {isOpen ? (
             <div className="eterx-sidebar-profile eterx-sidebar-settings-footer relative z-10 shrink-0 px-2 py-2">
-              <Tooltip text="Open settings" side="right" cardClassName="eterx-sidebar-settings-tooltip eterx-frosted-overlay">
+              <Tooltip text="Open settings" side="right">
                 <button
                   type="button"
-                  onMouseDown={(e) => triggerGlassClick(e, 'profile-card')}
                   onPointerEnter={() => preloadAppPanel('settings')}
                   onFocus={() => preloadAppPanel('settings')}
                   onClick={onSettingsClick}
                   disabled={!onSettingsClick}
                   aria-label="Open settings"
-                style={glassClickStyle('profile-card')}
-                className={`eterx-sidebar-click-surface eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-card') } flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group`}
+                className="eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group"
                 >
                   <span className="eterx-sidebar-profile-action flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-transparent text-current transition-colors">
                     <Settings size={16} strokeWidth={1.8} aria-hidden="true" />
@@ -3388,17 +3320,15 @@ export const Sidebar = React.memo<SidebarProps>(
             </div>
           ) : (
             <div className="eterx-sidebar-profile relative z-10 px-2 py-2 border-t border-transparent bg-transparent flex flex-col items-center">
-              <Tooltip text="Settings" side="right" cardClassName="eterx-sidebar-settings-tooltip eterx-frosted-overlay">
+              <Tooltip text="Settings" side="right">
                 <button
                   type="button"
-                  onMouseDown={(e) => triggerGlassClick(e, 'profile-settings-collapsed')}
                   onPointerEnter={() => preloadAppPanel('settings')}
                   onFocus={() => preloadAppPanel('settings')}
                   onClick={onSettingsClick}
                   aria-label="Open settings"
                   disabled={!onSettingsClick}
-                  style={glassClickStyle('profile-settings-collapsed')}
-                  className={`eterx-sidebar-click-surface eterx-sidebar-profile-icon-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-settings-collapsed') } w-[38px] h-[38px] flex items-center justify-center rounded-[12px] text-[var(--sidebar-muted-text)] border border-transparent hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] transition-colors duration-150 group`}
+                  className="eterx-sidebar-profile-icon-button eterx-sidebar-settings-trigger w-[38px] h-[38px] flex items-center justify-center rounded-[12px] text-[var(--sidebar-muted-text)] border border-transparent hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] transition-colors duration-150 group"
                 >
                   <Settings size={18} strokeWidth={1.8} aria-hidden="true" />
                 </button>

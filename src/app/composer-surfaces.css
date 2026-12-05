@@ -237,7 +237,6 @@
 }
 
 :root[data-theme] .eterx-app-shell .eterx-global-topbar .eterx-topbar-actions,
-:root[data-theme] .eterx-app-shell .eterx-sidebar-topbar,
 :root[data-theme] .eterx-app-shell .eterx-sidebar-closed-toggle-shell {
   background: var(--eterx-titlebar-bg, var(--sidebar-bg)) !important;
 }
