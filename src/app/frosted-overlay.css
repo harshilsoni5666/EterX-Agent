@@ -1,20 +1,20 @@
 .eterx-frosted-overlay {
-  --frosted-tint: color-mix(in srgb, var(--background) 89%, var(--foreground));
-  --frosted-opacity: 74%;
-  --frosted-light: rgb(229 237 255 / 10%);
-  --frosted-edge: rgb(229 237 255 / 26%);
-  --frosted-shade: rgb(0 0 0 / 16%);
-  --frosted-lighting: brightness(.72);
-  --frosted-background: var(--frosted-tint);
+  --frosted-tint: color-mix(in srgb, var(--background) 96%, var(--foreground));
+  --frosted-opacity: 72%;
+  --frosted-light: rgb(255 255 255 / 4.5%);
+  --frosted-edge: rgb(255 255 255 / 14%);
+  --frosted-shade: rgb(0 0 0 / 22%);
+  --frosted-lighting: brightness(.92);
+  --frosted-background: color-mix(in srgb, var(--background) 92%, var(--foreground));
   --frosted-filter: none;
 }
 
 :root[data-theme="light"] .eterx-frosted-overlay {
   --frosted-tint: color-mix(in srgb, var(--background) 98%, var(--foreground));
-  --frosted-opacity: 84%;
-  --frosted-light: rgb(255 255 255 / 58%);
-  --frosted-edge: rgb(255 255 255 / 88%);
-  --frosted-shade: rgb(28 35 49 / 6%);
+  --frosted-opacity: 80%;
+  --frosted-light: rgb(255 255 255 / 54%);
+  --frosted-edge: rgb(255 255 255 / 82%);
+  --frosted-shade: rgb(28 35 49 / 5%);
   --frosted-lighting: brightness(1.02);
 }
 
@@ -22,10 +22,10 @@
   @media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
     .eterx-frosted-overlay {
       --frosted-background:
-        radial-gradient(ellipse at 12% 0%, var(--frosted-light), transparent 68%),
-        linear-gradient(150deg, transparent 55%, var(--frosted-shade)),
+        linear-gradient(180deg, var(--frosted-light), transparent 36%),
+        linear-gradient(155deg, transparent 58%, var(--frosted-shade)),
         color-mix(in srgb, var(--frosted-tint) var(--frosted-opacity), transparent);
-      --frosted-filter: blur(20px) saturate(116%) var(--frosted-lighting);
+      --frosted-filter: blur(28px) saturate(135%) var(--frosted-lighting);
     }
 
     @supports (mask-composite: exclude) {
@@ -35,7 +35,7 @@
         inset: 0;
         padding: 1px;
         border-radius: inherit;
-        background: linear-gradient(145deg, var(--frosted-edge), transparent 45%, var(--frosted-shade));
+        background: linear-gradient(160deg, var(--frosted-edge), transparent 42%, var(--frosted-shade));
         mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
         mask-composite: exclude;
         pointer-events: none;

@@ -368,8 +368,8 @@
   box-shadow: none !important;
 }
 
-:root[data-theme="light"] :is(.eterx-thread-switcher, .eterx-chat-action-menu, .eterx-composer-popout, .eterx-model-menu-popout, .eterx-agent-popout, .eterx-status-popout, .eterx-sidebar-project-menu, .eterx-command-palette-dialog),
-:root[data-theme="light"] .eterx-composer-shell .eterx-composer-popout {
+:root[data-theme="light"] :is(.eterx-thread-switcher, .eterx-chat-action-menu, .eterx-composer-popout, .eterx-model-menu-popout, .eterx-agent-popout, .eterx-status-popout, .eterx-sidebar-project-menu, .eterx-command-palette-dialog):not(.eterx-frosted-overlay),
+:root[data-theme="light"] .eterx-composer-shell .eterx-composer-popout:not(.eterx-frosted-overlay) {
   background: var(--light-canvas) !important;
   border-color: var(--light-line) !important;
   color: var(--light-body) !important;
@@ -424,7 +424,7 @@
 
 :root[data-theme="light"] .eterx-tooltip-card,
 :root[data-theme="light"] .eterx-work-menu,
-:root[data-theme="light"] .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker])),
+:root[data-theme="light"] .eterx-composer-shell [data-adaptive-menu="true"]:where(:not([data-project-picker], .eterx-frosted-overlay)),
 :root[data-theme="light"] .eterx-model-thinking-popout {
   background: var(--light-canvas) !important;
   color: var(--light-body) !important;
