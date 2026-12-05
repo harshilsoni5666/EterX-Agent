@@ -1,10 +1,12 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { X, Archive, ArchiveRestore, ChevronLeft, ChevronRight, ChevronDown, Check, FolderClosed, History, Search, AlarmClockCheck, ChevronUp, CircleCheck, Clock3, ListFilter, MessageCircleQuestionMark, Pin, PinOff, Play, RotateCcw } from 'lucide-react';
-import { PremiumEdit, PremiumStar, PremiumFolder, PremiumTrash, PremiumDashboard, PremiumAgent, PremiumChannels, PremiumMoreHorizontal, PremiumCheckSquare, PremiumSettings } from '../ui/premium-icons';
-import { CopyChatIcon, OpenChatWindowIcon } from '../ui/chat-menu-icons';
-import { LoaderCircle, RefreshCw } from 'lucide-react';
+import {
+  AlarmClockCheck, Archive, ArchiveRestore, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck,
+  Clock3, Copy, ExternalLink, FolderClosed, History, LayoutList, ListFilter, LoaderCircle, MessageCircleQuestionMark,
+  MoreHorizontal, PencilLine, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Settings, SquareCheck,
+  SquarePen, Star, Trash2, X,
+} from 'lucide-react';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { Tooltip } from '../ui/tooltip';
 import { appStorage, appStorageReady, subscribeAppStorageKeys } from '../../lib/client-storage';
@@ -37,8 +39,8 @@ const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
 const FOCUS_SHELVES_STORAGE_KEY = 'eterx.sidebar.focusShelves';
 const CHAT_MENU_INSET = 8;
 const CHAT_MENU_GAP = 4;
-const MOVE_PROJECT_MENU_WIDTH = 224;
-const MOVE_PROJECT_MENU_MAX_HEIGHT = 360;
+const CHAT_DESTINATION_MENU_WIDTH = 224;
+const CHAT_DESTINATION_MENU_MAX_HEIGHT = 360;
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -263,7 +265,7 @@ const ChatTitleMarquee = React.memo(({ title, isFavorite }: { title: string; isF
       ref={containerRef}
       className="eterx-sidebar-chat-title-wrap flex min-w-0 flex-1 items-center overflow-hidden relative z-10"
     >
-      {isFavorite && <PremiumStar className="eterx-sidebar-favorite-icon w-3.5 h-3.5 text-yellow-500/90 mr-1.5 shrink-0" />}
+      {isFavorite && <Star className="eterx-sidebar-favorite-icon w-3.5 h-3.5 text-yellow-500/90 mr-1.5 shrink-0" aria-hidden="true" />}
       <div ref={textViewportRef} data-overflow={overflowDistance > 0 || undefined}
         className="eterx-sidebar-chat-title-viewport min-w-0 flex-1 overflow-hidden">
         <motion.span
@@ -363,7 +365,9 @@ const handleMenuKeyboardNavigation = (event: React.KeyboardEvent<HTMLElement>) =
   if (nextIndex !== currentIndex) items[nextIndex]?.focus();
 };
 
-type MoveProjectMenuPlacement = {
+type ChatDestinationKind = 'project' | 'section';
+
+type ChatDestinationPlacement = {
   side: 'right' | 'left' | 'stacked';
   left: number;
   top: number;
@@ -371,15 +375,15 @@ type MoveProjectMenuPlacement = {
   maxHeight: number;
 };
 
-function getMoveProjectMenuPlacement(
+function getChatDestinationPlacement(
   parent: Pick<DOMRect, 'left' | 'right' | 'top' | 'width'>,
   triggerTop: number,
   panelHeight: number,
   viewportWidth: number,
   viewportHeight: number,
-): MoveProjectMenuPlacement {
+): ChatDestinationPlacement {
   const availableWidth = Math.max(0, viewportWidth - 2 * CHAT_MENU_INSET);
-  const flyoutWidth = Math.min(MOVE_PROJECT_MENU_WIDTH, availableWidth);
+  const flyoutWidth = Math.min(CHAT_DESTINATION_MENU_WIDTH, availableWidth);
   const rightStart = parent.right + CHAT_MENU_GAP;
   const leftStart = parent.left - CHAT_MENU_GAP - flyoutWidth;
   const side = rightStart + flyoutWidth <= viewportWidth - CHAT_MENU_INSET
@@ -387,7 +391,7 @@ function getMoveProjectMenuPlacement(
   const width = side === 'stacked' ? Math.min(parent.width, availableWidth) : flyoutWidth;
   const stackedLeft = Math.max(CHAT_MENU_INSET, Math.min(parent.left, viewportWidth - width - CHAT_MENU_INSET));
   const left = side === 'right' ? rightStart : side === 'left' ? leftStart : stackedLeft;
-  const maxHeight = Math.max(0, Math.min(MOVE_PROJECT_MENU_MAX_HEIGHT, viewportHeight - 2 * CHAT_MENU_INSET));
+  const maxHeight = Math.max(0, Math.min(CHAT_DESTINATION_MENU_MAX_HEIGHT, viewportHeight - 2 * CHAT_MENU_INSET));
   const height = Math.min(panelHeight, maxHeight);
   const preferredTop = side === 'stacked' ? parent.top : triggerTop - 5;
   const top = Math.max(CHAT_MENU_INSET, Math.min(preferredTop, viewportHeight - height - CHAT_MENU_INSET));
@@ -1767,7 +1771,7 @@ export const Sidebar = React.memo<SidebarProps>(
     chatActionPendingRef.current = true;
     setPendingChatAction({ id, kind });
     setChatActionError(null);
-    setMoveProjectMenu(null);
+    setDestinationMenu(null);
     try {
       await action(id);
       setMenuState(current => current?.id === id ? null : current);
@@ -1838,58 +1842,60 @@ export const Sidebar = React.memo<SidebarProps>(
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
   const snoozeTriggerRef = React.useRef<HTMLButtonElement>(null);
   const returnFocusToSnooze = React.useRef(false);
-  const moveProjectTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const moveProjectMenuRef = React.useRef<HTMLDivElement>(null);
-  const moveProjectListRef = React.useRef<HTMLDivElement>(null);
-  const moveProjectCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [moveProjectMenu, setMoveProjectMenu] = React.useState<MoveProjectMenuPlacement | null>(null);
-  const [moveProjectSearch, setMoveProjectSearch] = React.useState('');
-  const keepMoveProjectMenuOpen = React.useCallback(() => {
-    if (moveProjectCloseTimer.current) clearTimeout(moveProjectCloseTimer.current);
-    moveProjectCloseTimer.current = null;
+  const destinationTriggerRefs = React.useRef<Record<ChatDestinationKind, HTMLButtonElement | null>>({ project: null, section: null });
+  const destinationMenuRef = React.useRef<HTMLDivElement>(null);
+  const destinationListRef = React.useRef<HTMLDivElement>(null);
+  const destinationCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [destinationMenu, setDestinationMenu] = React.useState<(ChatDestinationPlacement & { kind: ChatDestinationKind }) | null>(null);
+  const destinationKind = destinationMenu?.kind;
+  const [destinationSearch, setDestinationSearch] = React.useState('');
+  const keepDestinationMenuOpen = React.useCallback(() => {
+    if (destinationCloseTimer.current) clearTimeout(destinationCloseTimer.current);
+    destinationCloseTimer.current = null;
   }, []);
   const returnToChatActions = () => {
-    keepMoveProjectMenuOpen();
-    setMoveProjectMenu(null);
-    window.requestAnimationFrame(() => moveProjectTriggerRef.current?.focus());
+    keepDestinationMenuOpen();
+    setDestinationMenu(null);
+    if (destinationKind) window.requestAnimationFrame(() => destinationTriggerRefs.current[destinationKind]?.focus());
   };
-  const scheduleMoveProjectMenuClose = () => {
-    if (moveProjectMenu?.side === 'stacked') return;
-    keepMoveProjectMenuOpen();
-    moveProjectCloseTimer.current = setTimeout(() => {
-      moveProjectCloseTimer.current = null;
-      const panel = moveProjectMenuRef.current;
-      if (panel?.contains(document.activeElement) || panel?.matches(':hover') || moveProjectTriggerRef.current?.matches(':hover')) return;
-      setMoveProjectMenu(null);
+  const scheduleDestinationMenuClose = () => {
+    if (destinationMenu?.side === 'stacked') return;
+    keepDestinationMenuOpen();
+    destinationCloseTimer.current = setTimeout(() => {
+      destinationCloseTimer.current = null;
+      const panel = destinationMenuRef.current;
+      const trigger = destinationKind && destinationTriggerRefs.current[destinationKind];
+      if (panel?.contains(document.activeElement) || panel?.matches(':hover') || (trigger && trigger.matches(':hover'))) return;
+      setDestinationMenu(null);
     }, 180);
   };
-  const focusMoveProjectMenu = React.useCallback(() => {
-    const panel = moveProjectMenuRef.current;
-    const target = panel?.querySelector<HTMLInputElement>('input[type="search"]')
+  const focusDestinationMenu = React.useCallback(() => {
+    const panel = destinationMenuRef.current;
+    const target = panel?.querySelector<HTMLInputElement>('input[data-menu-autofocus]')
       ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]')
       ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]');
     target?.focus();
   }, []);
-  const openMoveProjectMenu = (enterMenu: boolean) => {
-    keepMoveProjectMenuOpen();
-    const trigger = moveProjectTriggerRef.current;
+  const openDestinationMenu = (kind: ChatDestinationKind, enterMenu: boolean) => {
+    keepDestinationMenuOpen();
+    const trigger = destinationTriggerRefs.current[kind];
     const parent = chatMenuRef.current;
     if (!trigger || !parent) return;
-    const placement = getMoveProjectMenuPlacement(
+    const placement = getChatDestinationPlacement(
       parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
-      moveProjectMenuRef.current?.offsetHeight ?? 0, window.innerWidth, window.innerHeight,
+      destinationMenuRef.current?.offsetHeight ?? 0, window.innerWidth, window.innerHeight,
     );
     // Replacing the action list requires an explicit click or key press.
     if (!enterMenu && placement.side === 'stacked') return;
-    setMoveProjectMenu(previous => previous ?? placement);
-    if (!moveProjectMenu) setMoveProjectSearch('');
-    if (enterMenu) window.requestAnimationFrame(focusMoveProjectMenu);
+    setDestinationMenu(previous => previous?.kind === kind ? previous : { ...placement, kind });
+    if (destinationKind !== kind) setDestinationSearch('');
+    if (enterMenu) window.requestAnimationFrame(focusDestinationMenu);
   };
   React.useLayoutEffect(() => {
-    setMoveProjectMenu(null);
-    setMoveProjectSearch('');
-    return keepMoveProjectMenuOpen;
-  }, [keepMoveProjectMenuOpen, menuState]);
+    setDestinationMenu(null);
+    setDestinationSearch('');
+    return keepDestinationMenuOpen;
+  }, [keepDestinationMenuOpen, menuState]);
   const chatMenuButtonRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const closeChatMenuFromTab = (rowKey: string) => {
     // Let the browser continue tabbing from the sidebar trigger instead of the portal.
@@ -1939,34 +1945,35 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [menuState]);
 
   const projectOptions = React.useMemo(
-    () => getSidebarProjects(chats, recentProjects, selectedProjectPath, navigationPreferences.projectNames),
-    [chats, recentProjects, selectedProjectPath, navigationPreferences.projectNames],
+    () => getSidebarProjects(chats, recentProjects, selectedProjectPath, navigationPreferences),
+    [chats, recentProjects, selectedProjectPath, navigationPreferences],
   );
   const navigation = React.useMemo(() => buildSidebarNavigation(chats, projectOptions, chatScope, navigationPreferences),
     [chats, projectOptions, chatScope, navigationPreferences]);
-  const moveQuery = moveProjectSearch.trim().toLowerCase();
+  const moveQuery = destinationSearch.trim().toLowerCase();
   const matchingMoveProjects = projectOptions.filter(project => project.label.toLowerCase().includes(moveQuery) || project.path.toLowerCase().includes(moveQuery));
-  const moveCurrentPath = moveProjectMenu ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
+  const moveCurrentPath = destinationMenu ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
+  const matchingSections = destinationKind === 'section' ? Array.from(navigationPreferences.sections)
+    .filter(([, name]) => name.toLowerCase().includes(moveQuery)) : [];
   const scopeQuery = scopeSearch.trim().toLowerCase();
   const matchingScopeProjects = projectOptions.filter(project => project.label.toLowerCase().includes(scopeQuery) || project.path.toLowerCase().includes(scopeQuery));
   const matchingScopeFolders = importFolders.filter(folder => folder.toLowerCase().includes(scopeQuery));
-  const moveProjectMenuOpen = Boolean(moveProjectMenu);
-  const moveProjectMenuStacked = moveProjectMenu?.side === 'stacked';
+  const destinationMenuStacked = destinationMenu?.side === 'stacked';
   React.useLayoutEffect(() => {
-    if (!moveProjectMenuOpen) return;
-    const panel = moveProjectMenuRef.current;
-    const trigger = moveProjectTriggerRef.current;
+    if (!destinationKind) return;
+    const panel = destinationMenuRef.current;
+    const trigger = destinationTriggerRefs.current[destinationKind];
     const parent = chatMenuRef.current;
     if (!panel || !trigger || !parent) return;
     const reposition = () => {
-      const next = getMoveProjectMenuPlacement(
+      const next = getChatDestinationPlacement(
         parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
         panel.offsetHeight, window.innerWidth, window.innerHeight,
       );
-      setMoveProjectMenu(previous => previous && (
+      setDestinationMenu(previous => previous && (
         previous.side !== next.side || previous.left !== next.left || previous.top !== next.top
         || previous.width !== next.width || previous.maxHeight !== next.maxHeight
-      ) ? next : previous);
+      ) ? { ...next, kind: destinationKind } : previous);
     };
     reposition();
     const observer = new ResizeObserver(reposition);
@@ -1979,11 +1986,11 @@ export const Sidebar = React.memo<SidebarProps>(
       parent.removeEventListener('scroll', reposition);
       window.removeEventListener('resize', reposition);
     };
-  }, [chatMenuPosition, moveProjectMenuOpen]);
+  }, [chatMenuPosition, destinationKind]);
 
   React.useLayoutEffect(() => {
-    if (moveProjectMenuStacked && !moveProjectMenuRef.current?.contains(document.activeElement)) focusMoveProjectMenu();
-  }, [focusMoveProjectMenu, moveProjectMenuStacked]);
+    if (destinationMenuStacked && !destinationMenuRef.current?.contains(document.activeElement)) focusDestinationMenu();
+  }, [focusDestinationMenu, destinationMenuStacked]);
 
   const activeProject = React.useMemo(
     () => projectOptions.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
@@ -2025,6 +2032,7 @@ export const Sidebar = React.memo<SidebarProps>(
   const menuChat = menuState ? chats.find(chat => chat.id === menuState.id) : undefined;
   const menuChatPinned = menuChat ? navigationPreferences.pinnedChats.has(menuChat.id) : false;
   const menuChatArchived = menuChat ? navigationPreferences.archivedChats.has(menuChat.id) : false;
+  const menuChatSection = menuChat ? navigationPreferences.chatSections.get(menuChat.id) ?? '' : '';
   const menuFocusChat = focusMode && menuState ? focusDetails.get(menuState.id) : undefined;
   const showRunOptions = Boolean(menuState && runningChats?.has(menuState.id));
   const liveMenuChat = useLiveChat(showRunOptions ? liveChatLedger : undefined, menuState?.id || '');
@@ -2620,6 +2628,40 @@ export const Sidebar = React.memo<SidebarProps>(
     changeFocusGroup(focusMode ? null : 'attention');
   };
 
+  const renderDestinationTrigger = (kind: ChatDestinationKind) => {
+    const isOpen = destinationKind === kind;
+    const Icon = kind === 'project' ? FolderClosed : LayoutList;
+    const Chevron = isOpen && destinationMenu?.side === 'left' ? ChevronLeft : ChevronRight;
+    return (
+      <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={isOpen}
+        ref={element => { destinationTriggerRefs.current[kind] = element; }}
+        disabled={chatActionPending} aria-controls={isOpen ? 'sidebar-chat-destination-menu' : undefined}
+        data-active={isOpen || undefined} className="eterx-sidebar-action-item"
+        onPointerEnter={event => {
+          if (event.pointerType === 'mouse' && !chatActionPending) openDestinationMenu(kind, false);
+        }}
+        onPointerLeave={event => {
+          if (event.pointerType === 'mouse' && isOpen) scheduleDestinationMenuClose();
+        }}
+        onClick={() => openDestinationMenu(kind, true)}
+        onKeyDown={event => {
+          if (event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          event.stopPropagation();
+          openDestinationMenu(kind, true);
+        }}>
+        <Icon strokeWidth={1.75} aria-hidden="true" /> {kind === 'project' ? 'Move to project' : 'Section'}
+        <Chevron className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    );
+  };
+
+  const closeAfterDestinationChoice = () => {
+    setDestinationMenu(null);
+    setMenuState(null);
+    restoreChatMenuFocus(menuState?.rowKey);
+  };
+
   React.useEffect(() => {
     const handleClickOutside = () => setMenuState(null);
     if (menuState) {
@@ -2791,7 +2833,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-expanded') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-full h-[38px] flex items-center rounded-[13px] bg-transparent px-3 text-[13.5px] font-medium transition-colors duration-150 ease-out group relative overflow-hidden`}
                   >
                     <span className="flex items-center gap-3 relative z-10 whitespace-nowrap">
-                      <PremiumEdit className={`w-[16px] h-[16px] transition-colors duration-150 ease-out ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={2.0} />
+                      <SquarePen className={`w-[16px] h-[16px] transition-colors duration-150 ease-out ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={1.8} aria-hidden="true" />
                       New chat
                     </span>
                   </button>
@@ -2835,7 +2877,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   style={glassClickStyle('new-chat-collapsed')}
                   className={`eterx-sidebar-click-surface eterx-sidebar-nav-item eterx-sidebar-new-chat ${ glassClickClass('new-chat-collapsed') } ${ isNewChatActive ? 'eterx-sidebar-nav-active' : '' } w-[38px] h-[38px] flex items-center justify-center rounded-full bg-transparent transition-colors duration-150 ease-out group relative mx-auto`}
                 >
-                  <PremiumEdit className={`w-[16px] h-[16px] transition-colors duration-150 relative z-10 ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={2.0} />
+                  <SquarePen className={`w-[16px] h-[16px] transition-colors duration-150 relative z-10 ${ isNewChatActive ? 'text-[var(--sidebar-active-text)]' : 'text-[var(--sidebar-icon)]' }`} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               </Tooltip>
             )}
@@ -2945,7 +2987,8 @@ export const Sidebar = React.memo<SidebarProps>(
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {!focusMode && !isSelectMode && (
-                    <SidebarOrganizationMenu preferences={navigationPreferences} projects={projectOptions} onEdit={setNavigationEdit} />
+                    <SidebarOrganizationMenu preferences={navigationPreferences} projects={projectOptions} onEdit={setNavigationEdit}
+                      onOrganize={() => { if (chatScope.kind !== 'recents') handleScopeSelect(RECENTS_CHAT_SCOPE); }} />
                   )}
                   <AnimatePresence mode="popLayout">
                     {isSelectMode ? (
@@ -2973,7 +3016,7 @@ export const Sidebar = React.memo<SidebarProps>(
                             onClick={(e) => { e.stopPropagation(); selectedCount > 0 && setShowDeleteConfirm(true); }}
                             className={`h-7 w-7 inline-flex items-center justify-center rounded-[8px] transition-colors ${ selectedCount > 0 ? 'text-[#EF4444] hover:bg-red-500/10' : 'text-[#555350] cursor-not-allowed' }`}
                           >
-                            <PremiumTrash className="w-[14px] h-[14px]" />
+                            <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
                           </button>
                         </Tooltip>
                         <Tooltip text="Cancel selection" side="right">
@@ -3005,7 +3048,7 @@ export const Sidebar = React.memo<SidebarProps>(
                             style={glassClickStyle('select-chats')}
                             className={`eterx-sidebar-click-surface ${ glassClickClass('select-chats') } h-7 w-7 inline-flex items-center justify-center rounded-[8px] border border-transparent text-[var(--sidebar-muted-text)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] disabled:pointer-events-none disabled:text-[var(--sidebar-muted-text)] disabled:opacity-45`}
                           >
-                            <PremiumCheckSquare className="w-[14px] h-[14px]" strokeWidth={2.1} />
+                            <SquareCheck size={14} strokeWidth={1.8} aria-hidden="true" />
                           </button>
                         </Tooltip>
                       </motion.div>
@@ -3108,7 +3151,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     ) : focusMode ? (
                       <>
                         <FocusRowTitle title={chat.title} />
-                        {chat.isFavorite && <PremiumStar className="size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
+                        {chat.isFavorite && <Star className="size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
                       </>
                     ) : (
                       // Key by the actual title so replacement fully
@@ -3144,7 +3187,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           }
                         }}
                       >
-                        <PremiumMoreHorizontal className="w-4 h-4 transition-colors duration-150" />
+                        <MoreHorizontal size={16} aria-hidden="true" />
                       </button>
                     );
 
@@ -3335,7 +3378,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 className={`eterx-sidebar-click-surface eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-card') } flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group`}
                 >
                   <span className="eterx-sidebar-profile-action flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-transparent text-current transition-colors">
-                    <PremiumSettings className="w-4 h-4 transition-colors duration-150" strokeWidth={2.15} />
+                    <Settings size={16} strokeWidth={1.8} aria-hidden="true" />
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-current transition-colors">
                     Settings
@@ -3357,7 +3400,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   style={glassClickStyle('profile-settings-collapsed')}
                   className={`eterx-sidebar-click-surface eterx-sidebar-profile-icon-button eterx-sidebar-settings-trigger eterx-frosted-overlay ${ glassClickClass('profile-settings-collapsed') } w-[38px] h-[38px] flex items-center justify-center rounded-[12px] text-[var(--sidebar-muted-text)] border border-transparent hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--sidebar-hover-text)] transition-colors duration-150 group`}
                 >
-                  <PremiumSettings className="w-[18px] h-[18px] transition-colors duration-150" strokeWidth={2.15} />
+                  <Settings size={18} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               </Tooltip>
             </div>
@@ -3398,7 +3441,7 @@ export const Sidebar = React.memo<SidebarProps>(
               transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
               role="menu"
               tabIndex={-1}
-              inert={moveProjectMenuStacked}
+              inert={destinationMenuStacked}
               aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${menuChat?.title || 'conversation'}`}
               aria-busy={chatActionPending}
               aria-orientation="vertical"
@@ -3412,7 +3455,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
-                  if (moveProjectMenu) returnToChatActions();
+                  if (destinationMenu) returnToChatActions();
                   else {
                     setMenuState(null);
                     restoreChatMenuFocus(menuState.rowKey);
@@ -3431,7 +3474,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 position: 'fixed',
                 left: chatMenuPosition?.rowKey === menuState.rowKey ? chatMenuPosition.left : menuState.x,
                 top: chatMenuPosition?.rowKey === menuState.rowKey ? chatMenuPosition.top : menuState.y,
-                visibility: chatMenuPosition?.rowKey === menuState.rowKey && !moveProjectMenuStacked ? 'visible' : 'hidden',
+                visibility: chatMenuPosition?.rowKey === menuState.rowKey && !destinationMenuStacked ? 'visible' : 'hidden',
               }}
               className="eterx-sidebar-action-menu flex flex-col overflow-y-auto"
             >
@@ -3500,7 +3543,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'copy' ? <>
                   <SidebarLoadingSpinner className="h-4 w-4" />
                   <span aria-live="polite">Copying…</span>
-                </> : <><CopyChatIcon strokeWidth={1.75} aria-hidden="true" /> Copy Chat</>}
+                </> : <><Copy strokeWidth={1.75} aria-hidden="true" /> Copy Chat</>}
               </button>
               {menuFocusChat?.task && (
                 <button type="button" role="menuitem" onClick={event => {
@@ -3549,7 +3592,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'window' ? <>
                   <SidebarLoadingSpinner className="h-4 w-4" />
                   <span aria-live="polite">Opening…</span>
-                </> : <><OpenChatWindowIcon strokeWidth={1.75} aria-hidden="true" /> Open in New Window</>}
+                </> : <><ExternalLink strokeWidth={1.75} aria-hidden="true" /> Open in New Window</>}
               </button>
               <div role="separator" className="eterx-sidebar-action-divider" />
               {!focusMode && !menuChatArchived && (
@@ -3575,7 +3618,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 }}
                 className="eterx-sidebar-action-item"
               >
-                <PremiumEdit strokeWidth={1.75} /> Rename
+                <PencilLine strokeWidth={1.75} aria-hidden="true" /> Rename
               </button>
               <button
                 type="button"
@@ -3588,39 +3631,11 @@ export const Sidebar = React.memo<SidebarProps>(
                 }}
                 className="eterx-sidebar-action-item"
               >
-                <PremiumStar strokeWidth={1.75} />
+                <Star strokeWidth={1.75} aria-hidden="true" />
                 {menuChat?.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
               </button>
-              <button
-                ref={moveProjectTriggerRef}
-                type="button"
-                role="menuitem"
-                disabled={chatActionPending}
-                aria-haspopup="menu"
-                aria-expanded={Boolean(moveProjectMenu)}
-                data-active={moveProjectMenu ? 'true' : undefined}
-                aria-controls={moveProjectMenu ? 'sidebar-move-project-menu' : undefined}
-                onPointerEnter={(event) => {
-                  if (event.pointerType === 'mouse' && !chatActionPending) openMoveProjectMenu(false);
-                }}
-                onPointerLeave={(event) => {
-                  if (event.pointerType === 'mouse') scheduleMoveProjectMenuClose();
-                }}
-                onClick={() => openMoveProjectMenu(true)}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowRight') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    openMoveProjectMenu(true);
-                  }
-                }}
-                className="eterx-sidebar-action-item"
-              >
-                <FolderClosed strokeWidth={1.75} aria-hidden="true" /> Move to Project
-                {moveProjectMenu?.side === 'left'
-                  ? <ChevronLeft className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
-                  : <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />}
-              </button>
+              {renderDestinationTrigger('project')}
+              {!focusMode && !menuChatArchived && renderDestinationTrigger('section')}
 
               {!focusMode && (
                 <button type="button" role="menuitem" className="eterx-sidebar-action-item"
@@ -3648,34 +3663,34 @@ export const Sidebar = React.memo<SidebarProps>(
                   setMenuState(null);
                 }}
               >
-                <PremiumTrash strokeWidth={1.75} /> Delete
+                <Trash2 strokeWidth={1.75} aria-hidden="true" /> Delete
               </button>
                 </>
               )}
             </motion.div>
           </AnimatePresence>
-          {moveProjectMenu && (
+          {destinationMenu && (
             <div
-              ref={moveProjectMenuRef}
-              id="sidebar-move-project-menu"
+              ref={destinationMenuRef}
+              id="sidebar-chat-destination-menu"
               role="menu"
-              aria-label="Move chat to project"
+              aria-label={destinationMenu.kind === 'section' ? 'Chat section' : 'Move chat to project'}
               aria-orientation="vertical"
               data-project-picker=""
               className={pickerStyles.surface + ' fixed z-10 flex flex-col overflow-hidden'}
               style={{
-                left: moveProjectMenu.left,
-                top: moveProjectMenu.top,
-                width: moveProjectMenu.width,
-                maxHeight: moveProjectMenu.maxHeight,
+                left: destinationMenu.left,
+                top: destinationMenu.top,
+                width: destinationMenu.width,
+                maxHeight: destinationMenu.maxHeight,
               }}
-              onPointerEnter={keepMoveProjectMenuOpen}
+              onPointerEnter={keepDestinationMenuOpen}
               onPointerLeave={(event) => {
-                if (event.pointerType === 'mouse') scheduleMoveProjectMenuClose();
+                if (event.pointerType === 'mouse') scheduleDestinationMenuClose();
               }}
-              onFocusCapture={keepMoveProjectMenuOpen}
+              onFocusCapture={keepDestinationMenuOpen}
               onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleMoveProjectMenuClose();
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleDestinationMenuClose();
               }}
               onClick={(event) => event.stopPropagation()}
               onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
@@ -3701,7 +3716,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 handleMenuKeyboardNavigation(event);
               }}
             >
-              {moveProjectMenuStacked && (
+              {destinationMenuStacked && (
                 <>
                   <button type="button" role="menuitem" className={pickerStyles.row} onClick={returnToChatActions}>
                     <ChevronLeft className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />
@@ -3709,38 +3724,60 @@ export const Sidebar = React.memo<SidebarProps>(
                   </button>
                 </>
               )}
-              {projectOptions.length > 0 && <ProjectPickerSearch value={moveProjectSearch} onChange={value => {
-                setMoveProjectSearch(value);
-                if (moveProjectListRef.current) moveProjectListRef.current.scrollTop = 0;
-              }} />}
-              <div ref={moveProjectListRef} className={pickerStyles.list} role="group" aria-label="Destinations">
-              {[null, ...matchingMoveProjects].map(project => {
-                const path = project?.path ?? null;
-                const isCurrent = moveCurrentPath === chatWorkspaceKey(path);
-                return (
-                  <button
-                    key={path || 'no-project'}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isCurrent}
-                    title={project?.label ?? 'No project'}
-                    className={pickerStyles.row}
-                    onClick={() => {
-                      const chatId = menuState.id;
-                      if (!isCurrent) moveChatToProject(chatId, path);
-                      setMoveProjectMenu(null);
+              {(destinationMenu.kind === 'section' ? navigationPreferences.sections.size > 0 : projectOptions.length > 0) && (
+                <ProjectPickerSearch placeholder={destinationMenu.kind === 'section' ? 'Search sections' : 'Search projects'}
+                  value={destinationSearch} onChange={value => {
+                setDestinationSearch(value);
+                if (destinationListRef.current) destinationListRef.current.scrollTop = 0;
+              }} />)}
+              <div ref={destinationListRef} className={pickerStyles.list} role="group" aria-label="Destinations">
+                {destinationMenu.kind === 'section' ? (
+                  <>
+                    <SidebarScopeMenuItem label="No section"
+                      icon={<X className={pickerStyles.icon} strokeWidth={1.75} aria-hidden="true" />}
+                      selected={!navigationPreferences.sections.has(menuChatSection)}
+                      onSelect={() => {
+                        setSidebarEntries('chat-section', [menuState.id], null);
+                        closeAfterDestinationChoice();
+                      }} />
+                    {matchingSections.map(([id, name]) => (
+                      <SidebarScopeMenuItem key={id} label={name} selected={menuChatSection === id}
+                        icon={<LayoutList className={pickerStyles.icon} aria-hidden="true" />}
+                        onSelect={() => {
+                          setSidebarEntries('chat-section', [menuState.id], id);
+                          closeAfterDestinationChoice();
+                        }} />
+                    ))}
+                    {moveQuery && matchingSections.length === 0 && <div role="status" className={pickerStyles.status}>No matching sections.</div>}
+                    <button type="button" role="menuitem" className={pickerStyles.row} onClick={() => {
+                      setNavigationEdit({ kind: 'section', name: '', trigger: chatMenuButtonRefs.current[menuState.rowKey],
+                        assign: { field: 'chat-section', id: menuState.id } });
                       setMenuState(null);
-                      restoreChatMenuFocus(menuState.rowKey);
-                    }}
-                  >
-                    {project ? <FolderClosed className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" /> : <History className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
-                    {project ? <ProjectPickerLabel project={project} /> : <span className={pickerStyles.label}>No project</span>}
-                    {isCurrent && <Check className={pickerStyles.check} strokeWidth={2} aria-hidden="true" />}
-                  </button>
-                );
-              })}
-              {projectOptions.length === 0 && <div className={pickerStyles.status}>Choose a workspace folder in a chat to add a project here.</div>}
-              {moveQuery && matchingMoveProjects.length === 0 && <div role="status" className={pickerStyles.status}>No matching projects.</div>}
+                    }}>
+                      <Plus className={pickerStyles.icon} aria-hidden="true" />
+                      <span className={pickerStyles.label}>New section</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {[null, ...matchingMoveProjects].map(project => {
+                      const path = project?.path ?? null;
+                      const isCurrent = moveCurrentPath === chatWorkspaceKey(path);
+                      const Icon = project ? FolderClosed : History;
+                      return (
+                        <SidebarScopeMenuItem key={path || 'no-project'} title={project?.label ?? 'No project'} selected={isCurrent}
+                          label={project ? <ProjectPickerLabel project={project} /> : 'No project'}
+                          icon={<Icon className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
+                          onSelect={() => {
+                            if (!isCurrent) moveChatToProject(menuState.id, path);
+                            closeAfterDestinationChoice();
+                          }} />
+                      );
+                    })}
+                    {projectOptions.length === 0 && <div className={pickerStyles.status}>Choose a workspace folder in a chat to add a project here.</div>}
+                    {moveQuery && matchingMoveProjects.length === 0 && <div role="status" className={pickerStyles.status}>No matching projects.</div>}
+                  </>
+                )}
               </div>
             </div>
           )}

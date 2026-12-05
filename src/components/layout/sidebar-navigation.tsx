@@ -3,16 +3,19 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import {
   Archive, ArrowDownUp, Check, ChevronRight, Eye, FolderClosed, FolderOpen, LayoutList, List,
-  Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, Settings2, X, type LucideIcon,
+  Monitor, MoreHorizontal, PencilLine, Pin, PinOff, Plus, Settings2, SquarePen, X, type LucideIcon,
 } from 'lucide-react';
 import { chatWorkspaceName, type ChatScope } from '../../lib/chat-scope';
+import { subscribeAppStorageKeys } from '../../lib/client-storage';
 import type { buildSidebarNavigation, SidebarChat, SidebarPreferences, SidebarProject } from '../../lib/sidebar-navigation';
-import { setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
+import { isSidebarExpansionPreference, readSidebarExpandedGroups, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
 import styles from './sidebar-navigation.module.css';
 
 type SidebarEdit = { trigger?: HTMLButtonElement | null } & (
-  | { kind: 'project'; id: string; name: string; folderName: string }
-  | { kind: 'section'; id?: string; name: string }
+  | { kind: 'project'; id: string; path: string; name: string }
+  | { kind: 'section'; id?: string; name: string; assign?: { id: string } & (
+    { field: 'chat-section' } | { field: 'project-section'; path: string }
+  ) }
 );
 
 function useNameMenu(onEdit: (edit: SidebarEdit) => void) {
@@ -60,10 +63,11 @@ function MenuCheck() {
   return <Menu.ItemIndicator className={styles.trailing}><Check aria-hidden="true" /></Menu.ItemIndicator>;
 }
 
-export function SidebarOrganizationMenu({ preferences, projects, onEdit }: {
+export function SidebarOrganizationMenu({ preferences, projects, onEdit, onOrganize }: {
   preferences: SidebarPreferences;
   projects: readonly SidebarProject<SidebarChat>[];
   onEdit: (edit: SidebarEdit) => void;
+  onOrganize: () => void;
 }) {
   const hiddenProjects = projects.filter(project => preferences.hiddenProjects.has(project.key));
   const nameMenu = useNameMenu(onEdit);
@@ -76,7 +80,10 @@ export function SidebarOrganizationMenu({ preferences, projects, onEdit }: {
       </Menu.Trigger>
       <NavigationMenu aria-label="Sidebar options" onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
         <NavigationSubmenu label="Organize sidebar" icon={LayoutList}>
-          <Menu.RadioGroup value={preferences.organization} onValueChange={value => setSidebarOption('organization', value)}>
+          <Menu.RadioGroup value={preferences.organization} onValueChange={value => {
+            setSidebarOption('organization', value);
+            onOrganize();
+          }}>
             <Menu.RadioItem value="project" className={styles.item}><FolderClosed /><span>By project</span><MenuCheck /></Menu.RadioItem>
             <Menu.RadioItem value="connection" className={styles.item}><Monitor /><span>By connection</span><MenuCheck /></Menu.RadioItem>
             <Menu.RadioItem value="list" className={styles.item}><List /><span>In one list</span><MenuCheck /></Menu.RadioItem>
@@ -91,10 +98,12 @@ export function SidebarOrganizationMenu({ preferences, projects, onEdit }: {
         </NavigationSubmenu>
         <NavigationSubmenu label="Show" icon={Eye}>
           <Menu.CheckboxItem className={styles.item} checked={preferences.showProjectChats}
+            onSelect={event => event.preventDefault()}
             onCheckedChange={value => setSidebarOption('project-chats', String(value))}>
             <span>Project chats</span><MenuCheck />
           </Menu.CheckboxItem>
           <Menu.CheckboxItem className={styles.item} checked={preferences.showArchivedChats}
+            onSelect={event => event.preventDefault()}
             onCheckedChange={value => setSidebarOption('archived-chats', String(value))}>
             <span>Archived chats</span><MenuCheck />
           </Menu.CheckboxItem>
@@ -126,9 +135,15 @@ export function SidebarNavigationDialog({ edit, onClose }: { edit: SidebarEdit; 
     const trimmed = name.trim();
     if (!trimmed) return;
     if (edit.kind === 'project') {
-      setSidebarEntries('project-name', [edit.id], trimmed === edit.folderName ? null : trimmed);
+      setSidebarEntries('project-path', [edit.id], edit.path);
+      setSidebarEntries('project-name', [edit.id], trimmed === chatWorkspaceName(edit.path) ? null : trimmed);
     } else {
-      setSidebarEntries('section', [edit.id ?? crypto.randomUUID()], trimmed);
+      const sectionId = edit.id ?? crypto.randomUUID();
+      setSidebarEntries('section', [sectionId], trimmed);
+      if (edit.assign) {
+        if (edit.assign.field === 'project-section') setSidebarEntries('project-path', [edit.assign.id], edit.assign.path);
+        setSidebarEntries(edit.assign.field, [edit.assign.id], sectionId);
+      }
     }
     onClose();
   };
@@ -157,18 +172,20 @@ export function SidebarNavigationDialog({ edit, onClose }: { edit: SidebarEdit; 
   );
 }
 
-function SidebarSection({ label, children, action }: {
+function SidebarSection({ label, groupKey, expandedGroups, children, action }: {
   label: string;
+  groupKey: string;
+  expandedGroups: ReadonlyMap<string, boolean>;
   children: React.ReactNode;
   action?: React.ReactNode;
 }) {
-  const [expanded, setExpanded] = React.useState(true);
+  const expanded = expandedGroups.get(groupKey) ?? true;
   const id = React.useId();
   return (
     <section aria-labelledby={`${id}-heading`}>
       <div className={styles.sectionHeader}>
         <button type="button" className={styles.sectionHeading} id={`${id}-heading`} aria-expanded={expanded} aria-controls={id}
-          onClick={() => setExpanded(!expanded)}>
+          onClick={() => setSidebarEntries('expanded', [groupKey], String(!expanded))}>
           <ChevronRight size={13} aria-hidden="true" /><span>{label}</span>
         </button>
         {action}
@@ -208,12 +225,13 @@ function SidebarChatList<T extends SidebarChat>({ chats, activeChatIds, renderCh
   );
 }
 
-function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences, activeChatIds, runningChats, initiallyExpanded, onEdit, onScope, onCreate, renderChat, onError }: {
+function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences, activeChatIds, runningChats, expandedGroups, initiallyExpanded, onEdit, onScope, onCreate, renderChat, onError }: {
   project: SidebarProject<T>;
   chats?: readonly T[];
   preferences: SidebarPreferences;
   activeChatIds: ReadonlySet<string | null>;
   runningChats?: ReadonlySet<string>;
+  expandedGroups: ReadonlyMap<string, boolean>;
   initiallyExpanded?: boolean;
   onEdit: (edit: SidebarEdit) => void;
   onScope: (scope: ChatScope) => void;
@@ -223,22 +241,31 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
 }) {
   const id = React.useId();
   const active = project.chats.some(chat => activeChatIds.has(chat.id));
-  const [isOpen, setIsOpen] = React.useState<boolean>();
-  const expanded = Boolean(chats && (isOpen ?? (active || initiallyExpanded)));
+  const groupKey = `project:${project.key}`;
+  const expanded = Boolean(chats && (expandedGroups.get(groupKey) ?? (active || initiallyExpanded)));
   const nameMenu = useNameMenu(onEdit);
   const pinned = preferences.pinnedProjects.has(project.key);
+  const sectionId = preferences.projectSections.get(project.key) ?? '';
   const archivable = project.chats.filter(chat => !preferences.archivedChats.has(chat.id) && !runningChats?.has(chat.id));
   const openPath = typeof window === 'undefined' ? undefined : (window as Window & {
     electronAPI?: { openPath?: (path: string) => Promise<boolean> };
   }).electronAPI?.openPath;
   const browseProject = () => onScope({ kind: 'project', path: project.path });
+  const rememberFolder = () => setSidebarEntries('project-path', [project.key], project.path);
+  const startProjectChat = () => {
+    if (chats) setSidebarEntries('expanded', [groupKey], 'true');
+    onCreate(project.path);
+  };
 
   return (
     <div>
       <div className={styles.projectRow} data-active={active || undefined}>
         <button type="button" className={styles.projectTitle} aria-expanded={chats ? expanded : undefined}
           aria-controls={chats ? id : undefined} title={project.hasSameName ? project.path : undefined}
-          onClick={() => { if (chats) setIsOpen(!expanded); else browseProject(); }}>
+          onClick={() => {
+            if (chats) setSidebarEntries('expanded', [groupKey], String(!expanded));
+            else browseProject();
+          }}>
           {expanded ? <FolderOpen size={16} aria-hidden="true" /> : <FolderClosed size={16} aria-hidden="true" />}
           <span>{project.label}</span>
         </button>
@@ -249,22 +276,34 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
             </button>
           </Menu.Trigger>
           <NavigationMenu aria-label={`Project options for ${project.label}`} onCloseAutoFocus={nameMenu.onCloseAutoFocus}>
-            <Menu.Item className={styles.item} onSelect={() => setSidebarEntries('pinned-project', [project.key], pinned ? null : '1')}>
+            <Menu.Item className={styles.item} onSelect={() => {
+              rememberFolder();
+              setSidebarEntries('pinned-project', [project.key], pinned ? null : '1');
+            }}>
               {pinned ? <PinOff /> : <Pin />}<span>{pinned ? 'Unpin project' : 'Pin project'}</span>
             </Menu.Item>
-            <Menu.Item className={styles.item} onSelect={() => nameMenu.edit({ kind: 'project', id: project.key, name: project.name, folderName: chatWorkspaceName(project.path) })}>
+            <Menu.Item className={styles.item} onSelect={() => {
+              nameMenu.edit({ kind: 'project', id: project.key, path: project.path, name: project.name });
+            }}>
               <PencilLine /><span>Edit name</span>
             </Menu.Item>
             <NavigationSubmenu label="Section" icon={LayoutList}>
-              <Menu.RadioGroup value={preferences.projectSections.get(project.key) ?? ''}
-                onValueChange={value => setSidebarEntries('project-section', [project.key], value || null)}>
+              <Menu.RadioGroup value={preferences.sections.has(sectionId) ? sectionId : ''} onValueChange={value => {
+                rememberFolder();
+                setSidebarEntries('project-section', [project.key], value || null);
+              }}>
                 <Menu.RadioItem value="" className={styles.item}><span>Projects</span><MenuCheck /></Menu.RadioItem>
                 {Array.from(preferences.sections, ([sectionId, name]) => (
                   <Menu.RadioItem key={sectionId} value={sectionId} className={styles.item}><span>{name}</span><MenuCheck /></Menu.RadioItem>
                 ))}
               </Menu.RadioGroup>
+              <Menu.Separator className={styles.separator} />
+              <Menu.Item className={styles.item} onSelect={() => {
+                nameMenu.edit({ kind: 'section', name: '', assign: { field: 'project-section', id: project.key, path: project.path } });
+              }}><Plus /><span>New section</span></Menu.Item>
             </NavigationSubmenu>
             <Menu.Separator className={styles.separator} />
+            <Menu.Item className={styles.item} onSelect={startProjectChat}><SquarePen /><span>New chat</span></Menu.Item>
             <Menu.Item className={styles.item} onSelect={browseProject}><List /><span>View project chats</span></Menu.Item>
             {openPath && (
               <Menu.Item className={styles.item} onSelect={() => {
@@ -278,17 +317,17 @@ function SidebarProjectRow<T extends SidebarChat>({ project, chats, preferences,
               <Archive /><span>Archive chats</span>
             </Menu.Item>
             <Menu.Separator className={styles.separator} />
-            <Menu.Item className={styles.item} onSelect={() => setSidebarEntries('hidden-project', [project.key], '1')}>
+            <Menu.Item className={styles.item} onSelect={() => {
+              rememberFolder();
+              setSidebarEntries('hidden-project', [project.key], '1');
+            }}>
               <X /><span>Hide project</span>
             </Menu.Item>
           </NavigationMenu>
         </Menu.Root>
         <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} title="New project chat"
-          aria-label={`New chat in ${project.label}`} onClick={() => {
-            if (chats) setIsOpen(true);
-            onCreate(project.path);
-          }}>
-          <PencilLine size={14} aria-hidden="true" />
+          aria-label={`New chat in ${project.label}`} onClick={startProjectChat}>
+          <SquarePen size={14} aria-hidden="true" />
         </button>
       </div>
       {chats && (
@@ -321,6 +360,9 @@ function SidebarCustomSectionMenu({ section, preferences, onEdit }: {
         <Menu.Item className={styles.item} onSelect={() => {
           setSidebarEntries('project-section', Array.from(preferences.projectSections)
             .filter(([, sectionId]) => sectionId === section.id).map(([id]) => id), null);
+          setSidebarEntries('chat-section', Array.from(preferences.chatSections)
+            .filter(([, sectionId]) => sectionId === section.id).map(([id]) => id), null);
+          setSidebarEntries('expanded', [`section:${section.id}`], null);
           setSidebarEntries('section', [section.id], null);
         }}><X /><span>Remove section</span></Menu.Item>
       </NavigationMenu>
@@ -339,11 +381,17 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   renderChat: (chat: T, listId: string) => React.ReactNode;
 }) {
   const [error, setError] = React.useState('');
+  const [expandedGroups, setExpandedGroups] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  React.useEffect(() => {
+    const update = () => setExpandedGroups(readSidebarExpandedGroups());
+    update();
+    return subscribeAppStorageKeys(isSidebarExpansionPreference, update);
+  }, []);
   const firstProject = model.pinnedProjects[0] ?? model.sections.find(section => section.projects.length)?.projects[0] ?? model.visibleProjects[0];
   const showFirstProject = !Array.from(activeChatIds).some(Boolean);
   const renderProject = (project: SidebarProject<T>) => (
     <SidebarProjectRow key={project.key} project={project} preferences={preferences} activeChatIds={activeChatIds} runningChats={runningChats}
-      chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined}
+      chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined} expandedGroups={expandedGroups}
       initiallyExpanded={showFirstProject && firstProject === project} onEdit={onEdit} onScope={onScope}
       onCreate={onCreate} renderChat={renderChat} onError={setError} />
   );
@@ -354,25 +402,37 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
         <button type="button" className={styles.iconButton} aria-label="Dismiss message" onClick={() => setError('')}><X size={14} /></button>
       </div>}
       {Boolean(model.pinnedChats.length || model.pinnedProjects.length) && (
-        <SidebarSection label="Pinned">
+        <SidebarSection label="Pinned" groupKey="pinned" expandedGroups={expandedGroups}>
           {model.pinnedProjects.map(renderProject)}
           {renderList(model.pinnedChats)}
         </SidebarSection>
       )}
       {model.sections.map(section => (
-        <SidebarSection key={section.id} label={section.name} action={(
+        <SidebarSection key={section.id} label={section.name} groupKey={`section:${section.id}`} expandedGroups={expandedGroups} action={(
           <SidebarCustomSectionMenu section={section} preferences={preferences} onEdit={onEdit} />
         )}>
-          {section.projects.length ? section.projects.map(renderProject) : <p className={styles.empty}>No projects in this section</p>}
+          {section.projects.map(renderProject)}
+          {renderList(section.chats)}
+          {section.projects.length === 0 && section.chats.length === 0 && <p className={styles.empty}>No chats or projects in this section</p>}
         </SidebarSection>
       ))}
-      {model.visibleProjects.length > 0 && <SidebarSection label="Projects">{model.visibleProjects.map(renderProject)}</SidebarSection>}
+      {model.visibleProjects.length > 0 && (
+        <SidebarSection label="Projects" groupKey="projects" expandedGroups={expandedGroups}>
+          {model.visibleProjects.map(renderProject)}
+        </SidebarSection>
+      )}
       {model.connections.map(connection => (
-        <SidebarSection key={connection.id} label={connection.label}>{renderList(connection.chats)}</SidebarSection>
+        <SidebarSection key={connection.id} label={connection.label} groupKey={`connection:${connection.id}`} expandedGroups={expandedGroups}>
+          {renderList(connection.chats)}
+        </SidebarSection>
       ))}
-      {model.recents.length > 0 && <SidebarSection label={model.allChats ? 'Recents' : 'Chats'}>{renderList(model.recents)}</SidebarSection>}
+      {model.recents.length > 0 && (
+        <SidebarSection label={model.allChats ? 'Recents' : 'Chats'} groupKey={model.allChats ? 'recents' : 'selected-chats'} expandedGroups={expandedGroups}>
+          {renderList(model.recents)}
+        </SidebarSection>
+      )}
       {preferences.showArchivedChats && (
-        <SidebarSection label="Archived chats">
+        <SidebarSection label="Archived chats" groupKey="archived" expandedGroups={expandedGroups}>
           {model.archivedChats.length ? renderList(model.archivedChats) : <p className={styles.empty}>No archived chats</p>}
         </SidebarSection>
       )}

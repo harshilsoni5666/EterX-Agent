@@ -31,8 +31,10 @@ export interface SidebarPreferences {
   archivedChats: ReadonlySet<string>;
   pinnedProjects: ReadonlySet<string>;
   hiddenProjects: ReadonlySet<string>;
+  projectPaths: ReadonlyMap<string, string>;
   projectNames: ReadonlyMap<string, string>;
   projectSections: ReadonlyMap<string, string>;
+  chatSections: ReadonlyMap<string, string>;
   sections: ReadonlyMap<string, string>;
 }
 
@@ -45,8 +47,10 @@ export const DEFAULT_SIDEBAR_PREFERENCES: SidebarPreferences = {
   archivedChats: new Set(),
   pinnedProjects: new Set(),
   hiddenProjects: new Set(),
+  projectPaths: new Map(),
   projectNames: new Map(),
   projectSections: new Map(),
+  chatSections: new Map(),
   sections: new Map(),
 };
 
@@ -54,7 +58,7 @@ export function getSidebarProjects<T extends SidebarChat>(
   chats: readonly T[],
   recentProjects: readonly RecentProject[],
   selectedPath: string | null,
-  names: SidebarPreferences['projectNames'],
+  { projectPaths, projectNames }: Pick<SidebarPreferences, 'projectPaths' | 'projectNames'>,
 ): SidebarProject<T>[] {
   const byPath = new Map<string, { path: string; name: string; updatedAt: number; chats: T[] }>();
   const add = (key: string, path: string, at: number, name = chatWorkspaceName(path)) => {
@@ -63,7 +67,7 @@ export function getSidebarProjects<T extends SidebarChat>(
       existing.updatedAt = Math.max(existing.updatedAt, at);
       return existing;
     }
-    const project = { path, name: names.get(key) || name, updatedAt: at, chats: [] as T[] };
+    const project = { path, name: projectNames.get(key) || name, updatedAt: at, chats: [] as T[] };
     byPath.set(key, project);
     return project;
   };
@@ -77,6 +81,9 @@ export function getSidebarProjects<T extends SidebarChat>(
   for (const chat of chats) {
     const path = chat.workspacePath?.trim();
     if (path) add(chatWorkspaceKey(path), path, chat.updatedAt).chats.push(chat);
+  }
+  for (const [key, path] of projectPaths) {
+    if (chatWorkspaceKey(path) === key) add(key, path, 0);
   }
 
   const projects = Array.from(byPath.values()).sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
@@ -125,8 +132,13 @@ export function buildSidebarNavigation<T extends SidebarChat>(
   const regularChats = recents.filter(chat => !pinIds.has(chat.id));
   const projectsByPath = new Map<string, T[]>();
   const connections = new Map<string, { id: string; label: string; chats: T[] }>();
+  const sections = new Map(Array.from(preferences.sections, ([id, name]) => [id, {
+    id, name, projects: [] as SidebarProject<T>[], chats: [] as T[],
+  }]));
 
   for (const chat of recents) {
+    const sectionId = preferences.chatSections.get(chat.id);
+    if (sectionId) sections.get(sectionId)?.chats.push(chat);
     const key = chatWorkspaceKey(chat.workspacePath);
     if (byProject && key && !hiddenProjects.has(key)) {
       const projectChats = projectsByPath.get(key);
@@ -140,7 +152,6 @@ export function buildSidebarNavigation<T extends SidebarChat>(
     }
   }
 
-  const sections = new Map(Array.from(preferences.sections, ([id, name]) => [id, { id, name, projects: [] as SidebarProject<T>[] }]));
   const visibleProjects: SidebarProject<T>[] = [];
   const pinnedProjects: SidebarProject<T>[] = [];
   const sortedProjects = sort === 'title' ? [...projects].sort((a, b) => a.label.localeCompare(b.label))
