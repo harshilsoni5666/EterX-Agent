@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef, useMemo, useContext } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { ActivityViewport, TerminalOutputScrollsWithActivity } from './activity-viewport';
+import { ActivityViewport } from './activity-viewport';
 import { ActivityDisclosure } from './activity-disclosure';
 import { ActivityRowEnd, getActivityTimestamp } from './activity-row-end';
 import { WorkbenchChatAction } from './workbench-chat-action';
@@ -874,7 +874,6 @@ function ActivityTextPreview({ children, className, expanded = false }: {
 }
 
 const InlineConsole = ({ command, program, args, content, exitCode, status, durationMs, cwd, shell, pid, historical = false, flush = false }: { command: string, program?: string, args?: string[], content: string, exitCode?: number, status?: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown', durationMs?: number, cwd?: string, shell?: string, pid?: number, historical?: boolean, flush?: boolean }) => {
-  const scrollWithActivity = useContext(TerminalOutputScrollsWithActivity);
   const isRunning = status ? status === 'running' : exitCode === undefined;
   const isUnknown = status === 'unknown';
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -887,7 +886,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (scrollWithActivity || !el) return;
+    if (!el) return;
     const nextLength = (content || '').length;
     const grew = nextLength > previousContentLengthRef.current;
     previousContentLengthRef.current = nextLength;
@@ -903,7 +902,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
       }
     });
     return () => window.cancelAnimationFrame(frameId);
-  }, [content, isRunning, commandExpanded, scrollWithActivity]);
+  }, [content, isRunning, commandExpanded]);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -933,7 +932,6 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
   const consolePanel = (
     <div
       className={`eterx-terminal-console eterx-activity-child-panel flex flex-col font-mono text-[#D8D1C8] ${ flush ? 'border-t border-white/[0.052] bg-transparent rounded-none' : 'overflow-hidden rounded-[10px] border border-white/[0.07] bg-[#141413]/80 shadow-none' }`}
-      data-scroll-with-activity={scrollWithActivity || undefined}
     >
       <div className="eterx-terminal-command-header">
         <div className="eterx-terminal-command-disclosure">
@@ -958,10 +956,10 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
       <div className="eterx-activity-child-frame eterx-terminal-output-frame relative" data-at-top={atTop} data-at-bottom={atBottom}>
         <div
           ref={scrollRef}
-          onScroll={scrollWithActivity ? undefined : handleScroll}
+          onScroll={handleScroll}
           role="region"
           aria-label="Terminal output"
-          tabIndex={scrollWithActivity ? undefined : 0}
+          tabIndex={0}
           className="eterx-terminal-console-scroll eterx-activity-child-scroll eterx-scrollbar"
         >
         <div
@@ -977,7 +975,7 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
           </div>
         </div>
         </div>
-        {!scrollWithActivity && !atBottom && hasManyLines && (
+        {!atBottom && hasManyLines && (
           <button type="button" aria-label="Scroll output to bottom" onClick={(e) => { e.stopPropagation(); const el = scrollRef.current; if (!el) return; shouldFollowOutputRef.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); }} className="absolute bottom-2 right-2 flex h-6 w-6 items-center justify-center rounded-full border border-white/[0.08] bg-[#2A2A29]/95 text-[#BDB5AA] shadow-none transition-colors hover:bg-[#333331] hover:text-[#F0EAE0] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20">
             <ChevronDown className="h-3 w-3" />
           </button>
@@ -3977,7 +3975,7 @@ const ControlActivityGroup = ({
       </button>
 
       <ActivityDisclosure open={open} id={contentId} className="eterx-activity-disclosure eterx-control-activity-details">
-        <ActivityViewport active={isActive} label={label} scrollTerminalWithActivity onInspect={() => setOpenOverride(true)}>
+        <ActivityViewport active={isActive} label={label} onInspect={() => setOpenOverride(true)}>
           {items.flatMap((item, itemIndex) => {
             if (item.kind === 'thought') {
               return <ThoughtStreamGroup
@@ -4190,7 +4188,6 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
           <ActivityViewport
             active={isActive}
             label={label || 'Tool activity'}
-            scrollTerminalWithActivity={hasGroup}
             onInspect={() => {
               manualDisclosureRef.current = true;
               setOpen(true);

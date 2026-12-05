@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown, ChevronDown, ChevronUp } from 'lucide-react';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { useBottomFollow } from './use-bottom-follow';
@@ -14,15 +14,12 @@ type ActivityReadingPosition = {
 const ROW_DISCLOSURE = '[data-activity-row-disclosure]';
 const ACTIVITY_VIEWPORT = '.eterx-activity-viewport';
 
-export const TerminalOutputScrollsWithActivity = createContext(false);
-
 /** One scroll boundary for an activity phase. Never clips or removes its history. */
-export function ActivityViewport({ children, active, label, onInspect, scrollTerminalWithActivity = false }: {
+export function ActivityViewport({ children, active, label, onInspect }: {
   children: React.ReactNode;
   active: boolean;
   label: string;
   onInspect?: () => void;
-  scrollTerminalWithActivity?: boolean;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -220,9 +217,7 @@ export function ActivityViewport({ children, active, label, onInspect, scrollTer
           }}
         >
           <div ref={contentRef} className="eterx-activity-contents">
-            <TerminalOutputScrollsWithActivity.Provider value={scrollTerminalWithActivity}>
-              {children}
-            </TerminalOutputScrollsWithActivity.Provider>
+            {children}
           </div>
         </div>
         {!expanded && edges.top && <div className="eterx-activity-edge eterx-activity-edge-top" aria-hidden="true" />}
