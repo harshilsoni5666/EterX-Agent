@@ -1,11 +1,9 @@
 'use client';
 
 import React from 'react';
-import { AlarmClock, Calendar, Check, Clock3, Infinity as InfinityIcon, MessageCircleQuestionMark, Pin, PinOff, Play, Reply, RotateCcw, X } from 'lucide-react';
-import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
+import { AlarmClock, AlarmClockOff, Calendar, Check, Clock3, Infinity as InfinityIcon, MessageCircleQuestionMark, Reply, Undo2, X } from 'lucide-react';
 import { MAX_SERVER_RUN_SNOOZE_MS, resolveSnoozeOptions, type SnoozePresetId } from '../../lib/sidebar-snooze';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
-import { ScheduledTaskMenu } from '../ui/scheduled-task-menu';
 
 export function FocusRowSnoozeButton({
   title,
@@ -133,7 +131,7 @@ export function FocusRowSnoozeButton({
                   void onUnsnooze();
                 }}
               >
-                <Play size={14} strokeWidth={1.75} aria-hidden="true" />
+                <AlarmClockOff size={14} strokeWidth={1.75} aria-hidden="true" />
                 <span>Wake now</span>
               </button>
               <div role="separator" className="eterx-sidebar-action-divider" />
@@ -191,36 +189,28 @@ export function FocusRowActions({
   title = 'conversation',
   settled,
   snoozed = false,
-  pinned = false,
   compact = false,
   isLiveRun = false,
   canSnooze = false,
   snoozePresets,
-  task,
-  onViewTask,
   onSettle,
   onSnooze,
   onUnsnooze,
   onOpenCustomSnooze,
-  onTogglePin,
   onActionSweepStart,
   disabled = false,
 }: {
   title?: string;
   settled: boolean;
   snoozed?: boolean;
-  pinned?: boolean;
   compact?: boolean;
   isLiveRun?: boolean;
   canSnooze?: boolean;
   snoozePresets?: readonly SnoozePresetId[];
-  task?: ScheduledTaskRecord;
-  onViewTask?: (task: ScheduledTaskRecord) => void;
   onSettle?: () => void | Promise<void>;
   onSnooze?: (wakeAt: number) => void | Promise<void>;
   onUnsnooze?: () => void | Promise<void>;
   onOpenCustomSnooze?: () => void;
-  onTogglePin?: () => void;
   onActionSweepStart?: (nativeEvent: PointerEvent) => void;
   disabled?: boolean;
 }) {
@@ -242,31 +232,9 @@ export function FocusRowActions({
       setBusy(false);
     }
   };
-  const SettleIcon = settled ? RotateCcw : Check;
-
   return (
     <span className="eterx-focus-row-actions" data-interacting={busy || menuOpen || undefined}>
-      {task && onViewTask && (
-        <ScheduledTaskMenu task={task} disabled={busy || disabled} onViewTask={onViewTask} onOpenChange={setMenuOpen} />
-      )}
-
-      {onTogglePin && (
-        <button
-          type="button"
-          disabled={busy || disabled}
-          title={pinned ? 'Unpin' : 'Pin to top'}
-          aria-label={pinned ? `Unpin ${title}` : `Pin ${title}`}
-          onPointerDown={event => event.stopPropagation()}
-          onClick={event => {
-            event.stopPropagation();
-            onTogglePin();
-          }}
-        >
-          {pinned ? <PinOff size={13.5} aria-hidden="true" /> : <Pin size={13.5} aria-hidden="true" />}
-        </button>
-      )}
-
-      {canSnooze && onSnooze && onOpenCustomSnooze && (
+      {canSnooze && !settled && onSnooze && onOpenCustomSnooze && (
         <FocusRowSnoozeButton
           title={title}
           snoozed={snoozed}
@@ -280,11 +248,11 @@ export function FocusRowActions({
         />
       )}
 
-      {snoozed && !onSettle && onUnsnooze && (
+      {snoozed && !settled && !onSettle && onUnsnooze && (
         <button
           type="button"
           disabled={busy || disabled}
-          title="Wake thread"
+          title="Wake thread now"
           aria-label={`Wake ${title}`}
           onPointerDown={event => {
             event.stopPropagation();
@@ -295,8 +263,7 @@ export function FocusRowActions({
             void run(onUnsnooze);
           }}
         >
-          <Play size={13} aria-hidden="true" />
-          {!compact && <span>Wake</span>}
+          <AlarmClockOff size={13.5} aria-hidden="true" />
         </button>
       )}
 
@@ -304,8 +271,8 @@ export function FocusRowActions({
         <button
           type="button"
           disabled={busy || disabled}
-          title={settled ? 'Move back to Attention Needed' : 'Settle'}
-          aria-label={settled ? `Restore ${title}` : `Settle ${title}`}
+          title={settled ? 'Un-settle thread' : 'Settle thread'}
+          aria-label={settled ? `Un-settle ${title}` : `Settle ${title}`}
           onPointerDown={event => {
             event.stopPropagation();
             if (event.button === 0) onActionSweepStart?.(event.nativeEvent);
@@ -315,8 +282,8 @@ export function FocusRowActions({
             void run(onSettle);
           }}
         >
-          <SettleIcon size={13.5} aria-hidden="true" />
-          {!compact && <span>{settled ? 'Restore' : 'Settle'}</span>}
+          {settled ? <Undo2 size={13.5} aria-hidden="true" /> : <Check size={13.5} aria-hidden="true" />}
+          {!settled && !compact && <span>Settle</span>}
         </button>
       )}
       {error && <span className="eterx-focus-action-error" role="alert">{error}</span>}

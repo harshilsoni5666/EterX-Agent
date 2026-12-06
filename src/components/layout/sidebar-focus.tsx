@@ -3,7 +3,7 @@ import { useIsPresent, usePresenceData } from 'framer-motion';
 import {
   AlarmClock, Bot, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop,
   Clock3, ExternalLink, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest,
-  Hourglass, MessageCircleQuestionMark, PencilLine, RefreshCw, Server, ShieldAlert,
+  Hourglass, MessageCircleQuestionMark, PencilLine, Pin, PinOff, RefreshCw, Server, ShieldAlert,
   SquareDashed, Target, Terminal,
 } from 'lucide-react';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
@@ -472,7 +472,7 @@ function FocusProvider({
       ) : (
         <ProviderIconAsset
           provider={provider}
-          className={faded ? 'size-[14px]' : 'size-[18px]'}
+          className={faded ? 'size-[12px]' : 'size-[15px]'}
           color={provider === 'openai' || provider === 'codex' ? 'currentColor' : undefined}
         />
       )}
@@ -520,7 +520,7 @@ function FocusWorkspaceLabel({
       {showIcon && (workspace.isNoProject ? (
         <SquareDashed size={15} strokeWidth={1.75} className="eterx-focus-no-project-icon" aria-hidden="true" />
       ) : (
-        <WorkspaceAvatar workspace={workspace} descriptor={workspace.avatar} preference={preference} size={17} />
+        <WorkspaceAvatar workspace={workspace} descriptor={workspace.avatar} preference={preference} size={16} />
       ))}
       {showName && (
         <span className="eterx-sidebar-focus-workspace" title={workspace.path || workspace.name}>
@@ -650,7 +650,7 @@ export function FocusChatPreview({
 
 function SyncedTerminalIcon() {
   const [delay] = React.useState(() => (typeof performance !== 'undefined' ? `-${Math.round(performance.now() % 2000)}ms` : '0ms'));
-  return <Terminal size={13} aria-hidden="true" style={{ animationDelay: delay }} />;
+  return <Terminal size={12.5} aria-hidden="true" style={{ animationDelay: delay }} />;
 }
 
 export function FocusRowContent({
@@ -659,6 +659,8 @@ export function FocusRowContent({
   variant = 'card',
   layout,
   recede = false,
+  pinned = false,
+  onUnpin,
   workspace,
   status,
   age,
@@ -678,7 +680,6 @@ export function FocusRowContent({
   runningSubagents = 0,
   hasUnsentDraft = false,
   jumpHint,
-  options,
   commits,
   actions,
   input,
@@ -691,6 +692,8 @@ export function FocusRowContent({
   variant?: FocusRowVariant;
   layout?: DesktopSidebarPreferences;
   recede?: boolean;
+  pinned?: boolean;
+  onUnpin?: () => void;
   workspace: FocusWorkspace;
   status?: FocusStatus;
   age?: string;
@@ -710,7 +713,6 @@ export function FocusRowContent({
   runningSubagents?: number;
   hasUnsentDraft?: boolean;
   jumpHint?: number;
-  options?: React.ReactNode;
   commits?: ChatCommitReceipt[];
   actions?: React.ReactNode;
   input?: React.ReactNode;
@@ -732,6 +734,24 @@ export function FocusRowContent({
   const branchDescription = commitBranch && branchInfo?.branch && commitBranch !== branchInfo.branch
     ? `Checked out on ${branchInfo.branch}. This chat last committed on ${commitBranch}.`
     : branchInfo?.detached ? `Detached at ${branch}` : branch;
+  const pinIndicator = pinned ? (
+    <span
+      role="button"
+      tabIndex={-1}
+      data-slot="thread-pin-indicator"
+      className="eterx-focus-pin-indicator"
+      aria-label={`Unpin ${titleLabel ?? rowId}`}
+      title="Unpin"
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation();
+        onUnpin?.();
+      }}
+    >
+      <Pin className="eterx-focus-pin-icon" size={11.5} strokeWidth={2} aria-hidden="true" />
+      <PinOff className="eterx-focus-unpin-icon" size={11.5} strokeWidth={2} aria-hidden="true" />
+    </span>
+  ) : null;
 
   if (variant !== 'card') {
     const slimTime = displayStatus === 'snoozed' ? wakeLabel : indicator?.label || age;
@@ -739,6 +759,7 @@ export function FocusRowContent({
       <span className="eterx-sidebar-focus-card eterx-sidebar-focus-card-slim" data-variant={variant} data-recede={recede || undefined}>
         {variant === 'slim' && <FocusWorkspaceLabel workspace={workspace} showCustomIcon showName={false} dimIcon />}
         <span className="eterx-sidebar-focus-slim-title">{title}</span>
+        {pinIndicator}
         {jumpHint !== undefined && (
           <span className="eterx-focus-jump-hint" aria-hidden="true">{jumpHint}</span>
         )}
@@ -752,7 +773,6 @@ export function FocusRowContent({
           </span>}
           {present && actions}
         </span>
-        {options}
       </span>
     );
   }
@@ -767,7 +787,7 @@ export function FocusRowContent({
               ) : indicator && Icon ? (
                 <span className="eterx-sidebar-focus-status" data-status={displayStatus} title={date}>
                   <span className="eterx-sidebar-focus-status-icon" aria-hidden="true">
-                    <Icon size={displayStatus === 'working' ? 16 : 15} strokeWidth={1.9} />
+                    <Icon size={displayStatus === 'working' ? 14.5 : 14} strokeWidth={1.9} />
                   </span>
                   {displayStatus === 'snoozed' && wakeLabel ? wakeLabel : indicator.label}
                   {displayStatus === 'working' && startedAt !== undefined && startedAt > 0 && (
@@ -782,7 +802,7 @@ export function FocusRowContent({
   );
   const device = (
     <span className="eterx-sidebar-focus-machine" title={deviceName}>
-      <Server size={15} strokeWidth={1.65} aria-hidden="true" />
+      <Server size={13.5} strokeWidth={1.65} aria-hidden="true" />
       <span className="eterx-sidebar-focus-detail">{deviceName}</span>
     </span>
   );
@@ -796,16 +816,16 @@ export function FocusRowContent({
       className="eterx-sidebar-focus-commits"
       onClick={event => event.stopPropagation()}
     >
-      <GitCommitHorizontal size={14} aria-hidden="true" />
+      <GitCommitHorizontal size={13} aria-hidden="true" />
       {commits.length}
     </button>
   );
 
   if (!layout) return (
     <span className="eterx-sidebar-focus-card">
-      <span className="eterx-sidebar-focus-row-header"><FocusWorkspaceLabel workspace={workspace} />{statusEnd}</span>
+      <span className="eterx-sidebar-focus-row-header"><FocusWorkspaceLabel workspace={workspace} />{pinIndicator}{statusEnd}</span>
       <span className="eterx-sidebar-focus-title-line">{title}</span>
-      <span className="eterx-sidebar-focus-row-footer">{device}{commitBadge}{options}{provider}</span>
+      <span className="eterx-sidebar-focus-row-footer">{device}{commitBadge}{provider}</span>
     </span>
   );
 
@@ -889,10 +909,10 @@ export function FocusRowContent({
     <span className="eterx-sidebar-focus-card" data-compact={layout.compactRows || undefined} data-recede={recede || undefined}>
       <span className="eterx-sidebar-focus-row-header">
         {top}
+        {pinIndicator}
         {hasUnsentDraft && <span className="eterx-focus-draft-pill" title="Unsent draft in composer"><PencilLine size={12} aria-hidden="true" /></span>}
         {jumpHint !== undefined && <span className="eterx-focus-jump-hint" aria-hidden="true">{jumpHint}</span>}
         {statusEnd}
-        {options}
       </span>
       {(!layout.fitRows || middle.length > 0) && <span className="eterx-sidebar-focus-title-line">{middle}</span>}
       {(!layout.fitRows || bottom.length > 0) && <span className="eterx-sidebar-focus-row-footer">{bottom}</span>}
@@ -982,9 +1002,7 @@ export function FocusTaskRow({
           actions={(
             <FocusRowActions
               title={task.title}
-              task={task}
               compact={variant === 'slim'}
-              onViewTask={onOpen}
               settled={status === 'settled'}
               disabled={status === 'pending'}
               onSettle={canSettleFocusItem(status) ? () => onSettle
