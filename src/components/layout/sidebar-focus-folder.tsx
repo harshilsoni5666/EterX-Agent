@@ -1,6 +1,8 @@
 import React from 'react';
-import { ChevronRight, Copy, FolderClosed, Pin, PinOff, Plus } from 'lucide-react';
+import { ChevronDown, Copy, Filter, FolderClosed, Pin, PinOff, Plus, SquareDashed } from 'lucide-react';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
+import { WorkspaceAvatar, useWorkspaceIcon, workspaceIdentity } from '../ui/workspace-avatar';
+import type { FocusWorkspace } from './sidebar-focus';
 import { subscribeAppStorageKeys } from '../../lib/client-storage';
 import { isSidebarExpansionPreference, readSidebarExpandedGroups, setSidebarEntries } from '../../lib/sidebar-navigation-preferences';
 import type { SidebarFolderDotKind } from '../../lib/sidebar-sort';
@@ -9,16 +11,17 @@ const FOLDER_PREVIEW_COUNT = 6;
 const dotLabels: Record<Exclude<SidebarFolderDotKind, null>, string> = {
   attention: 'Needs attention',
   failed: 'Failed',
-  unread: 'Unread',
+  unread: 'Done',
   working: 'Working',
 };
 
 export function FocusFolder<T extends { id: string }>({
-  folderKey, label, path, rows, dot, pinned, activeIds, renderRow, onCreate, onBrowse, onError,
+  folderKey, label, path, workspace, rows, dot, pinned, activeIds, renderRow, onCreate, onBrowse, onError,
 }: {
   folderKey: string;
   label: string;
   path?: string;
+  workspace?: FocusWorkspace;
   rows: T[];
   dot: SidebarFolderDotKind;
   pinned: boolean;
@@ -35,6 +38,11 @@ export function FocusFolder<T extends { id: string }>({
   const [menuOpen, setMenuOpen] = React.useState(false);
   const anchor = React.useRef<HTMLButtonElement>(null);
   const menu = React.useRef<HTMLDivElement>(null);
+  const resolvedWorkspace = workspace ?? {
+    ...workspaceIdentity({ workspacePath: path, importFolder: !path && label !== 'No project' ? label : undefined }),
+    isNoProject: !path && label === 'No project',
+  };
+  const iconPref = useWorkspaceIcon(path || null);
   React.useEffect(() => subscribeAppStorageKeys(isSidebarExpansionPreference, () => {
     setExpanded(readSidebarExpandedGroups().get(key) ?? true);
   }), [key]);
@@ -58,10 +66,11 @@ export function FocusFolder<T extends { id: string }>({
   const activeRows = (items: readonly T[]) => items.filter(row => activeIds.has(row.id));
   const visible = !expanded ? activeRows(rows)
     : showAll ? rows : [...rows.slice(0, FOLDER_PREVIEW_COUNT), ...activeRows(rows.slice(FOLDER_PREVIEW_COUNT))];
+  const hiddenCount = rows.length - visible.length;
 
   return (
     <section data-sidebar-section-group className="eterx-focus-folder">
-      <div className="eterx-focus-folder-header">
+      <div className="eterx-focus-folder-header" data-collapsed={!expanded ? 'true' : undefined}>
         <button
           ref={anchor}
           type="button"
@@ -83,21 +92,26 @@ export function FocusFolder<T extends { id: string }>({
             }
           }}
         >
-          <ChevronRight size={13} className="eterx-focus-folder-chevron" aria-hidden="true" />
-          <FolderClosed size={14} aria-hidden="true" />
-          <span className="truncate">{label}</span>
+          {resolvedWorkspace.isNoProject ? (
+            <SquareDashed size={15} strokeWidth={1.75} className="eterx-focus-no-project-icon shrink-0 opacity-70" aria-hidden="true" />
+          ) : (
+            <WorkspaceAvatar workspace={resolvedWorkspace} descriptor={resolvedWorkspace.avatar} preference={iconPref} size={16} />
+          )}
+          <span className="eterx-focus-folder-label truncate">{label}</span>
           {!expanded && dot && <span className="eterx-focus-folder-dot" data-kind={dot} role="img" aria-label={dotLabels[dot]} />}
+          {!expanded && rows.length > 0 && <span className="eterx-focus-folder-count">{rows.length}</span>}
+          <ChevronDown size={12.5} className="eterx-focus-folder-chevron" aria-hidden="true" />
         </button>
-        <span className="eterx-focus-folder-count">{rows.length}</span>
         <button className="eterx-focus-folder-add" type="button" onClick={onCreate} aria-label={`New chat in ${label}`} title={`New chat in ${label}`}>
-          <Plus size={15} aria-hidden="true" />
+          <Plus size={14} aria-hidden="true" />
         </button>
       </div>
       <div id={id} hidden={!visible.length}>
         {visible.map(renderRow)}
         {expanded && rows.length > FOLDER_PREVIEW_COUNT && (
           <button type="button" data-sidebar-tree-item="true" className="eterx-focus-show-more" onClick={() => setShowAll(!showAll)}>
-            {showAll ? 'Show fewer chats' : `Show ${rows.length - visible.length} more chats`}
+            <ChevronDown size={13} className={showAll ? 'rotate-180' : undefined} aria-hidden="true" />
+            <span>{showAll ? 'Show less' : `Show ${hiddenCount} more`}</span>
           </button>
         )}
       </div>
@@ -132,7 +146,7 @@ export function FocusFolder<T extends { id: string }>({
             </>
           )}
           <button type="button" role="menuitem" className="eterx-sidebar-action-item" onClick={() => { closeMenu(); onBrowse(); }}>
-            <FolderClosed size={14} aria-hidden="true" /> Show these chats
+            <Filter size={14} aria-hidden="true" /> Filter by {label}
           </button>
         </AdaptiveMenu>
       )}

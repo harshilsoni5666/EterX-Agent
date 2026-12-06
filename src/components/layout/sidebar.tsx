@@ -29,6 +29,7 @@ import { getAskUserResponseKey } from '../../lib/ask-user';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
 import { formatScheduledDateTime, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { FocusChatPreview, FocusRowContent, FocusRowTitle, FocusTaskRow, useFocusDeviceInfo, useSidebarFocus, type FocusRowVariant } from './sidebar-focus';
+import { FocusScrollArea } from './focus-scroll-area';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { FocusChatHover } from './sidebar-focus-hover';
@@ -342,7 +343,7 @@ const lightweightSidebarCss = `
     --sidebar-toggle-hover-bg: #191919;
     --sidebar-active-bg: #222222;
     --sidebar-toggle-active-bg: rgba(255, 255, 255, 0.105);
-    --sidebar-active-border: rgba(255, 255, 255, 0.08);
+    --sidebar-active-border: rgba(255, 255, 255, 0.10);
     --sidebar-active-fade: rgba(15, 15, 15, 0.96);
     --sidebar-menu-bg: #121212;
     --sidebar-menu-border: transparent;
@@ -361,7 +362,7 @@ const lightweightSidebarCss = `
     --sidebar-active-bg: #E8E8E8;
     --sidebar-toggle-active-bg: #DEDEDE;
     --sidebar-hover-border: transparent;
-    --sidebar-active-border: transparent;
+    --sidebar-active-border: rgba(0, 0, 0, 0.08);
     --sidebar-focus-ring: transparent;
     --sidebar-active-fade: #E8E8E8;
     --sidebar-menu-bg: #FFFFFF;
@@ -372,6 +373,11 @@ const lightweightSidebarCss = `
     --sidebar-time-text: rgba(75, 73, 69, 0.62);
     --sidebar-status-blue: #215d9a;
     animation: none !important;
+  }
+
+  :root[data-theme="light"] .eterx-sidebar-shell[data-focus-mode="true"] {
+    --sidebar-active-bg: #ffffff;
+    --sidebar-active-border: rgba(0, 0, 0, 0.09);
   }
 
   .eterx-sidebar-shell .eterx-sidebar-profile,
@@ -423,6 +429,51 @@ const lightweightSidebarCss = `
     --sidebar-focus-claude-color: #9d4c32;
   }
 
+  .eterx-focus-scroll-root {
+    position: relative;
+    display: flex;
+    flex: 1 1 0;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+
+  .eterx-focus-scrollbar-track {
+    position: absolute;
+    top: 4px;
+    right: 2px;
+    bottom: 4px;
+    width: 6px;
+    z-index: 15;
+    opacity: 0;
+    transition: opacity 220ms ease 250ms;
+    touch-action: none;
+  }
+
+  .eterx-focus-scrollbar-track:is([data-hovering], [data-scrolling], [data-dragging], :hover) {
+    opacity: 1;
+    transition-delay: 0ms;
+  }
+
+  .eterx-focus-scrollbar-thumb {
+    width: 100%;
+    border-radius: 9999px;
+    background: rgb(255 255 255 / 28%);
+    transition: background-color 120ms ease;
+    cursor: pointer;
+  }
+
+  .eterx-focus-scrollbar-track:is(:hover, [data-dragging]) .eterx-focus-scrollbar-thumb {
+    background: rgb(255 255 255 / 45%);
+  }
+
+  :root[data-theme="light"] .eterx-focus-scrollbar-thumb {
+    background: rgb(0 0 0 / 18%);
+  }
+
+  :root[data-theme="light"] .eterx-focus-scrollbar-track:is(:hover, [data-dragging]) .eterx-focus-scrollbar-thumb {
+    background: rgb(0 0 0 / 34%);
+  }
+
   .eterx-sidebar-focus-scroll {
     display: flex;
     flex-direction: column;
@@ -435,6 +486,8 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-unified {
     flex: 1 1 0;
+    width: 100%;
+    height: 100%;
     padding: 3px 8px 6px;
   }
 
@@ -466,6 +519,7 @@ const lightweightSidebarCss = `
     height: 0;
     margin: 0 6px;
     overflow: hidden;
+    border: 1px solid transparent;
     font-size: 10.5px;
     font-weight: 500;
     letter-spacing: 0.02em;
@@ -482,8 +536,9 @@ const lightweightSidebarCss = `
 
   .eterx-focus-drag-boundary[data-pinned-divider="true"] {
     height: 1px;
+    border: 0;
     margin: 4px 10px;
-    background: color-mix(in srgb, var(--sidebar-active-border) 55%, transparent);
+    background: color-mix(in srgb, var(--sidebar-active-border) 60%, transparent);
   }
 
   .eterx-focus-drag-boundary[data-visible="true"] {
@@ -500,7 +555,7 @@ const lightweightSidebarCss = `
     border-radius: 6px;
     color: var(--sidebar-status-blue);
     background: color-mix(in srgb, var(--sidebar-status-blue) 12%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sidebar-status-blue) 55%, transparent);
+    border-color: color-mix(in srgb, var(--sidebar-status-blue) 55%, transparent);
   }
 
   .eterx-focus-drag-boundary[data-drop-active="true"]::after {
@@ -513,13 +568,14 @@ const lightweightSidebarCss = `
     align-items: center;
     flex-shrink: 0;
     width: 100%;
-    padding: 8px 10px;
+    padding: 7px 9px;
+    border: 1px solid transparent;
     border-radius: 7px;
     text-align: left;
     cursor: pointer;
     content-visibility: auto;
     contain-intrinsic-block-size: auto 70px;
-    transition: background-color 140ms ease, opacity 150ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease, opacity 150ms ease;
   }
 
   .eterx-sidebar-focus-row[data-recede-working="true"]:not(:hover, :has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]) {
@@ -541,12 +597,12 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-row:is([aria-current="page"], [aria-pressed="true"]) {
     background: var(--sidebar-active-bg);
-    box-shadow: inset 0 0 0 1px var(--sidebar-active-border);
+    border-color: var(--sidebar-active-border);
   }
 
   .eterx-sidebar-focus-row[data-multi-selected="true"] {
     background: color-mix(in srgb, var(--sidebar-status-blue) 12%, var(--sidebar-active-bg));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sidebar-status-blue) 45%, transparent);
+    border-color: color-mix(in srgb, var(--sidebar-status-blue) 45%, transparent);
   }
 
   .eterx-sidebar-focus-card {
@@ -672,7 +728,7 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-row.eterx-sidebar-focus-row-slim {
     min-height: 36px;
-    padding: 0 10px;
+    padding: 0 9px;
     contain-intrinsic-block-size: auto 36px;
   }
 
@@ -702,15 +758,15 @@ const lightweightSidebarCss = `
     mask-image: linear-gradient(to bottom, transparent, black var(--focus-fade-top), black calc(100% - var(--focus-fade-bottom)), transparent);
   }
 
-  [data-desktop-focus-scroll][data-scroll-top] { --focus-fade-top: 9px; }
-  [data-desktop-focus-scroll][data-scroll-bottom] { --focus-fade-bottom: 9px; }
+  [data-desktop-focus-scroll][data-scroll-top] { --focus-fade-top: 14px; }
+  [data-desktop-focus-scroll][data-scroll-bottom] { --focus-fade-bottom: 14px; }
 
   .eterx-sidebar-focus-row[data-swept],
   .eterx-sidebar-focus-row[data-drop-position="inside"],
   .eterx-sidebar-focus-shelf[data-drop-active="true"] > .eterx-sidebar-focus-group,
   .eterx-focus-folder-drop[data-drop-active="true"] > .eterx-focus-folder > .eterx-focus-folder-header {
     background: var(--sidebar-active-bg);
-    box-shadow: inset 0 0 0 1px var(--sidebar-status-blue);
+    border-color: var(--sidebar-status-blue);
   }
 
   .eterx-sidebar-focus-row[data-drop-position="before"]::before,
@@ -750,46 +806,79 @@ const lightweightSidebarCss = `
   }
 
   .eterx-focus-folder {
-    margin: 0 2px;
+    margin: 4px 0 0;
   }
 
   .eterx-focus-folder-header {
     position: relative;
     display: flex;
     align-items: center;
-    color: var(--sidebar-muted-text);
+    min-height: 32px;
+    color: color-mix(in srgb, var(--sidebar-strong-text) 90%, transparent);
+    border: 1px solid transparent;
     border-radius: 7px;
-    padding-right: 5px;
-    min-height: 30px;
   }
 
-  .eterx-focus-folder-header:hover { background: var(--sidebar-hover-bg); }
-  .eterx-focus-folder-header button {
+  .eterx-focus-folder-header:hover { background: var(--sidebar-chat-hover-bg, var(--sidebar-hover-bg)); }
+  .eterx-focus-folder-header > button:first-child {
     display: flex;
-    align-items: center;
-    padding: 4px 6px;
-    gap: 5px;
-    cursor: pointer;
-  }
-
-  .eterx-focus-folder-header button:first-child {
     min-width: 0;
     flex: 1;
-    font-size: 12px;
+    align-items: center;
+    height: 32px;
+    padding: 0 9px;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
   }
 
-  .eterx-focus-folder-chevron { flex-shrink: 0; }
-  .eterx-focus-folder-header [aria-expanded="true"] .eterx-focus-folder-chevron { transform: rotate(90deg); }
+  .eterx-focus-folder-chevron {
+    flex-shrink: 0;
+    color: var(--sidebar-muted-text);
+    transition: transform 140ms ease;
+  }
+  .eterx-focus-folder-header[data-collapsed="true"] .eterx-focus-folder-chevron { transform: rotate(-90deg); }
 
   .eterx-focus-folder-count {
-    font-size: 11px;
-    margin-right: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--sidebar-muted-text);
     font-variant-numeric: tabular-nums;
   }
 
-  .eterx-focus-folder-header > .eterx-focus-folder-add { display: none; }
-  .eterx-focus-folder-header:is(:hover, :focus-within) > .eterx-focus-folder-add { display: flex; }
-  .eterx-focus-folder-header:is(:hover, :focus-within) > .eterx-focus-folder-count { display: none; }
+  .eterx-focus-folder-add {
+    position: absolute;
+    right: 24px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    color: var(--sidebar-muted-text);
+    opacity: 0;
+    pointer-events: none;
+    cursor: pointer;
+    transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
+  }
+
+  .eterx-focus-folder-add:hover {
+    color: var(--sidebar-strong-text);
+    background: color-mix(in srgb, var(--sidebar-strong-text) 9%, transparent);
+  }
+
+  .eterx-focus-folder-header:is(:hover, :has(:focus-visible)) > .eterx-focus-folder-add {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .eterx-focus-folder-header:is(:hover, :has(:focus-visible)) .eterx-focus-folder-count {
+    opacity: 0;
+  }
 
   .eterx-focus-folder-dot {
     border-radius: 50%;
@@ -799,20 +888,59 @@ const lightweightSidebarCss = `
     background: var(--sidebar-status-blue);
   }
 
-  .eterx-focus-folder-dot[data-kind="failed"],
-  .eterx-focus-folder-dot[data-kind="attention"] { background: var(--sidebar-focus-error); }
+  .eterx-focus-folder-dot[data-kind="failed"] { background: var(--sidebar-focus-error); }
+  .eterx-focus-folder-dot[data-kind="attention"] { background: var(--sidebar-focus-schedule); }
+  .eterx-focus-folder-dot[data-kind="unread"] { background: var(--sidebar-focus-done); }
   .eterx-focus-folder-dot[data-kind="working"] { background: var(--sidebar-focus-working); }
-  .eterx-focus-folder > div:not(.eterx-focus-folder-header) { padding-left: 12px; }
+  .eterx-focus-folder > div:not(.eterx-focus-folder-header) .eterx-sidebar-focus-row { padding-left: 33px; }
 
   .eterx-focus-show-more {
-    align-self: start;
-    padding: 5px 8px;
-    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px 0 33px;
+    border-radius: 7px;
     color: var(--sidebar-muted-text);
     cursor: pointer;
-    font-size: 11px;
+    font-size: 12px;
+    transition: color 120ms ease, background-color 120ms ease;
   }
-  .eterx-focus-show-more:hover { background: var(--sidebar-hover-bg); }
+  .eterx-focus-show-more:hover {
+    background: var(--sidebar-chat-hover-bg, var(--sidebar-hover-bg));
+    color: var(--sidebar-strong-text);
+  }
+
+  .eterx-focus-empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 24px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: color-mix(in srgb, var(--sidebar-muted-text) 78%, transparent);
+  }
+
+  .eterx-focus-empty-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--sidebar-active-border);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--sidebar-muted-text);
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .eterx-focus-empty-action:hover {
+    background: var(--sidebar-chat-hover-bg, var(--sidebar-hover-bg));
+    color: var(--sidebar-strong-text);
+  }
 
   .eterx-sidebar-focus-card[data-compact] {
     row-gap: 1px;
@@ -3364,6 +3492,7 @@ export const Sidebar = React.memo<SidebarProps>(
             folderKey={key}
             label={folder.label}
             path={folder.path}
+            workspace={folder.rows[0] ? getWorkspace(folder.rows[0]) : undefined}
             pinned={navigationPreferences.pinnedProjects.has(key)}
             rows={folder.rows}
             activeIds={activeChatIds}
@@ -3485,11 +3614,20 @@ export const Sidebar = React.memo<SidebarProps>(
     const pinned = focusSections.find(section => section.id === 'pinned');
     const attention = focusSections.find(section => section.id === 'attention')!;
     const shelves = focusSections.filter(section => section.id !== 'pinned' && section.id !== 'attention');
+    const workingCount = focusGroups.working.length + unlinkedTasks.working.length;
+    const snoozedCount = focusGroups.snoozed.length + unlinkedTasks.snoozed.length;
+    const settledTotal = focusGroups.settled.length + unlinkedTasks.settled.length;
     const firstBottomShelfId = shelves.find(section => section.count > 0 || section.id === 'settled')?.id;
     const pinnedCount = (pinned?.chats.length ?? 0) + (pinned?.tasks.length ?? 0);
     const showPinnedDivider = pinnedCount > 0 && (attention.chats.length > 0 || attention.tasks.length > 0);
+    const hasTopItems = hasFreshDraft || pinnedCount > 0 || attention.chats.length > 0 || attention.tasks.length > 0;
+    const showScopedEmpty = historyStatus === 'ready' && !hasTopItems && workingCount === 0 && snoozedCount === 0;
+    const activeFilterName = selectedImportFolder
+      || (selectedProjectPath
+        ? (navigationPreferences.projectNames.get(chatWorkspaceKey(selectedProjectPath)) || chatWorkspaceName(selectedProjectPath))
+        : null);
     return (
-      <div
+      <FocusScrollArea
         className="eterx-sidebar-focus-scroll eterx-sidebar-focus-unified"
         data-sidebar-chat-scroll
         data-desktop-focus-scroll={desktopFocus || undefined}
@@ -3585,9 +3723,31 @@ export const Sidebar = React.memo<SidebarProps>(
             {focusDragging && <span>Active</span>}
           </div>
         )}
+        {showScopedEmpty && isProjectPending ? (
+          <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
+            <SidebarLoadingSpinner className="h-4 w-4" /> Switching chat view…
+          </div>
+        ) : showScopedEmpty && (activeFilterName || settledTotal === 0) && (
+          <div className="eterx-focus-empty-state eterx-focus-list-empty">
+            <span>
+              {activeFilterName
+                ? (settledTotal > 0 ? `No active chats in ${activeFilterName}` : `No chats in ${activeFilterName} yet`)
+                : (FOCUS_GROUPS.find(group => group.id === 'attention')?.empty || 'No chats waiting for you')}
+            </span>
+            {activeFilterName && (
+              <button
+                type="button"
+                className="eterx-focus-empty-action"
+                onClick={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
+              >
+                Show all projects
+              </button>
+            )}
+          </div>
+        )}
         {(attention.chats.length > 0 || attention.tasks.length > 0) && renderFocusRows(attention)}
         {shelves.map(section => renderFocusShelf(section, section.id === firstBottomShelfId))}
-      </div>
+      </FocusScrollArea>
     );
   };
 
@@ -3763,16 +3923,14 @@ export const Sidebar = React.memo<SidebarProps>(
               >
                 <ChatHistoryNotice status={historyStatus} onRetry={retryHistory}
                   className="mx-1 my-2 rounded-xl px-3 py-2 text-[var(--sidebar-muted-text)]" />
-                {historyStatus === 'ready' && (focusMode ? !hasFreshDraft && focusSections.every(section => section.count === 0)
-                  : (isSelectMode || !navigation.allChats) && displayedChats.length === 0 && !navigationPreferences.showArchivedChats) && (
+                {historyStatus === 'ready' && !focusMode && (isSelectMode || !navigation.allChats) && displayedChats.length === 0 && !navigationPreferences.showArchivedChats && (
                   isProjectPending ? (
                     <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
                       <SidebarLoadingSpinner className="h-4 w-4" /> Switching chat view…
                     </div>
                   ) : (
                     <div className="eterx-sidebar-empty eterx-focus-list-empty px-3 py-2 text-[12.5px] text-[var(--sidebar-muted-text)]">
-                      {focusMode ? FOCUS_GROUPS.find(group => group.id === 'attention')?.empty
-                        : selectedImportFolder ? 'No chats in this folder yet' : selectedProjectPath ? 'No chats in this project yet' : 'No recent chats'}
+                      {selectedImportFolder ? 'No chats in this folder yet' : selectedProjectPath ? 'No chats in this project yet' : 'No recent chats'}
                     </div>
                   )
                 )}

@@ -132,7 +132,7 @@ export function CustomSnoozeDialog({ open, title, isLiveRun = false, onClose, on
           </button>
         </div>
 
-        <div className="mb-3 grid grid-cols-2 gap-1 rounded-[10px] bg-black/15 p-1">
+        <div className="mb-3 grid grid-cols-2 gap-1 rounded-[10px] bg-[color-mix(in_srgb,var(--composer-menu-ink)_7%,transparent)] p-1">
           <button
             type="button"
             onClick={() => { setMode('duration'); setError(''); }}

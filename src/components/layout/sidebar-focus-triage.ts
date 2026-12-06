@@ -12,7 +12,7 @@ import { useEventCallback } from '../../lib/use-event-callback';
 type FocusAction = 'settle' | 'unsettle' | 'snooze' | 'unsnooze';
 const actionLabels: Record<FocusAction, string> = {
   settle: 'Settled',
-  unsettle: 'Restored to Focus',
+  unsettle: 'Un-settled',
   snooze: 'Snoozed',
   unsnooze: 'Woke',
 };
