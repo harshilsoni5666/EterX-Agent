@@ -3,28 +3,46 @@ import { createPortal } from 'react-dom';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
 import { GitCommitHorizontal } from 'lucide-react';
 import type { ChatCommitReceipt } from '../../lib/git/chat-commits';
+import { useVisibleWorkspaceLease } from '../../lib/sidebar-focus-signals';
 
 type PreviewKind = 'chat' | 'commits';
-const CHAT_HOVER_DELAY = 900;
-const COMMIT_HOVER_DELAY = 400;
+const CHAT_HOVER_DELAY = 520;
+const COMMIT_HOVER_DELAY = 300;
+const PREFETCH_HOVER_DELAY = 150;
+const CLOSE_BRIDGE_DELAY = 140;
+
 export const focusRowExit = {
   opacity: [1, 1, 0],
-  transition: { duration: 0.44, times: [0, 0.55, 1] },
+  transition: { duration: 0.36, times: [0, 0.55, 1] },
 };
 
 const COMMIT_BADGE = '[data-focus-commit-badge]';
+const INTERACTIVE_SKIP = 'button, input, textarea, [role="menu"], [data-schedule-controls]';
 
 function previewKind(target: EventTarget | null): PreviewKind | null {
   if (!(target instanceof Element)) return null;
   if (target.closest(COMMIT_BADGE)) return 'commits';
-  return target.closest('button, input, textarea, [role="menu"], [data-schedule-controls]') ? null : 'chat';
+  return target.closest(INTERACTIVE_SKIP) ? null : 'chat';
 }
 
-export function FocusChatHover({ children, preview, commits, disabled: preventPreview }: {
+export function FocusChatHover({
+  children,
+  preview,
+  commits,
+  disabled: preventPreview,
+  onIntentPrefetch,
+  workspacePath,
+  desktop = false,
+  workspaceSignalsEnabled = false,
+}: {
   children: React.ReactElement<{ 'aria-describedby'?: string }>;
   preview: React.ReactNode;
   commits: ChatCommitReceipt[];
   disabled: boolean;
+  onIntentPrefetch?: () => void;
+  workspacePath?: string | null;
+  desktop?: boolean;
+  workspaceSignalsEnabled?: boolean;
 }) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
@@ -33,18 +51,37 @@ export function FocusChatHover({ children, preview, commits, disabled: preventPr
   const row = React.useRef<HTMLDivElement>(null);
   const panel = React.useRef<HTMLDivElement>(null);
   const timer = React.useRef<number | undefined>(undefined);
+  const closeTimer = React.useRef<number | undefined>(undefined);
+  const prefetchTimer = React.useRef<number | undefined>(undefined);
   const hoverKind = React.useRef<PreviewKind | null>(null);
   const [open, setOpen] = React.useState<PreviewKind | null>(null);
   const [position, setPosition] = React.useState<{ left: number; top: number } | null>(null);
+  useVisibleWorkspaceLease(row, workspacePath, desktop && present && workspaceSignalsEnabled);
+
+  const clearTimers = React.useCallback(() => {
+    window.clearTimeout(timer.current);
+    window.clearTimeout(closeTimer.current);
+    window.clearTimeout(prefetchTimer.current);
+  }, []);
 
   const dismiss = React.useCallback(() => {
-    clearTimeout(timer.current);
+    clearTimers();
     hoverKind.current = null;
     setOpen(null);
     setPosition(null);
-  }, []);
+  }, [clearTimers]);
 
-  React.useEffect(() => () => clearTimeout(timer.current), []);
+  const scheduleDismiss = React.useCallback(() => {
+    window.clearTimeout(timer.current);
+    window.clearTimeout(prefetchTimer.current);
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => {
+      if (panel.current?.matches(':hover') || row.current?.matches(':hover')) return;
+      dismiss();
+    }, CLOSE_BRIDGE_DELAY);
+  }, [dismiss]);
+
+  React.useEffect(() => () => clearTimers(), [clearTimers]);
   React.useEffect(() => {
     if (disabled || (open === 'commits' && !commits.length)) dismiss();
   }, [commits.length, disabled, dismiss, open]);
@@ -81,7 +118,13 @@ export function FocusChatHover({ children, preview, commits, disabled: preventPr
     observer?.observe(trigger);
     observer?.observe(popover);
     const dismissOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !row.current?.contains(event.target)) dismiss();
+      if (
+        event.target instanceof Node
+        && !row.current?.contains(event.target)
+        && !panel.current?.contains(event.target)
+      ) {
+        dismiss();
+      }
     };
     window.addEventListener('resize', place);
     window.addEventListener('scroll', dismiss, true);
@@ -97,7 +140,8 @@ export function FocusChatHover({ children, preview, commits, disabled: preventPr
 
   const show = (kind: PreviewKind) => {
     if (disabled || (kind === 'commits' && !commits.length)) return;
-    clearTimeout(timer.current);
+    window.clearTimeout(timer.current);
+    window.clearTimeout(closeTimer.current);
     if (kind !== open) setPosition(null);
     setOpen(kind);
   };
@@ -108,26 +152,43 @@ export function FocusChatHover({ children, preview, commits, disabled: preventPr
       className="eterx-focus-preview-anchor"
       inert={!present}
       data-focus-leaving={!present || undefined}
-      layout={reducedMotion ? false : "position"}
-      exit={reducedMotion ? undefined : focusRowExit}
+      layout={desktop || reducedMotion ? false : 'position'}
+      exit={desktop || reducedMotion ? undefined : focusRowExit}
       onPointerOver={event => {
         if (disabled || event.pointerType !== 'mouse' || event.buttons) return;
+        window.clearTimeout(closeTimer.current);
         const kind = previewKind(event.target);
         if (kind === hoverKind.current) return;
-        dismiss();
+        window.clearTimeout(timer.current);
+        window.clearTimeout(prefetchTimer.current);
         hoverKind.current = kind;
-        if (!kind) return;
+        if (!kind) {
+          dismiss();
+          return;
+        }
+        if (onIntentPrefetch) prefetchTimer.current = window.setTimeout(onIntentPrefetch, PREFETCH_HOVER_DELAY);
         timer.current = window.setTimeout(() => show(kind), kind === 'commits' ? COMMIT_HOVER_DELAY : CHAT_HOVER_DELAY);
       }}
-      onPointerLeave={dismiss}
+      onPointerLeave={event => {
+        hoverKind.current = null;
+        if (event.pointerType === 'mouse') scheduleDismiss();
+        else dismiss();
+      }}
       onWheel={dismiss}
-      onPointerDown={dismiss}
+      onPointerDown={() => {
+        onIntentPrefetch?.();
+        dismiss();
+      }}
       onFocusCapture={event => {
         if (!event.target.matches(':focus-visible')) return;
         const kind = previewKind(event.target);
         if (kind) show(kind);
       }}
-      onBlurCapture={dismiss}
+      onBlurCapture={event => {
+        const nextTarget = event.relatedTarget as Node | null;
+        if (nextTarget && (row.current?.contains(nextTarget) || panel.current?.contains(nextTarget))) return;
+        dismiss();
+      }}
       onClickCapture={event => {
         if (!(event.target instanceof Element) || !event.target.closest(COMMIT_BADGE)) return;
         show('commits');
@@ -144,10 +205,15 @@ export function FocusChatHover({ children, preview, commits, disabled: preventPr
         <div
           ref={panel}
           id={id}
-          role="tooltip"
-          className="eterx-focus-preview"
+          role="dialog"
+          aria-label={open === 'commits' ? 'Chat commits' : 'Chat preview'}
+          className="eterx-focus-preview eterx-focus-preview-interactive"
           data-kind={open}
           style={position || { visibility: 'hidden' }}
+          onPointerEnter={() => window.clearTimeout(closeTimer.current)}
+          onPointerLeave={event => {
+            if (event.pointerType === 'mouse') scheduleDismiss();
+          }}
         >
           {open === 'chat' ? preview : (
             <ul className="eterx-focus-preview-commits" aria-label="Chat commits">
