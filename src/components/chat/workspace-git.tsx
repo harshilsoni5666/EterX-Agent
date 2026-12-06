@@ -130,16 +130,30 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
     root: linkedItem?.scope.root || repositoryRoot || root, remote: linkedItem?.scope.remote ?? remote,
   }), [linkedItem?.scope.root, linkedItem?.scope.remote, repositoryRoot, root, remote]);
   const developmentViewKey = JSON.stringify([current?.root, remote, linkNavigation, linkedItem?.scope]);
-  const [visitedDevViews, setVisitedDevViews] = useState<Set<'issues' | 'pull-requests'>>(() =>
-    view === 'issues' || view === 'pull-requests' ? new Set([view]) : new Set(),
-  );
+  const [visitedDevState, setVisitedDevState] = useState<{
+    scopeKey: string;
+    views: Set<'issues' | 'pull-requests'>;
+  }>(() => ({
+    scopeKey: developmentViewKey,
+    views: view === 'issues' || view === 'pull-requests' ? new Set([view]) : new Set(),
+  }));
+  const visitedDevViews = visitedDevState.scopeKey === developmentViewKey
+    ? visitedDevState.views
+    : view === 'issues' || view === 'pull-requests'
+      ? new Set<'issues' | 'pull-requests'>([view])
+      : new Set<'issues' | 'pull-requests'>();
   useEffect(() => {
-    setVisitedDevViews(view === 'issues' || view === 'pull-requests' ? new Set([view]) : new Set());
-  }, [developmentViewKey]);
-  useEffect(() => {
-    if (view !== 'issues' && view !== 'pull-requests') return;
-    setVisitedDevViews(current => current.has(view) ? current : new Set([...current, view]));
-  }, [view]);
+    setVisitedDevState(current => {
+      const base = current.scopeKey === developmentViewKey ? current.views : new Set<'issues' | 'pull-requests'>();
+      if (view !== 'issues' && view !== 'pull-requests') {
+        return current.scopeKey === developmentViewKey ? current : { scopeKey: developmentViewKey, views: base };
+      }
+      if (current.scopeKey === developmentViewKey && base.has(view)) return current;
+      const next = new Set(base);
+      next.add(view);
+      return { scopeKey: developmentViewKey, views: next };
+    });
+  }, [developmentViewKey, view]);
   const listKey = JSON.stringify([current?.root, view]);
   const list = lists?.key === listKey ? lists : null;
   const selectionKey = JSON.stringify([root, selection, current?.revision, nonce]);
