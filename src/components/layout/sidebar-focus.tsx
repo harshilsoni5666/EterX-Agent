@@ -1,11 +1,13 @@
 import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
 import {
-  AlarmClock, Bot, CircleAlert, CircleCheck, CircleDashed, CirclePause, CircleStop,
-  Clock3, ExternalLink, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest,
-  Hourglass, MessageCircleQuestionMark, PencilLine, Pin, PinOff, RefreshCw, Server, ShieldAlert,
-  SquareDashed, Target, Terminal,
+  AlarmClock, ArrowRightLeft, Bot, CircleAlert, CircleCheck, CircleDashed, CircleDotDashed, CirclePause, CircleStop,
+  Clock3, Cloud, ExternalLink, FolderGit2, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest,
+  Laptop, MessageCircleQuestionMark, Monitor, Pin, PinOff, RefreshCw, Server, ShieldAlert,
+  SquareDashed, SquarePen, Target, Terminal,
 } from 'lucide-react';
+import { appStorage, appStorageReady } from '../../lib/client-storage';
+import { isDeviceMachineKind, normalizeDeviceName, type DeviceMachineKind } from '../../lib/device-identity';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
@@ -149,21 +151,125 @@ export function FocusRowTitle({ title, wrapTwoLines = false }: { title: string; 
   );
 }
 
-export function useFocusDeviceName(enabled: boolean) {
-  const [name, setName] = React.useState<string>();
+const FOCUS_DEVICE_CACHE_KEY = 'eterx.focus.deviceInfo';
+
+interface FocusDeviceInfo {
+  name: string;
+  kind: DeviceMachineKind;
+}
+
+let cachedFocusDeviceInfo: FocusDeviceInfo | null = null;
+
+function readStoredFocusDeviceInfo(): FocusDeviceInfo | null {
+  if (cachedFocusDeviceInfo) return cachedFocusDeviceInfo;
+  try {
+    const raw = appStorage.getItem(FOCUS_DEVICE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { name?: unknown; kind?: unknown };
+    const name = typeof parsed?.name === 'string' ? normalizeDeviceName(parsed.name) : null;
+    if (!name) return null;
+    const info: FocusDeviceInfo = {
+      name,
+      kind: isDeviceMachineKind(parsed.kind) ? parsed.kind : 'server',
+    };
+    cachedFocusDeviceInfo = info;
+    return info;
+  } catch {
+    return null;
+  }
+}
+
+function persistFocusDeviceInfo(info: FocusDeviceInfo) {
+  cachedFocusDeviceInfo = info;
+  try {
+    appStorage.setItem(FOCUS_DEVICE_CACHE_KEY, JSON.stringify(info));
+  } catch {
+    // Storage quota errors must never break sidebar rendering.
+  }
+}
+
+export function FocusMachineIcon({
+  kind = 'server',
+  size = 13.5,
+  className,
+}: {
+  kind?: DeviceMachineKind;
+  size?: number;
+  className?: string;
+}) {
+  if (kind === 'laptop') return <Laptop size={size} strokeWidth={1.65} className={className} aria-hidden="true" />;
+  if (kind === 'desktop' || kind === 'mac-mini' || kind === 'mac-studio') {
+    return <Monitor size={size} strokeWidth={1.65} className={className} aria-hidden="true" />;
+  }
+  if (kind === 'cloud') return <Cloud size={size} strokeWidth={1.65} className={className} aria-hidden="true" />;
+  return <Server size={size} strokeWidth={1.65} className={className} aria-hidden="true" />;
+}
+
+/** Resolve the host machine's real name and icon classification across Electron and local web runtime. */
+export function useFocusDeviceInfo(enabled: boolean): FocusDeviceInfo {
+  const [info, setInfo] = React.useState<FocusDeviceInfo | null>(() => readStoredFocusDeviceInfo());
+
   React.useEffect(() => {
-    if (!enabled || name) return;
+    if (!enabled) return;
+    let mounted = true;
+
+    void appStorageReady.then(() => {
+      if (!mounted) return;
+      const stored = readStoredFocusDeviceInfo();
+      if (stored) {
+        setInfo(current => (current?.name === stored.name && current?.kind === stored.kind ? current : stored));
+      }
+    });
+
     const bridge = (window as Window & {
       electronAPI?: { getDeviceName?: () => Promise<string | null> };
     }).electronAPI;
-    let mounted = true;
-    void bridge?.getDeviceName?.().then(deviceName => {
-      const trimmedName = deviceName?.trim();
-      if (mounted && trimmedName) setName(trimmedName);
-    }).catch(() => undefined);
-    return () => { mounted = false; };
-  }, [enabled, name]);
-  return name ?? 'Local device';
+
+    const applyUpdate = (nextName: string | null | undefined, nextKind?: DeviceMachineKind) => {
+      if (!mounted) return;
+      const cleanName = normalizeDeviceName(nextName);
+      if (!cleanName) return;
+      setInfo(current => {
+        const merged: FocusDeviceInfo = {
+          name: cleanName,
+          kind: nextKind ?? current?.kind ?? 'server',
+        };
+        if (current?.name === merged.name && current?.kind === merged.kind) return current;
+        persistFocusDeviceInfo(merged);
+        return merged;
+      });
+    };
+
+    void bridge?.getDeviceName?.().then(deviceName => applyUpdate(deviceName)).catch(() => undefined);
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    void fetch('/api/device', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller?.signal,
+    })
+      .then(async response => {
+        if (!response.ok) return null;
+        return response.json() as Promise<{ name?: string; kind?: unknown }>;
+      })
+      .then(payload => {
+        if (!payload) return;
+        const kind = isDeviceMachineKind(payload.kind) ? payload.kind : undefined;
+        applyUpdate(payload.name, kind);
+      })
+      .catch(() => undefined);
+
+    return () => {
+      mounted = false;
+      controller?.abort();
+    };
+  }, [enabled]);
+
+  return info ?? { name: 'Local device', kind: 'server' };
+}
+
+export function useFocusDeviceName(enabled: boolean) {
+  return useFocusDeviceInfo(enabled).name;
 }
 
 export function useSidebarFocus<T extends FocusChat>({
@@ -428,7 +534,7 @@ const statusStyles = {
   working: { label: 'Working', icon: CircleDashed },
   approval: { label: 'Approval', icon: ShieldAlert },
   input: { label: 'Input', icon: MessageCircleQuestionMark },
-  waiting: { label: 'Waiting', icon: Hourglass },
+  waiting: { label: 'Waiting', icon: CircleDotDashed },
   goal: { label: 'Goal', icon: Target },
   limited: { label: 'Limited', icon: Gauge },
   done: { label: 'Done', icon: CircleCheck },
@@ -534,6 +640,8 @@ function FocusWorkspaceLabel({
 export function FocusChatPreview({
   title,
   workspace,
+  deviceName,
+  deviceKind = 'server',
   status,
   settled,
   date,
@@ -544,12 +652,16 @@ export function FocusChatPreview({
   task,
   nextRunAt,
   branchInfo,
+  worktree,
+  terminalCount = 0,
   developmentSummary,
   hasUnsentDraft,
   onOpenDevelopmentLink,
 }: {
   title: string;
   workspace: FocusWorkspace;
+  deviceName?: string;
+  deviceKind?: DeviceMachineKind;
   status?: FocusStatus;
   settled: boolean;
   date?: string;
@@ -560,6 +672,8 @@ export function FocusChatPreview({
   task?: ScheduledTaskRecord;
   nextRunAt?: number;
   branchInfo?: WorkspaceBranchInfo;
+  worktree?: boolean;
+  terminalCount?: number;
   developmentSummary?: ChatDevelopmentSummary;
   hasUnsentDraft?: boolean;
   onOpenDevelopmentLink?: (link: DevelopmentLink) => void;
@@ -568,80 +682,117 @@ export function FocusChatPreview({
   const activeBranch = branchInfo?.branch || commitBranch;
   const branchMismatch = Boolean(commitBranch && branchInfo?.branch && commitBranch !== branchInfo.branch);
   const statusLabel = settled ? 'Settled' : status ? statusStyles[status].label : undefined;
+  const previousProviderNames = providerHistory
+    ?.filter(item => item.provider !== (model?.provider || fallback))
+    .map(item => (item.provider === 'anthropic' ? 'Claude' : providerLabel(item.provider))) ?? [];
+  const hasFooterLinks = Boolean(
+    (developmentSummary?.pullRequests.length ?? 0) > 0 || (developmentSummary?.issues.length ?? 0) > 0,
+  );
 
   return (
     <div className="eterx-focus-preview-details">
       <strong>{title}</strong>
-      <div className="eterx-focus-preview-line"><FocusWorkspaceLabel workspace={workspace} /></div>
-      {activeBranch && (
-        <div className="eterx-focus-preview-line" aria-label={'Git branch ' + activeBranch}>
-          <GitBranch size={14} aria-hidden="true" />
-          <span>{activeBranch}{branchMismatch ? ` (committed on ${commitBranch})` : ''}</span>
-        </div>
-      )}
-      {(model || fallback) && (
-        <div className="eterx-focus-preview-line">
-          <FocusProvider model={model} fallback={fallback} />
-          <span>
-            {model?.modelId ? modelLabel(model.modelId) : fallback === 'anthropic' ? 'Claude' : 'Codex'}
-            {providerHistory && providerHistory.length > 0
-              ? ` · from ${providerHistory.map(p => providerLabel(p.provider)).join(', ')}`
-              : ''}
-          </span>
-        </div>
-      )}
-      {hasUnsentDraft && (
-        <div className="eterx-focus-preview-line">
-          <PencilLine size={14} aria-hidden="true" />
-          <span>Unsent draft in composer</span>
-        </div>
-      )}
-      {developmentSummary?.pullRequests.slice(0, 3).map(link => (
-        <button
-          key={`pr:${link.target.key}:${link.item.id}`}
-          type="button"
-          className="eterx-focus-preview-link"
-          onClick={event => {
-            event.stopPropagation();
-            if (onOpenDevelopmentLink) onOpenDevelopmentLink(link);
-            else if (link.item.url) window.open(link.item.url, '_blank', 'noopener');
-          }}
-        >
-          <GitPullRequest size={13.5} aria-hidden="true" />
-          <span className="truncate">{link.item.label || `#${link.item.id}`} · {link.item.title}</span>
-          <ExternalLink size={11.5} className="ms-auto shrink-0 opacity-60" aria-hidden="true" />
-        </button>
-      ))}
-      {developmentSummary?.issues.slice(0, 2).map(link => (
-        <button
-          key={`issue:${link.target.key}:${link.item.id}`}
-          type="button"
-          className="eterx-focus-preview-link"
-          onClick={event => {
-            event.stopPropagation();
-            onOpenDevelopmentLink?.(link);
-          }}
-        >
-          <CircleAlert size={13.5} aria-hidden="true" />
-          <span className="truncate">{link.item.label || link.item.id} · {link.item.title}</span>
-        </button>
-      ))}
-      {task && task.title !== title && (
-        <div className="eterx-focus-preview-line"><AlarmClock size={14} aria-hidden="true" /><span>{task.title}</span></div>
-      )}
-      {task && (
-        <div className="eterx-focus-preview-line"><span>{task.agentName}{task.lastError ? ` · ${task.lastError}` : ''}</span></div>
-      )}
-      {nextRunAt !== undefined && (
-        <div className="eterx-focus-preview-line">
-          <AlarmClock size={14} aria-hidden="true" />
-          <span>{formatFocusDate(nextRunAt)}{task?.recurrence && !['none', 'once'].includes(task.recurrence) ? ' · ' + task.recurrence : ''}</span>
-        </div>
-      )}
-      {(statusLabel || date) && (
-        <div className="eterx-focus-preview-line eterx-focus-preview-date">
-          <Clock3 size={14} aria-hidden="true" />
-          <span>{[statusLabel, date].filter(Boolean).join(' · ')}</span>
+      <div className="eterx-focus-preview-body">
+        <div className="eterx-focus-preview-line"><FocusWorkspaceLabel workspace={workspace} showCustomIcon /></div>
+        {deviceName && (
+          <div className="eterx-focus-preview-line">
+            <FocusMachineIcon kind={deviceKind} size={13} />
+            <span>{deviceName}</span>
+          </div>
+        )}
+        {activeBranch && (
+          <div className="eterx-focus-preview-line" aria-label={'Git branch ' + activeBranch}>
+            <GitBranch size={13} aria-hidden="true" />
+            <span>{activeBranch}</span>
+          </div>
+        )}
+        {worktree && (
+          <div className="eterx-focus-preview-line">
+            <FolderGit2 size={13} aria-hidden="true" />
+            <span>Git worktree checkout</span>
+          </div>
+        )}
+        {branchMismatch && (
+          <div className="eterx-focus-preview-line eterx-focus-preview-warning">
+            <CircleAlert size={13} aria-hidden="true" />
+            <span>You’re currently checked out on another branch ({branchInfo?.branch}).</span>
+          </div>
+        )}
+        {(model || fallback) && (
+          <div className="eterx-focus-preview-line">
+            <FocusProvider model={model} fallback={fallback} />
+            <span>{model?.modelId ? modelLabel(model.modelId) : fallback === 'anthropic' ? 'Claude' : 'Codex'}</span>
+          </div>
+        )}
+        {previousProviderNames.length > 0 && (
+          <div className="eterx-focus-preview-line">
+            <ArrowRightLeft size={13} aria-hidden="true" />
+            <span>Handed off from {previousProviderNames.join(', ')}</span>
+          </div>
+        )}
+        {terminalCount > 0 && (
+          <div className="eterx-focus-preview-line">
+            <Terminal size={13} aria-hidden="true" />
+            <span>{terminalCount} {terminalCount === 1 ? 'terminal process running' : 'terminal processes running'}</span>
+          </div>
+        )}
+        {hasUnsentDraft && (
+          <div className="eterx-focus-preview-line eterx-focus-preview-warning">
+            <SquarePen size={13} aria-hidden="true" />
+            <span>Unsent draft in composer</span>
+          </div>
+        )}
+        {task && task.title !== title && (
+          <div className="eterx-focus-preview-line"><AlarmClock size={13} aria-hidden="true" /><span>{task.title}</span></div>
+        )}
+        {task && (
+          <div className="eterx-focus-preview-line"><span>{task.agentName}{task.lastError ? ` · ${task.lastError}` : ''}</span></div>
+        )}
+        {nextRunAt !== undefined && (
+          <div className="eterx-focus-preview-line">
+            <AlarmClock size={13} aria-hidden="true" />
+            <span>{formatFocusDate(nextRunAt)}{task?.recurrence && !['none', 'once'].includes(task.recurrence) ? ' · ' + task.recurrence : ''}</span>
+          </div>
+        )}
+        {(statusLabel || date) && (
+          <div className="eterx-focus-preview-line eterx-focus-preview-date">
+            <Clock3 size={13} aria-hidden="true" />
+            <span>{[statusLabel, date].filter(Boolean).join(' · ')}</span>
+          </div>
+        )}
+      </div>
+      {hasFooterLinks && (
+        <div className="eterx-focus-preview-footer">
+          {developmentSummary?.pullRequests.slice(0, 3).map(link => (
+            <button
+              key={`pr:${link.target.key}:${link.item.id}`}
+              type="button"
+              className="eterx-focus-preview-link"
+              onClick={event => {
+                event.stopPropagation();
+                if (onOpenDevelopmentLink) onOpenDevelopmentLink(link);
+                else if (link.item.url) window.open(link.item.url, '_blank', 'noopener');
+              }}
+            >
+              <GitPullRequest size={13} aria-hidden="true" />
+              <span className="truncate">{link.item.label || `#${link.item.id}`} · {link.item.title}</span>
+              <ExternalLink size={11.5} className="ms-auto shrink-0 opacity-60" aria-hidden="true" />
+            </button>
+          ))}
+          {developmentSummary?.issues.slice(0, 2).map(link => (
+            <button
+              key={`issue:${link.target.key}:${link.item.id}`}
+              type="button"
+              className="eterx-focus-preview-link"
+              onClick={event => {
+                event.stopPropagation();
+                onOpenDevelopmentLink?.(link);
+              }}
+            >
+              <CircleAlert size={13} aria-hidden="true" />
+              <span className="truncate">{link.item.label || link.item.id} · {link.item.title}</span>
+            </button>
+          ))}
         </div>
       )}
     </div>
@@ -669,6 +820,7 @@ export function FocusRowContent({
   now,
   title,
   deviceName,
+  deviceKind = 'server',
   startedAt,
   model,
   providerHistory,
@@ -702,6 +854,7 @@ export function FocusRowContent({
   now?: number;
   title: React.ReactNode;
   deviceName: string;
+  deviceKind?: DeviceMachineKind;
   startedAt?: number;
   model?: ModelSelectorEntry | null;
   providerHistory?: ModelSelectorEntry[];
@@ -753,11 +906,19 @@ export function FocusRowContent({
     </span>
   ) : null;
 
+  const draftIndicator = hasUnsentDraft ? (
+    <span className="eterx-focus-draft-pill" role="img" aria-label="Unsent draft" title="Unsent draft">
+      <SquarePen size={12.5} aria-hidden="true" />
+    </span>
+  ) : null;
+
   if (variant !== 'card') {
     const slimTime = displayStatus === 'snoozed' ? wakeLabel : indicator?.label || age;
+    const isFolder = variant === 'folder' || variant === 'folder-multiline';
     return (
       <span className="eterx-sidebar-focus-card eterx-sidebar-focus-card-slim" data-variant={variant} data-recede={recede || undefined}>
         {variant === 'slim' && <FocusWorkspaceLabel workspace={workspace} showCustomIcon showName={false} dimIcon />}
+        {draftIndicator}
         <span className="eterx-sidebar-focus-slim-title">{title}</span>
         {pinIndicator}
         {jumpHint !== undefined && (
@@ -767,8 +928,20 @@ export function FocusRowContent({
           {present && input ? input : <span className="eterx-focus-row-result">
             {displayStatus === 'woke' && onDismissWoke ? (
               <FocusWokeBadge title={titleLabel ?? rowId} date={date} onDismiss={onDismissWoke} />
+            ) : displayStatus === 'snoozed' && wakeLabel ? (
+              <span className="eterx-sidebar-focus-status eterx-focus-slim-snooze" data-status="snoozed" title={date}>
+                <AlarmClock size={12} aria-hidden="true" />
+                <span>{wakeLabel}</span>
+              </span>
+            ) : isFolder && indicator && Icon ? (
+              <span className="eterx-sidebar-focus-status" data-status={displayStatus} title={date}>
+                <span className="eterx-sidebar-focus-status-icon" aria-hidden="true">
+                  <Icon size={12.5} strokeWidth={1.9} />
+                </span>
+                <span>{indicator.label}</span>
+              </span>
             ) : slimTime ? (
-              <span className="eterx-sidebar-focus-status" data-status={displayStatus} title={date}>{slimTime}</span>
+              <span className="eterx-sidebar-focus-age" title={date}>{slimTime}</span>
             ) : null}
           </span>}
           {present && actions}
@@ -802,7 +975,7 @@ export function FocusRowContent({
   );
   const device = (
     <span className="eterx-sidebar-focus-machine" title={deviceName}>
-      <Server size={13.5} strokeWidth={1.65} aria-hidden="true" />
+      <FocusMachineIcon kind={deviceKind} size={13.5} />
       <span className="eterx-sidebar-focus-detail">{deviceName}</span>
     </span>
   );
@@ -823,7 +996,7 @@ export function FocusRowContent({
 
   if (!layout) return (
     <span className="eterx-sidebar-focus-card">
-      <span className="eterx-sidebar-focus-row-header"><FocusWorkspaceLabel workspace={workspace} />{pinIndicator}{statusEnd}</span>
+      <span className="eterx-sidebar-focus-row-header">{draftIndicator}<FocusWorkspaceLabel workspace={workspace} />{pinIndicator}{statusEnd}</span>
       <span className="eterx-sidebar-focus-title-line">{title}</span>
       <span className="eterx-sidebar-focus-row-footer">{device}{commitBadge}{provider}</span>
     </span>
@@ -908,9 +1081,9 @@ export function FocusRowContent({
   return (
     <span className="eterx-sidebar-focus-card" data-compact={layout.compactRows || undefined} data-recede={recede || undefined}>
       <span className="eterx-sidebar-focus-row-header">
+        {draftIndicator}
         {top}
         {pinIndicator}
-        {hasUnsentDraft && <span className="eterx-focus-draft-pill" title="Unsent draft in composer"><PencilLine size={12} aria-hidden="true" /></span>}
         {jumpHint !== undefined && <span className="eterx-focus-jump-hint" aria-hidden="true">{jumpHint}</span>}
         {statusEnd}
       </span>
@@ -927,6 +1100,7 @@ export function FocusTaskRow({
   variant = 'card',
   layout,
   deviceName,
+  deviceKind = 'server',
   now,
   onOpen,
   onSettle,
@@ -937,6 +1111,7 @@ export function FocusTaskRow({
   variant?: FocusRowVariant;
   layout?: DesktopSidebarPreferences;
   deviceName: string;
+  deviceKind?: DeviceMachineKind;
   now: number;
   onOpen: (task: ScheduledTaskRecord) => void;
   onSettle?: (task: ScheduledTaskRecord, settled: boolean) => Promise<void>;
@@ -956,6 +1131,8 @@ export function FocusTaskRow({
         <FocusChatPreview
           title={task.title}
           workspace={workspace}
+          deviceName={deviceName}
+          deviceKind={deviceKind}
           status={status}
           settled={status === 'settled'}
           model={model}
@@ -997,6 +1174,7 @@ export function FocusTaskRow({
           now={now}
           title={<FocusRowTitle title={task.title} wrapTwoLines={variant === 'card' && layout?.titleWrapTwoLines} />}
           deviceName={deviceName}
+          deviceKind={deviceKind}
           startedAt={lastRun?.startedAt}
           model={model}
           actions={(

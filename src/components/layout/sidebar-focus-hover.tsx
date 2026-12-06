@@ -7,9 +7,12 @@ import { useVisibleWorkspaceLease } from '../../lib/sidebar-focus-signals';
 
 type PreviewKind = 'chat' | 'commits';
 const CHAT_HOVER_DELAY = 520;
+const WARM_CHAT_HOVER_DELAY = 120;
+const REOPEN_WINDOW_MS = 400;
 const COMMIT_HOVER_DELAY = 300;
 const PREFETCH_HOVER_DELAY = 150;
 const CLOSE_BRIDGE_DELAY = 140;
+let lastHoverClosedAt = 0;
 
 export const focusRowExit = {
   opacity: [1, 1, 0],
@@ -17,7 +20,7 @@ export const focusRowExit = {
 };
 
 const COMMIT_BADGE = '[data-focus-commit-badge]';
-const INTERACTIVE_SKIP = 'button, input, textarea, [role="menu"], [data-schedule-controls]';
+const INTERACTIVE_SKIP = 'button, input, textarea, [data-slot="thread-pin-indicator"], [role="menu"], [data-schedule-controls]';
 
 function previewKind(target: EventTarget | null): PreviewKind | null {
   if (!(target instanceof Element)) return null;
@@ -67,7 +70,10 @@ export function FocusChatHover({
   const dismiss = React.useCallback(() => {
     clearTimers();
     hoverKind.current = null;
-    setOpen(null);
+    setOpen(current => {
+      if (current) lastHoverClosedAt = Date.now();
+      return null;
+    });
     setPosition(null);
   }, [clearTimers]);
 
@@ -167,7 +173,9 @@ export function FocusChatHover({
           return;
         }
         if (onIntentPrefetch) prefetchTimer.current = window.setTimeout(onIntentPrefetch, PREFETCH_HOVER_DELAY);
-        timer.current = window.setTimeout(() => show(kind), kind === 'commits' ? COMMIT_HOVER_DELAY : CHAT_HOVER_DELAY);
+        const warm = open !== null || Date.now() - lastHoverClosedAt <= REOPEN_WINDOW_MS;
+        const delay = kind === 'commits' ? COMMIT_HOVER_DELAY : (warm ? WARM_CHAT_HOVER_DELAY : CHAT_HOVER_DELAY);
+        timer.current = window.setTimeout(() => show(kind), delay);
       }}
       onPointerLeave={event => {
         hoverKind.current = null;
