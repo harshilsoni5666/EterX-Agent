@@ -7,6 +7,11 @@ import { DEFAULT_GIT_PREFERENCES, normalizeGitPreferences } from '../../lib/git/
 import { DEFAULT_SCRATCH_RETENTION_DAYS, normalizeScratchRetention } from '../../lib/managed-workspaces';
 import { DEFAULT_APPEARANCE, normalizeAppearancePreferences, type AppearancePreferences } from '../../lib/appearance-preferences';
 import type { ChatScope } from '../../lib/chat-scope';
+import {
+  DEFAULT_DESKTOP_SIDEBAR_PREFERENCES,
+  updateDesktopSidebarPreferences,
+  useDesktopSidebarPreferences,
+} from '../../lib/sidebar-triage';
 import { DEFAULT_PROMPT_ENTER_BEHAVIOR, normalizePromptEnterBehavior, type PromptEnterBehavior } from '../../lib/chat-composer-preferences';
 import type { WorkspaceSource } from '../ui/workspace-avatar';
 import { PremiumSend } from '../ui/premium-icons';
@@ -2156,6 +2161,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const [subscriptionProvider, setSubscriptionProvider] = useState<SubscriptionProvider>(initialSubscriptionProvider);
   const [searchDestination, setSearchDestination] = useState<SettingsSearchResult | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const desktopSidebarPreferences = useDesktopSidebarPreferences();
   const [terminalPlatform, setTerminalPlatform] = useState<'unknown' | 'windows' | 'mac' | 'linux'>('unknown');
 
   useEffect(() => {
@@ -4328,6 +4334,140 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             <SectionHeader title="Project/Folder" />
                             <SettingsStack>
                               <WorkspaceFolderSettings sources={workspaceSources} scope={workspaceScope} />
+                            </SettingsStack>
+                          </div>
+                          <div>
+                            <SectionHeader title="Focus Sidebar" />
+                            <SettingsStack>
+                              <SettingsStackRow
+                                title="Working shelf"
+                                description="Group active runs into a dedicated collapsible Working shelf at the bottom of the Focus list."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.workingShelfEnabled}
+                                  onChange={value => updateDesktopSidebarPreferences({ workingShelfEnabled: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Group active chats by project"
+                                description="Organize Focus Attention chats under collapsible project folders."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.groupFocusByProject}
+                                  onChange={value => updateDesktopSidebarPreferences({ groupFocusByProject: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Slim Settled & Snoozed rows"
+                                description="Use compact single-line rows for Settled and Snoozed threads."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.slimShelvesEnabled}
+                                  onChange={value => updateDesktopSidebarPreferences({ slimShelvesEnabled: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Two-line chat titles"
+                                description="Wrap longer thread titles onto two lines on Focus cards."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.titleWrapTwoLines}
+                                  onChange={value => updateDesktopSidebarPreferences({ titleWrapTwoLines: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Compact cards"
+                                description="Tighten Focus card padding and use icon-only hover actions."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.compactRows}
+                                  onChange={value => updateDesktopSidebarPreferences({ compactRows: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Show unsent drafts"
+                                description="Highlight threads with unsent composer drafts in Focus mode."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.showUnsentDrafts}
+                                  onChange={value => updateDesktopSidebarPreferences({ showUnsentDrafts: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Sort Focus threads by"
+                                description="Ordering used inside Pinned, Attention, and project folders."
+                              >
+                                <SelectControl
+                                  value={desktopSidebarPreferences.sortFocusBy}
+                                  width="w-[var(--appearance-control-width)]"
+                                  onChange={value => updateDesktopSidebarPreferences({
+                                    sortFocusBy: value as typeof desktopSidebarPreferences.sortFocusBy,
+                                  })}
+                                  options={[
+                                    { value: 'updated', label: 'Recent activity' },
+                                    { value: 'created', label: 'Created date' },
+                                    { value: 'title', label: 'Title (A–Z)' },
+                                  ]}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Auto-settle inactive threads"
+                                description="Automatically move older Attention threads to Settled after inactivity."
+                              >
+                                <SelectControl
+                                  value={desktopSidebarPreferences.autoSettleAfterDays === null ? 'off' : String(desktopSidebarPreferences.autoSettleAfterDays)}
+                                  width="w-[var(--appearance-control-width)]"
+                                  onChange={value => updateDesktopSidebarPreferences({
+                                    autoSettleAfterDays: value === 'off' ? null : Number(value),
+                                  })}
+                                  options={[
+                                    { value: 'off', label: 'Off' },
+                                    { value: '3', label: 'After 3 days' },
+                                    { value: '7', label: 'After 7 days' },
+                                    { value: '14', label: 'After 14 days' },
+                                    { value: '30', label: 'After 30 days' },
+                                  ]}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Auto-settle on PR merge"
+                                description="Move linked Attention threads to Settled when their pull request is merged."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.autoSettleOnPrMerge}
+                                  onChange={value => updateDesktopSidebarPreferences({ autoSettleOnPrMerge: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Keep open PR threads active"
+                                description="Prevent inactivity auto-settle while a linked pull request remains open."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.autoSettleKeepPullRequests}
+                                  onChange={value => updateDesktopSidebarPreferences({ autoSettleKeepPullRequests: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Confirm before deleting threads"
+                                description="Show a confirmation dialog before deleting chats from batch or row actions."
+                              >
+                                <Toggle
+                                  enabled={desktopSidebarPreferences.confirmDelete}
+                                  onChange={value => updateDesktopSidebarPreferences({ confirmDelete: value })}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Reset Focus sidebar layout"
+                                description="Restore default Focus card density, shelves, and auto-settle rules."
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => updateDesktopSidebarPreferences(DEFAULT_DESKTOP_SIDEBAR_PREFERENCES)}
+                                  className="rounded-lg border border-white/[0.1] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-white/[0.06]"
+                                >
+                                  Reset to defaults
+                                </button>
+                              </SettingsStackRow>
                             </SettingsStack>
                           </div>
                           <div>
