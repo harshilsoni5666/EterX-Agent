@@ -13,7 +13,8 @@ export type DevelopmentLink = {
   relatedIssue?: { targetKey: string; id: string };
 };
 
-const linkPrefix = 'eterx_development_links_';
+export const DEVELOPMENT_LINK_PREFIX = 'eterx_development_links_';
+const linkPrefix = DEVELOPMENT_LINK_PREFIX;
 const storageKey = (chatId: string) => linkPrefix + chatId;
 const empty = '[]';
 export const WATCH_CHANGED_EVENT = 'eterx-development-watch-changed';
@@ -22,7 +23,7 @@ export function isTrackerIssue(link: DevelopmentLink) {
   return link.item.kind === 'issue' && (link.scope?.tracker === 'jira' || link.scope?.tracker === 'linear');
 }
 
-function decode(raw: string): DevelopmentLink[] {
+export function decodeDevelopmentLinks(raw: string): DevelopmentLink[] {
   try {
     const data: unknown = JSON.parse(raw);
     return Array.isArray(data)
@@ -38,11 +39,11 @@ export function useDevelopmentLinks(chatId: string | null) {
     () => key ? appStorage.getItem(key) || empty : empty,
     () => empty,
   );
-  return useMemo(() => decode(raw), [raw]);
+  return useMemo(() => decodeDevelopmentLinks(raw), [raw]);
 }
 
 export function readDevelopmentLinks(chatId: string) {
-  return decode(appStorage.getItem(storageKey(chatId)) || empty);
+  return decodeDevelopmentLinks(appStorage.getItem(storageKey(chatId)) || empty);
 }
 
 export function sameDevelopmentItem(left: DevelopmentLink, right: DevelopmentLink) {
@@ -73,7 +74,7 @@ export function readWatchedPulls(chatIds: ReadonlySet<string>) {
   return appStorage.entries(linkPrefix).flatMap(([key, raw]) => {
     const chatId = key.slice(linkPrefix.length);
     if (!chatIds.has(chatId)) return [];
-    return decode(raw).filter(link => link.item.kind === 'pull-request' && link.watch?.enabled).map(link => ({ chatId, link }));
+    return decodeDevelopmentLinks(raw).filter(link => link.item.kind === 'pull-request' && link.watch?.enabled).map(link => ({ chatId, link }));
   });
 }
 

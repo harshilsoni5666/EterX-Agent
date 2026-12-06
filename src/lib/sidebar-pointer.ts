@@ -1,7 +1,7 @@
 const MOVED_ROW_PRESS_DELAY_MS = 500;
 const OWN_INPUT_WINDOW_MS = 500;
 const MAX_FADED_ROWS_PER_UPDATE = 40;
-const THREAD_ROW_SELECTOR = '[data-sidebar-row="thread"]';
+const THREAD_ROW_SELECTOR = '[data-sidebar-row="thread"]:not([inert], [inert] *)';
 
 export interface SidebarShiftGuard {
   recordInput: (at?: number) => void;
@@ -16,7 +16,7 @@ export interface SidebarShiftGuard {
 export function createSidebarShiftGuard(list: HTMLElement): SidebarShiftGuard {
   const previousTops = new Map<string, number>();
   const movedAt = new Map<string, number>();
-  let lastInputAt = 0;
+  let lastInputAt = -Infinity;
 
   const rowKeyForElement = (el: Element): string | null =>
     el.getAttribute('data-chat-id') ?? el.getAttribute('data-row-key');
@@ -33,9 +33,10 @@ export function createSidebarShiftGuard(list: HTMLElement): SidebarShiftGuard {
       const key = rowKeyForElement(row);
       if (!key) continue;
       seen.add(key);
+      if (row.offsetParent === null) continue;
       const top = Math.round(row.getBoundingClientRect().top);
       const oldTop = previousTops.get(key);
-      if (!ownMove && oldTop !== undefined && Math.abs(oldTop - top) > 2) {
+      if (!ownMove && (oldTop === undefined || Math.abs(oldTop - top) > 2)) {
         movedAt.set(key, at);
       }
       previousTops.set(key, top);
@@ -61,6 +62,7 @@ export function createSidebarShiftGuard(list: HTMLElement): SidebarShiftGuard {
   const reset = () => {
     previousTops.clear();
     movedAt.clear();
+    lastInputAt = -Infinity;
   };
 
   return { recordInput, recordLayout, shouldSuppressPress, reset };
@@ -96,11 +98,13 @@ export function createSidebarListMotion(parent: HTMLElement): SidebarListMotion 
   };
 
   const play = (listKeyChanged = false) => {
+    cancel();
+    const previous = snapshots;
+    capture();
     if (listKeyChanged || typeof window === 'undefined' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      snapshots.clear();
       return;
     }
-    if (snapshots.size === 0) return;
+    if (previous.size === 0) return;
 
     const currentRows = Array.from(parent.querySelectorAll<HTMLElement>(THREAD_ROW_SELECTOR));
     let animatedCount = 0;
@@ -108,7 +112,9 @@ export function createSidebarListMotion(parent: HTMLElement): SidebarListMotion 
       if (animatedCount >= MAX_FADED_ROWS_PER_UPDATE) break;
       const key = row.getAttribute('data-row-key') ?? row.getAttribute('data-chat-id');
       if (!key) continue;
-      const prev = snapshots.get(key);
+      const layout = snapshots.get(key);
+      if (!layout) continue;
+      const prev = previous.get(key);
       if (!prev) {
         if (typeof row.animate === 'function') {
           const anim = row.animate(
@@ -120,8 +126,7 @@ export function createSidebarListMotion(parent: HTMLElement): SidebarListMotion 
         }
         continue;
       }
-      const nextRect = row.getBoundingClientRect();
-      const deltaY = prev.top - nextRect.top;
+      const deltaY = prev.top - layout.top;
       if (Math.abs(deltaY) < 2 || Math.abs(deltaY) > parent.clientHeight) continue;
       if (typeof row.animate === 'function') {
         const anim = row.animate(
@@ -132,7 +137,6 @@ export function createSidebarListMotion(parent: HTMLElement): SidebarListMotion 
         animatedCount += 1;
       }
     }
-    snapshots.clear();
   };
 
   return { capture, play, cancel };
@@ -144,7 +148,10 @@ export function handleSidebarTreeKeyDown(
   container: HTMLElement | null,
 ): boolean {
   if (!container) return false;
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return false;
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  if (event.target instanceof Element && (
+    !container.contains(event.target) || event.target.closest('input, textarea, select, [role="menu"], [contenteditable="true"]')
+  )) return false;
   const key = event.key;
   if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'Home' && key !== 'End' && key !== 'ArrowLeft' && key !== 'ArrowRight') {
     return false;
@@ -165,6 +172,7 @@ export function handleSidebarTreeKeyDown(
     activeEl.click();
     return true;
   }
+  if (key === 'ArrowRight') return false;
   if (key === 'ArrowLeft') {
     if (activeEl?.getAttribute('aria-expanded') === 'true') {
       event.preventDefault();
@@ -187,7 +195,10 @@ export function handleSidebarTreeKeyDown(
   else if (key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : Math.min(items.length - 1, currentIndex + 1);
   else if (key === 'ArrowUp') nextIndex = currentIndex < 0 ? items.length - 1 : Math.max(0, currentIndex - 1);
 
-  if (nextIndex === currentIndex && currentIndex >= 0) return true;
+  if (nextIndex === currentIndex && currentIndex >= 0) {
+    event.preventDefault();
+    return true;
+  }
   const next = items[nextIndex];
   if (!next) return false;
   event.preventDefault();
@@ -205,12 +216,12 @@ export function observeSidebarFocusRecovery(
   const observer = new MutationObserver(() => {
     const key = getFocusedKey();
     if (!key) return;
-    if (document.activeElement && container.contains(document.activeElement) && document.activeElement !== container) return;
+    if (document.activeElement !== document.body && document.activeElement !== container) return;
     const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(key) : key.replace(/["\\]/g, '\\$&');
     const replacement = container.querySelector<HTMLElement>(
       `${THREAD_ROW_SELECTOR}[data-chat-id="${escaped}"], ${THREAD_ROW_SELECTOR}[data-row-key="${escaped}"]`,
     );
-    if (replacement) replacement.focus({ preventScroll: true });
+    if (replacement?.offsetParent) replacement.focus({ preventScroll: true });
   });
   observer.observe(container, { childList: true, subtree: true });
   return () => observer.disconnect();

@@ -13,6 +13,7 @@ import {
 import {
   pinOrderKeyBetween,
   planForwardNavigation,
+  planSidebarReorder,
   resolveSidebarFolderDot,
   shouldRecedeSidebarRow,
   sortChatsWithOrderKeys,
@@ -20,6 +21,7 @@ import {
   WorkingExitGraceTracker,
 } from '../src/lib/sidebar-sort';
 import {
+  DEFAULT_SIDEBAR_ROW_PLACEMENT,
   clearSidebarUndoNotice,
   enqueueOfflineTriage,
   cancelOfflineTriageForChat,
@@ -28,6 +30,13 @@ import {
   showSidebarUndoNotice,
   undoLatestSidebarAction,
 } from '../src/lib/sidebar-triage';
+import {
+  getFocusAutoSettleCandidates,
+  parseSidebarThreadDrag,
+  resolveDragDropPosition,
+  resolveFocusMultiSelect,
+  serializeSidebarThreadDrag,
+} from '../src/components/layout/desktop-focus-list';
 import { FOCUS_GROUPS, mergeChatFocusDisposition, readFocusTrace } from '../src/lib/chat-focus';
 
 // Focus groups include Pinned at the top and retain Inbox/Working/Snoozed/Settled ordering.
@@ -181,9 +190,111 @@ const trace = readFocusTrace([
 assert.equal(trace.runningSubagents, 1);
 assert.equal(trace.providerHistory.map(item => item.provider).includes('openai'), true);
 
-const normalizedPrefs = normalizeDesktopSidebarPreferences({ autoSettleAfterDays: 14, slimShelvesEnabled: false });
+const normalizedPrefs = normalizeDesktopSidebarPreferences({
+  autoSettleAfterDays: 14,
+  slimShelvesEnabled: false,
+  groupFocusByProject: true,
+  sortFocusBy: 'title',
+  fitRows: false,
+  compactRows: true,
+  snoozePresets: ['in-1-hour', 'tomorrow'],
+  rowPlacement: { commits: 'hidden', time: 'bottom' },
+});
 assert.equal(normalizedPrefs.autoSettleAfterDays, 14);
 assert.equal(normalizedPrefs.slimShelvesEnabled, false);
+assert.equal(normalizedPrefs.groupFocusByProject, true);
+assert.equal(normalizedPrefs.sortFocusBy, 'title');
+assert.equal(normalizedPrefs.fitRows, false);
+assert.equal(normalizedPrefs.compactRows, true);
+assert.deepEqual(normalizedPrefs.snoozePresets, ['in-1-hour', 'tomorrow']);
+assert.equal(normalizedPrefs.rowPlacement.commits, 'hidden');
+assert.equal(normalizedPrefs.rowPlacement.time, 'bottom');
+assert.equal(normalizedPrefs.rowPlacement.title, DEFAULT_SIDEBAR_ROW_PLACEMENT.title);
+
+// Custom preset filter restricts resolved snooze options cleanly.
+const filteredPresets = resolveSnoozeOptions(now, { presets: ['in-1-hour', 'tomorrow'] });
+assert.deepEqual(filteredPresets.map(option => option.id), ['in-1-hour', 'tomorrow']);
+
+// Manual Focus reorder allocates dense keys on first drag and midpoint keys thereafter.
+const initialKeys = planSidebarReorder(['c1', 'c2', 'c3'], 'c3', 0, new Map());
+assert.equal(initialKeys.size, 3);
+const reorderedChats = sortChatsWithOrderKeys(
+  [
+    { id: 'c1', updatedAt: 100 },
+    { id: 'c2', updatedAt: 200 },
+    { id: 'c3', updatedAt: 50 },
+  ],
+  item => initialKeys.get(item.id),
+);
+assert.deepEqual(reorderedChats.map(item => item.id), ['c3', 'c1', 'c2']);
+const midMove = planSidebarReorder(['c3', 'c1', 'c2'], 'c2', 1, initialKeys);
+assert.equal(midMove.size, 1);
+const mergedKeys = new Map([...initialKeys, ...midMove]);
+assert.deepEqual(
+  sortChatsWithOrderKeys(reorderedChats, item => mergedKeys.get(item.id)).map(item => item.id),
+  ['c3', 'c2', 'c1'],
+);
+
+// Working exit grace respects forceImmediateExit immediately.
+const immediateExit = new WorkingExitGraceTracker();
+immediateExit.evaluate([{ id: 'w-fast', isWorking: true }], 1_000);
+assert.equal(
+  immediateExit.evaluate([{ id: 'w-fast', isWorking: false, lastEndedAt: 1_500, forceImmediateExit: true }], 1_500).workingIds.has('w-fast'),
+  false,
+);
+
+// Drag serialization & drop half detection handle multi-chat payloads safely.
+const serializedDrag = serializeSidebarThreadDrag({ chatIds: ['a', 'b'], sourceGroup: 'attention' });
+assert.deepEqual(parseSidebarThreadDrag(serializedDrag), { chatIds: ['a', 'b'], sourceGroup: 'attention' });
+assert.equal(parseSidebarThreadDrag('not-json'), null);
+assert.equal(resolveDragDropPosition(110, { top: 100, height: 60 }), 'before');
+assert.equal(resolveDragDropPosition(145, { top: 100, height: 60 }), 'after');
+
+// Direct multi-select handles Shift range selection, Mod toggle, and plain click clearing.
+const afterToggle = resolveFocusMultiSelect({
+  orderedIds: ['c1', 'c2', 'c3', 'c4'],
+  selectedIds: new Set(),
+  anchorId: null,
+  clickedId: 'c1',
+  shiftKey: false,
+  toggleKey: true,
+});
+assert.deepEqual([...afterToggle.selectedIds], ['c1']);
+const afterRange = resolveFocusMultiSelect({
+  orderedIds: ['c1', 'c2', 'c3', 'c4'],
+  selectedIds: afterToggle.selectedIds,
+  anchorId: afterToggle.anchorId,
+  clickedId: 'c3',
+  shiftKey: true,
+  toggleKey: false,
+});
+assert.deepEqual([...afterRange.selectedIds], ['c1', 'c2', 'c3']);
+const afterPlain = resolveFocusMultiSelect({
+  orderedIds: ['c1', 'c2', 'c3', 'c4'],
+  selectedIds: afterRange.selectedIds,
+  anchorId: afterRange.anchorId,
+  clickedId: 'c4',
+  shiftKey: false,
+  toggleKey: false,
+});
+assert.equal(afterPlain.selectedIds.size, 0);
+
+// Auto-settle skips pinned, open-PR, working, or blocking chats while settling stale/merged items.
+const oldTimestamp = now - 20 * 86_400_000;
+const autoSettle = getFocusAutoSettleCandidates({
+  items: [
+    { id: 'stale-idle', group: 'attention', status: 'done', updatedAt: oldTimestamp, activityAt: oldTimestamp, isPinned: false, isWorking: false },
+    { id: 'stale-open-pr', group: 'attention', status: 'done', updatedAt: oldTimestamp, activityAt: oldTimestamp, isPinned: false, isWorking: false, hasOpenPullRequest: true },
+    { id: 'stale-pinned', group: 'attention', status: 'done', updatedAt: oldTimestamp, activityAt: oldTimestamp, isPinned: true, isWorking: false },
+    { id: 'stale-input', group: 'attention', status: 'input', updatedAt: oldTimestamp, activityAt: oldTimestamp, isPinned: false, isWorking: false },
+    { id: 'fresh-merged', group: 'attention', status: 'done', updatedAt: now, activityAt: now, isPinned: false, isWorking: false, allPullRequestsMerged: true },
+  ],
+  afterDays: 14,
+  autoSettleOnPrMerge: true,
+  keepPullRequests: true,
+  now,
+});
+assert.deepEqual(autoSettle, ['stale-idle', 'fresh-merged']);
 
 void runAsyncChecks().then(() => {
   console.log('Sidebar focus parity integration checks passed.');

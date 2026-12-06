@@ -1,10 +1,27 @@
 import { useSyncExternalStore } from 'react';
 import { appStorage, appStorageReady, subscribeAppStorageKeys } from './client-storage';
 import type { FocusGroup } from './chat-focus';
+import { DEFAULT_SNOOZE_PRESET_IDS, type SnoozePresetId } from './sidebar-snooze';
 
 export const SIDEBAR_PREFERENCES_KEY = 'eterx.sidebar.preferences';
 export const SIDEBAR_FOCUS_GROUP_KEY = 'eterx.sidebar.focusGroup';
 export const UNDO_NOTICE_DURATION_MS = 5_000;
+export const DESKTOP_SIDEBAR_MIN_WIDTH = 960;
+const desktopViewport = `(min-width: ${DESKTOP_SIDEBAR_MIN_WIDTH}px)`;
+
+function subscribeDesktopViewport(listener: () => void) {
+  const media = window.matchMedia(desktopViewport);
+  media.addEventListener('change', listener);
+  return () => media.removeEventListener('change', listener);
+}
+
+export function useDesktopSidebar() {
+  return useSyncExternalStore(
+    subscribeDesktopViewport,
+    () => window.matchMedia(desktopViewport).matches,
+    () => false,
+  );
+}
 
 export type SidebarRowTokenId =
   | 'title'
@@ -20,6 +37,22 @@ export type SidebarRowTokenId =
   | 'provider'
   | 'time';
 
+export type SidebarRowPlacement = 'top' | 'middle' | 'bottom' | 'hidden';
+export const DEFAULT_SIDEBAR_ROW_PLACEMENT: Record<SidebarRowTokenId, SidebarRowPlacement> = {
+  title: 'middle',
+  projectIcon: 'top',
+  projectName: 'top',
+  branch: 'bottom',
+  pullRequest: 'bottom',
+  issues: 'bottom',
+  terminals: 'bottom',
+  subagents: 'bottom',
+  commits: 'bottom',
+  device: 'bottom',
+  provider: 'bottom',
+  time: 'top',
+};
+
 export interface DesktopSidebarPreferences {
   workingShelfEnabled: boolean;
   slimShelvesEnabled: boolean;
@@ -32,6 +65,12 @@ export interface DesktopSidebarPreferences {
   autoSettleOnPrMerge: boolean;
   autoSettleKeepPullRequests: boolean;
   multilineFolderRows: boolean;
+  groupFocusByProject: boolean;
+  fitRows: boolean;
+  compactRows: boolean;
+  rowPlacement: Record<SidebarRowTokenId, SidebarRowPlacement>;
+  sortFocusBy: 'updated' | 'created' | 'title';
+  snoozePresets: SnoozePresetId[];
   visibleRowTokens: SidebarRowTokenId[];
 }
 
@@ -44,9 +83,15 @@ export const DEFAULT_DESKTOP_SIDEBAR_PREFERENCES: DesktopSidebarPreferences = {
   confirmDelete: true,
   confirmArchive: false,
   autoSettleAfterDays: null,
-  autoSettleOnPrMerge: true,
+  autoSettleOnPrMerge: false,
   autoSettleKeepPullRequests: true,
   multilineFolderRows: false,
+  groupFocusByProject: false,
+  fitRows: true,
+  compactRows: false,
+  rowPlacement: DEFAULT_SIDEBAR_ROW_PLACEMENT,
+  sortFocusBy: 'updated',
+  snoozePresets: DEFAULT_SNOOZE_PRESET_IDS,
   visibleRowTokens: [
     'title',
     'projectIcon',
@@ -86,6 +131,17 @@ export function normalizeDesktopSidebarPreferences(raw: unknown): DesktopSidebar
     ? source.visibleRowTokens.filter((token): token is SidebarRowTokenId => typeof token === 'string' && validTokens.has(token as SidebarRowTokenId))
     : DEFAULT_DESKTOP_SIDEBAR_PREFERENCES.visibleRowTokens;
   const visibleRowTokens: SidebarRowTokenId[] = rawTokens.includes('title') ? rawTokens : ['title', ...rawTokens];
+  const rowPlacement = { ...DEFAULT_SIDEBAR_ROW_PLACEMENT };
+  const positions = source.rowPlacement && typeof source.rowPlacement === 'object'
+    ? source.rowPlacement as Partial<Record<SidebarRowTokenId, unknown>> : {};
+  for (const token of validTokens) {
+    const value = positions[token];
+    if (value === 'top' || value === 'middle' || value === 'bottom' || (value === 'hidden' && token !== 'title')) {
+      rowPlacement[token] = value;
+    } else if (!visibleRowTokens.includes(token)) {
+      rowPlacement[token] = 'hidden';
+    }
+  }
   const autoDays = typeof source.autoSettleAfterDays === 'number' && Number.isFinite(source.autoSettleAfterDays) && source.autoSettleAfterDays >= 1
     ? Math.min(365, Math.floor(source.autoSettleAfterDays))
     : source.autoSettleAfterDays === null
@@ -104,6 +160,14 @@ export function normalizeDesktopSidebarPreferences(raw: unknown): DesktopSidebar
     autoSettleOnPrMerge: typeof source.autoSettleOnPrMerge === 'boolean' ? source.autoSettleOnPrMerge : DEFAULT_DESKTOP_SIDEBAR_PREFERENCES.autoSettleOnPrMerge,
     autoSettleKeepPullRequests: typeof source.autoSettleKeepPullRequests === 'boolean' ? source.autoSettleKeepPullRequests : DEFAULT_DESKTOP_SIDEBAR_PREFERENCES.autoSettleKeepPullRequests,
     multilineFolderRows: typeof source.multilineFolderRows === 'boolean' ? source.multilineFolderRows : DEFAULT_DESKTOP_SIDEBAR_PREFERENCES.multilineFolderRows,
+    groupFocusByProject: source.groupFocusByProject === true,
+    fitRows: source.fitRows !== false,
+    compactRows: source.compactRows === true,
+    rowPlacement,
+    sortFocusBy: source.sortFocusBy === 'created' || source.sortFocusBy === 'title' ? source.sortFocusBy : 'updated',
+    snoozePresets: Array.isArray(source.snoozePresets)
+      ? DEFAULT_SNOOZE_PRESET_IDS.filter(id => (source.snoozePresets as unknown[]).includes(id))
+      : DEFAULT_SNOOZE_PRESET_IDS,
     visibleRowTokens,
   };
 }
@@ -220,18 +284,19 @@ export function useSidebarUndoNotice(): SidebarUndoNotice | null {
   );
 }
 
-export type TriageOutboxEntry = {
+export interface TriageOutboxEntry {
   id: string;
   chatId: string;
   kind: 'settle' | 'unsettle' | 'snooze' | 'unsnooze' | 'pin' | 'unpin';
   wakeAt?: number | null;
   queuedAt: number;
   flush: () => Promise<boolean>;
-};
+}
 
 const triageOutbox = new Map<string, TriageOutboxEntry>();
 const triageListeners = new Set<() => void>();
 let triageSnapshotIds: ReadonlySet<string> = new Set();
+let flushInFlight: Promise<number> | undefined;
 
 function publishOutbox() {
   triageSnapshotIds = new Set(Array.from(triageOutbox.values(), entry => entry.chatId));
@@ -250,21 +315,24 @@ export function cancelOfflineTriageForChat(chatId: string): boolean {
   return removed;
 }
 
-export async function flushOfflineTriageOutbox(): Promise<number> {
-  let flushed = 0;
-  for (const [chatId, entry] of Array.from(triageOutbox.entries())) {
-    try {
-      const ok = await entry.flush();
-      if (ok && triageOutbox.get(chatId)?.id === entry.id) {
-        triageOutbox.delete(chatId);
-        flushed += 1;
+export function flushOfflineTriageOutbox(): Promise<number> {
+  flushInFlight ??= (async () => {
+    let flushed = 0;
+    for (const [chatId, entry] of Array.from(triageOutbox.entries())) {
+      if (triageOutbox.get(chatId) !== entry) continue;
+      try {
+        if (await entry.flush() && triageOutbox.get(chatId) === entry) {
+          triageOutbox.delete(chatId);
+          flushed += 1;
+        }
+      } catch {
+        // Leave the entry queued for the next connection or focus event.
       }
-    } catch {
-      // Leave entry queued for the next online/focus flush attempt.
     }
-  }
-  if (flushed > 0) publishOutbox();
-  return flushed;
+    if (flushed > 0) publishOutbox();
+    return flushed;
+  })().finally(() => { flushInFlight = undefined; });
+  return flushInFlight;
 }
 
 export function usePendingTriageChatIds(): ReadonlySet<string> {

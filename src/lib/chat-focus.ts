@@ -10,6 +10,15 @@ export interface ChatFocusDisposition {
   focusWokeDismissedAt?: number;
 }
 
+export type ChatFocusUpdate = Pick<ChatFocusDisposition, 'focusSettled' | 'focusWakeAt' | 'focusWokeDismissedAt'>;
+
+export interface ChatFocusMutation {
+  previous: ChatFocusDisposition;
+  updatedAt: number;
+  saved: Promise<boolean>;
+  save: () => Promise<boolean>;
+}
+
 export function mergeChatFocusDisposition(
   durable: ChatFocusDisposition,
   incoming: ChatFocusDisposition,
@@ -66,6 +75,8 @@ interface FocusTraceState {
   startedAt: number;
   questionAt?: number;
   failedAt?: number;
+  lastQuestionAt?: number;
+  lastFailedAt?: number;
   queuedTurnAt?: number;
   status?: 'input' | 'done' | 'failed' | 'stopped';
   question?: any;
@@ -141,8 +152,13 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
   const terminalKind = String(terminal?.status || terminal?.type || '').toLowerCase();
   const failed = terminal && (terminalKind === 'error' || terminalKind === 'failed' || terminal.type === 'error');
   const failedAt = failed ? Number(terminal?.endTime || terminal?.timestamp || startAt) || undefined : undefined;
+  const lastQuestion = logs.findLast(isAskUserPrompt);
+  const lastFailed = logs.findLast(log => isMainTrace(log) && isTerminalWorkTrace(log) &&
+    (log.type === 'error' || ['error', 'failed'].includes(String(log.status).toLowerCase())));
+  const lastQuestionAt = Number(lastQuestion?.timestamp) || questionAt;
+  const lastFailedAt = Number(lastFailed?.endTime || lastFailed?.timestamp) || failedAt;
   const isRateLimited = Boolean(failed && /429|rate[_\s-]?limit|usage[_\s-]?limit|quota/i.test(String(terminal?.text || terminal?.error || terminal?.code || '')));
-  const queuedTurn = [...logs].reverse().find(log => isMainTrace(log) && log?._queuedFollowUp === true);
+  const queuedTurn = logs.findLast(log => isMainTrace(log) && log?._queuedFollowUp === true);
   const queuedTurnAt = queuedTurn ? Number(queuedTurn.timestamp || 0) || undefined : undefined;
   const stopped = terminal && stoppedStatuses.has(terminalKind);
   const status = failed ? 'failed' : stopped ? 'stopped' : question ? 'input' : terminal || answer ? 'done' : undefined;
@@ -181,6 +197,8 @@ export function readFocusTrace(logs: any[]): FocusTraceState {
     startedAt,
     questionAt,
     failedAt,
+    lastQuestionAt,
+    lastFailedAt,
     queuedTurnAt,
     status,
     question,

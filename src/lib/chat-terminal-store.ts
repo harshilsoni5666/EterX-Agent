@@ -20,6 +20,9 @@ const chats = new Map<string, ChatTerminals>();
 const tabsById = new Map<string, TerminalTab>();
 const terminalNumbers = new Map<string, number>();
 const listeners = new Map<string, Set<() => void>>();
+const allListeners = new Set<() => void>();
+const EMPTY_TERMINAL_COUNTS: ReadonlyMap<string, number> = new Map();
+let terminalCounts = EMPTY_TERMINAL_COUNTS;
 type TerminalControls = Pick<ChatTerminals, 'open' | 'placement'>;
 const emptyControls: TerminalControls = { open: false, placement: 'bottom' };
 const controls = new Map<string, TerminalControls>();
@@ -34,7 +37,28 @@ function subscribe(chatId: string, listener: () => void) {
   group.add(listener);
   return () => { group.delete(listener); if (!group.size) listeners.delete(chatId); };
 }
-function notifyChat(chatId: string) { listeners.get(chatId)?.forEach(fn => fn()); }
+function notifyChat(chatId: string) {
+  const count = chats.get(chatId)?.tabs.filter(tab => tab.exitCode === undefined).length ?? 0;
+  if (count !== (terminalCounts.get(chatId) ?? 0)) {
+    const next = new Map(terminalCounts);
+    if (count) next.set(chatId, count);
+    else next.delete(chatId);
+    terminalCounts = next;
+    allListeners.forEach(listener => listener());
+  }
+  listeners.get(chatId)?.forEach(fn => fn());
+}
+export function useChatTerminalCounts(enabled = true): ReadonlyMap<string, number> {
+  return useSyncExternalStore(
+    useCallback((fn: () => void) => {
+      if (!enabled) return () => {};
+      allListeners.add(fn);
+      return () => { allListeners.delete(fn); };
+    }, [enabled]),
+    () => enabled ? terminalCounts : EMPTY_TERMINAL_COUNTS,
+    () => EMPTY_TERMINAL_COUNTS,
+  );
+}
 function clearTitle(id: string) {
   clearTimeout(titleTimers.get(id));
   titleTimers.delete(id);

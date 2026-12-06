@@ -33,6 +33,10 @@ export function setSidebarEntries(field: SidebarEntry, ids: readonly string[], v
   }
 }
 
+export function setSidebarOrderKeys(field: 'pin-order' | 'active-order', values: ReadonlyMap<string, string>) {
+  appStorage.setItems(Object.fromEntries([...values].map(([id, value]) => [entryKey(field, id), JSON.stringify([id, value])])));
+}
+
 export function saveSidebarProject(path: string, name: string) {
   const key = chatWorkspaceKey(path);
   appStorage.setItems({

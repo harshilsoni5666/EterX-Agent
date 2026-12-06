@@ -14,8 +14,21 @@ export type SnoozePresetId =
   | 'next-week'
   | 'indefinite';
 
+export const DEFAULT_SNOOZE_PRESET_IDS: SnoozePresetId[] = [
+  'later-today', 'in-1-hour', 'in-3-hours', 'tomorrow', 'this-weekend', 'next-week', 'indefinite',
+];
+export const SNOOZE_PRESET_LABELS: Record<SnoozePresetId, string> = {
+  'later-today': 'Later today',
+  'in-1-hour': 'In 1 hour',
+  'in-3-hours': 'In 3 hours',
+  tomorrow: 'Tomorrow',
+  'this-weekend': 'This weekend',
+  'next-week': 'Next week',
+  indefinite: 'Indefinitely',
+};
+
 export interface SnoozePresetOption {
-  id: SnoozePresetId | string;
+  id: SnoozePresetId;
   label: string;
   wakeAt: number;
   subtitle: string;
@@ -106,7 +119,11 @@ export function isChatEffectivelySnoozed(input: ChatSnoozeWakeInput, now = Date.
   return isIndefiniteSnooze(input.focusWakeAt) || input.focusWakeAt > now;
 }
 
-export function resolveSnoozeOptions(now = Date.now(), options: { includeIndefinite?: boolean; maxMs?: number } = {}): SnoozePresetOption[] {
+export function resolveSnoozeOptions(now = Date.now(), options: {
+  includeIndefinite?: boolean;
+  maxMs?: number;
+  presets?: readonly SnoozePresetId[];
+} = {}): SnoozePresetOption[] {
   const current = new Date(now);
   const laterToday = addSnoozeDays(current, 0, 18, 0);
   const tomorrow = addSnoozeDays(current, 1, 9, 0);
@@ -115,22 +132,23 @@ export function resolveSnoozeOptions(now = Date.now(), options: { includeIndefin
   const daysToMonday = (8 - current.getDay()) % 7 || 7;
   const nextWeek = addSnoozeDays(current, daysToMonday, 9, 0);
 
-  const candidates: Array<{ id: SnoozePresetId; label: string; wakeAt: number; isIndefinite?: boolean }> = [
-    ...(laterToday > now + 10 * 60_000 ? [{ id: 'later-today' as const, label: 'Later today', wakeAt: laterToday }] : []),
-    { id: 'in-1-hour', label: 'In 1 hour', wakeAt: now + 60 * 60_000 },
-    { id: 'in-3-hours', label: 'In 3 hours', wakeAt: now + 3 * 60 * 60_000 },
-    { id: 'tomorrow', label: 'Tomorrow', wakeAt: tomorrow },
-    { id: 'this-weekend', label: 'This weekend', wakeAt: thisWeekend },
-    { id: 'next-week', label: 'Next week', wakeAt: nextWeek },
+  const candidates: Array<{ id: SnoozePresetId; wakeAt: number; isIndefinite?: boolean }> = [
+    ...(laterToday > now + 10 * 60_000 ? [{ id: 'later-today' as const, wakeAt: laterToday }] : []),
+    { id: 'in-1-hour', wakeAt: now + 60 * 60_000 },
+    { id: 'in-3-hours', wakeAt: now + 3 * 60 * 60_000 },
+    { id: 'tomorrow', wakeAt: tomorrow },
+    { id: 'this-weekend', wakeAt: thisWeekend },
+    { id: 'next-week', wakeAt: nextWeek },
   ];
 
   if (options.includeIndefinite) {
-    candidates.push({ id: 'indefinite', label: 'Indefinitely', wakeAt: INDEFINITE_SNOOZE_UNTIL, isIndefinite: true });
+    candidates.push({ id: 'indefinite', wakeAt: INDEFINITE_SNOOZE_UNTIL, isIndefinite: true });
   }
 
   const seenMinutes = new Set<number>();
   const resolved: SnoozePresetOption[] = [];
   for (const item of candidates) {
+    if (options.presets && !options.presets.includes(item.id)) continue;
     if (!item.isIndefinite) {
       if (item.wakeAt <= now) continue;
       if (options.maxMs && item.wakeAt - now > options.maxMs) continue;
@@ -140,6 +158,7 @@ export function resolveSnoozeOptions(now = Date.now(), options: { includeIndefin
     }
     resolved.push({
       ...item,
+      label: SNOOZE_PRESET_LABELS[item.id],
       subtitle: item.isIndefinite ? 'Until woken' : formatSnoozeWakeLabel(item.wakeAt, now),
     });
   }

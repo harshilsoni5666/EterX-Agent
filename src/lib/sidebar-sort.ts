@@ -33,12 +33,27 @@ export function pinOrderKeyBetween(before: string | null | undefined, after: str
     const lowIndex = depth < low.length ? ORDER_ALPHABET.indexOf(low[depth]) : 0;
     const highIndex = depth < high.length ? ORDER_ALPHABET.indexOf(high[depth]) : ORDER_BASE;
     if (highIndex - lowIndex > 1) {
-      return prefix + ORDER_ALPHABET[Math.floor((lowIndex + highIndex) / 2)];
+      const key = prefix + ORDER_ALPHABET[Math.floor((lowIndex + highIndex) / 2)];
+      return (!before || key > before) && (!after || key < after) ? key : null;
     }
     prefix += ORDER_ALPHABET[lowIndex];
   }
 
-  return prefix + ORDER_ALPHABET[ORDER_MID_INDEX];
+  const key = prefix + ORDER_ALPHABET[ORDER_MID_INDEX];
+  return (!before || key > before) && (!after || key < after) ? key : null;
+}
+
+export function planSidebarReorder(ids: readonly string[], movedId: string, insertAt: number, orderKeys: ReadonlyMap<string, string>) {
+  const siblings = ids.filter(id => id !== movedId);
+  const index = Math.max(0, Math.min(insertAt, siblings.length));
+  const before = siblings[index - 1];
+  const after = siblings[index];
+  const beforeKey = before ? orderKeys.get(before) : undefined;
+  const afterKey = after ? orderKeys.get(after) : undefined;
+  const key = (!before || beforeKey) && (!after || afterKey) ? pinOrderKeyBetween(beforeKey, afterKey) : null;
+  if (key && key.length < 32) return new Map([[movedId, key]]);
+  siblings.splice(index, 0, movedId);
+  return new Map(siblings.map((id, position) => [id, ((position + 1) * 128).toString(36).padStart(8, '0')]));
 }
 
 export function sortChatsWithOrderKeys<T extends { id: string; updatedAt: number }>(
@@ -64,7 +79,7 @@ export function sortChatsWithOrderKeys<T extends { id: string; updatedAt: number
  * Exited runs stay visually inside Working for WORKING_EXIT_GRACE_MS unless stale past STALE_EXIT_MS.
  */
 export class WorkingExitGraceTracker {
-  private readonly records = new Map<string, { endedAt: number; deadline: number | null }>();
+  private readonly records = new Map<string, { working: boolean; deadline?: number }>();
 
   evaluate(
     items: ReadonlyArray<{ id: string; isWorking: boolean; lastEndedAt?: number | null; forceImmediateExit?: boolean }>,
@@ -77,7 +92,7 @@ export class WorkingExitGraceTracker {
     for (const item of items) {
       activeSet.add(item.id);
       if (item.isWorking) {
-        this.records.delete(item.id);
+        this.records.set(item.id, { working: true });
         workingIds.add(item.id);
         continue;
       }
@@ -89,20 +104,15 @@ export class WorkingExitGraceTracker {
 
       const previous = this.records.get(item.id);
       const endedAt = item.lastEndedAt && Number.isFinite(item.lastEndedAt) ? item.lastEndedAt : null;
-      const staleOnArrival = endedAt !== null && endedAt <= now - STALE_EXIT_MS && previous?.endedAt !== endedAt;
-      if (staleOnArrival) {
-        this.records.set(item.id, { endedAt, deadline: null });
-        continue;
-      }
-
-      const deadline = previous?.deadline !== undefined
-        ? (endedAt !== null && previous.endedAt !== endedAt ? now + WORKING_EXIT_GRACE_MS : previous.deadline)
-        : (endedAt !== null ? Math.min(now + WORKING_EXIT_GRACE_MS, endedAt + STALE_EXIT_MS) : now + WORKING_EXIT_GRACE_MS);
-
-      this.records.set(item.id, { endedAt: endedAt ?? now, deadline });
-      if (deadline !== null && deadline > now) {
+      const deadline = previous?.working && (endedAt === null || endedAt > now - STALE_EXIT_MS)
+        ? now + WORKING_EXIT_GRACE_MS
+        : previous?.deadline;
+      if (deadline !== undefined && deadline > now) {
+        this.records.set(item.id, { working: false, deadline });
         workingIds.add(item.id);
         if (deadline < nextCheckAt) nextCheckAt = deadline;
+      } else {
+        this.records.delete(item.id);
       }
     }
 
