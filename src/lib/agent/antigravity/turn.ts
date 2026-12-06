@@ -242,7 +242,7 @@ export async function runAntigravityTurn(turn: Turn) {
     const instruction = [turn.instruction, tools.size
       ? 'Use the eterx MCP server for tool calls. Treat the provider working directory as runtime storage. EterX tools already know the selected workspace.'
       : 'Answer from the conversation and supplied attachments. This request has no EterX tools.'].join('\n\n');
-    runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction, tools.size > 0);
+    runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction);
     const bridge = await openNativeMcp(definitions, signal);
     return await withAntigravitySession({
       cwd: runtimeWorkspace.cwd, signal,

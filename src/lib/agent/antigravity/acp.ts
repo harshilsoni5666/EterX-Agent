@@ -1,4 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { homedir } from 'node:os';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 
 export class AntigravityRpcError extends Error {
@@ -40,6 +42,49 @@ type ClientOptions = {
 };
 
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
+const MAX_STDERR_TAIL = 4_096;
+
+function sanitizeStderrTail(text: string): string {
+  let clean = text.replaceAll('\0', '');
+  for (const home of new Set([process.env.HOME, process.env.USERPROFILE, homedir()].filter((v): v is string => Boolean(v && v.length > 1)))) {
+    clean = clean.split(home).join('~');
+  }
+  return clean
+    .replace(/https?:\/\/accounts\.google\.com[^\s]*/gi, '[sign-in-url]')
+    .replace(/\bBearer\s+[A-Za-z0-9._\-+=/]+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|AIza[0-9A-Za-z\-_]{20,})\b/g, '[redacted]')
+    .trim();
+}
+
+function diagnoseStderrFailure(name: string, stderr: string, code: number | null): string {
+  if (/AF_INET6|enforce_kernel_ipv6_support/i.test(stderr)) {
+    return `${name} requires IPv6 loopback support (AF_INET6) enabled in the OS kernel.`;
+  }
+  if (/page-size\.cc|Compile-time page size does not match/i.test(stderr)) {
+    return `${name} cannot start on this Linux kernel page size (expected 4 KiB pages).`;
+  }
+  if (/no browser is available|authentication required|not authenticated|you are not logged in|sign.?in required/i.test(stderr)) {
+    return `${name} requires Google sign-in. Reconnect in Settings → Subscription.`;
+  }
+  if (/\bEPERM\b|Operation not permitted/i.test(stderr)) {
+    return `${name} was denied file access (EPERM). Check desktop file permissions and retry.`;
+  }
+  return code !== null && code !== 0 ? `${name} exited unexpectedly (status ${code}).` : `${name} exited before responding.`;
+}
+
+function killProcessTree(child: ChildProcessWithoutNullStreams) {
+  if (process.platform === 'win32' && child.pid) {
+    const systemRoot = process.env.SystemRoot || process.env.windir;
+    const taskkill = systemRoot ? path.join(systemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
+    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, error => {
+      if (error) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
+    });
+    return;
+  }
+  try { child.kill('SIGKILL'); } catch { /* ignore */ }
+}
 
 export class AntigravityAcpClient {
   private readonly child: ChildProcessWithoutNullStreams;
@@ -48,7 +93,10 @@ export class AntigravityAcpClient {
   private nextId = 1;
   private closed: Error | null = null;
   private activePrompt?: ActivePrompt;
+  private stderrTail = '';
+  private authBannerSeen = false;
   sessionId = '';
+  configOptions?: any[];
   private get name() { return this.options.name || 'Antigravity'; }
 
   constructor(private readonly options: ClientOptions) {
@@ -58,11 +106,26 @@ export class AntigravityAcpClient {
       this.child.once('exit', () => resolve());
       this.child.once('error', () => resolve());
     });
-    this.child.stderr.resume();
+    this.child.stderr.setEncoding('utf8');
+    this.child.stderr.on('data', chunk => {
+      const next = `${this.stderrTail}${String(chunk)}`;
+      this.stderrTail = next.length <= MAX_STDERR_TAIL ? next : next.slice(-MAX_STDERR_TAIL);
+      if (/no browser is available|open the following link to authenticate/i.test(String(chunk))) {
+        this.authBannerSeen = true;
+      }
+    });
     createInterface({ input: this.child.stdout, crlfDelay: Infinity }).on('line', line => this.read(line));
     this.child.stdin.on('error', () => this.close(new Error(this.name + ' stopped accepting requests.')));
     this.child.on('error', () => this.close(new Error('Could not start ' + this.name + '.')));
-    this.child.on('close', () => this.close(new Error(this.name + ' exited before responding.')));
+    this.child.on('close', code => {
+      if (this.closed) return;
+      if (this.authBannerSeen) {
+        this.close(new AntigravityRpcError(-32000, `${this.name} requires Google sign-in. Reconnect in Settings → Subscription.`));
+        return;
+      }
+      const cleanStderr = sanitizeStderrTail(this.stderrTail);
+      this.close(new Error(diagnoseStderrFailure(this.name, cleanStderr, code)));
+    });
     options.signal.addEventListener('abort', this.abort, { once: true });
   }
 
@@ -81,15 +144,26 @@ export class AntigravityAcpClient {
   }
 
   private read(line: string) {
-    if (this.closed || !line.trimStart().startsWith('{')) return;
+    if (this.closed) return;
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith('{')) {
+      if (/open the following link to authenticate|no browser is available|not authenticated|authentication required/i.test(trimmed)) {
+        this.authBannerSeen = true;
+        this.close(new AntigravityRpcError(-32000, `${this.name} requires Google sign-in. Reconnect in Settings → Subscription.`));
+      }
+      return;
+    }
     let message;
-    try { message = JSON.parse(line); } catch { return; }
+    try { message = JSON.parse(trimmed); } catch { return; }
     if (message?.jsonrpc !== '2.0') return;
     if (typeof message.method === 'string') {
       const params = message.params;
       const forSession = this.sessionId && params?.sessionId === this.sessionId;
       if (message.method === 'session/update') {
         if (forSession && params.update) {
+          if (params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
+            this.configOptions = params.update.configOptions;
+          }
           this.options.onUpdate?.(params.update, params._meta);
           this.updatePrompt(params.update);
         }
@@ -225,18 +299,23 @@ export class AntigravityAcpClient {
   }
 
   async initialize() {
-    const result = await this.request('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: 'eterx', title: 'EterX', version: '1.0.0' },
-      clientCapabilities: { fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false }, terminal: false },
+    const clientInfo = { name: 'eterx', title: 'EterX', version: '1.0.0' };
+    const clientCapabilities = { fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false }, terminal: false };
+    // Send both v1 and v2 capability shapes so Antigravity 1.5+ and future v2 servers negotiate cleanly.
+    const raw = await this.request('initialize', {
+      protocolVersion: 2,
+      clientInfo,
+      clientCapabilities,
+      info: clientInfo,
+      capabilities: clientCapabilities,
       _meta: this.options.initializeMeta,
     });
-    // Some Antigravity releases report version 2 but use the version 1 wire shape.
-    if (result?.protocolVersion !== 1 &&
-      !(result?.protocolVersion === 2 && (result.agentInfo || result.agentCapabilities))) {
+    const agentInfo = raw?.agentInfo ?? raw?.info;
+    const agentCapabilities = raw?.agentCapabilities ?? raw?.capabilities;
+    if ((raw?.protocolVersion !== 1 && raw?.protocolVersion !== 2) || (!agentInfo && !agentCapabilities)) {
       throw new Error(this.name + ' did not negotiate a compatible ACP protocol.');
     }
-    return result;
+    return { ...raw, agentInfo, agentCapabilities };
   }
 
   async newSession({ mcpServers = [], meta }: {
@@ -249,6 +328,7 @@ export class AntigravityAcpClient {
     });
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error(this.name + ' did not open a session.');
     this.sessionId = session.sessionId;
+    if (Array.isArray(session.configOptions)) this.configOptions = session.configOptions;
     return session;
   }
 
@@ -260,7 +340,7 @@ export class AntigravityAcpClient {
     for (const call of this.pending.values()) call.reject(error);
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.stdin.end();
-    const terminate = setTimeout(() => this.child.kill(), 1_000);
+    const terminate = setTimeout(() => killProcessTree(this.child), 1_000);
     terminate.unref();
     this.child.once('close', () => clearTimeout(terminate));
   }

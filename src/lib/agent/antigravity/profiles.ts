@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AntigravityAccount, AntigravityState } from '../../antigravity-contract';
 import { getEterxDataDir } from '../storage-paths';
@@ -113,11 +113,25 @@ export async function prepareAntigravityProfile(id: string) {
   if (contents !== previous) await replaceFile(filename, contents);
 }
 
-export async function prepareAntigravityTurnWorkspace(instruction: string, hasTools: boolean) {
+const STALE_SESSION_MS = 24 * 60 * 60_000;
+
+async function pruneStaleTurnWorkspaces(sessionsDir: string) {
+  const entries = await readdir(sessionsDir, { withFileTypes: true }).catch(() => []);
+  const cutoff = Date.now() - STALE_SESSION_MS;
+  await Promise.allSettled(entries.map(async entry => {
+    if (!entry.isDirectory() || !entry.name.startsWith('turn-')) return;
+    const target = path.join(sessionsDir, entry.name);
+    const info = await stat(target).catch(() => null);
+    if (info && info.mtimeMs < cutoff) await rm(target, { recursive: true, force: true, maxRetries: 2 });
+  }));
+}
+
+export async function prepareAntigravityTurnWorkspace(instruction: string) {
   // Workspace tools get their real working directory from EterX. Keeping ACP
   // here also prevents it from discovering a project's hooks and MCP servers.
   const sessions = path.join(root(), 'sessions');
   await mkdir(sessions, { recursive: true, mode: 0o700 });
+  void pruneStaleTurnWorkspaces(sessions);
   const cwd = await mkdtemp(path.join(sessions, 'turn-'));
   const dispose = () => rm(cwd, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
   const directory = path.join(cwd, '.agents', 'agents', ANTIGRAVITY_AGENT);
@@ -128,8 +142,8 @@ export async function prepareAntigravityTurnWorkspace(instruction: string, hasTo
     'mainAgent: true',
     'subagent: false',
     'commandExecutionPolicy: off',
-    // Keep the dispatcher available when the native context cannot fit every tool schema.
-    hasTools ? 'tools: [view_file, call_mcp_tool]' : 'tools: [view_file]',
+    // Restrict built-ins to schema/file viewing; `call_mcp_tool` does not exist in agy's registry.
+    'tools: [view_file]',
     '---',
     instruction,
     '',

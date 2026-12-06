@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
@@ -20,7 +21,19 @@ import {
 import { modelThinking, selectSessionModel, sessionModels, thinkingOption } from './session-config';
 
 const CALLBACK = 'https://antigravity.google/oauth-callback';
+const MINIMUM_ANTIGRAVITY_VERSION = '1.5.1';
 const CHILD_ENV = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|USERPROFILE|LOGNAME|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|COMSPEC|TMP|TEMP|TMPDIR|LANG|LANGUAGE|LC_.+|XDG_.+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE)$/i;
+const LINUX_CA_BUNDLES = [
+  '/etc/ssl/certs/ca-bundle.crt',
+  '/etc/ssl/certs/ca-certificates.crt',
+  '/etc/pki/tls/certs/ca-bundle.crt',
+  '/etc/ssl/cert.pem',
+];
+
+function linuxCaBundle(): string | undefined {
+  if (process.platform !== 'linux') return undefined;
+  return [process.env.NIX_SSL_CERT_FILE, ...LINUX_CA_BUNDLES].find(candidate => candidate && existsSync(candidate));
+}
 
 type Operation = {
   activity: NonNullable<AntigravityState['activity']>;
@@ -165,13 +178,17 @@ function saveAccount(store: Runtime, id: string, patch: Partial<SavedAccount>, s
 }
 
 function env(id: string): NodeJS.ProcessEnv {
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => CHILD_ENV.test(key)));
+  const sslCertFile = base.SSL_CERT_FILE ?? linuxCaBundle();
   return {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => CHILD_ENV.test(key))),
+    ...base,
+    ...(sslCertFile ? { SSL_CERT_FILE: sslCertFile } : {}),
     NODE_ENV: process.env.NODE_ENV,
     GEMINI_HOME: nativeProfileHome(id),
     AGY_ACP_FORCE_FILE_STORAGE: '1',
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
     AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+    PYTHONUNBUFFERED: '1',
     // Older CLI releases use SSH detection to select profile-local storage.
     SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
   };
@@ -200,9 +217,10 @@ type TurnSetup = {
 type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate'>;
 
 function createClient(store: Runtime, id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
+  // Each EterX session owns one dedicated ACP client process; omitting `--process-per-session`
+  // avoids spawning a router + duplicate 1 GB PyInstaller worker for authenticate/session.
   return new AntigravityAcpClient({ ...options, command: binary(store.saved.binaryPath),
-    args: ['acp', ...nativeProfileArgs(id), ...(turn ? ['--agent', ANTIGRAVITY_AGENT] : []),
-      ...(turn?.mcpServers.length ? ['--process-per-session'] : [])],
+    args: ['acp', ...nativeProfileArgs(id), ...(turn ? ['--agent', ANTIGRAVITY_AGENT] : [])],
     env: env(id),
     onReadTextFile: turn && ((request: AcpReadTextFile) => turn.readToolSchema(antigravityMcpSchemas(id), request)),
     onPermission: turn && (async params => turn.onPermission(params, antigravityMcpSchemas(id))),
@@ -218,19 +236,24 @@ async function authenticate(client: AntigravityAcpClient, id: string) {
 
 async function openClient(client: AntigravityAcpClient, id: string, turn: TurnSetup) {
   const info = await authenticate(client, id);
-  const appended = info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-  const supportsMcp = info.agentCapabilities?.mcpCapabilities?.http === true;
-  if (turn.mcpServers.length && !supportsMcp) {
+  const rawVersion = typeof info.agentInfo?.version === 'string'
+    ? info.agentInfo.version.trim().replace(/^(?:v|agy_acp_server_)/i, '')
+    : null;
+  if (rawVersion && isNewerCliVersion(MINIMUM_ANTIGRAVITY_VERSION, rawVersion)) {
     throw new Error('Update the Antigravity runtime in Settings → Subscription to use EterX tools.');
   }
+  const appended = info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+  // Antigravity 1.5.22+ omits `mcpCapabilities` in `initialize` yet accepts HTTP MCP servers in `session/new`.
   const session = await client.newSession({
     mcpServers: turn.mcpServers,
     meta: appended && turn.systemPromptAppend
       ? { antigravity: { systemPrompt: { append: turn.systemPromptAppend } } }
       : undefined,
   });
-  return { accountId: id, info, session };
+  return { accountId: id, info, session, appended };
 }
+
+export { openClient as openAntigravityClient };
 
 async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(120_000)]);
@@ -280,8 +303,25 @@ async function signIn(store: Runtime, id: string, operation: Operation) {
   await prepareAntigravityProfile(id);
   const signal = AbortSignal.any([operation.controller.signal, AbortSignal.timeout(10 * 60_000)]);
   signal.throwIfAborted();
-  const child = spawn(binary(store.saved.binaryPath), ['acp', ...nativeProfileArgs(id), '--login'], { cwd: setupWorkspace(), env: env(id), signal, windowsHide: true });
-  child.stderr.resume();
+  // Strip X11/Wayland display vars so `--login` always prints the OAuth URL cleanly instead of probing a local browser.
+  const loginEnv = env(id);
+  delete loginEnv.DISPLAY;
+  delete loginEnv.WAYLAND_DISPLAY;
+  const child = spawn(binary(store.saved.binaryPath), ['acp', ...nativeProfileArgs(id), '--login'], { cwd: setupWorkspace(), env: loginEnv, signal, windowsHide: true });
+  let stderrTail = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    const text = String(chunk);
+    stderrTail = `${stderrTail}${text}`.slice(-4096);
+    if (signal.aborted || operation.login) return;
+    for (const part of text.split(/\r?\n/)) {
+      const url = authorization(part);
+      if (!url) continue;
+      operation.login = { child, state: url.searchParams.get('state')!, url: url.href, submitted: false };
+      publish(store);
+      return;
+    }
+  });
   child.stdin.on('error', () => undefined);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on('line', line => {
@@ -294,8 +334,13 @@ async function signIn(store: Runtime, id: string, operation: Operation) {
   try {
     await new Promise<void>((resolve, reject) => {
       child.once('error', () => reject(new Error('Could not start Google sign-in.')));
-      child.once('close', code => code === 0
-        ? resolve() : reject(new Error('Google sign-in did not complete. Start sign-in again.')));
+      child.once('close', code => {
+        if (code === 0) return resolve();
+        if (/AF_INET6|enforce_kernel_ipv6_support/i.test(stderrTail)) {
+          return reject(new Error('Antigravity requires IPv6 loopback support (AF_INET6) enabled in the OS kernel.'));
+        }
+        reject(new Error('Google sign-in did not complete. Start sign-in again.'));
+      });
     });
     signal.throwIfAborted();
     if (!hasProfileSignIn(id)) throw new Error('Antigravity did not save an isolated Google sign-in. Try connecting this account again.');
