@@ -15,7 +15,7 @@ import { getRuntimeWorkspaceRoot } from '../workspace/path_resolver';
 import type { AcpReadTextFile } from './acp';
 import { recordAntigravityUsage, withAntigravitySession } from './provider';
 import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace } from './profiles';
-import { modelThinking, selectSessionModel, setSessionMode, thinkingOption } from './session-config';
+import { modelThinking, selectSessionModel, selectSessionThinking, setSessionMode } from './session-config';
 import { antigravityStepIndex, readAntigravityTurnError, readAntigravityTurnUsage } from './usage';
 
 type Attachment = { name?: string; path?: string; mimeType: string; data?: string; inlineData?: { data?: string } | string };
@@ -54,21 +54,52 @@ const TEXT_EXT = /\.(?:md|txt|jsonl|toml|csv|tsv|tsx?|jsx?|mjs|cjs|html|css|py|g
 
 export class AntigravityTurnFailure extends NativeProviderTurnFailure {}
 
-function antigravityInputSchema(value: unknown): unknown {
+const DEFERRED_PROXY_GUIDANCE = [
+  'EterX tools are exposed behind `tool_search` and `tool_call` on the `eterx` MCP server.',
+  'Always call `tool_search` first to discover exact tool names and parameter schemas before calling `tool_call({ name, arguments })`.',
+  'Treat the provider working directory as internal runtime storage; EterX tools already operate on the selected workspace.',
+].join(' ');
+
+export function antigravityInputSchema(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(antigravityInputSchema);
   if (!value || typeof value !== 'object') return value;
-  const schema = { ...value } as Record<string, unknown>;
-  for (const key of ['properties', 'definitions', '$defs', 'dependentSchemas']) {
+  const schema: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (key === '$schema' || key === '$id' || key === 'definitions' || key === '$defs' || key === 'dependentRequired') {
+      continue;
+    }
+    schema[key] = entry;
+  }
+  // Draft-4 boolean exclusive bounds violate Draft 2020-12 metaschema expected by Go jsonschema.
+  if (typeof schema.exclusiveMinimum === 'boolean') {
+    if (schema.exclusiveMinimum === true && typeof schema.minimum === 'number') {
+      schema.exclusiveMinimum = schema.minimum;
+      delete schema.minimum;
+    } else {
+      delete schema.exclusiveMinimum;
+    }
+  }
+  if (typeof schema.exclusiveMaximum === 'boolean') {
+    if (schema.exclusiveMaximum === true && typeof schema.maximum === 'number') {
+      schema.exclusiveMaximum = schema.maximum;
+      delete schema.maximum;
+    } else {
+      delete schema.exclusiveMaximum;
+    }
+  }
+  for (const key of ['properties', 'patternProperties', 'dependentSchemas']) {
     const fields = schema[key];
-    if (fields && typeof fields === 'object') {
+    if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
       schema[key] = Object.fromEntries(Object.entries(fields).map(([name, child]) => [name, antigravityInputSchema(child)]));
     }
   }
-  for (const key of ['items', 'prefixItems', 'contains', 'additionalProperties', 'propertyNames', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else']) {
-    if (Object.hasOwn(schema, key)) schema[key] = antigravityInputSchema(schema[key]);
+  for (const key of ['items', 'prefixItems', 'contains', 'additionalProperties', 'unevaluatedProperties', 'propertyNames', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else']) {
+    if (Object.hasOwn(schema, key) && schema[key] !== null && typeof schema[key] === 'object') {
+      schema[key] = antigravityInputSchema(schema[key]);
+    }
   }
-  // Antigravity compiles JSON Schema patterns with Go's regexp engine. Keep
-  // JavaScript patterns as guidance while EterX validates the original schema.
+  // Antigravity compiles JSON Schema patterns with Go's RE2 engine against Draft 2020-12.
+  // Keep JS patterns as human guidance while EterX validates the full Zod schema at execution.
   if (typeof schema.pattern === 'string') {
     schema.description = schemaUsageDescription({ description: schema.description, pattern: schema.pattern });
     delete schema.pattern;
@@ -139,49 +170,70 @@ async function attachmentBlocks(files: Attachment[], capabilities: any, canReadF
     if (kind === 'image' || kind === 'audio') blocks.push({ type: kind, mimeType, data: bytes.toString('base64') });
     else if (kind === 'pdf') blocks.push({ type: 'resource', resource: { uri, mimeType, blob: bytes.toString('base64') } });
     else {
+      if (bytes.includes(0)) throw new Error(`Antigravity cannot read binary content in text attachment ${name}.`);
       const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-      blocks.push({ type: 'resource', resource: { uri, mimeType, text: new TextDecoder(encoding, { fatal: true }).decode(bytes) } });
+      const offset = encoding === 'utf-8' && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3
+        : encoding !== 'utf-8' ? 2 : 0;
+      blocks.push({ type: 'resource', resource: { uri, mimeType, text: new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(offset)) } });
     }
   }
   return blocks;
 }
 
-function measuredUsage(response: any) {
+export function antigravityMeasuredUsage(response: any) {
   const raw = response?.usage ?? response?._meta?.usage ?? response?._meta?.antigravity?.usage;
   if (!raw || typeof raw !== 'object') return undefined;
+  const cachedRead = raw.cachedReadTokens ?? raw.cacheReadTokens ?? raw.cachedInputTokens;
+  const cachedWrite = raw.cachedWriteTokens ?? raw.cacheWriteTokens;
+  // ACP `usage.inputTokens` for Gemini excludes cached reads; add them so prompt_tokens reflects total prompt context.
+  const baseInput = raw.inputTokens ?? raw.promptTokens ?? raw.input_tokens;
+  const combinedInput = typeof raw.inputTokens === 'number' && raw.promptTokens == null && raw.prompt_tokens == null
+    ? raw.inputTokens
+      + (typeof cachedRead === 'number' && Number.isFinite(cachedRead) && cachedRead >= 0 ? cachedRead : 0)
+      + (typeof cachedWrite === 'number' && Number.isFinite(cachedWrite) && cachedWrite >= 0 ? cachedWrite : 0)
+    : baseInput;
   const counts: Record<string, unknown> = {
-    prompt_tokens: raw.inputTokens ?? raw.promptTokens ?? raw.input_tokens,
+    prompt_tokens: combinedInput,
     completion_tokens: raw.outputTokens ?? raw.completionTokens ?? raw.output_tokens,
     total_tokens: raw.totalTokens ?? raw.total_tokens,
-    cached_tokens: raw.cachedReadTokens ?? raw.cacheReadTokens ?? raw.cachedInputTokens,
-    cache_write_tokens: raw.cachedWriteTokens ?? raw.cacheWriteTokens,
+    cached_tokens: cachedRead,
+    cache_write_tokens: cachedWrite,
     reasoning_tokens: raw.thoughtTokens ?? raw.reasoningTokens,
   };
   const usage = Object.fromEntries(Object.entries(counts).filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= 0));
   return Object.keys(usage).length ? usage : undefined;
 }
 
-function permission(params: any, schemaDirectory: string, tools: ReadonlyMap<string, NativeMcpTool>, signal: AbortSignal) {
+export function antigravityPermission(params: any, schemaDirectory: string, tools: ReadonlyMap<string, NativeMcpTool>, signal: AbortSignal) {
   if (signal.aborted) return CANCELLED;
   const call = params?.toolCall;
   const raw = call?.rawInput;
   const title = typeof call?.title === 'string' ? call.title : '';
   const name = raw?.ServerName === ANTIGRAVITY_AGENT ? raw.ToolName
-    : raw?.server === ANTIGRAVITY_AGENT && call?._meta?.is_mcp_tool_call === true ? raw.tool
-      : /^Run(?:ning)? mcp_eterx_([a-zA-Z0-9_.-]+)\??$/.exec(title)?.[1];
+    : raw?.server === ANTIGRAVITY_AGENT ? (raw.tool ?? raw.ToolName)
+      : /^(?:Run(?:ning)?|MCP Tool(?::|\s)+)\s*mcp_eterx_([a-zA-Z0-9_.-]+)\??$/.exec(title)?.[1]
+        ?? (title.startsWith('MCP Tool') && (raw?.ServerName === ANTIGRAVITY_AGENT || raw?.server === ANTIGRAVITY_AGENT) ? (raw?.ToolName ?? raw?.tool) : undefined);
+  const requestedPath = call?.locations?.[0]?.path ?? raw?.absolute_path ?? raw?.AbsolutePath ?? raw?.path;
   const schemaRead = /^Run(?:ning)? client_view_file\??$/.test(title) &&
-    readToolSchema(schemaDirectory, { path: call.locations?.[0]?.path ?? raw?.absolute_path }, tools);
-  // The MCP server checks the live EterX controls for every invocation.
-  const kind = schemaRead || (typeof name === 'string' && tools.has(name)) ? 'allow_once' : 'reject_once';
+    readAntigravityToolSchema(schemaDirectory, { path: requestedPath }, tools);
+  // The MCP server enforces live EterX controls for every invocation.
+  const allowedMcpTool = typeof name === 'string' && (tools.has(name) || ((name === 'tool_search' || name === 'tool_call') && tools.size > 0));
+  const kind = schemaRead || allowedMcpTool ? 'allow_once' : 'reject_once';
   const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string');
   return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
 }
 
-function readToolSchema(directory: string, request: AcpReadTextFile, tools: ReadonlyMap<string, NativeMcpTool>) {
+export function readAntigravityToolSchema(directory: string, request: AcpReadTextFile, tools: ReadonlyMap<string, NativeMcpTool>) {
   if (typeof request.path !== 'string' || !path.isAbsolute(request.path)) return;
-  const filename = path.relative(directory, request.path);
-  if (!filename.endsWith('.json')) return;
-  const tool = tools.get(filename.slice(0, -5));
+  const resolvedDir = path.resolve(directory);
+  const resolvedReq = path.resolve(request.path);
+  const filename = path.relative(
+    process.platform === 'win32' ? resolvedDir.toLowerCase() : resolvedDir,
+    process.platform === 'win32' ? resolvedReq.toLowerCase() : resolvedReq,
+  );
+  if (!filename || filename.startsWith('..') || path.isAbsolute(filename) || filename.includes(path.sep) || !filename.endsWith('.json')) return;
+  const baseName = path.basename(resolvedReq, '.json');
+  const tool = tools.get(baseName);
   if (!tool) return;
   const text = JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema }, null, 2);
   const { line, limit } = request;
@@ -189,6 +241,21 @@ function readToolSchema(directory: string, request: AcpReadTextFile, tools: Read
   if ((line != null && (!Number.isSafeInteger(line) || line < 1)) || (limit != null && (!Number.isSafeInteger(limit) || limit < 1))) return;
   const start = (line ?? 1) - 1;
   return { content: text.split('\n').slice(start, limit == null ? undefined : start + limit).join('\n') };
+}
+
+function extractSessionUpdateText(update: any): string {
+  const content = update?.content;
+  if (Array.isArray(content)) {
+    return content
+      .map(block => (block?.type === 'text' ? block.text : block?.type === 'thinking' ? block.thinking : ''))
+      .filter((part): part is string => typeof part === 'string')
+      .join('');
+  }
+  if (content && typeof content === 'object') {
+    if (content.type === 'text' && typeof content.text === 'string') return content.text;
+    if (content.type === 'thinking' && typeof content.thinking === 'string') return content.thinking;
+  }
+  return typeof update?.text === 'string' ? update.text : '';
 }
 
 export async function runAntigravityTurn(turn: Turn) {
@@ -240,21 +307,21 @@ export async function runAntigravityTurn(turn: Turn) {
     }));
     const tools = new Map(definitions.map(tool => [tool.name, tool]));
     const instruction = [turn.instruction, tools.size
-      ? 'Use the eterx MCP server for tool calls. Treat the provider working directory as runtime storage. EterX tools already know the selected workspace.'
+      ? `${DEFERRED_PROXY_GUIDANCE}\n\nAvailable EterX tools (${tools.size}): ${[...tools.keys()].join(', ')}.`
       : 'Answer from the conversation and supplied attachments. This request has no EterX tools.'].join('\n\n');
     runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction);
-    const bridge = await openNativeMcp(definitions, signal);
+    const bridge = await openNativeMcp(definitions, signal, { exposure: 'deferred-proxy' });
     return await withAntigravitySession({
       cwd: runtimeWorkspace.cwd, signal,
       turn: {
-        systemPromptAppend: bridge ? 'Call the exposed EterX tools directly, or use call_mcp_tool with ServerName="eterx", ToolName and Arguments.' : undefined,
+        systemPromptAppend: bridge ? DEFERRED_PROXY_GUIDANCE : undefined,
         mcpServers: bridge ? [acpNativeMcp(bridge)] : [],
-        readToolSchema: (directory, request) => readToolSchema(directory, request, tools),
-        onPermission: (params, directory) => permission(params, directory, tools, signal),
+        readToolSchema: (directory, request) => readAntigravityToolSchema(directory, request, tools),
+        onPermission: (params, directory) => antigravityPermission(params, directory, tools, signal),
       },
       onUpdate(update) {
         if (!promptStarted || signal.aborted) return;
-        const delta = update?.content?.type === 'text' ? String(update.content.text || '') : '';
+        const delta = extractSessionUpdateText(update);
         switch (update.sessionUpdate) {
           case 'agent_message_chunk':
             acceptPrompt();
@@ -279,22 +346,19 @@ export async function runAntigravityTurn(turn: Turn) {
           }
         }
       },
-    }, async (client, { accountId, info, session }) => {
+    }, async (client, { accountId, info, session, appended }) => {
       await setSessionMode(client, session, 'default');
       const current = await selectSessionModel(client, session, turn.model);
-      const thinking = thinkingOption(current);
-      const effort = turn.thinking && modelThinking(current, turn.model)?.wireValues?.[turn.thinking];
-      if (thinking && effort && effort !== thinking.currentValue) {
-        await client.request('session/set_config_option', { sessionId: client.sessionId, configId: thinking.id, value: effort });
-      }
+      await selectSessionThinking(client, current, turn.model, turn.thinking);
       const history = turn.history?.length ? `Earlier messages for context\n${JSON.stringify(turn.history)}\n\n` : '';
       const runtime = turn.runtimeContext ? `[RUNTIME CONTEXT UPDATE: run-context - REFERENCE DATA]\n${turn.runtimeContext}\n[END RUNTIME CONTEXT UPDATE: run-context]\n\n` : '';
-      const prompt: Content[] = [{ type: 'text', text: `${history}${runtime}Current request\n${turn.prompt}` }];
+      const promptFallback = !appended ? `${instruction}\n\n` : '';
+      const prompt: Content[] = [{ type: 'text', text: `${promptFallback}${history}${runtime}Current request\n${turn.prompt}` }];
       prompt.push(...await attachmentBlocks(turn.attachments || [], info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
       const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {
         const file = antigravityUsageFile(accountId, client.sessionId);
         let nextPrompt = prompt;
-        let usage: ReturnType<typeof measuredUsage>;
+        let usage: ReturnType<typeof antigravityMeasuredUsage>;
         let previousStep = -1;
         let continued = false;
         let continuedWithoutProgress = false;
@@ -318,7 +382,7 @@ export async function runAntigravityTurn(turn: Turn) {
           if (failure || result.error != null) {
             throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.');
           }
-          usage = measuredUsage(result) ?? usage;
+          usage = antigravityMeasuredUsage(result) ?? usage;
 
           const reachedLimit = result.stopReason === 'max_turn_requests' || result.stopReason === 'max_tokens';
           if (!reachedLimit && result.stopReason !== 'end_turn') {

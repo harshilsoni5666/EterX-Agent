@@ -15,15 +15,159 @@ export type NativeMcpTool = {
 };
 export type NativeMcp = { url: string; authorization: string; toolNames: string[]; dispose(): void };
 
+export type NativeMcpOptions = {
+  exposure?: 'direct' | 'deferred-proxy';
+  maxProxySchemaBytes?: number;
+};
+
+const DEFAULT_MAX_PROXY_SCHEMA_BYTES = 8_000;
+const TOOL_SEARCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    query: { type: 'string', description: 'Optional tool name or keyword query. Omit to list matching EterX tools.' },
+    limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum matching tools to return (default 10).' },
+  },
+};
+const TOOL_CALL_SCHEMA = {
+  type: 'object',
+  properties: {
+    name: { type: 'string', description: 'Exact EterX tool name discovered from tool_search.' },
+    arguments: { type: 'object', additionalProperties: true, description: 'JSON object matching that tool input schema.' },
+  },
+  required: ['name'],
+};
+
+function toolKeywords(value: string): string[] {
+  return value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+export function searchNativeMcpTools(
+  tools: readonly NativeMcpTool[],
+  args: { query?: unknown; limit?: unknown } = {},
+  maxBytes = DEFAULT_MAX_PROXY_SCHEMA_BYTES,
+) {
+  const query = typeof args.query === 'string' ? args.query.trim() : '';
+  const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+    ? Math.max(1, Math.min(50, Math.floor(args.limit)))
+    : 10;
+  const terms = toolKeywords(query);
+  const scored = tools.map(tool => {
+    const nameLower = tool.name.toLowerCase();
+    const haystack = `${nameLower} ${tool.description.toLowerCase()}`;
+    if (!terms.length || query === '*') return { tool, score: 1 };
+    let score = 0;
+    const normalizedQuery = query.toLowerCase();
+    if (nameLower === normalizedQuery) score += 100;
+    else if (nameLower.includes(normalizedQuery)) score += 40;
+    for (const term of terms) {
+      if (nameLower.includes(term)) score += 15;
+      else if (haystack.includes(term)) score += 5;
+    }
+    return { tool, score };
+  }).filter(entry => entry.score > 0)
+    .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
+    .slice(0, limit);
+
+  const entries: Array<Record<string, unknown>> = [];
+  let usedBytes = 64;
+  for (const { tool } of scored) {
+    const full = { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+    const size = Buffer.byteLength(JSON.stringify(full), 'utf8');
+    if (entries.length > 0 && usedBytes + size > maxBytes) break;
+    if (size > maxBytes) {
+      const propertyKeys = tool.inputSchema?.properties && typeof tool.inputSchema.properties === 'object'
+        ? Object.keys(tool.inputSchema.properties) : [];
+      const compact = {
+        name: tool.name,
+        description: tool.description.slice(0, 400),
+        parameterNames: propertyKeys,
+        required: Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [],
+      };
+      entries.push(compact);
+      usedBytes += Buffer.byteLength(JSON.stringify(compact), 'utf8');
+      continue;
+    }
+    entries.push(full);
+    usedBytes += size;
+  }
+
+  return {
+    totalTools: tools.length,
+    matches: entries,
+    availableToolNames: tools.map(tool => tool.name),
+    ...(entries.length < scored.length ? { truncated: true } : {}),
+  };
+}
+
+function buildDeferredProxyTools(
+  tools: readonly NativeMcpTool[],
+  execute: (tool: NativeMcpTool, args: unknown) => Promise<string | NativeMcpResult>,
+  maxProxySchemaBytes: number,
+): NativeMcpTool[] {
+  const targetIndex = new Map(tools.map(tool => [tool.name, tool]));
+  return [
+    {
+      name: 'tool_search',
+      description: 'Search available EterX tools by name or keyword to inspect their parameter schemas before calling tool_call.',
+      inputSchema: TOOL_SEARCH_SCHEMA,
+      async execute(rawArgs: unknown) {
+        const args = rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : {};
+        return JSON.stringify(searchNativeMcpTools(tools, { query: args.query, limit: args.limit }, maxProxySchemaBytes));
+      },
+    },
+    {
+      name: 'tool_call',
+      description: 'Execute an EterX tool discovered via tool_search.',
+      inputSchema: TOOL_CALL_SCHEMA,
+      async execute(rawArgs: unknown) {
+        const args = rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : {};
+        const name = typeof args.name === 'string' ? args.name.trim() : '';
+        const target = name ? targetIndex.get(name) : undefined;
+        if (!target) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Unknown EterX tool ${JSON.stringify(name)}. Call tool_search to inspect valid tool names and schemas.` }],
+          };
+        }
+        let forwarded: unknown = args.arguments ?? {};
+        if (typeof forwarded === 'string') {
+          try {
+            forwarded = JSON.parse(forwarded);
+          } catch {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: `Invalid JSON string for arguments to ${JSON.stringify(name)}.` }],
+            };
+          }
+        }
+        if (!forwarded || typeof forwarded !== 'object' || Array.isArray(forwarded)) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `The arguments field for ${JSON.stringify(name)} must be a JSON object.` }],
+          };
+        }
+        return execute(target, forwarded);
+      },
+    },
+  ];
+}
+
 /** A per-turn MCP endpoint for CLI providers. It is never exposed to the app's
  * public HTTP server and the provider receives only this turn's tool list. */
-export async function openNativeMcp(tools: NativeMcpTool[], signal: AbortSignal): Promise<NativeMcp | undefined> {
+export async function openNativeMcp(
+  tools: NativeMcpTool[],
+  signal: AbortSignal,
+  options?: NativeMcpOptions,
+): Promise<NativeMcp | undefined> {
   if (!tools.length) return undefined;
   signal.throwIfAborted();
   const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
-  const index = new Map(tools.map(tool => [tool.name, tool]));
   // The incoming HTTP request does not own the chat's approval scope.
   const execute = AsyncResource.bind((tool: NativeMcpTool, args: unknown) => tool.execute(args));
+  const exposedTools = options?.exposure === 'deferred-proxy'
+    ? buildDeferredProxyTools(tools, execute, options.maxProxySchemaBytes ?? DEFAULT_MAX_PROXY_SCHEMA_BYTES)
+    : tools;
+  const index = new Map(exposedTools.map(tool => [tool.name, tool]));
   const server = createServer(async (request, response) => {
     function reply(status: number, body?: unknown) {
       if (response.destroyed) return;
@@ -53,7 +197,7 @@ export async function openNativeMcp(tools: NativeMcpTool[], signal: AbortSignal)
           ? rpc.params.protocolVersion : '2025-11-25';
         respond({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: 'eterx', version: '1.0.0' } });
       } else if (rpc.method === 'ping') respond({});
-      else if (rpc.method === 'tools/list') respond({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+      else if (rpc.method === 'tools/list') respond({ tools: exposedTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
       else if (rpc.method === 'tools/call') {
         const tool = index.get(rpc.params?.name);
         if (!tool) { reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Unknown EterX tool.' } }); return; }

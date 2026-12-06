@@ -288,8 +288,12 @@ export class AntigravityAcpClient {
       this.pending.set(id, {
         resolve: result => {
           settle();
-          // The acceptance and idle messages can arrive in the same read.
+          // Same-read session/update frames can follow session/prompt or session/new immediately.
           if (method === 'session/prompt' && this.activePrompt) this.activePrompt.started = true;
+          if (method === 'session/new' && typeof result?.sessionId === 'string' && result.sessionId) {
+            this.sessionId = result.sessionId;
+            if (Array.isArray(result.configOptions)) this.configOptions = result.configOptions;
+          }
           resolve(result);
         },
         reject: error => { settle(); reject(error); },
@@ -327,8 +331,7 @@ export class AntigravityAcpClient {
       ...(meta && { _meta: meta }),
     });
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error(this.name + ' did not open a session.');
-    this.sessionId = session.sessionId;
-    if (Array.isArray(session.configOptions)) this.configOptions = session.configOptions;
+    if (!this.configOptions && Array.isArray(session.configOptions)) this.configOptions = session.configOptions;
     return session;
   }
 

@@ -13,7 +13,8 @@ const selectOptions = (option: any): Array<{ value: string; name?: string }> =>
     .filter((entry: any) => typeof entry?.value === 'string');
 
 export const modelOption = (result: any) => configOptions(result).find(option => option?.category === 'model' || option?.id === 'model');
-export const thinkingOption = (result: any) => configOptions(result).find(option => option?.category === 'thought_level' || option?.id === 'thought_level');
+export const thinkingOption = (result: any) => configOptions(result).find(option =>
+  option?.category === 'thought_level' || option?.id === 'thought_level' || option?.id === 'reasoning_effort');
 
 export function sessionModels(result: any): AntigravityModel[] {
   const config = modelOption(result);
@@ -35,8 +36,36 @@ function thinkingLevel(value: string): MainAgentThinkingLevel | undefined {
     case 'medium': return 'medium';
     case 'high': return 'high';
     case 'extra-high': case 'xhigh': return 'xhigh';
-    case 'max': return 'max';
+    case 'max': case 'maximum': return 'max';
   }
+}
+
+const THINKING_FALLBACKS: Record<MainAgentThinkingLevel, readonly MainAgentThinkingLevel[]> = {
+  off: ['off', 'minimal', 'low'],
+  minimal: ['minimal', 'low', 'off'],
+  low: ['low', 'minimal', 'medium'],
+  medium: ['medium', 'high', 'low'],
+  high: ['high', 'xhigh', 'medium'],
+  xhigh: ['xhigh', 'max', 'high', 'medium'],
+  max: ['max', 'xhigh', 'high', 'medium'],
+};
+
+const LEGACY_SUFFIX_PATTERN = /^(.+?)-(off|minimal|low|medium|high|xhigh|max)$/i;
+
+export function resolveAntigravityWireThinking(
+  result: any,
+  modelId: string,
+  requested: MainAgentThinkingLevel | undefined,
+): { configId: string; currentValue?: string; value: string } | null {
+  if (!requested) return null;
+  const config = thinkingOption(result);
+  const wireValues = modelThinking(result, modelId)?.wireValues;
+  if (!config || !wireValues) return null;
+  for (const candidate of THINKING_FALLBACKS[requested] ?? [requested]) {
+    const wire = wireValues[candidate];
+    if (wire) return { configId: config.id, currentValue: config.currentValue, value: wire };
+  }
+  return null;
 }
 
 export function modelThinking(result: any, modelId: string) {
@@ -54,15 +83,41 @@ export function modelThinking(result: any, modelId: string) {
 }
 
 export async function selectSessionModel(client: AntigravityAcpClient, session: any, model: string, skipIfCurrent = true) {
-  if (!sessionModels(session).some(option => option.id === model)) {
+  const available = sessionModels(session);
+  const direct = available.some(option => option.id === model);
+  const legacyMatch = !direct ? LEGACY_SUFFIX_PATTERN.exec(model) : null;
+  const resolvedModel = direct ? model : legacyMatch && available.some(option => option.id === legacyMatch[1]) ? legacyMatch[1] : null;
+  if (!resolvedModel) {
     throw new Error('This model is unavailable for the connected Google account. Refresh Antigravity models in Subscription settings and select an available model.');
   }
   const config = modelOption(session);
   const current = config?.currentValue ?? session?.models?.currentModelId;
-  if (skipIfCurrent && model === current) return session;
-  if (config) return client.request('session/set_config_option', { sessionId: client.sessionId, configId: config.id, value: model });
-  await client.request('session/set_model', { sessionId: client.sessionId, modelId: model });
-  return session;
+  if (skipIfCurrent && resolvedModel === current) return session;
+  if (config) {
+    const response = await client.request('session/set_config_option', { sessionId: client.sessionId, configId: config.id, value: resolvedModel });
+    if (Array.isArray(response?.configOptions)) return response;
+    return client.configOptions ? { ...session, configOptions: client.configOptions } : session;
+  }
+  await client.request('session/set_model', { sessionId: client.sessionId, modelId: resolvedModel });
+  return client.configOptions ? { ...session, configOptions: client.configOptions } : session;
+}
+
+export async function selectSessionThinking(
+  client: AntigravityAcpClient,
+  session: any,
+  modelId: string,
+  requested: MainAgentThinkingLevel | undefined,
+) {
+  const suffix = !requested ? LEGACY_SUFFIX_PATTERN.exec(modelId)?.[2]?.toLowerCase() as MainAgentThinkingLevel | undefined : undefined;
+  const desired = requested ?? suffix;
+  const resolved = resolveAntigravityWireThinking(session, modelId, desired);
+  if (resolved && resolved.value !== resolved.currentValue) {
+    await client.request('session/set_config_option', {
+      sessionId: client.sessionId,
+      configId: resolved.configId,
+      value: resolved.value,
+    });
+  }
 }
 
 export async function setSessionMode(client: AntigravityAcpClient, session: any, mode: 'default' | 'plan') {

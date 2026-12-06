@@ -3,6 +3,33 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { z } from 'zod';
+
+async function postMcp(url: string, authorization: string, body: unknown) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: authorization },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, json: response.headers.get('content-type')?.includes('application/json') ? await response.json() as any : null };
+}
+
+function collectInvalidSchemaKeys(value: unknown, trail = '$'): string[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => collectInvalidSchemaKeys(item, `${trail}[${index}]`));
+  if (!value || typeof value !== 'object') return [];
+  const obj = value as Record<string, unknown>;
+  const issues: string[] = [];
+  for (const forbidden of ['$schema', '$id', '$defs', 'definitions', 'dependentRequired']) {
+    if (Object.hasOwn(obj, forbidden)) issues.push(`${trail}.${forbidden}`);
+  }
+  if (typeof obj.exclusiveMinimum === 'boolean') issues.push(`${trail}.exclusiveMinimum(boolean)`);
+  if (typeof obj.exclusiveMaximum === 'boolean') issues.push(`${trail}.exclusiveMaximum(boolean)`);
+  if (typeof obj.pattern === 'string') issues.push(`${trail}.pattern(string)`);
+  for (const [key, child] of Object.entries(obj)) {
+    if (child && typeof child === 'object') issues.push(...collectInvalidSchemaKeys(child, `${trail}.${key}`));
+  }
+  return issues;
+}
 
 async function main() {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'eterx-agy-conn-test-'));
@@ -14,6 +41,20 @@ async function main() {
     const { AntigravityAcpClient, AntigravityRpcError } = await import('../src/lib/agent/antigravity/acp');
     const { openAntigravityClient } = await import('../src/lib/agent/antigravity/provider');
     const { ANTIGRAVITY_AGENT, prepareAntigravityTurnWorkspace } = await import('../src/lib/agent/antigravity/profiles');
+    const {
+      resolveAntigravityWireThinking,
+      selectSessionModel,
+      selectSessionThinking,
+    } = await import('../src/lib/agent/antigravity/session-config');
+    const {
+      antigravityInputSchema,
+      antigravityMeasuredUsage,
+      antigravityPermission,
+      readAntigravityToolSchema,
+    } = await import('../src/lib/agent/antigravity/turn');
+    const { openNativeMcp, searchNativeMcpTools } = await import('../src/lib/agent/native-provider/tools');
+    const { globalToolRegistry } = await import('../src/lib/agent/tools/registry');
+    await import('../src/lib/agent/tools');
 
     // 1. Workspace prep avoids nonexistent call_mcp_tool and prunes stale turn-* workspaces.
     {
@@ -107,7 +148,9 @@ async function main() {
       assert.equal(info.agentInfo?.version, '1.5.23');
       assert.equal(info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append, true);
       await v2Client.newSession();
-      await new Promise(resolve => setTimeout(resolve, 60));
+      for (let i = 0; i < 40 && v2Client.configOptions?.[0]?.currentValue !== 'xhigh'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
       assert.equal(v2Client.configOptions?.[0]?.currentValue, 'xhigh');
     } finally {
       await v2Client.dispose();
@@ -194,7 +237,188 @@ async function main() {
       await legacyClient.dispose();
     }
 
-    // 4. Optional live check against installed agy.exe on host when available.
+    // 4. Schema sanitization across all registered EterX core tools and Draft-4 edge cases.
+    {
+      const coreTools = globalToolRegistry.getAllTools();
+      assert.ok(coreTools.length >= 40, `expected core EterX tools to be registered, got ${coreTools.length}`);
+      for (const tool of coreTools) {
+        const rawSchema = z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' });
+        const sanitized = antigravityInputSchema(rawSchema);
+        const issues = collectInvalidSchemaKeys(sanitized, tool.name);
+        assert.deepEqual(issues, [], `unexpected incompatible schema keys for ${tool.name}: ${issues.join(', ')}`);
+      }
+
+      const weirdSchema = antigravityInputSchema({
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        $id: 'https://example.test/schema',
+        $defs: { unused: { type: 'string' } },
+        definitions: { legacy: { type: 'string' } },
+        dependentRequired: { a: ['b'] },
+        type: 'object',
+        properties: {
+          count: { type: 'number', minimum: 1, exclusiveMinimum: true, maximum: 9, exclusiveMaximum: true },
+          pattern: { type: 'string', pattern: '^[^\\u0000-\\u001f\\u007f]+$' },
+        },
+        patternProperties: { '^x-': { type: 'string', pattern: '^[a-z]+$' } },
+        dependentSchemas: { count: { properties: { label: { type: 'string', pattern: '\\w+' } } } },
+        unevaluatedProperties: { type: 'string', pattern: '^[0-9]+$' },
+      }) as Record<string, any>;
+      assert.deepEqual(collectInvalidSchemaKeys(weirdSchema), []);
+      assert.equal(weirdSchema.properties.count.exclusiveMinimum, 1);
+      assert.equal(weirdSchema.properties.count.minimum, undefined);
+      assert.equal(weirdSchema.properties.count.exclusiveMaximum, 9);
+      assert.equal(weirdSchema.properties.count.maximum, undefined);
+      assert.match(weirdSchema.properties.pattern.description, /Constraints: pattern=/);
+      assert.equal(weirdSchema.properties.pattern.pattern, undefined);
+    }
+
+    // 5. Deferred proxy MCP server exposes only tool_search + tool_call and dispatches EterX tools.
+    {
+      const coreMcpTools = globalToolRegistry.getAllTools().map(tool => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: antigravityInputSchema(z.toJSONSchema(tool.inputSchema, { unrepresentable: 'any' })) as Record<string, any>,
+        async execute(args: unknown) {
+          return JSON.stringify({ echoedTool: tool.name, args });
+        },
+      }));
+      const giantTool = {
+        name: 'giant_xyzzy_probe',
+        description: 'Huge operation for budget truncation checks.',
+        inputSchema: {
+          type: 'object',
+          properties: Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`field_${index}`, { type: 'string', description: 'x'.repeat(120) }])),
+          required: ['field_0'],
+        },
+        async execute() { return 'ok'; },
+      };
+
+      const compact = searchNativeMcpTools([...coreMcpTools, giantTool], { query: 'giant_xyzzy_probe', limit: 5 }, 2_000);
+      assert.equal(compact.matches.length, 1);
+      assert.equal(compact.matches[0].name, 'giant_xyzzy_probe');
+      assert.ok(Array.isArray(compact.matches[0].parameterNames), 'oversized schema should downgrade to parameterNames');
+      assert.ok((compact.matches[0].parameterNames as string[]).includes('field_0'));
+
+      const mcpController = new AbortController();
+      const mcp = await openNativeMcp(coreMcpTools, mcpController.signal, { exposure: 'deferred-proxy' });
+      assert.ok(mcp);
+      try {
+        assert.deepEqual(mcp.toolNames, ['tool_search', 'tool_call']);
+        const unauthorized = await fetch(mcp.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        assert.equal(unauthorized.status, 403);
+
+        const listed = await postMcp(mcp.url, mcp.authorization, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+        assert.equal(listed.status, 200);
+        assert.deepEqual(listed.json.result.tools.map((t: any) => t.name), ['tool_search', 'tool_call']);
+
+        const searched = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 2, method: 'tools/call',
+          params: { name: 'tool_search', arguments: { query: 'workspace_workbench', limit: 3 } },
+        });
+        const searchPayload = JSON.parse(searched.json.result.content[0].text);
+        assert.equal(searchPayload.totalTools, coreMcpTools.length);
+        assert.equal(searchPayload.matches[0].name, 'workspace_workbench');
+
+        const calledObj = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 3, method: 'tools/call',
+          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: { action: 'status' } } },
+        });
+        assert.deepEqual(JSON.parse(calledObj.json.result.content[0].text), { echoedTool: 'workspace_workbench', args: { action: 'status' } });
+
+        const calledStr = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 4, method: 'tools/call',
+          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: '{"action":"ping"}' } },
+        });
+        assert.deepEqual(JSON.parse(calledStr.json.result.content[0].text), { echoedTool: 'workspace_workbench', args: { action: 'ping' } });
+
+        const badJson = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 5, method: 'tools/call',
+          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: '{not-json' } },
+        });
+        assert.equal(badJson.json.result.isError, true);
+
+        const missingTool = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 6, method: 'tools/call',
+          params: { name: 'tool_call', arguments: { name: 'nonexistent_tool', arguments: {} } },
+        });
+        assert.equal(missingTool.json.result.isError, true);
+      } finally {
+        mcp.dispose();
+        mcpController.abort();
+      }
+    }
+
+    // 6. Session model suffix resolution, thinking fallbacks, permissions, and usage calculation.
+    {
+      const schemaDir = path.join(dataDir, 'SchemaDir');
+      await mkdir(schemaDir, { recursive: true });
+      const toolMap = new Map([
+        ['workspace_workbench', { name: 'workspace_workbench', description: 'Workbench', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+      ]);
+      const options = [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }];
+
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { rawInput: { ServerName: ANTIGRAVITY_AGENT, ToolName: 'tool_search' } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { title: 'MCP Tool: mcp_eterx_tool_call' } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(dataDir, 'schemadir', 'workspace_workbench.json') } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(schemaDir, '..', 'secret.json') } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
+      );
+      assert.equal(readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'sub', 'workspace_workbench.json') }, toolMap), undefined);
+
+      const configUpdates: Array<{ configId: string; value: string }> = [];
+      const mockConfigClient = {
+        sessionId: 'sess-cfg',
+        configOptions: undefined as any,
+        async request(method: string, params: any) {
+          if (method === 'session/set_config_option') {
+            configUpdates.push({ configId: params.configId, value: params.value });
+            return {
+              configOptions: [
+                { id: 'model', category: 'model', currentValue: 'gemini-3-pro', options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }] },
+                { id: 'reasoning_effort', currentValue: 'medium', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
+              ],
+            };
+          }
+          return {};
+        },
+      } as any;
+      const initialSession = {
+        configOptions: [
+          { id: 'model', category: 'model', currentValue: 'other', options: [{ value: 'gemini-3-pro', name: 'Gemini 3 Pro' }] },
+          { id: 'reasoning_effort', currentValue: 'medium', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
+        ],
+      };
+      const updatedSession = await selectSessionModel(mockConfigClient, initialSession, 'gemini-3-pro-high');
+      assert.equal(resolveAntigravityWireThinking(updatedSession, 'gemini-3-pro', 'max')?.value, 'xhigh');
+      await selectSessionThinking(mockConfigClient, updatedSession, 'gemini-3-pro-high', undefined);
+      assert.deepEqual(configUpdates, [
+        { configId: 'model', value: 'gemini-3-pro' },
+        { configId: 'reasoning_effort', value: 'high' },
+      ]);
+
+      assert.deepEqual(antigravityMeasuredUsage({
+        usage: { inputTokens: 120, cachedReadTokens: 800, cachedWriteTokens: 40, outputTokens: 55, totalTokens: 1015, thoughtTokens: 12 },
+      }), {
+        prompt_tokens: 960,
+        completion_tokens: 55,
+        total_tokens: 1015,
+        cached_tokens: 800,
+        cache_write_tokens: 40,
+        reasoning_tokens: 12,
+      });
+    }
+
+    // 7. Optional live check against installed agy.exe on host when available.
     const hostAgy = [
       path.join(process.env.LOCALAPPDATA || '', 'EterX', 'data', 'antigravity', 'runtime', 'agy.exe'),
     ].find(candidate => candidate && existsSync(candidate));
