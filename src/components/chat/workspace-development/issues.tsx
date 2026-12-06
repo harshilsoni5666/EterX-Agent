@@ -9,7 +9,8 @@ import { providerNames, type DevelopmentContext, type DevelopmentScope, type Iss
 import { developmentWorkspaceKey } from '../../../lib/development/state';
 import type { StartIssueWork } from '../../../lib/development/worktree-context';
 import { DevSelect, TrackerProjectPicker } from './dev-controls';
-import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
+import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
+import { DevelopmentContextSkeleton, WorkItemDetailSkeleton } from './skeletons';
 
 export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, active, chatId, initial, onStart, onOpenItem }: {
   source: DevelopmentScope; scopeKey?: string; repositoryLoading?: boolean; active: boolean; chatId: string | null; initial?: DevelopmentLink;
@@ -66,9 +67,9 @@ export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, a
         </div>
       )}
     </div>
-    {waitingRepository && <Pending>Reading repository…</Pending>}
+    {waitingRepository && <DevelopmentContextSkeleton label="Reading repository…" />}
     {!waitingRepository && !hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
-    {!waitingRepository && context.loading && !context.data && <Pending>Opening issue tracker…</Pending>}
+    {!waitingRepository && context.loading && !context.data && <DevelopmentContextSkeleton label="Opening issue tracker…" />}
     {!waitingRepository && context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
     {!waitingRepository && context.error && tracker === 'repository' && <div className="eterx-dev-actions">
       <button className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
@@ -154,7 +155,7 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
     if (chatId && issue) refreshDevelopmentLink(chatId, { scope, target, item: issue });
   }, [chatId, issue, scope, target]);
 
-  if (!issue) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <Pending>Loading issue…</Pending>;
+  if (!issue) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <WorkItemDetailSkeleton kind="issue" label="Loading issue…" />;
   const selectedTransition = issue.transitions.find(option => option.id === transition);
   return <>
     <div className="eterx-dev-detail-heading">

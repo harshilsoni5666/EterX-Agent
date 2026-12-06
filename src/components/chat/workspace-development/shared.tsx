@@ -8,6 +8,7 @@ import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/
 import { saveConnectorProfile } from '../../../lib/connectors/client';
 import { saveDevelopmentLink, sameDevelopmentItem, useDevelopmentLinks } from '../../../lib/development/links';
 import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentMutation, type DevelopmentResult, type DevelopmentScope, type DevelopmentTarget, type ItemPage, type Provider, type WorkItem } from '../../../lib/development/types';
+import { WorkItemListSkeleton } from './skeletons';
 
 export type Confirmation<T> = { title: string; text?: string; input: T };
 
@@ -147,7 +148,7 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
       {!!search && <span title={search}>Results for “{search}”</span>}
     </div>
     {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
-    {result.loading && !result.data && <Pending>Loading {noun}…</Pending>}
+    {result.loading && !result.data && <WorkItemListSkeleton label={`Loading ${noun}…`} />}
     {result.data?.items.length === 0 && <div className="eterx-dev-empty"><Search size={25} /><strong>No {noun} found</strong><span>{search ? 'Try another search or status.' : 'Choose a different status to see more.'}</span></div>}
     <ul className="eterx-dev-items" aria-label={noun} aria-busy={result.loading}>
       {result.data?.items.map(item => <li key={item.id}>

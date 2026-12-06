@@ -5,7 +5,8 @@ import { ClipboardPen, FileCode2, ShieldCheck } from 'lucide-react';
 import { parseModelEntryKey } from '../../../lib/agent/model-selector-store';
 import { appStorage, subscribeAppStorageKeys } from '../../../lib/client-storage';
 import type { PullReviewReport, ReviewTarget } from '../../../lib/development/review-types';
-import { Pending, ReadError } from './shared';
+import { ReadError } from './shared';
+import { PullReviewSkeleton } from './skeletons';
 
 type Running = { controller?: AbortController; error?: string };
 const runs = new Map<string, Running>();
@@ -69,7 +70,7 @@ export function PullReviewPanel({ request, localHead, onDraft }: {
       {run.controller ? <button type="button" className="eterx-git-button" onClick={() => run.controller?.abort()}>Stop</button>
         : <button type="button" className="eterx-git-button" disabled={!model || !request.head || !request.base} onClick={() => void startReview(request)}>{report ? 'Re-review' : 'Run review'}</button>}
     </div>
-    {run.controller && <Pending>Reviewing the published changes…</Pending>}
+    {run.controller && <PullReviewSkeleton label="Reviewing the published changes…" />}
     {run.error && <ReadError>{run.error}</ReadError>}
     {!report && !run.controller && <p className="eterx-dev-meta">Reviews the published diff independently of the implementation chat.</p>}
     {report && <>

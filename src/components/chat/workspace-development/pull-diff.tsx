@@ -5,7 +5,8 @@ import { ChevronLeft, ChevronRight, FileDiff, MessageSquarePlus } from 'lucide-r
 import { useDevelopmentRead } from '../../../lib/development/client';
 import type { DevelopmentContext, DevelopmentScope, DiffLocation, ItemComment, ItemPage, PullFile, PullMutation, PullRequest } from '../../../lib/development/types';
 import { PullFilePicker } from './dev-controls';
-import { dateText, ItemMarkdown, Pending, ReadError, useConfirmedAction } from './shared';
+import { dateText, ItemMarkdown, ReadError, useConfirmedAction } from './shared';
+import { PullDiffSkeleton } from './skeletons';
 
 type PatchLine = { kind: 'header' | 'context' | 'added' | 'removed'; text: string; left?: number; right?: number };
 const MAX_RENDERED_LINES = 1500;
@@ -35,7 +36,7 @@ export function PullDiff({ scope, context, pull, comments, active, version, onPo
   } : null, active);
   const selected = result.data?.items.find(item => item.path === file) || result.data?.items[0];
   return <>
-    {result.loading && !result.data && <Pending>Loading changed files…</Pending>}
+    {result.loading && !result.data && <PullDiffSkeleton label="Loading changed files…" />}
     {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
     {!pull.headSha && <ReadError>The provider hasn’t reported a revision for this request.</ReadError>}
     {result.data?.items.length === 0 && <div className="eterx-dev-empty"><FileDiff size={25} /><strong>No changed files</strong></div>}

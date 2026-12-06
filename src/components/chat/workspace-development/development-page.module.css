@@ -7,7 +7,10 @@
   --ws-hover: color-mix(in srgb, var(--ws-text) 8%, var(--ws-bg));
   --ws-accent: #ad99ef;
   --ws-added: #6cc68a;
+  --ws-added-bg: rgba(108, 198, 138, 0.14);
   --ws-removed: #e48289;
+  --ws-removed-bg: rgba(228, 130, 137, 0.14);
+  --ws-modified: #e2b86b;
   --ws-warning: #d3a45f;
   flex: 1;
   background: var(--ws-bg);
@@ -17,8 +20,11 @@
 
 :global([data-theme="light"]) .page {
   --ws-accent: #6650a5;
-  --ws-added: #237746;
-  --ws-removed: #ad4652;
+  --ws-added: #1f7444;
+  --ws-added-bg: rgba(31, 116, 68, 0.1);
+  --ws-removed: #a93b48;
+  --ws-removed-bg: rgba(169, 59, 72, 0.1);
+  --ws-modified: #8a5b00;
   --ws-warning: #79551a;
 }
 
@@ -129,7 +135,8 @@
 }
 
 .page .scopeButton:focus-visible,
-.remote:has(select:focus-visible) {
+.remote:has(select:focus-visible),
+.toolbar :global(.eterx-dev-select-trigger:focus-visible) {
   outline: 1px solid var(--ws-muted);
 }
 
@@ -169,7 +176,8 @@
 }
 
 .page :global(.eterx-dev-content) {
-  flex: 1 0 245px;
+  flex: 1 1 0%;
+  min-height: 0;
 }
 
 .page :global(.eterx-dev-browser) {

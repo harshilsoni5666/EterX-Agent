@@ -12,7 +12,8 @@ import { PullDiff } from './pull-diff';
 import { PullChecksSection } from './pull-checks';
 import { PullReviewPanel } from './pull-review';
 import { PullWatchActivity, PullWatchButton } from './pull-watch';
-import { AccountForm, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
+import { AccountForm, dateText, ItemMarkdown, LinkItemButton, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
+import { DevelopmentContextSkeleton, PullDiscussionSkeleton, WorkItemDetailSkeleton } from './skeletons';
 
 type ReviewControls = { localHead: string; reviewModel: string; onDraftFix: (prompt: string) => void };
 const mergeLabels: Record<MergeMethod, string> = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
@@ -29,7 +30,7 @@ export function WorkspacePullRequests({ scope, scopeKey, active, chatId, branch,
   if (!scope.remote) return <div className="eterx-dev"><div className="eterx-dev-empty"><GitPullRequest size={26} /><strong>Add a Git remote</strong><span>Pull requests belong to a GitHub or GitLab repository.</span></div></div>;
   const noun = context.data?.target.provider === 'gitlab' ? 'merge requests' : 'pull requests';
   return <div className="eterx-dev" aria-label={noun}>
-    {context.loading && !context.data && <Pending>Opening repository…</Pending>}
+    {context.loading && !context.data && <DevelopmentContextSkeleton label="Opening repository…" />}
     {context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
     {context.error && <div className="eterx-dev-actions">
       <button type="button" className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
@@ -179,7 +180,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   useEffect(() => {
     if (chatId && pull) refreshDevelopmentLink(chatId, { scope, target, item: pull });
   }, [chatId, pull, scope, target]);
-  if (!pull) return resource.error ? <ReadError retry={resource.refresh}>{resource.error}</ReadError> : <Pending>Loading request…</Pending>;
+  if (!pull) return resource.error ? <ReadError retry={resource.refresh}>{resource.error}</ReadError> : <WorkItemDetailSkeleton kind="pull" label="Loading request…" />;
   const isOpen = pull.state === 'open' || pull.state === 'draft';
   const reviewAllowed = isOpen && Boolean(pull.headSha && pull.base);
   const mergeAllowed = pull.state === 'open' && pull.mergeability !== 'conflict' && Boolean(pull.headSha && pull.base && method);
@@ -369,7 +370,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         localHead={review.localHead} onDraft={review.onDraftFix} />
     </div>}
     {visitedTabs.has('discussion') && <div hidden={tab !== 'discussion'}>
-      {discussion.loading && !discussion.data && <Pending>Loading discussion…</Pending>}
+      {discussion.loading && !discussion.data && <PullDiscussionSkeleton label="Loading discussion…" />}
       {discussion.error && <ReadError retry={discussion.refresh}>{discussion.error}</ReadError>}
       {discussion.data?.more && <p className="eterx-dev-meta">Open this request on {providerNames[target.provider]} for the full discussion.</p>}
       {discussion.data?.comments.length === 0 && <p className="eterx-dev-meta">No comments or reviews yet.</p>}

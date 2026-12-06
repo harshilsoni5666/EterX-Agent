@@ -7,6 +7,7 @@ import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree
 import { WorkspaceIssues } from './workspace-development/issues';
 import { WorkspacePullRequests } from './workspace-development/pull-requests';
 import { DevSelect } from './workspace-development/dev-controls';
+import { GitPaneSkeleton } from './workspace-development/skeletons';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, selectGitRemote, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
@@ -53,7 +54,7 @@ function FileDiffStats({ file, staged }: { file: GitFile; staged: boolean }) {
 function DiffPreview({ diff, loading, error }: { diff: GitDiff | null; loading: boolean; error: string }) {
   const [limit, setLimit] = useState(800);
   useEffect(() => setLimit(800), [diff]);
-  if (loading) return <div className="eterx-git-placeholder"><Loader2 size={19} className="animate-spin" /><p>Loading diff…</p></div>;
+  if (loading) return <GitPaneSkeleton mode="diff" label="Loading diff…" />;
   if (error) return <div className="eterx-git-placeholder" role="alert"><AlertCircle size={20} /><p>{error}</p></div>;
   if (!diff) return null;
   const lines = diff.text.split('\n');
@@ -354,7 +355,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
     </section>;
   };
 
-  if (!preferences.ready) return <div className="eterx-git-placeholder"><Loader2 size={22} className="animate-spin" /><p>Loading Git preferences…</p></div>;
+  if (!preferences.ready) return <GitPaneSkeleton mode="preferences" label="Loading Git preferences…" />;
   if (!enabled) return <div className="eterx-workspace-empty"><GitBranch size={30} /><h3>Git workspace is off</h3><p>Enable Git integration and Git workspace tab in Settings → Git to use this panel.</p></div>;
 
   return <div className="eterx-git" aria-label="Git workspace" aria-busy={!!busy}>
@@ -393,7 +394,9 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
     </section>}
 
     {!root ? <div className="eterx-git-placeholder"><GitBranch size={30} strokeWidth={1.4} /><h3>Your repository, within reach</h3><p>{rootsLoading ? 'Finding your workspace folders…' : 'Choose a project to review changes, create commits, and manage branches.'}</p>{!rootsLoading && <button className="eterx-git-button" onClick={() => void chooseFolder()}><FolderOpen size={15} />Choose project folder</button>}</div>
-      : !currentStatus ? <div className="eterx-git-placeholder">{loading && <Loader2 size={22} className="animate-spin" />}<p>{loading ? 'Reading repository…' : 'Refresh to read this repository.'}</p></div>
+      : !currentStatus ? (loading
+        ? <GitPaneSkeleton mode="repo" label="Reading repository…" />
+        : <div className="eterx-git-placeholder"><p>Refresh to read this repository.</p></div>)
       : !currentStatus.available ? <div className="eterx-git-placeholder"><GitBranch size={30} strokeWidth={1.4} /><h3>{currentStatus.reason === 'not-installed' ? 'Git is not available' : 'Start versioning this project'}</h3><p>{currentStatus.reason === 'not-installed' ? 'Install Git and restart EterX so it is available on PATH.' : 'This folder is not in a Git repository. Initialize it, then choose which files belong in your first commit.'}</p>{currentStatus.reason === 'not-repository' && <button className="eterx-git-button" disabled={!!busy} onClick={() => confirm('Initialize a repository?', `Create a Git repository in ${root} with an initial branch named main. Files will remain unstaged.`, 'Initialize repository', action('init', { branch: 'main' }))}><Plus size={15} />Initialize repository</button>}</div>
       : <>
         <div className="eterx-git-branch-bar"><button className="eterx-git-current-branch" onClick={() => chooseView('branches')}><GitBranch size={15} /><strong>{currentStatus.branch || 'Unborn branch'}</strong><ChevronDown size={12} /></button><span className="eterx-git-track" aria-description={currentStatus.upstream || 'No tracking branch'}>{currentStatus.detached ? 'Detached HEAD' : !currentStatus.head ? 'No commits yet' : currentStatus.upstream || 'Local branch'}</span>{currentStatus.upstream && <span className="eterx-git-sync-count" aria-description="Compared with the last fetched upstream"><ArrowUp size={12} />{currentStatus.ahead}<ArrowDown size={12} />{currentStatus.behind}</span>}</div>
@@ -458,7 +461,16 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
                 {list?.stashes?.filter(stash => `${stash.subject} ${stash.ref}`.toLowerCase().includes(filter.toLowerCase())).map(stash => <div key={stash.hash + stash.ref} className="eterx-git-stash-row"><button className="eterx-git-stash-preview" onClick={() => setSelection({ kind: 'stash', hash: stash.hash, title: stash.subject })}><Archive size={15} /><span><strong>{stash.subject}</strong><small>{stash.ref} · {dateLabel(stash.date)}</small></span></button><WorkspaceMenu label={'Actions for ' + stash.ref} trigger={<ChevronRight size={15} />}><button role="menuitem" disabled={locked} onClick={() => confirm('Apply saved changes?', `Apply ${stash.ref} to ${currentStatus.branch}. Your working tree must be clean. The saved stash will be kept.`, 'Apply stash', action('stash-apply', { stash: stash.ref, stashHash: stash.hash }))}><Archive size={14} />Apply and keep stash</button><button role="menuitem" disabled={locked} onClick={() => confirm('Permanently drop this stash?', `${stash.ref}: ${stash.subject}. This removes the saved copy of these changes.`, 'Drop stash', action('stash-drop', { stash: stash.ref, stashHash: stash.hash }), true)}><Trash2 size={14} />Drop stash</button></WorkspaceMenu></div>)}
                 {!listLoading && list?.stashes?.length === 0 && <div className="eterx-git-placeholder"><Archive size={25} /><h3>No saved stashes</h3><p>Set changes aside when you need a clean working tree.</p></div>}
               </>}
-              {view !== 'changes' && listLoading && <div className="eterx-git-progress" role="status"><Loader2 size={14} className="animate-spin" />Loading {view}…</div>}
+              {view !== 'changes' && listLoading && !(
+                (view === 'branches' && list?.branches?.length)
+                || (view === 'history' && list?.commits?.length)
+                || (view === 'stashes' && list?.stashes?.length)
+              ) && <GitPaneSkeleton mode="list" label={`Loading ${view}…`} />}
+              {view !== 'changes' && listLoading && (
+                (view === 'branches' && !!list?.branches?.length)
+                || (view === 'history' && !!list?.commits?.length)
+                || (view === 'stashes' && !!list?.stashes?.length)
+              ) && <div className="eterx-git-progress" role="status"><Loader2 size={14} className="animate-spin" />Loading more {view}…</div>}
             </div>
             {view === 'changes' && <form className="eterx-git-commit-form" onSubmit={event => { event.preventDefault(); if (canCommit) void perform(action('commit', { message: commitMessage }), 'Committing…'); }}>
               <label htmlFor={'commit-message-' + tab.id}>Commit message</label><textarea ref={commitInput} id={'commit-message-' + tab.id} placeholder="Describe what changed…" rows={3} value={commitMessage} maxLength={20_000} disabled={!!busy} onChange={event => setDrafts(previous => ({ ...previous, [draftKey]: event.target.value }))} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />

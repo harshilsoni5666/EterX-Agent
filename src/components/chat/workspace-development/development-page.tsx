@@ -14,7 +14,8 @@ import { ProjectFolderPicker, useProjectFolderBrowse } from '../../layout/projec
 import { DevSelect } from './dev-controls';
 import { WorkspaceIssues } from './issues';
 import { WorkspacePullRequests } from './pull-requests';
-import { Pending, ReadError } from './shared';
+import { ReadError } from './shared';
+import { DevelopmentPageSkeleton } from './skeletons';
 import styles from './development-page.module.css';
 
 type RepositoryResult = { folder: string; revision: number; data?: GitRepository; error?: string };
@@ -195,7 +196,7 @@ export function DevelopmentPage({
           chatId={chatId} initial={issueEntry?.link} onStart={startIssueWork} onOpenItem={openItem} />
       </div>
       <div className={styles.surface} hidden={!browsingPulls}>
-        {!gitReady || (repositoryLoading && !repository) ? <Pending>Reading repository…</Pending>
+        {!gitReady || (repositoryLoading && !repository) ? <DevelopmentPageSkeleton label="Reading repository…" />
           : gitEnabled && repository && remote ? (
             <WorkspacePullRequests key={`${sessionNonce}:${pullEntry?.request ?? 0}`} scope={scope} scopeKey={scopeKey}
               active={active && browsingPulls}

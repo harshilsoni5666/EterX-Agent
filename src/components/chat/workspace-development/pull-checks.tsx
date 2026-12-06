@@ -4,7 +4,8 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Clock3, RefreshCw, Terminal, XCircle } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import type { CheckMutation, CheckState, DevelopmentContext, DevelopmentScope, ItemPage, PullCheck, PullChecks, PullLog, PullRequest } from '../../../lib/development/types';
-import { Pending, ProviderLink, ReadError, useConfirmedAction } from './shared';
+import { ProviderLink, ReadError, useConfirmedAction } from './shared';
+import { CheckJobsSkeleton, JobLogSkeleton, PullChecksSkeleton } from './skeletons';
 
 const icons = { passed: CheckCircle2, failed: XCircle, pending: Clock3, skipped: Circle };
 const statusNames: Record<CheckState, string> = { passed: 'passed', failed: 'failed', pending: 'pending', skipped: 'skipped' };
@@ -37,7 +38,7 @@ export function PullChecksSection({ scope, context, pull, active, version, onUpd
   }, [autoRefresh, result.refresh]);
   const data = result.data;
   if (!pull.headSha) return <ReadError>The provider hasn’t reported a commit for this request.</ReadError>;
-  if (!data) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <Pending>Loading checks…</Pending>;
+  if (!data) return result.error ? <ReadError retry={result.refresh}>{result.error}</ReadError> : <PullChecksSkeleton label="Loading checks…" />;
   const hasResults = data.runs.length > 0 || data.checks.length > 0;
   return <div className="eterx-dev-checks" aria-label="Continuous integration">
     <div className="eterx-dev-check-heading">
@@ -88,7 +89,7 @@ function CheckJobs({ scope, context, pull, run, active, version, onUpdated }: {
     {action.prompt}
     {action.error && <ReadError>{action.error}</ReadError>}
     {jobs.error && <ReadError retry={jobs.refresh}>{jobs.error}</ReadError>}
-    {jobs.loading && !jobs.data && <Pending>Loading jobs…</Pending>}
+    {jobs.loading && !jobs.data && <CheckJobsSkeleton label="Loading jobs…" />}
     {jobs.data?.items.length === 0 && <p className="eterx-dev-meta">No jobs reported for this run.</p>}
     {jobs.data?.items.map(item => <CheckRow key={item.id} check={item}>
       <button type="button" className="eterx-git-button" aria-expanded={job === item.id} onClick={() => setJob(value => value === item.id ? '' : item.id)}><Terminal size={13} />Log</button>
@@ -103,7 +104,7 @@ function CheckJobs({ scope, context, pull, run, active, version, onUpdated }: {
     </div>}
     {job && <section className="eterx-dev-job-log" aria-label="Job log">
       <header><Terminal size={14} /><strong>{selectedJob?.name || 'Job log'}</strong><button type="button" className={logs.loading ? 'is-spinning' : undefined} disabled={logs.loading} onClick={logs.refresh} title="Reload log" aria-label="Reload log"><RefreshCw size={13} /></button></header>
-      {logs.loading && !logs.data && <Pending>Loading job log…</Pending>}
+      {logs.loading && !logs.data && <JobLogSkeleton label="Loading job log…" />}
       {logs.error && <ReadError retry={logs.refresh}>{logs.error}</ReadError>}
       {logs.data && <pre tabIndex={0}>{logs.data.text || 'The provider returned an empty log.'}</pre>}
       {logs.data?.truncated && <p className="eterx-dev-meta">This is the start of the log. Open the job on the provider for the complete output.</p>}

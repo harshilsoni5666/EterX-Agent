@@ -50,6 +50,7 @@ import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
 import { isTrackerIssue, saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
 import { advanceDevelopmentLink, clearDevelopmentLinkIfPresent, shouldClearDevelopmentLinkOnNavigate, type DevelopmentLinkRequest } from '../lib/development/state';
 import { developmentViewNames, isDevelopmentView, type DevelopmentView } from '../lib/development/types';
+import { DevelopmentPageFallback } from '../components/chat/workspace-development/skeletons';
 import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
 import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
@@ -218,7 +219,9 @@ const ProjectsView = dynamic(
   { ssr: false },
 );
 
-const DevelopmentPage = createLazyPanel('repository workspace', loadDevelopmentPage);
+const DevelopmentPage = createLazyPanel('repository workspace', loadDevelopmentPage, {
+  renderFallback: (_props, status) => <DevelopmentPageFallback status={status} />,
+});
 
 function ChatScheduledTaskMenuItem({ chatId, onOpen }: {
   chatId: string;
