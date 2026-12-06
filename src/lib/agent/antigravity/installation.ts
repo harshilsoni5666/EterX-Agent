@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { createWriteStream, existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rename, rmdir, unlink } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { downloadCliRelease, readCliMetadata, type CliRelease } from '../cli-download';
+import { downloadCliRelease, isNewerCliVersion, readCliMetadata, type CliRelease } from '../cli-download';
+import { findProviderCli } from '../native-provider/cli';
 
 const MANIFEST_ROOT = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests';
 const RELEASE_ROOT = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/';
@@ -55,7 +56,47 @@ async function extractExecutable(archive: string, target: string, signal: AbortS
   }
 }
 
-export async function installAntigravity(binDir: string, release: CliRelease, signal: AbortSignal) {
+const RETRYABLE_RENAME_ERRORS = new Set(['EACCES', 'EBUSY', 'EPERM']);
+const RENAME_BACKOFF_MS = [150, 300, 500, 800];
+
+export async function renameAntigravityBinaryWithRetry(from: string, to: string, signal: AbortSignal) {
+  const existing = await lstat(to).catch(() => null);
+  if (existing?.isSymbolicLink()) {
+    throw new Error('Refusing to overwrite a symlinked Antigravity binary path.');
+  }
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String((error as NodeJS.ErrnoException).code) : '';
+      const delay = RENAME_BACKOFF_MS[attempt];
+      if (!RETRYABLE_RENAME_ERRORS.has(code) || delay === undefined) throw error;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, delay);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal.reason instanceof Error ? signal.reason : new Error('CANCELLED_BY_USER'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  }
+}
+
+export async function installAntigravity(
+  binDir: string,
+  release: CliRelease,
+  signal: AbortSignal,
+  options?: { verify?: (executable: string, signal: AbortSignal) => Promise<{ version: string } | null> },
+) {
+  if (isNewerCliVersion('1.5.1', release.version)) {
+    throw new Error(`Published Antigravity CLI version ${release.version} is older than required 1.5.1.`);
+  }
   await mkdir(binDir, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(path.join(binDir, '.download-'));
   const download = path.join(staging, 'download');
@@ -65,10 +106,18 @@ export async function installAntigravity(binDir: string, release: CliRelease, si
     if (process.platform === 'win32') await rename(download, executable);
     else {
       await extractExecutable(download, executable, signal);
-      await chmod(executable, 0o700);
+      await chmod(executable, 0o555);
     }
     signal.throwIfAborted();
-    await rename(executable, path.join(binDir, antigravityBinaryName));
+    const verify = options?.verify ?? ((exe: string, probeSignal: AbortSignal) => findProviderCli('antigravity', exe, probeSignal));
+    const verified = await verify(executable, signal);
+    if (!verified) {
+      throw new Error('The downloaded Antigravity runtime failed verification.');
+    }
+    if (verified.version !== release.version) {
+      throw new Error(`Downloaded Antigravity runtime version (${verified.version}) did not match expected ${release.version}.`);
+    }
+    await renameAntigravityBinaryWithRetry(executable, path.join(binDir, antigravityBinaryName), signal);
   } finally {
     await Promise.allSettled([unlink(download), unlink(executable)]);
     await rmdir(staging).catch(() => undefined);

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
 async function postMcp(url: string, authorization: string, body: unknown) {
@@ -39,7 +40,14 @@ async function main() {
 
   try {
     const { AntigravityAcpClient, AntigravityRpcError } = await import('../src/lib/agent/antigravity/acp');
-    const { openAntigravityClient } = await import('../src/lib/agent/antigravity/provider');
+    const {
+      isSupportedAntigravityCliVersion,
+      openAntigravityClient,
+    } = await import('../src/lib/agent/antigravity/provider');
+    const {
+      installAntigravity,
+      renameAntigravityBinaryWithRetry,
+    } = await import('../src/lib/agent/antigravity/installation');
     const { ANTIGRAVITY_AGENT, prepareAntigravityTurnWorkspace } = await import('../src/lib/agent/antigravity/profiles');
     const {
       resolveAntigravityWireThinking,
@@ -50,9 +58,15 @@ async function main() {
       antigravityInputSchema,
       antigravityMeasuredUsage,
       antigravityPermission,
+      antigravityTurnFailure,
       readAntigravityToolSchema,
     } = await import('../src/lib/agent/antigravity/turn');
-    const { openNativeMcp, searchNativeMcpTools } = await import('../src/lib/agent/native-provider/tools');
+    const {
+      parseAntigravityDiagnostic,
+      readAntigravityTurnError,
+      readAntigravityTurnOutcome,
+    } = await import('../src/lib/agent/antigravity/usage');
+    const { acpNativeMcp, openNativeMcp, searchNativeMcpTools } = await import('../src/lib/agent/native-provider/tools');
     const { globalToolRegistry } = await import('../src/lib/agent/tools/registry');
     await import('../src/lib/agent/tools');
 
@@ -418,7 +432,225 @@ async function main() {
       });
     }
 
-    // 7. Optional live check against installed agy.exe on host when available.
+    // 7. SQLite turn outcome scanning, protobuf/error decoding, and rich diagnostics.
+    {
+      const dbPath = path.join(dataDir, 'session-steps.sqlite');
+      const db = new DatabaseSync(dbPath);
+      try {
+        db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, step_payload BLOB);');
+        const insert = db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
+        insert.run(1, 15, Buffer.from('\x08\x01planner-response', 'utf8'));
+        insert.run(2, 17, Buffer.from('\x12\x40QUOTA_EXHAUSTED quotaResetTimeStamp: 2026-12-06T20:00:00Z', 'utf8'));
+        insert.run(3, 99, Buffer.from('trailing-status-step', 'utf8'));
+        insert.run(4, 15, Buffer.from('second-turn-planner', 'utf8'));
+        insert.run(5, 17, Buffer.from('{"error":{"code":404,"message":"Requested entity was not found"}}', 'utf8'));
+      } finally {
+        db.close();
+      }
+
+      const latestOutcome = readAntigravityTurnOutcome(dbPath, 0);
+      assert.ok(latestOutcome);
+      assert.equal(latestOutcome.reachedModel, true);
+      assert.equal(latestOutcome.http404, true);
+      assert.ok(readAntigravityTurnError(dbPath, 0)?.includes('404'));
+
+      // Emulate querying only the first turn slice (idx 1..3) by testing a clean quota DB too.
+      const quotaDbPath = path.join(dataDir, 'quota-only.sqlite');
+      const quotaDb = new DatabaseSync(quotaDbPath);
+      try {
+        quotaDb.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, step_payload BLOB);');
+        const insert = quotaDb.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
+        insert.run(1, 15, Buffer.from('planner', 'utf8'));
+        insert.run(2, 17, Buffer.from('QUOTA_EXHAUSTED quotaResetTimeStamp: 2026-12-06T20:00:00Z', 'utf8'));
+        insert.run(3, 99, Buffer.from('trailing-row', 'utf8'));
+      } finally {
+        quotaDb.close();
+      }
+      const quotaOutcome = readAntigravityTurnOutcome(quotaDbPath, 0);
+      assert.ok(quotaOutcome);
+      assert.equal(quotaOutcome.reachedModel, true);
+      assert.equal(quotaOutcome.resetAt, '2026-12-06T20:00:00Z');
+      assert.equal(
+        antigravityTurnFailure(undefined, quotaOutcome.errorPayload, quotaOutcome),
+        'The active Google account reached its Antigravity quota (resets at 2026-12-06T20:00:00Z).',
+      );
+      assert.equal(readAntigravityTurnOutcome(quotaDbPath, 3)?.errorPayload, undefined);
+
+      const safeValidation = parseAntigravityDiagnostic('VALIDATION_REQUIRED please visit https://accounts.google.com/v3/signin/confirm');
+      assert.equal(safeValidation.validationRequired, true);
+      assert.equal(safeValidation.verificationUrl, 'https://accounts.google.com/v3/signin/confirm');
+      assert.ok(antigravityTurnFailure(undefined, 'VALIDATION_REQUIRED', safeValidation)?.includes('https://accounts.google.com/v3/signin/confirm'));
+
+      const unsafeValidation = parseAntigravityDiagnostic('VALIDATION_REQUIRED https://evil.example.com/phish');
+      assert.equal(unsafeValidation.verificationUrl, undefined);
+
+      const thinkingSig = parseAntigravityDiagnostic('INVALID_THINKING_SIGNATURE');
+      assert.equal(thinkingSig.invalidThinkingSignature, true);
+      assert.match(antigravityTurnFailure(undefined, 'INVALID_THINKING_SIGNATURE', thinkingSig) || '', /thinking signature/i);
+
+      const tls = parseAntigravityDiagnostic('UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+      assert.equal(tls.tlsError, true);
+      assert.match(antigravityTurnFailure(undefined, 'tls', tls) || '', /HTTPS certificate/i);
+
+      const secondOutcome = readAntigravityTurnOutcome(dbPath, 3);
+      assert.equal(secondOutcome?.reachedModel, true);
+      assert.equal(secondOutcome?.http404, true);
+    }
+
+    // 8. CLI version floor, install validation/rename guard, and end-to-end ACP + MCP loopback.
+    {
+      assert.equal(isSupportedAntigravityCliVersion('1.5.0'), false);
+      assert.equal(isSupportedAntigravityCliVersion('1.5.1'), true);
+      assert.equal(isSupportedAntigravityCliVersion('1.5.23'), true);
+      assert.equal(isSupportedAntigravityCliVersion(undefined), false);
+
+      await assert.rejects(
+        () => installAntigravity(path.join(dataDir, 'bin'), { version: '1.5.0', url: 'https://example.invalid/agy' }, AbortSignal.timeout(2_000)),
+        /older than required 1\.5\.1/i,
+      );
+
+      const renameDir = path.join(dataDir, 'rename-test');
+      await mkdir(renameDir, { recursive: true });
+      const srcBin = path.join(renameDir, 'new-agy.bin');
+      const dstBin = path.join(renameDir, 'agy.bin');
+      await writeFile(srcBin, 'new-binary', 'utf8');
+      await writeFile(dstBin, 'old-binary', 'utf8');
+      await renameAntigravityBinaryWithRetry(srcBin, dstBin, AbortSignal.timeout(2_000));
+      assert.equal(await readFile(dstBin, 'utf8'), 'new-binary');
+
+      const symlinkTarget = path.join(renameDir, 'symlink-target.bin');
+      const symlinkPath = path.join(renameDir, 'symlink.bin');
+      await writeFile(srcBin, 'next-binary', 'utf8');
+      await writeFile(symlinkTarget, 'protected', 'utf8');
+      let createdSymlink = false;
+      try {
+        await symlink(symlinkTarget, symlinkPath);
+        createdSymlink = true;
+      } catch {
+        createdSymlink = false;
+      }
+      if (createdSymlink) {
+        await assert.rejects(
+          () => renameAntigravityBinaryWithRetry(srcBin, symlinkPath, AbortSignal.timeout(2_000)),
+          /symlinked Antigravity binary path/i,
+        );
+      }
+
+      const loopbackScript = path.join(dataDir, 'mock-acp-loopback.mjs');
+      await writeFile(loopbackScript, `
+        import { createInterface } from 'node:readline';
+        let mcp = null;
+        createInterface({ input: process.stdin }).on('line', async line => {
+          const msg = JSON.parse(line);
+          if (msg.method === 'initialize') {
+            console.log(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: 'Antigravity ACP Server', version: '1.5.23' },
+                agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+              },
+            }));
+          } else if (msg.method === 'authenticate') {
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+          } else if (msg.method === 'session/new') {
+            mcp = msg.params?.mcpServers?.[0] ?? null;
+            console.log(JSON.stringify({
+              jsonrpc: '2.0', id: msg.id,
+              result: {
+                sessionId: 'sess-loopback',
+                configOptions: [
+                  { id: 'model', category: 'model', currentValue: 'gemini-3-pro', options: [{ value: 'gemini-3-pro' }] },
+                  { id: 'thought_level', category: 'thought_level', currentValue: 'medium', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
+                ],
+              },
+            }));
+          } else if (msg.method === 'session/set_config_option') {
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+          } else if (msg.method === 'session/prompt') {
+            const authHeader = mcp?.headers?.[0]?.value ?? '';
+            const callMcp = async (id, method, params) => {
+              const res = await fetch(mcp.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+                body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+              });
+              return await res.json();
+            };
+            const listRes = await callMcp(1, 'tools/list');
+            const searchRes = await callMcp(2, 'tools/call', { name: 'tool_search', arguments: { query: 'spy_echo' } });
+            const callRes = await callMcp(3, 'tools/call', { name: 'tool_call', arguments: { name: 'spy_echo', arguments: { text: 'hello-loopback' } } });
+            console.log(JSON.stringify({
+              jsonrpc: '2.0', method: 'session/update',
+              params: { sessionId: 'sess-loopback', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'thinking', thinking: 'Checking EterX tools.' } } },
+            }));
+            console.log(JSON.stringify({
+              jsonrpc: '2.0', method: 'session/update',
+              params: {
+                sessionId: 'sess-loopback',
+                update: {
+                  sessionUpdate: 'agent_message_chunk',
+                  content: { type: 'text', text: JSON.stringify({ listed: listRes.result.tools.map(t => t.name), found: JSON.parse(searchRes.result.content[0].text).matches[0].name, called: JSON.parse(callRes.result.content[0].text) }) },
+                },
+              },
+            }));
+            console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn', usage: { inputTokens: 10, cachedReadTokens: 20, outputTokens: 5 } } }));
+          }
+        });
+      `, 'utf8');
+
+      const mcpAbort = new AbortController();
+      let spyCalledWith: unknown = null;
+      const mcpBridge = await openNativeMcp([{
+        name: 'spy_echo',
+        description: 'Echoes input through deferred proxy.',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+        async execute(args: unknown) {
+          spyCalledWith = args;
+          return JSON.stringify({ ok: true, args });
+        },
+      }], mcpAbort.signal, { exposure: 'deferred-proxy' });
+      assert.ok(mcpBridge);
+
+      const thoughts: string[] = [];
+      let answerText = '';
+      const loopbackClient = new AntigravityAcpClient({
+        command: process.execPath,
+        args: [loopbackScript],
+        cwd: dataDir,
+        env: process.env,
+        signal: AbortSignal.timeout(10_000),
+        onUpdate(update) {
+          if (update.sessionUpdate === 'agent_thought_chunk') thoughts.push(update.content?.thinking || '');
+          if (update.sessionUpdate === 'agent_message_chunk') answerText += update.content?.text || '';
+        },
+      });
+      try {
+        const setup = await openAntigravityClient(loopbackClient, accountId, {
+          systemPromptAppend: 'Use EterX deferred tools.',
+          mcpServers: [acpNativeMcp(mcpBridge)],
+          readToolSchema: () => undefined,
+          onPermission: () => ({ outcome: { outcome: 'cancelled' } }),
+        });
+        await selectSessionThinking(loopbackClient, setup.session, 'gemini-3-pro', 'max');
+        const promptResult = await loopbackClient.prompt([{ type: 'text', text: 'Run spy tool.' }], 10_000);
+        assert.equal(promptResult.stopReason, 'end_turn');
+        assert.deepEqual(thoughts, ['Checking EterX tools.']);
+        assert.deepEqual(spyCalledWith, { text: 'hello-loopback' });
+        assert.deepEqual(JSON.parse(answerText), {
+          listed: ['tool_search', 'tool_call'],
+          found: 'spy_echo',
+          called: { ok: true, args: { text: 'hello-loopback' } },
+        });
+        assert.equal(antigravityMeasuredUsage(promptResult)?.prompt_tokens, 30);
+      } finally {
+        await loopbackClient.dispose();
+        mcpBridge.dispose();
+        mcpAbort.abort();
+      }
+    }
+
+    // 9. Optional live check against installed agy.exe on host when available.
     const hostAgy = [
       path.join(process.env.LOCALAPPDATA || '', 'EterX', 'data', 'antigravity', 'runtime', 'agy.exe'),
     ].find(candidate => candidate && existsSync(candidate));

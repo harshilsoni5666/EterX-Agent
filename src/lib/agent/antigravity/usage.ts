@@ -64,15 +64,94 @@ export function antigravityStepIndex(file: string): number {
   }) ?? -1;
 }
 
+export type AntigravityParsedDiagnostic = {
+  resetAt?: string;
+  resetDelay?: string;
+  verificationUrl?: string;
+  invalidThinkingSignature: boolean;
+  validationRequired: boolean;
+  http404: boolean;
+  tlsError: boolean;
+};
+
+export type AntigravityTurnOutcome = AntigravityParsedDiagnostic & {
+  errorPayload?: string;
+  reachedModel: boolean;
+};
+
+function safeGoogleVerificationUrl(text: string): string | undefined {
+  const matches = text.match(/https:\/\/[a-zA-Z0-9.-]+\/[^\s"'<>\\)\uFFFD\x00-\x1f]+/g);
+  if (!matches) return undefined;
+  for (const raw of matches) {
+    const trimmed = raw.replace(/[.,;!?]+$/, '');
+    if (trimmed.length > 300 || /(?:access_token|refresh_token|client_secret)=/i.test(trimmed)) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && (parsed.hostname === 'google.com' || parsed.hostname.endsWith('.google.com'))) {
+        return parsed.href;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+export function parseAntigravityDiagnostic(payload: string): AntigravityParsedDiagnostic {
+  const labeledReset = /(?:quota[_ ]?reset[_ ]?time(?:stamp)?|reset[_ ]?at|reset[_ ]?time)\W*(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/i.exec(payload)?.[1];
+  const fallbackReset = /\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b/.test(payload)
+    ? /(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/.exec(payload)?.[1]
+    : undefined;
+  const resetCandidate = labeledReset ?? fallbackReset;
+  const resetAt = resetCandidate && Number.isFinite(Date.parse(resetCandidate)) ? resetCandidate : undefined;
+  const resetDelay = /(?:quota[_ ]?reset[_ ]?delay|retry[_ ]?after|reset\s+after)\W*(\d+(?:\.\d+)?\s*(?:h\d+m(?:\d+s)?|m\d+s|hours?|minutes?|seconds?|hr|mins?|secs?|[hms]))/i
+    .exec(payload)?.[1]?.trim();
+
+  return {
+    resetAt,
+    resetDelay,
+    verificationUrl: /\bVALIDATION_REQUIRED\b|account\s+validation\s+required/i.test(payload)
+      ? safeGoogleVerificationUrl(payload)
+      : undefined,
+    invalidThinkingSignature: /\bINVALID_THINKING_SIGNATURE\b|invalid(?:ated)?\s+(?:thought|thinking)\s+signature|corrupted\s+thought/i.test(payload),
+    validationRequired: /\bVALIDATION_REQUIRED\b|account\s+validation\s+required/i.test(payload),
+    http404: /\b(?:HTTP|status(?:_code)?)\s*[:=]?\s*404\b|"code"\s*:\s*404\b|Requested entity was not found/i.test(payload),
+    tlsError: /unable to verify|self[- ]signed certificate|unable to get local issuer certificate|x509:|certificate verify failed|UNABLE_TO_VERIFY_LEAF_SIGNATURE/i.test(payload),
+  };
+}
+
+// The runtime can emit trailing steps after step_type = 17 or hit transient 404s after step_type = 15.
+export function readAntigravityTurnOutcome(file: string, after: number): AntigravityTurnOutcome | undefined {
+  return readSessionLog(file, db => {
+    const rows = db.prepare(`SELECT step_type AS type,
+      CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
+      FROM steps WHERE idx > CAST(? AS INTEGER) ORDER BY idx ASC`).all(String(after));
+    let reachedModel = false;
+    let errorPayload: string | undefined;
+    for (const row of rows) {
+      if (row?.type === 15) reachedModel = true;
+      else if (row?.type === 17) {
+        errorPayload = row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
+      }
+    }
+    const parsed = errorPayload ? parseAntigravityDiagnostic(errorPayload) : undefined;
+    return {
+      errorPayload,
+      reachedModel,
+      resetAt: parsed?.resetAt,
+      resetDelay: parsed?.resetDelay,
+      verificationUrl: parsed?.verificationUrl,
+      invalidThinkingSignature: parsed?.invalidThinkingSignature ?? false,
+      validationRequired: parsed?.validationRequired ?? false,
+      http404: parsed?.http404 ?? false,
+      tlsError: parsed?.tlsError ?? false,
+    };
+  });
+}
+
 // The runtime can stream a service diagnostic as text and still return end_turn.
 export function readAntigravityTurnError(file: string, after: number): string | undefined {
-  return readSessionLog(file, db => {
-    const row = db.prepare(`SELECT step_type AS type,
-      CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
-      FROM steps WHERE idx > CAST(? AS INTEGER) ORDER BY idx DESC LIMIT 1`).get(String(after));
-    if (row?.type !== 17) return undefined;
-    return row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
-  });
+  return readAntigravityTurnOutcome(file, after)?.errorPayload;
 }
 
 // Older ACP responses omit turn token counts. Read just the numeric usage

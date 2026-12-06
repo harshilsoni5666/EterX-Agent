@@ -16,7 +16,13 @@ import type { AcpReadTextFile } from './acp';
 import { recordAntigravityUsage, withAntigravitySession } from './provider';
 import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace } from './profiles';
 import { modelThinking, selectSessionModel, selectSessionThinking, setSessionMode } from './session-config';
-import { antigravityStepIndex, readAntigravityTurnError, readAntigravityTurnUsage } from './usage';
+import {
+  antigravityStepIndex,
+  parseAntigravityDiagnostic,
+  readAntigravityTurnOutcome,
+  readAntigravityTurnUsage,
+  type AntigravityParsedDiagnostic,
+} from './usage';
 
 type Attachment = { name?: string; path?: string; mimeType: string; data?: string; inlineData?: { data?: string } | string };
 type History = { role: string; text: string };
@@ -107,13 +113,37 @@ export function antigravityInputSchema(value: unknown): unknown {
   return schema;
 }
 
-function turnFailure(stopReason: unknown, diagnostic: string | undefined) {
+export function antigravityTurnFailure(
+  stopReason: unknown,
+  diagnostic: string | undefined,
+  parsed?: AntigravityParsedDiagnostic,
+) {
+  const details = parsed ?? (diagnostic ? parseAntigravityDiagnostic(diagnostic) : undefined);
   if (stopReason === 'refusal' || /\bQUOTA_EXHAUSTED\b/.test(diagnostic ?? '')) {
-    return 'The active Google account reached its Antigravity quota.';
+    const resetSuffix = details?.resetDelay
+      ? ` (resets in ${details.resetDelay})`
+      : details?.resetAt
+        ? ` (resets at ${details.resetAt})`
+        : '';
+    return `The active Google account reached its Antigravity quota${resetSuffix}.`;
   }
   if (diagnostic === undefined) return undefined;
+  if (details?.validationRequired) {
+    return details.verificationUrl
+      ? `Google requires account verification before using Antigravity. Complete verification at ${details.verificationUrl} and try again.`
+      : 'Google requires account verification before using Antigravity. Reconnect or verify your Google account and try again.';
+  }
+  if (details?.invalidThinkingSignature) {
+    return 'Antigravity rejected the session thinking signature. Retry the turn or adjust the thinking level.';
+  }
   if (/\bSUBSCRIPTION_REQUIRED\b/.test(diagnostic)) return 'The active Google account does not have access to this Antigravity model.';
   if (/\bRESOURCE_EXHAUSTED\b/.test(diagnostic)) return 'Antigravity is rate limiting requests for the active Google account.';
+  if (details?.tlsError) {
+    return 'Antigravity could not verify the HTTPS certificate. Check your system certificates, proxy/VPN, or SSL_CERT_FILE setting.';
+  }
+  if (details?.http404) {
+    return 'Antigravity could not reach the selected model endpoint (HTTP 404). Try another model or retry.';
+  }
   if (/violation of terms of service/i.test(diagnostic)) return 'Google reported that Antigravity access is disabled for this account.';
   if (/failed to construct executor|unknown component/i.test(diagnostic)) {
     return 'Antigravity could not load the EterX agent. Update the runtime in Settings → Subscription.';
@@ -362,6 +392,7 @@ export async function runAntigravityTurn(turn: Turn) {
         let previousStep = -1;
         let continued = false;
         let continuedWithoutProgress = false;
+        let retriedHttp404 = false;
         promptStarted = true;
 
         for (;;) {
@@ -377,8 +408,16 @@ export async function runAntigravityTurn(turn: Turn) {
           const wireMessage = result.error && typeof result.error === 'object' && 'message' in result.error
             ? result.error.message : result.error;
           const diagnostic = typeof wireMessage === 'string' ? wireMessage : undefined;
-          const failure = turnFailure(result.stopReason,
-            (file ? readAntigravityTurnError(file, previousStep) : undefined) ?? diagnostic);
+          const outcome = file ? readAntigravityTurnOutcome(file, previousStep) : undefined;
+          const effectiveDiagnostic = outcome?.errorPayload ?? diagnostic;
+          const parsedDiagnostic = effectiveDiagnostic ? parseAntigravityDiagnostic(effectiveDiagnostic) : undefined;
+          if (parsedDiagnostic?.http404 && outcome?.reachedModel && !retriedHttp404 && result.stopReason !== 'refusal') {
+            retriedHttp404 = true;
+            continued = true;
+            nextPrompt = [{ type: 'text', text: CONTINUE }];
+            continue;
+          }
+          const failure = antigravityTurnFailure(result.stopReason, effectiveDiagnostic, parsedDiagnostic);
           if (failure || result.error != null) {
             throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.');
           }
@@ -408,7 +447,8 @@ export async function runAntigravityTurn(turn: Turn) {
           await client.request('session/close', { sessionId: client.sessionId }, 2_000).catch(() => undefined);
         }
         signal.throwIfAborted();
-        const failure = turnFailure(undefined, file ? readAntigravityTurnError(file, previousStep) : undefined);
+        const postOutcome = file ? readAntigravityTurnOutcome(file, previousStep) : undefined;
+        const failure = antigravityTurnFailure(undefined, postOutcome?.errorPayload, postOutcome);
         if (failure) throw new AntigravityTurnFailure(failure);
         return (usageFile ? readAntigravityTurnUsage(usageFile) : undefined) ?? usage;
       }, usage => ({ usage }), signal);

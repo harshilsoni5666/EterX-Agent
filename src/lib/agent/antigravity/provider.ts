@@ -21,7 +21,11 @@ import {
 import { modelThinking, selectSessionModel, sessionModels, thinkingOption } from './session-config';
 
 const CALLBACK = 'https://antigravity.google/oauth-callback';
-const MINIMUM_ANTIGRAVITY_VERSION = '1.5.1';
+export const MINIMUM_ANTIGRAVITY_VERSION = '1.5.1';
+
+export function isSupportedAntigravityCliVersion(version: string | null | undefined): boolean {
+  return typeof version === 'string' && version.length > 0 && !isNewerCliVersion(MINIMUM_ANTIGRAVITY_VERSION, version);
+}
 const CHILD_ENV = /^(?:PATH|PATHEXT|HOME|USER|USERNAME|USERPROFILE|LOGNAME|APPDATA|LOCALAPPDATA|PROGRAMDATA|SYSTEMROOT|WINDIR|COMSPEC|TMP|TEMP|TMPDIR|LANG|LANGUAGE|LC_.+|XDG_.+|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|CURL_CA_BUNDLE)$/i;
 const LINUX_CA_BUNDLES = [
   '/etc/ssl/certs/ca-bundle.crt',
@@ -455,16 +459,29 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
         store.cliChecked = true;
         (store.cliRelease ??= {}).latest = release.version;
       } else if (action === 'detect' || action === 'binary') {
-        const checking = AbortSignal.any([signal, AbortSignal.timeout(40_000)]);
+        const checking = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
         const manual = cleanCliPath(request.binaryPath || '');
         if (action === 'binary' && !path.isAbsolute(manual)) throw new Error('Enter an absolute path to the Antigravity CLI.');
         const configured = action === 'binary' ? manual : binary(store.saved.binaryPath);
         let cli = await findProviderCli('antigravity', configured, checking);
+        let unsupportedVersion: string | undefined;
+        const acceptSupported = (candidate: typeof cli) => {
+          if (!candidate) return null;
+          if (!isSupportedAntigravityCliVersion(candidate.version)) {
+            unsupportedVersion ??= candidate.version;
+            return null;
+          }
+          return candidate;
+        };
+        cli = acceptSupported(cli);
         if (action === 'detect') {
-          if (!cli && store.saved.binaryPath) cli = await findProviderCli('antigravity', binary(), checking);
-          cli ??= await findProviderCli('antigravity', '', checking);
+          if (!cli && store.saved.binaryPath) cli = acceptSupported(await findProviderCli('antigravity', binary(), checking));
+          cli ??= acceptSupported(await findProviderCli('antigravity', '', checking));
         }
         checking.throwIfAborted();
+        if (!cli && unsupportedVersion) {
+          throw new Error(`Antigravity CLI ${unsupportedVersion} is unsupported. Update to ${MINIMUM_ANTIGRAVITY_VERSION} or newer in Settings → Subscription.`);
+        }
         if (!cli && action === 'binary') throw new Error('This executable does not support Antigravity sign-in. Choose another path or install the CLI.');
         await save(store, saved => {
           const version = cli?.version ?? null;
