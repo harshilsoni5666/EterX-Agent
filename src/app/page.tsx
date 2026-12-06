@@ -17964,7 +17964,6 @@ function DeepWorkUI() {
                           onSelect: handleOpenAgentTeam,
                         }}
                         onCapture={attachBrowserCapture}
-                        onOpenConnections={() => openSettingsWindow('connections')}
                         restoreTriggerFocus={restoreWorkspaceTriggerFocus}
                         development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
                       />}
