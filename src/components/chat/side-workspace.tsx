@@ -59,7 +59,7 @@ const emptyFolders: string[] = [];
 const resolveTabTitle = (tab: { kind: WorkspaceKind; chatId?: string; title: string }, chats: SideChatSession[]) =>
   tab.kind === 'chat' && tab.chatId ? chats.find(chat => chat.id === tab.chatId)?.title || tab.title : tab.title;
 
-export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, onOpenConnections, restoreTriggerFocus, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; onOpenConnections: () => void; restoreTriggerFocus: () => void; development: DevelopmentWorkspaceActions }) {
+export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, restoreTriggerFocus, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; restoreTriggerFocus: () => void; development: DevelopmentWorkspaceActions }) {
   const state = useSideWorkspace(owner);
   const [present, safeToRemove] = usePresence();
   const gitPreferences = useGitPreferences();
@@ -70,10 +70,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const { snapshot: activity } = useWorkbenchActivity(mainChatId, appVisible && paneVisible);
   const workbenchTab = state.tabs.find(tab => tab.kind === 'workbench');
   const initialWorkbenchView = activity.targets.length ? 'services'
-    : activity.deviceId || activity.machine ? 'devices'
     : activity.tasks.length ? 'runs' : undefined;
   const workbenchAvailable = Boolean(initialWorkbenchView || workbenchTab?.workbenchWindow);
-  const workbenchDeviceMode = activity.deviceId ? 'devices' : 'windows';
   const choices = useMemo(() => workspaceChoices.filter(choice =>
     (choice.kind !== 'git' || gitEnabled) && (choice.kind !== 'plan' || planAvailable),
   ), [gitEnabled, planAvailable]);
@@ -162,12 +160,12 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       return;
     }
     if (kind === 'workbench' && !workbenchTab) {
-      if (mainChatId) openWorkbenchView(owner, mainChatId, initialWorkbenchView, { mode: workbenchDeviceMode });
+      if (mainChatId) openWorkbenchView(owner, mainChatId, initialWorkbenchView);
       return;
     }
     addWorkspaceTab(owner, kind);
     if (kind === 'terminal') openTerminal();
-  }, [owner, mainChatId, plan, workbenchTab, initialWorkbenchView, workbenchDeviceMode, openTerminal]);
+  }, [owner, mainChatId, plan, workbenchTab, initialWorkbenchView, openTerminal]);
   const toggleMenu = async () => {
     if (menu) { setMenu(false); return; }
     const api = (window as any).electronAPI;
@@ -413,7 +411,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       {state.tabs.filter(tab => tab.kind === 'workbench').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>
         <Workbench owner={owner} chatId={tab.workbenchChatId || mainChatId} tab={tab}
           workspacePath={tab.workbenchChatId && tab.workbenchChatId !== mainChatId ? chats.find(chat => chat.id === tab.workbenchChatId)?.workspacePath : workspacePath}
-          isActive={tab.id === state.activeId} onOpenConnections={onOpenConnections} />
+          isActive={tab.id === state.activeId} />
       </div>)}
       </WorkspacePaneVisibleContext.Provider>
     </div>

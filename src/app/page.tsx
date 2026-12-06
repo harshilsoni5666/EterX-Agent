@@ -122,6 +122,7 @@ import {
 import { formatVisibleWorkNote } from '../lib/agent/work-note';
 import { isLiveUserVisibleTrace } from '../lib/agent/trace-visibility';
 import { getToolDisplayLabel, normalizeToolTraceName, normalizeToolTraceText } from '../lib/agent/tool-trace';
+import { clearAgentLiveAction, syncAgentLiveActionWithStatus, updateAgentLiveAction } from '../lib/sub-agent-live-action';
 import { canonicalizeThoughtStreamLogs, closeThoughtStreamsForBoundary, mergeThoughtStreamTrace } from '../lib/thought-stream-lifecycle';
 import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
 import { resolveChatSendTarget } from '../lib/chat-send-lifecycle';
@@ -15296,6 +15297,7 @@ function DeepWorkUI() {
         ? Math.max(0, completedAt - normalizedStartedAt)
         : 0;
       agent.status = status;
+      clearAgentLiveAction(agent);
       agent.completedAt = completedAt > 0 ? completedAt : agent.completedAt;
       agent.durationMs = log?.durationMs !== undefined && Number.isFinite(explicitDuration) && explicitDuration >= 0
         ? explicitDuration
@@ -15426,7 +15428,7 @@ function DeepWorkUI() {
       if (log.type === 'sub_agent_spawn') {
         const existing = agentMap.get(agentIdentity);
         const isNewExecution = Boolean(existing?.completedAt && getTraceEventTime(log) > existing.completedAt);
-        agentMap.set(agentIdentity, {
+        const spawned = {
           id: agentIdentity,
           subAgentId: log.subAgentId || existing?.subAgentId,
           subAgentChatId: log.subAgentChatId || existing?.subAgentChatId,
@@ -15439,13 +15441,16 @@ function DeepWorkUI() {
           status: !isNewExecution && (TERMINAL_SUB_AGENT_STATUSES.has(existing?.status) || existing?.status === 'paused')
             ? existing.status : (log.agentStatus || 'working'),
           task: log.task || log.secondary || log.text || '',
+          currentAction: undefined as string | undefined,
           unreadCount: Number(log.unreadCount ?? existing?.unreadCount ?? 0),
           stepCount: 0, durationMs: 0,
           startedAt: isNewExecution || ['queued', 'planned', 'spawning'].includes(existing?.status)
             ? getTraceEventTime(log) || existing?.startedAt
             : existing?.startedAt || getTraceEventTime(log),
           completedAt: isNewExecution ? undefined : existing?.completedAt,
-        });
+        };
+        clearAgentLiveAction(spawned);
+        agentMap.set(agentIdentity, spawned);
       } else if (log.type === 'sub_agent_action') {
         const a = agentMap.get(agentIdentity);
         const reportedStatus = String(log.agentStatus || '').trim().toLowerCase();
@@ -15457,12 +15462,12 @@ function DeepWorkUI() {
         }
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused' && reportedStatus !== 'paused') {
           a.status = ['waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus) ? reportedStatus : 'working';
-          a.currentAction = log.text?.substring(0, 80);
           a.stepCount = log.agentStep || (log._teamPollSignature ? a.stepCount : a.stepCount + 1);
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
+          updateAgentLiveAction(a, log);
         } else if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && ['paused', 'waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus)) {
           a.status = reportedStatus;
-          a.currentAction = log.text;
+          clearAgentLiveAction(a);
         }
       } else if (['sub_agent_answer', 'sub_agent_result', 'sub_agent_complete'].includes(log.type)) {
         const a = agentMap.get(agentIdentity);
@@ -15472,12 +15477,17 @@ function DeepWorkUI() {
         settleSubAgentState(a, log, log.agentStatus === 'blocked' ? 'blocked' : 'error');
       } else if (log.type === 'sub_agent_pause') {
         const a = agentMap.get(agentIdentity);
-        if (a) { a.status = 'paused'; a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0); }
+        if (a) {
+          a.status = 'paused';
+          clearAgentLiveAction(a);
+          a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
+        }
       } else if (log.type === 'sub_agent_resume') {
         const a = agentMap.get(agentIdentity);
         const reportedStatus = String(log.agentStatus || '').trim().toLowerCase();
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status)) {
           a.status = ['queued', 'waiting', 'paused'].includes(reportedStatus) ? reportedStatus : 'working';
+          syncAgentLiveActionWithStatus(a);
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
         }
       } else if (log.type === 'sub_agent_close') {
@@ -15485,11 +15495,14 @@ function DeepWorkUI() {
         settleSubAgentState(a, log, 'closed');
       } else if (String(log.agentStatus || '').trim().toLowerCase() === 'paused') {
         const a = agentMap.get(agentIdentity);
-        if (a) { a.status = 'paused'; }
+        if (a) {
+          a.status = 'paused';
+          clearAgentLiveAction(a);
+        }
       } else {
         const a = agentMap.get(agentIdentity);
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused') {
-          a.currentAction = String(log.text || log.secondary || log.toolName || '').substring(0, 80);
+          updateAgentLiveAction(a, log);
           if (log.agentStep) a.stepCount = log.agentStep;
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
         }
@@ -18010,7 +18023,6 @@ function DeepWorkUI() {
                           onSelect: handleOpenAgentTeam,
                         }}
                         onCapture={attachBrowserCapture}
-                        onOpenConnections={() => openSettingsWindow('connections')}
                         restoreTriggerFocus={restoreWorkspaceTriggerFocus}
                         development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
                       />}

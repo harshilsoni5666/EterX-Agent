@@ -131,6 +131,12 @@ html[data-theme="light"] .eterx-side-workspace { --ws-added:#157347; --ws-remove
   max-width:760px;
   margin-inline:auto;
   padding:8px 10px 12px;
+  --activity-live-ink: #a7a8a4;
+  --activity-live-highlight: #e8e9e6;
+}
+:root[data-theme="light"] .eterx-workspace-agents {
+  --activity-live-ink: #62635f;
+  --activity-live-highlight: #242522;
 }
 .eterx-workspace-agents-heading {
   display:flex;
@@ -172,6 +178,8 @@ html[data-theme="light"] .eterx-side-workspace { --ws-added:#157347; --ws-remove
 .eterx-workspace-agent-name strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; font-weight:550; }
 .eterx-workspace-agent-viewing { flex-shrink:0; color:var(--ws-muted); font-size:10px; font-weight:400; }
 .eterx-workspace-agent-detail { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; line-height:16px; color:var(--ws-muted); }
+.eterx-workspace-agent-detail-live { display:flex; align-items:center; min-width:0; }
+.eterx-workspace-agent-detail-shimmer { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; line-height:16px; }
 .eterx-workspace-agent-indicators { display:flex; align-items:center; justify-content:flex-end; align-self:center; flex:0 0 auto; gap:8px; margin-left:auto; }
 .eterx-workspace-agent-status { display:flex; align-items:center; justify-content:center; width:20px; height:20px; flex:0 0 20px; color:var(--ws-muted); }
 .eterx-workspace-agent-status .eterx-splash-spinner { display:block; flex-shrink:0; width:15px; height:15px; }

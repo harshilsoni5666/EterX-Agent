@@ -23,6 +23,26 @@ const TOOL_NAME_ALIASES: Record<string, string> = {
   workspace_run_command: 'workspace_run_command',
 };
 
+/** Strip common provider/namespace wrappers when resolving human display labels. */
+function stripToolNamespaces(value: string): string {
+  return value.replace(/^(?:functions\.|default_api:|tools\.)/i, '').trim();
+}
+
+/** Humanize an identifier segment into space-separated words without snake/camel leakage. */
+function humanizeIdentifierSegment(value: string, sentenceCase = false): string {
+  const words = value
+    .replace(/^workspace_/, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_.-]+/g, ' ')
+    .trim();
+  if (!words) return '';
+  if (sentenceCase) {
+    const lower = words.toLowerCase();
+    return lower.charAt(0).toUpperCase() + lower.slice(1);
+  }
+  return words.replace(/\b\w/g, char => char.toUpperCase());
+}
+
 /** Keep provider aliases and legacy short names from leaking into UI traces. */
 export function normalizeToolTraceName(name: unknown): string {
   const value = String(name || '').trim();
@@ -35,51 +55,183 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   task_decomposer: 'Preparing plan',
   task_checkpoint: 'Updating plan',
   workspace_edit_file: 'Editing file',
-  workspace_run_command: 'Running project command',
+  write_workspace_file: 'Writing file',
+  write_file: 'Writing file',
+  create_file: 'Creating file',
+  delete_file: 'Deleting file',
+  apply_patch: 'Applying patch',
+  edit_file: 'Editing file',
+  replace_file_content: 'Editing file',
+  multi_replace_file_content: 'Editing file',
+  str_replace_editor: 'Editing file',
+  workspace_read_file: 'Reading file',
+  read_workspace_file: 'Reading file',
+  read_file: 'Reading file',
+  read_many_files: 'Reading files',
+  view_file: 'Reading file',
+  open_file: 'Reading file',
+  list_dir: 'Exploring project',
+  list_files: 'Exploring project',
+  find_by_name: 'Searching files',
+  glob: 'Searching files',
+  glob_files: 'Searching files',
+  search_codebase: 'Searching codebase',
+  grep_search: 'Searching codebase',
+  grep: 'Searching codebase',
+  ripgrep: 'Searching codebase',
+  code_intelligence: 'Analyzing code',
+  workspace_run_command: 'Running command',
+  run_terminal_command: 'Running command',
+  terminal_access: 'Running command',
+  exec_command: 'Running command',
+  run_command: 'Running command',
+  bash: 'Running command',
+  powershell: 'Running command',
+  shell: 'Running command',
+  code_execution: 'Running code',
+  write_stdin: 'Sending input',
+  manage_terminal_task: 'Managing process',
   workspace_workbench: 'Using development workbench',
+  git_operations: 'Running Git operation',
+  db_query: 'Querying database',
+  database: 'Querying database',
   spawn_sub_agent: 'Managing agent work',
-  agent_builder_get_profile: 'Reviewed agent profile',
-  agent_builder_list_capabilities: 'Explored agent capabilities',
-  agent_builder_save_profile: 'Updated agent profile',
-  agent_builder_attach_main_tool: 'Added agent capability',
-  agent_builder_remove_tool: 'Removed agent capability',
-  agent_builder_attach_all_main_tools: 'Configured tool access',
-  agent_builder_attach_connector_tools: 'Connected agent services',
-  agent_builder_define_tool: 'Created custom capability',
-  agent_builder_run_quality_check: 'Checked agent quality',
-  agent_builder_finalize: 'Finalized agent profile',
-  agent_builder_save_flow: 'Updated agent workflow',
-  agent_builder_list_flows: 'Reviewed agent workflows',
-  agent_builder_delete_flow: 'Removed agent workflow',
-  agent_builder_run_flow: 'Ran agent workflow',
-  agent_flow_blackboard_set: 'Updated workflow state',
-  agent_flow_blackboard_get: 'Reviewed workflow state',
-  agent_flow_blackboard_list: 'Reviewed workflow state',
-  agent_tool_load: 'Loaded temporary capability',
-  agent_tool_unload: 'Unloaded temporary capability',
-  gateway_bridge: 'Inspected Gateway service',
-  connector_mcp: 'Inspected connected service',
+  agent: 'Managing sub-agent',
+  subagent: 'Managing sub-agent',
+  agent_communicate: 'Messaging agent',
+  send_message: 'Messaging agent',
+  ask_user: 'Waiting for input',
+  wait_timer: 'Waiting',
+  scheduled_tasks: 'Managing schedule',
+  context_memory: 'Checking memory',
+  context_compaction: 'Compacting context',
+  get_skill_guidelines: 'Reading skill guide',
+  todo_write: 'Updating plan',
+  create_task: 'Preparing plan',
+  update_task: 'Updating plan',
+  web_search: 'Searching the web',
+  google_search: 'Searching the web',
+  search_web: 'Searching the web',
+  browser_search: 'Searching the web',
+  web_fetch: 'Reading web sources',
+  fetch_url: 'Reading web sources',
+  read_url: 'Reading web sources',
+  read_url_content: 'Reading web sources',
+  read_web_page: 'Reading web sources',
+  web_research: 'Researching the web',
+  deep_research: 'Researching the web',
+  crawl_website: 'Exploring website',
+  map_website: 'Mapping website',
+  web_run: 'Searching the web',
+  browser_control: 'Using browser',
+  browser_subagent: 'Using browser',
+  web_browser: 'Using browser',
+  computer: 'Using computer',
+  computer_use: 'Using computer',
+  screen_agent: 'Using computer',
+  screenshot_capture: 'Taking screenshot',
+  desktop_notification: 'Sending notification',
+  image_generator: 'Generating image',
+  generate_image: 'Generating image',
+  video_generator: 'Generating video',
+  image_asset_search: 'Searching images',
+  channel_agent: 'Managing channel',
+  gateway_bridge: 'Using Gateway service',
+  connector_mcp: 'Using connected service',
+  imported_action_results: 'Reviewing results',
+  agent_builder_get_profile: 'Reading agent profile',
+  agent_builder_list_capabilities: 'Exploring capabilities',
+  agent_builder_save_profile: 'Updating agent profile',
+  agent_builder_attach_main_tool: 'Adding capability',
+  agent_builder_remove_tool: 'Removing capability',
+  agent_builder_attach_all_main_tools: 'Configuring tool access',
+  agent_builder_attach_connector_tools: 'Connecting services',
+  agent_builder_define_tool: 'Creating custom capability',
+  agent_builder_run_quality_check: 'Checking agent quality',
+  agent_builder_finalize: 'Finalizing agent profile',
+  agent_builder_save_flow: 'Updating workflow',
+  agent_builder_list_flows: 'Reviewing workflows',
+  agent_builder_delete_flow: 'Removing workflow',
+  agent_builder_run_flow: 'Running workflow',
+  agent_flow_blackboard_set: 'Updating workflow state',
+  agent_flow_blackboard_get: 'Reading workflow state',
+  agent_flow_blackboard_list: 'Reading workflow state',
+  agent_tool_load: 'Loading temporary capability',
+  agent_tool_unload: 'Unloading temporary capability',
 };
 
-/** Human label for traces, including provider aliases and unknown custom names. */
+const MCP_BUILTIN_SERVERS = new Set(['eterx', 'search', 'workspace', 'filesystem', 'web']);
+
+/** Human label for traces, including provider aliases, MCP tools, and unknown custom names. */
 export function getToolDisplayLabel(name: unknown): string {
-  const canonical = normalizeToolTraceName(name);
-  if (!canonical) return 'Tool action';
-  if (TOOL_DISPLAY_LABELS[canonical]) return TOOL_DISPLAY_LABELS[canonical];
-  return canonical
-    .replace(/^workspace_/, '')
-    .replace(/[_-]+/g, ' ')
-    .replace(/\b\w/g, char => char.toUpperCase());
+  const normalized = normalizeToolTraceName(name);
+  const raw = stripToolNamespaces(normalized);
+  if (!raw) return 'Tool action';
+
+  const lookupKey = normalizeToolTraceName(raw).toLowerCase().replace(/[\s-]+/g, '_');
+  if (TOOL_DISPLAY_LABELS[raw]) return TOOL_DISPLAY_LABELS[raw];
+  if (TOOL_DISPLAY_LABELS[normalized]) return TOOL_DISPLAY_LABELS[normalized];
+  if (TOOL_DISPLAY_LABELS[lookupKey]) return TOOL_DISPLAY_LABELS[lookupKey];
+
+  const mcpMatch = raw.match(/^mcp__(.+?)__(.+)$/i);
+  if (mcpMatch) {
+    const server = String(mcpMatch[1] || '').trim();
+    const tool = stripToolNamespaces(String(mcpMatch[2] || '').trim());
+    const toolKey = normalizeToolTraceName(tool).toLowerCase().replace(/[\s-]+/g, '_');
+    if (server.toLowerCase().includes('playwright') || /^browser/i.test(toolKey)) {
+      return 'Using browser';
+    }
+    if ((MCP_BUILTIN_SERVERS.has(server.toLowerCase()) || TOOL_DISPLAY_LABELS[toolKey]) && TOOL_DISPLAY_LABELS[toolKey]) {
+      return TOOL_DISPLAY_LABELS[toolKey];
+    }
+    const serverLabel = humanizeIdentifierSegment(server);
+    const toolLabel = humanizeIdentifierSegment(tool, true);
+    if (serverLabel && toolLabel) return `${serverLabel}: ${toolLabel}`;
+    return serverLabel ? `Using ${serverLabel}` : 'Using connected service';
+  }
+
+  return humanizeIdentifierSegment(raw) || 'Tool action';
 }
 
 /** Replace a raw tool identifier leaking into a short trace subtitle. */
 export function normalizeToolTraceText(value: unknown): string {
   const text = String(value || '').trim();
   if (!text) return '';
+
+  const namespaced = text.match(/^(?:functions\.|default_api:|tools\.)(.+)$/i);
+  if (namespaced && !/\s/.test(namespaced[1])) {
+    return getToolDisplayLabel(namespaced[1]);
+  }
+  if (/^mcp__.+?__.+$/i.test(text) && !/\s/.test(text)) {
+    return getToolDisplayLabel(text);
+  }
+
+  // Exact single-token tool identifier (including single-word tools like "computer" or "bash").
+  if (!/\s/.test(text)) {
+    const exactCandidate = normalizeToolTraceName(text);
+    const exactKey = exactCandidate.toLowerCase().replace(/[\s-]+/g, '_');
+    if (TOOL_DISPLAY_LABELS[exactCandidate] || TOOL_DISPLAY_LABELS[exactKey] || /^workspace_/.test(exactCandidate)) {
+      return getToolDisplayLabel(exactCandidate);
+    }
+    return text;
+  }
+
+  const singleWordCommandMatch = text.match(/^(preparing|calling|executing|running|using|invoking|loading)[:\s]+([a-z][a-z0-9_.-]*)\s*$/i);
+  if (singleWordCommandMatch) {
+    const candidate = normalizeToolTraceName(singleWordCommandMatch[2]);
+    const normalizedKey = candidate.toLowerCase().replace(/[\s-]+/g, '_');
+    if (TOOL_DISPLAY_LABELS[candidate] || TOOL_DISPLAY_LABELS[normalizedKey] || /^workspace_/.test(candidate)) {
+      return getToolDisplayLabel(candidate);
+    }
+  }
+
   const match = text.match(/^(.*?\b)([a-z][a-z0-9]*(?:[_-][a-z0-9]+)+)\s*$/i);
   if (!match) return text;
   const candidate = normalizeToolTraceName(match[2]);
-  if (!TOOL_DISPLAY_LABELS[candidate] && !/^workspace_/.test(candidate)) return text;
+  const normalizedKey = candidate.toLowerCase().replace(/[\s-]+/g, '_');
+  if (!TOOL_DISPLAY_LABELS[candidate] && !TOOL_DISPLAY_LABELS[normalizedKey] && !/^workspace_/.test(candidate)) {
+    return text;
+  }
   const prefix = match[1].trim();
   // Do not rewrite a real path that merely ends in a tool-shaped filename.
   if (/[\\/:]/.test(prefix)) return text;

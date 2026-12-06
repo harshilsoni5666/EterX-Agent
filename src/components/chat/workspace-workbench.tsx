@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Blocks, Braces, Check, ChevronDown, CircleAlert, Globe, Loader2, Play, Plus, Radio, RotateCw, Search, Smartphone, Square, TerminalSquare, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Blocks, Braces, Check, ChevronDown, CircleAlert, Globe, Loader2, Play, Plus, Radio, RotateCw, Search, Square, TerminalSquare, X } from 'lucide-react';
 import { useAppVisibility } from '../../lib/app-visibility';
 import { createTerminal, showTerminal } from '../../lib/chat-terminal-store';
 import { stopManagedTerminal, type ManagedTerminalTask } from '../../lib/managed-terminal-client';
@@ -14,13 +14,11 @@ import { useWorkbenchActivity } from '../../lib/workbench/use-activity';
 import { workbenchReceiptUrl } from '../../lib/workbench/activity-trace';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { WorkbenchApi } from './workbench-api';
-import { WorkbenchDevices } from './workbench-devices';
 import { WorkbenchRunOutput } from './workbench-run-output';
 import { revealInWorkspaceScroller } from './workspace-scroll';
 
 const views = [
   { id: 'services', label: 'Services', icon: Radio },
-  { id: 'devices', label: 'Devices', icon: Smartphone },
   { id: 'runs', label: 'Runs', icon: TerminalSquare },
 ] as const;
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -229,13 +227,12 @@ function WorkbenchServices({ chatId, activity, loading, visible, selectedUrl, op
   </div>;
 }
 
-export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive, onOpenConnections }: {
+export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive }: {
   owner: string;
   chatId: string | null;
   tab: WorkspaceTab;
   workspacePath?: string | null;
   isActive: boolean;
-  onOpenConnections: () => void;
 }) {
   const appVisible = useAppVisibility();
   const paneVisible = useWorkspacePaneVisible();
@@ -243,8 +240,7 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
   const workspace = useSideWorkspace(owner);
   const current = useWorkbenchActivity(chatId, visible);
   const [error, setError] = useState('');
-  const onShareChange = useCallback((workbenchWindow?: string) => updateWorkspaceTab(owner, tab.id, { workbenchWindow }), [owner, tab.id]);
-  const view = tab.workbenchView || 'services';
+  const view = tab.workbenchView && tab.workbenchView !== 'devices' ? tab.workbenchView : 'services';
   const activeSection = view === 'api' ? 'services' : view;
   const hasRuns = current.snapshot.tasks.length > 0 || view === 'runs';
   const openPreviewUrls = new Set(workspace.tabs.flatMap(item =>
@@ -258,7 +254,7 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
       else window.open(localWorkbenchUrl(url).href, '_blank', 'noopener,noreferrer');
     } catch (error) { setError(errorText(error)); }
   };
-  if (!chatId) return <div className="eterx-wb-placeholder"><Blocks size={30} aria-hidden="true" /><strong>Development workbench</strong><span>Start a conversation to follow its services and devices.</span></div>;
+  if (!chatId) return <div className="eterx-wb-placeholder"><Blocks size={30} aria-hidden="true" /><strong>Development workbench</strong><span>Start a conversation to follow its services and runs.</span></div>;
   return <div className="eterx-wb-shell">
     <header className="eterx-wb-heading">
       <div>
@@ -283,8 +279,5 @@ export function WorkspaceWorkbench({ owner, chatId, tab, workspacePath, isActive
     {view === 'services' && <WorkbenchServices key={chatId} chatId={chatId} activity={current.snapshot} loading={current.loading} visible={visible}
       selectedUrl={tab.workbenchUrl} openPreviewUrls={openPreviewUrls} onOpen={open} onApi={url => select('api', url)} />}
     {view === 'api' && <WorkbenchApi key={chatId} chatId={chatId} initialUrl={tab.workbenchUrl} desktop={current.snapshot.desktop} onOpen={open} />}
-    {view === 'devices' && <WorkbenchDevices key={chatId} chatId={chatId} selectedId={current.snapshot.deviceId} desktop={current.snapshot.desktop} visible={visible} onOpenConnections={onOpenConnections}
-      mode={tab.workbenchDeviceMode || 'devices'} onModeChange={workbenchDeviceMode => updateWorkspaceTab(owner, tab.id, { workbenchDeviceMode })}
-      onShareChange={onShareChange} />}
   </div>;
 }

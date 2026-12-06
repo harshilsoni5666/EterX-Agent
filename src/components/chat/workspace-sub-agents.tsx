@@ -4,6 +4,8 @@ import { useId, useMemo, useState, useRef, useEffect, type ReactNode } from 'rea
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Check, ChevronRight, Circle, CircleAlert, Network, Pause, Search, Square, X } from 'lucide-react';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
+import { isSubAgentStatusLive, normalizeSubAgentLiveActionText } from '../../lib/sub-agent-live-action';
+import { ActivityShimmer } from '../ui/shimmer';
 import { EterxLogo, SubAgentIdentityIcon } from './agent-icons';
 
 type WorkspaceAgent = {
@@ -44,9 +46,17 @@ const statusLabel = (status: string) => {
   return 'Ready';
 };
 
-function AgentRow({ name, detail, status, selected, icon, unreadCount = 0, onSelect }: {
+/** Resolve the clean live activity subtitle for a sub-agent row, or undefined when idle. */
+export function resolveSubAgentRowLiveDetail(agent: Pick<WorkspaceAgent, 'status' | 'currentAction'>): string | undefined {
+  const status = String(agent?.status || 'idle').toLowerCase();
+  if (!isSubAgentStatusLive(status)) return undefined;
+  return normalizeSubAgentLiveActionText(agent?.currentAction);
+}
+
+export function AgentRow({ name, detail, live = false, status, selected, icon, unreadCount = 0, onSelect }: {
   name: string;
-  detail: string;
+  detail?: string;
+  live?: boolean;
   status: string;
   selected: boolean;
   icon: ReactNode;
@@ -64,7 +74,7 @@ function AgentRow({ name, detail, status, selected, icon, unreadCount = 0, onSel
       type="button"
       className="eterx-workspace-agent-row"
       aria-current={selected ? 'true' : undefined}
-      aria-label={`${name}, ${label}${selected ? ', viewing' : ''}${unreadCount > 0 ? `, ${unreadCount} unread messages` : ''}`}
+      aria-label={`${name}, ${label}${detail ? `, ${detail}` : ''}${selected ? ', viewing' : ''}${unreadCount > 0 ? `, ${unreadCount} unread messages` : ''}`}
       onClick={onSelect}
     >
       <span className="eterx-workspace-agent-avatar" aria-hidden="true">{icon}</span>
@@ -73,7 +83,17 @@ function AgentRow({ name, detail, status, selected, icon, unreadCount = 0, onSel
           <strong title={name}>{name}</strong>
           {selected && <span className="eterx-workspace-agent-viewing">Viewing</span>}
         </span>
-        <span className="eterx-workspace-agent-detail" title={detail}>{detail}</span>
+        {detail ? (
+          live ? (
+            <span className="eterx-workspace-agent-detail eterx-workspace-agent-detail-live" title={detail}>
+              <ActivityShimmer active className="eterx-workspace-agent-detail-shimmer">
+                {detail}
+              </ActivityShimmer>
+            </span>
+          ) : (
+            <span className="eterx-workspace-agent-detail" title={detail}>{detail}</span>
+          )
+        ) : null}
       </span>
       <span className="eterx-workspace-agent-indicators" aria-hidden="true">
         {unreadCount > 0 && <span className="eterx-workspace-agent-unread">{unreadCount > 99 ? '99+' : unreadCount}</span>}
@@ -184,11 +204,13 @@ export function WorkspaceSubAgents({ agents, activeAgentId, assetIndexes, mainCh
               const agent = row.agent;
               const identity = agent.id || agent.subAgentChatId || agent.subAgentId || agent.name;
               const status = String(agent.status || 'idle').toLowerCase();
+              const liveAction = resolveSubAgentRowLiveDetail(agent);
               return <div key={row.id} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: item.size, transform: `translateY(${item.start}px)`, paddingLeft: Math.min(row.depth, 6) * 13, display: 'flex', alignItems: 'center', gap: 2 }}>
                 {row.children > 0 ? <button type="button" className="grid h-7 w-5 shrink-0 place-items-center rounded-sm hover:bg-white/10" aria-label={`${collapsed.has(row.id) ? 'Expand' : 'Collapse'} ${agent.name}, ${row.children} child agents`} aria-expanded={Boolean(search) || !collapsed.has(row.id)} onClick={() => setCollapsed(current => { const next = new Set(current); if (next.has(row.id)) next.delete(row.id); else next.add(row.id); return next; })}><ChevronRight size={13} style={{ transform: search || !collapsed.has(row.id) ? 'rotate(90deg)' : undefined }} /></button> : <span className="w-5 shrink-0" aria-hidden="true" />}
                 <AgentRow
                 name={agent.name}
-                detail={`${row.children ? `${row.children} child agents · ` : ''}${agent.currentAction || agent.task || statusLabel(status)}`}
+                detail={liveAction}
+                live={Boolean(liveAction)}
                 status={status}
                 selected={Boolean(activeAgentId && agentIdentitiesOverlap(agent, activeAgentId))}
                 icon={<SubAgentIdentityIcon name={agent.name} size={30} assetIndex={assetIndexes[agent.name] ?? assetIndexes[identity]} />}
