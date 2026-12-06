@@ -324,7 +324,8 @@ function desktopTelemetryAllowed() {
   desktopTelemetryPermission = { until: now + 1_000, enabled };
   return enabled;
 }
-const desktopTelemetry = require('./telemetry-events').createDesktopTelemetry({
+const { createDesktopTelemetry, rememberDesktopProfile } = require('./telemetry-events');
+const desktopTelemetry = createDesktopTelemetry({
   dataDirectory: getEterxDataRoot,
   enabled: desktopTelemetryAllowed,
   deliver: events => requestDesktopSubscription('/api/telemetry/desktop', events, 5_000, 'Telemetry storage is unavailable.'),
@@ -2906,6 +2907,7 @@ async function startPackagedServer() {
     ETERX_PORT: String(port),
     ETERX_APP_ROOT: runtimeRoot,
     ETERX_APP_VERSION: app.getVersion(),
+    ETERX_DESKTOP_RELEASE_TRACKING: '1',
     ETERX_DATA_DIR: dataRoot,
     ETERX_WORKSPACE_ROOT: workspaceRoot(),
     ETERX_RUNTIME_MODULES: runtimeModules,
@@ -4800,6 +4802,23 @@ app.on('ready', async () => {
   configureApplicationMenu();
 
   migrateLegacyUserData();
+  if (app.isPackaged) {
+    try {
+      const dataRoot = getEterxDataRoot();
+      const hasProfile = [
+        dataRoot, path.join(LEGACY_USER_DATA_PATH, 'data'),
+        path.join(ACTIVE_USER_DATA_PATH, 'runtime'), path.join(LEGACY_USER_DATA_PATH, 'source'),
+      ].some(location => fs.existsSync(location));
+      let previousVersion;
+      try {
+        const attempt = readUpdateInstallAttempt(desktopUpdateInstallStatePath());
+        if (attempt?.targetVersion === app.getVersion() && attempt.installLocation === desktopUpdateInstallLocation()) {
+          previousVersion = attempt.fromVersion;
+        }
+      } catch { /* Some manual updates have no native installer receipt. */ }
+      rememberDesktopProfile(dataRoot, app.getVersion(), hasProfile, previousVersion);
+    } catch { /* Local release tracking must not delay startup. */ }
+  }
 
   try {
     codexBridgeEnvironment = app.isPackaged ? await createCodexBridgeEnvironment() : devCodexBridgeEnvironment;
