@@ -38,6 +38,13 @@ import {
   serializeSidebarThreadDrag,
 } from '../src/components/layout/desktop-focus-list';
 import { FOCUS_GROUPS, mergeChatFocusDisposition, readFocusTrace } from '../src/lib/chat-focus';
+import {
+  machineKindFromAppleProductName,
+  machineKindFromDmi,
+  parseLinuxMachineInfoValue,
+  qualifyLocalHostname,
+  resolveLocalDeviceIdentity,
+} from '../src/lib/device-identity';
 
 // Focus groups include Pinned at the top and retain Inbox/Working/Snoozed/Settled ordering.
 assert.equal(FOCUS_GROUPS[0].id, 'pinned');
@@ -296,6 +303,24 @@ const autoSettle = getFocusAutoSettleCandidates({
 });
 assert.deepEqual(autoSettle, ['stale-idle', 'fresh-merged']);
 
-void runAsyncChecks().then(() => {
+// Local machine detection mirrors desktop host naming and hardware classification.
+assert.equal(qualifyLocalHostname({ hostname: 'LAPTOP-4NA1TPBR' }), 'LAPTOP-4NA1TPBR');
+assert.equal(
+  qualifyLocalHostname({ hostname: 'LAPTOP-4NA1TPBR', isWsl: true, wslDistro: 'Ubuntu-24.04' }),
+  'LAPTOP-4NA1TPBR WSL (Ubuntu-24.04)',
+);
+assert.equal(
+  qualifyLocalHostname({ friendlyName: 'Studio Mac', hostname: 'studio.local' }),
+  'Studio Mac',
+);
+assert.equal(machineKindFromAppleProductName('MacBookPro18,1'), 'laptop');
+assert.equal(machineKindFromAppleProductName('Mac mini'), 'mac-mini');
+assert.equal(machineKindFromDmi({ chassisType: '9', sysVendor: 'LENOVO', productName: 'ThinkPad' }), 'laptop');
+assert.equal(machineKindFromDmi({ chassisType: '3', sysVendor: 'QEMU', productName: 'Standard PC' }), 'cloud');
+assert.equal(parseLinuxMachineInfoValue('PRETTY_HOSTNAME="Workstation"\n', 'PRETTY_HOSTNAME'), 'Workstation');
+
+void runAsyncChecks().then(async () => {
+  const localDevice = await resolveLocalDeviceIdentity();
+  assert.ok(localDevice.name.trim().length > 0);
   console.log('Sidebar focus parity integration checks passed.');
 });
