@@ -25,6 +25,7 @@ export const EVENT_NAMES = [
   'subscription.accounts.observed', 'subscription.account.used',
   'terminal.session.started', 'terminal.session.finished', 'channel.message.accepted',
   'schedule.created', 'schedule.run.finished',
+  'install.created', 'install.updated', 'install.rolled_back',
 ] as const;
 export type TelemetryEventName = typeof EVENT_NAMES[number];
 const LEGACY_EVENT_NAMES = {
@@ -105,6 +106,15 @@ type CategoricalDimensions = { [K in keyof typeof CATEGORIES]: typeof CATEGORIES
 export type Dimensions = Partial<CategoricalDimensions & { version: string; model: string }>;
 export type DimensionInput = Partial<Record<keyof Dimensions, unknown>>;
 const SAFE_VERSION = /^\d{1,5}\.\d{1,5}\.\d{1,5}(?:-[a-z0-9.-]{1,24})?$/i;
+export function isTelemetryVersion(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_VERSION.test(value);
+}
+
+// Upper bounds in milliseconds. The last bucket is for observations above the final bound.
+export const DURATION_BUCKET_BOUNDS = [
+  100, 250, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 30_000, 60_000,
+  120_000, 300_000, 600_000, 1_800_000, 3_600_000,
+] as const;
 const SAFE_MODEL = /^[a-z0-9][a-z0-9._:+/-]{0,95}$/i;
 const LOCAL_USAGE_ROUTES = new Set(['custom', 'ollama', 'lmstudio', 'vllm', 'llamacpp', 'firecrawl_selfhosted']);
 const MODEL_IDS_WITHHELD = new Set([...LOCAL_USAGE_ROUTES, 'opencode']);
@@ -186,8 +196,9 @@ const PROPERTY_INTEGERS = [
   'clientOsMajorVersion', 'osMajorVersion', 'projectCount', 'threadCount', 'reportVersion', 'callerDepth', 'durationSeconds',
   'cachedInputTokens', 'cacheCreationTokens', ...MEASUREMENT_NAMES,
   'subscriptionConnections', 'apiConnections',
+  'eventCount', 'rollupVersion', 'durationTotalMs', 'durationMinMs', 'durationMaxMs',
 ] as const;
-const VERSION_FIELDS = ['serverAppVersion', 'appCoreVersion', 'appVersion', 'clientAppVersion'] as const;
+const VERSION_FIELDS = ['serverAppVersion', 'appCoreVersion', 'appVersion', 'clientAppVersion', 'previousAppVersion'] as const;
 const MODEL_PROVIDER_FIELDS = {
   model: 'provider', observedModel: 'provider', callerModel: 'callerProvider', targetModel: 'targetProvider',
 } as const;
@@ -197,7 +208,8 @@ const LOCAL_REFERENCE_FIELDS = ['chatRef', 'subscriptionAccountRef'] as const;
 export type TelemetryProperties = Partial<PropertyEnums
   & Record<typeof PROPERTY_BOOLEANS[number], boolean>
   & Record<typeof PROPERTY_INTEGERS[number], number>
-  & Record<typeof VERSION_FIELDS[number] | typeof LOCAL_REFERENCE_FIELDS[number] | ModelField | 'installId' | 'ownerId', string>>;
+  & Record<typeof VERSION_FIELDS[number] | typeof LOCAL_REFERENCE_FIELDS[number] | ModelField | 'installId' | 'ownerId', string>
+  & { durationBucketCounts: number[] }>;
 export type PropertyInput = Partial<Record<keyof TelemetryProperties, unknown>>;
 
 export type TelemetryEvent = {
@@ -222,7 +234,7 @@ export function normalizeDimensions(input: DimensionInput): Dimensions {
     if (typeof value === 'string' && (values as readonly string[]).includes(value)) result[key] = value;
   }
   const { version, model } = input;
-  if (typeof version === 'string' && SAFE_VERSION.test(version)) result.version = version;
+  if (isTelemetryVersion(version)) result.version = version;
   if (result.provider && typeof model === 'string' && SAFE_MODEL.test(model) && !model.includes('..')) result.model = model;
   return result as Dimensions;
 }
@@ -231,7 +243,7 @@ export function normalizeMeasurements(input: Partial<Record<string, unknown>>): 
   const result: Measurements = {};
   for (const key of MEASUREMENT_NAMES) {
     const value = input[key];
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 10_000_000_000) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER) {
       result[key] = Math.round(value);
     }
   }
@@ -239,7 +251,7 @@ export function normalizeMeasurements(input: Partial<Record<string, unknown>>): 
 }
 
 export function normalizeProperties(input: PropertyInput): TelemetryProperties {
-  const result: Record<string, string | boolean | number> = {};
+  const result: Record<string, string | boolean | number | number[]> = {};
   for (const [key, choices] of Object.entries(PROPERTY_ENUMS)) {
     const value = input[key as keyof PropertyEnums];
     if (typeof value === 'string' && (choices as readonly string[]).includes(value)) result[key] = value;
@@ -250,11 +262,11 @@ export function normalizeProperties(input: PropertyInput): TelemetryProperties {
   }
   for (const key of PROPERTY_INTEGERS) {
     const value = input[key];
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 10_000_000_000) result[key] = value;
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) result[key] = value;
   }
   for (const key of VERSION_FIELDS) {
     const value = input[key];
-    if (typeof value === 'string' && SAFE_VERSION.test(value)) result[key] = value;
+    if (isTelemetryVersion(value)) result[key] = value;
   }
   for (const key of Object.keys(MODEL_PROVIDER_FIELDS) as ModelField[]) {
     const value = input[key];
@@ -263,6 +275,11 @@ export function normalizeProperties(input: PropertyInput): TelemetryProperties {
   for (const key of LOCAL_REFERENCE_FIELDS) {
     const value = input[key];
     if (typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)) result[key] = value;
+  }
+  const buckets = input.durationBucketCounts;
+  if (Array.isArray(buckets) && buckets.length === DURATION_BUCKET_BOUNDS.length + 1
+      && buckets.every(value => Number.isSafeInteger(value) && value >= 0)) {
+    result.durationBucketCounts = [...buckets];
   }
   result.$process_person_profile = false;
   return result;

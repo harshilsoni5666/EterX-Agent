@@ -5,11 +5,12 @@ import path from 'node:path';
 import appPackage from '../../../package.json';
 import { getEterxDataDir } from '../agent/storage-paths';
 import bundledRates from '../usage/bundled-rates.json';
+import { logTelemetryVolume } from './diagnostics';
 import { openOutbox } from './outbox';
 import { readPostHogConfig, sendToPostHog, type CaptureReceipt } from './posthog';
 import { resolveTelemetryEnabled } from './preference';
 import {
-  BATCH_LIMIT, DAY_MS, catalogModel, defaultUsageRoute, isObject, normalizeDimensions,
+  BATCH_LIMIT, DAY_MS, catalogModel, defaultUsageRoute, isObject, isTelemetryVersion, normalizeDimensions,
   normalizeMeasurements, normalizeProperties, restrictModelProperties,
   type DimensionInput, type Dimensions, type Measurements, type TelemetryEvent, type TelemetryEventName,
   type PropertyInput, type SubscriptionTelemetryProvider, type TelemetryProperties,
@@ -24,14 +25,27 @@ type Scope = {
 };
 type Outcome = NonNullable<Dimensions['outcome']>;
 type Feature = NonNullable<Dimensions['feature']>;
+type Store = ReturnType<typeof openOutbox>;
+type StoreWrite = (store: Store) => void;
+type DesktopRecord = {
+  name: TelemetryEventName;
+  key: string;
+  at: number;
+  properties: PropertyInput;
+  dimensions?: DimensionInput;
+  measurements?: Measurements;
+};
 const TICK_MS = 5_000;
-const HEARTBEAT_MS = 10 * 60_000;
+const HEARTBEAT_MS = 2 * 60 * 60_000;
+const INVENTORY_MS = 10 * 60_000;
+const MAINTENANCE_MS = 5 * 60_000;
 const CATCH_UP_MS = 1_250;
+const MAX_DEFERRED_WRITES = 2_048;
 const globalState = globalThis as typeof globalThis & {
   __eterxProductTelemetry?: {
     scope: AsyncLocalStorage<Scope>;
     bootId: string;
-    store?: ReturnType<typeof openOutbox>;
+    store?: Store;
     timer?: ReturnType<typeof setInterval>;
     inFlight?: AbortController;
     heartbeatAt: number;
@@ -42,6 +56,8 @@ const globalState = globalThis as typeof globalThis & {
     nextDeliveryWarning: number;
     preference: { checkedAt: number; signature?: string; enabled: boolean };
     nextInventoryAt?: number;
+    releaseObserved?: boolean;
+    deferredWrites?: StoreWrite[];
   };
 };
 const state = globalState.__eterxProductTelemetry ??= {
@@ -61,19 +77,24 @@ function enabled(refresh = false): boolean {
   if (!refresh && now - state.preference.checkedAt < 1_000) return state.preference.enabled;
   try {
     const settingsDir = path.join(getEterxDataDir(), 'settings');
-    let file = path.join(settingsDir, 'preferences.json');
-    let stat = statSync(file, { throwIfNoEntry: false });
-    if (!stat) {
-      file = path.join(settingsDir, 'preferences.backup.json');
-      stat = statSync(file, { throwIfNoEntry: false });
-    }
-    if (!stat) {
+    const files = ['preferences.json', 'preferences.backup.json'].flatMap(name => {
+      const file = path.join(settingsDir, name);
+      const stat = statSync(file, { throwIfNoEntry: false });
+      return stat ? [{ file, signature: [name, stat.ino, stat.mtimeMs, stat.size].join(':') }] : [];
+    });
+    if (!files.length) {
       state.preference = { checkedAt: now, enabled: isDesktopRuntime() };
       return state.preference.enabled;
     }
-    const signature = [file, stat.ino, stat.mtimeMs, stat.size].join(':');
+    const signature = files.map(file => file.signature).join('|');
     if (signature !== state.preference.signature) {
-      const preferences: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      let preferences: unknown;
+      for (const { file } of files) {
+        try {
+          preferences = JSON.parse(readFileSync(file, 'utf8'));
+          if (isObject(preferences)) break;
+        } catch { /* A corrupt primary file can have a valid backup. */ }
+      }
       const rawSettings = isObject(preferences) ? preferences.eterx_settings : null;
       const settings: unknown = rawSettings === undefined ? {} : typeof rawSettings === 'string' ? JSON.parse(rawSettings) : null;
       state.preference = { checkedAt: now, signature, enabled: isObject(settings) && resolveTelemetryEnabled(settings.telemetry, isDesktopRuntime()) };
@@ -89,11 +110,37 @@ function localStore() {
   return state.store ??= openOutbox();
 }
 
-function withStore<T>(operation: (store: ReturnType<typeof openOutbox>) => T): T | undefined {
+function withStore<T>(operation: (store: Store) => T): T | undefined {
   if (state.retryStorageAt > Date.now()) return;
   try { return operation(localStore()); } catch {
     state.retryStorageAt = Date.now() + 5_000;
     console.warn('[Telemetry] Local outbox is temporarily unavailable.');
+  }
+}
+
+// A short local lock should delay incoming measurements rather than dropping them.
+// The desktop handoff uses its own durable spool and acknowledges only committed writes.
+function deferStoreWrite(write: StoreWrite) {
+  const pending = state.deferredWrites ??= [];
+  if (pending.length >= MAX_DEFERRED_WRITES) return false;
+  pending.push(write);
+  return true;
+}
+
+function writeToStore(write: StoreWrite): boolean {
+  if (!state.deferredWrites?.length && withStore(store => { write(store); return true; })) return true;
+  deferStoreWrite(write);
+  return false;
+}
+
+function flushDeferredWrites(store: Store) {
+  const pending = state.deferredWrites;
+  if (!pending?.length) return;
+  let saved = 0;
+  try {
+    for (; saved < Math.min(pending.length, 256); saved++) pending[saved](store);
+  } finally {
+    pending.splice(0, saved);
   }
 }
 
@@ -138,7 +185,7 @@ function makeEvent(
     clientAppVersion: properties?.clientAppVersion ?? (properties?.clientType === 'desktop' ? runtime.dimensions.version : undefined),
   }), publicModels);
   return { id: eventId(token, name, localKey), at, name, dimensions: { ...runtime.dimensions, ...dimensions, model: safe.model },
-    measurements, properties: safe, receivedAt: Date.now() };
+    measurements: measurements && normalizeMeasurements(measurements), properties: safe, receivedAt: Date.now() };
 }
 
 export function recordTelemetry(
@@ -152,11 +199,23 @@ export function recordTelemetry(
   initializeTelemetry();
   const scope = state.scope.getStore();
   const dimensions = normalizeDimensions({ origin: scope?.dimensions.origin, ...(options.dimensions ?? scope?.dimensions) });
-  return withStore(store => {
+  const at = options.at ?? Date.now();
+  return writeToStore(store => {
     store.record(
-      makeEvent(store.token, name, dimensions, options.measurements, { ...scope?.properties, ...properties }, options.key, options.at),
-      options.turnId, options.usage,
+      makeEvent(store.token, name, dimensions, options.measurements, { ...scope?.properties, ...properties }, options.key, at),
+      options.turnId ?? scope?.turnId, options.usage,
     );
+  });
+}
+
+export function recordDesktopTelemetryBatch(records: DesktopRecord[]): boolean {
+  if (!records.length || !enabled(true)) return true;
+  initializeTelemetry();
+  return withStore(store => {
+    store.recordDesktopBatch(records.map(item => makeEvent(
+      store.token, item.name, normalizeDimensions(item.dimensions ?? {}), item.measurements,
+      item.properties, item.key, item.at,
+    )));
     return true;
   }) === true;
 }
@@ -190,7 +249,7 @@ export function observeTelemetryState(
   if (!enabled()) return;
   initializeTelemetry();
   const at = Date.now();
-  withStore(store => store.observe(name + ':' + identity, value, Math.floor(at / DAY_MS), () =>
+  writeToStore(store => store.observe(name + ':' + identity, value, at, () =>
     makeEvent(store.token, name, {}, undefined, properties, undefined, at), reportUnchanged));
 }
 
@@ -205,7 +264,7 @@ export function observeSubscriptionAccountUse(provider: SubscriptionTelemetryPro
   initializeTelemetry();
   const at = Date.now();
   const day = Math.floor(at / DAY_MS);
-  withStore(store => {
+  writeToStore(store => {
     const subscriptionAccountRef = localReference(store.token, 'subscription-account', JSON.stringify([provider, localAccountId]));
     if (observedAccounts.get(subscriptionAccountRef) === day) return;
     store.record(makeEvent(store.token, 'subscription.account.used', { provider, usageRoute: 'subscription' }, undefined,
@@ -224,7 +283,10 @@ export function observeTelemetryClient(properties: PropertyInput, localSession: 
 }
 
 export function refreshTelemetryPreference() {
-  if (!enabled(true)) state.inFlight?.abort();
+  if (!enabled(true)) {
+    state.inFlight?.abort();
+    state.deferredWrites = [];
+  }
 }
 
 export function observeLocalInstallation(counts: { threadCount: number; projectCount: number }) {
@@ -278,11 +340,17 @@ export function beginTelemetryTurn(localKey: string, input: DimensionInput, deta
   let turnId: string | undefined;
   if (enabled()) {
     initializeTelemetry();
-    turnId = withStore(store => {
+    const at = Date.now();
+    const begin = (store: Store) => {
       const chatRef = chatId && localReference(store.token, 'chat', chatId);
-      const requested = makeEvent(store.token, 'client.turn.requested', dimensions, undefined, { ...properties, chatRef }, localKey);
-      return store.beginTurn(requested, eventId(store.token, 'provider.turn.completed', localKey)) ? requested.id : undefined;
-    });
+      const requested = makeEvent(store.token, 'client.turn.requested', dimensions, undefined, { ...properties, chatRef }, localKey, at);
+      return store.beginTurn(requested, eventId(store.token, 'provider.turn.completed', localKey)) ? requested.id : null;
+    };
+    const started = state.deferredWrites?.length ? undefined : withStore(begin);
+    if (started) turnId = started;
+    else if (started === undefined && state.store && deferStoreWrite(begin)) {
+      turnId = eventId(state.store.token, 'client.turn.requested', localKey);
+    }
   }
   return {
     run<T>(operation: () => T): T {
@@ -291,7 +359,15 @@ export function beginTelemetryTurn(localKey: string, input: DimensionInput, deta
     finish(outcome: 'succeeded' | 'failed' | 'cancelled', at?: number) {
       const id = turnId;
       if (!id) return;
-      withStore(store => enabled() ? store.finishTurn(id, outcome, at) : store.discardTurn(id));
+      if (!enabled()) {
+        withStore(store => store.discardTurn(id));
+        return;
+      }
+      const finishedAt = at ?? Date.now();
+      writeToStore(store => {
+        const volume = store.finishTurn(id, outcome, finishedAt);
+        if (volume) logTelemetryVolume(volume);
+      });
     },
     hasSession() {
       const id = turnId;
@@ -302,7 +378,7 @@ export function beginTelemetryTurn(localKey: string, input: DimensionInput, deta
 
 export function updateTelemetryTurn(properties: PropertyInput, counts: Measurements = {}) {
   const id = state.scope.getStore()?.turnId;
-  if (id && enabled()) withStore(store => store.updateTurn(id, normalizeProperties(properties), normalizeMeasurements(counts)));
+  if (id && enabled()) writeToStore(store => store.updateTurn(id, normalizeProperties(properties), normalizeMeasurements(counts)));
 }
 
 export function recordProviderDispatch(provider: string, model: string, serviceTier?: unknown) {
@@ -313,7 +389,7 @@ export function recordProviderDispatch(provider: string, model: string, serviceT
     ...scope.dimensions, provider, model: publicTelemetryModel(provider, model), serviceTier, usageRoute: connectionRoute(provider, scope),
   });
   const at = Date.now();
-  withStore(store => store.dispatchTurn(id,
+  writeToStore(store => store.dispatchTurn(id,
     makeEvent(store.token, 'provider.turn.sent', dimensions, undefined, scope.properties, id, at),
     makeEvent(store.token, 'provider.session.started', dimensions, { sessionCount: 1 }, scope.properties, id, at),
     eventId(store.token, 'provider.session.stopped', id),
@@ -409,14 +485,17 @@ function retryDelay(failures: number, retryAfter?: string, pause = false) {
 }
 
 async function tick() {
-  if (!enabled(true)) {
+  const allowed = enabled(true);
+  observePackagedRelease(allowed);
+  if (!allowed) {
     state.inFlight?.abort();
+    state.deferredWrites = [];
     return;
   }
   if (state.inFlight) return;
   const now = Date.now();
   if (isDesktopRuntime() && now >= (state.nextInventoryAt ?? 0)) {
-    state.nextInventoryAt = now + HEARTBEAT_MS;
+    state.nextInventoryAt = now + INVENTORY_MS + Math.random() * 30_000;
     void import('./subscription-inventory').then(({ observeSubscriptionInventory }) => observeSubscriptionInventory()).catch(() => {});
   }
   if (now - state.configReadAt >= 60_000) {
@@ -425,11 +504,14 @@ async function tick() {
   }
   const config = state.postHog;
   const batch = withStore(store => {
+    flushDeferredWrites(store);
     if (now >= state.maintenanceAt) {
-      store.prune(now);
-      store.recoverTurns();
-      state.maintenanceAt = now + 60_000;
+      for (const volume of store.recoverTurns()) logTelemetryVolume(volume);
+      const { expired, evicted } = store.prune(now);
+      if (expired || evicted) logTelemetryVolume({ kind: 'retention', expiredEvents: expired, evictedEvents: evicted });
+      state.maintenanceAt = now + MAINTENANCE_MS;
     }
+    store.flushDueRollups(now);
     heartbeat(store, now);
     const leased = config ? store.acquire(now) : undefined;
     return leased ? { ...leased, token: store.token } : undefined;
@@ -442,21 +524,28 @@ async function tick() {
   try {
     result = await sendToPostHog(config, batch, AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]));
   } catch {
-    result = { settled: [], dropped: 0, failure: 'transport' };
+    result = { settled: [], dropped: 0, attemptedEvents: 0, jsonBodyBytes: 0, gzipBodyBytes: 0, failure: 'transport' };
   }
   state.inFlight = undefined;
-  const failures = result.failure ? Math.min(batch.failures + 1, 20) : 0;
+  const requestFailure = result.failure && result.failure !== 'partial_receipt';
+  const failures = requestFailure ? Math.min(batch.failures + 1, 20) : 0;
   const nowAfter = Date.now();
   const remaining = result.settled.length < batch.events.length;
   const paused = ['http_400', 'http_401', 'http_402', 'http_403', 'http_415', 'invalid_receipt'].includes(result.failure ?? '');
-  const externalDelay = result.failure || result.retryAfter ? retryDelay(failures, result.retryAfter, paused) : 0;
+  const externalDelay = requestFailure || result.retryAfter ? retryDelay(failures, result.retryAfter, paused) : 0;
   const retryAt = nowAfter + (remaining ? Math.max(externalDelay, retryDelay(batch.attempts)) : 0);
-  const catchUp = !result.failure && batch.events.length === BATCH_LIMIT;
+  const catchUp = !requestFailure && batch.events.length === BATCH_LIMIT;
   const cooldownAt = nowAfter + (externalDelay || (catchUp ? CATCH_UP_MS : 0));
   withStore(store => store.release(batch, result.settled, retryAt, cooldownAt, failures));
-  if ((result.failure || result.dropped) && nowAfter >= state.nextDeliveryWarning && !controller.signal.aborted) {
+  if (!controller.signal.aborted) logTelemetryVolume({
+    kind: 'delivery', attempt: batch.attempts, attemptedEvents: result.attemptedEvents,
+    acknowledgedEvents: result.settled.length - result.dropped, droppedEvents: result.dropped + batch.unreadable,
+    retryEvents: batch.events.length - result.settled.length, jsonBodyBytes: result.jsonBodyBytes,
+    gzipBodyBytes: result.gzipBodyBytes, failure: result.failure,
+  });
+  if ((result.failure || result.dropped || batch.unreadable) && nowAfter >= state.nextDeliveryWarning && !controller.signal.aborted) {
     state.nextDeliveryWarning = nowAfter + 60_000;
-    console.warn('[Telemetry] PostHog delivery status:', result.failure ?? 'events_rejected', result.dropped);
+    console.warn('[Telemetry] PostHog delivery status:', result.failure ?? 'events_rejected', result.dropped + batch.unreadable);
   }
   if (catchUp) setTimeout(() => void tick(), CATCH_UP_MS + Math.random() * 750).unref();
 }
@@ -464,12 +553,35 @@ async function tick() {
 function heartbeat(store: ReturnType<typeof openOutbox>, now: number) {
   if (now < state.heartbeatAt) return;
   store.record(makeEvent(store.token, 'server.boot.heartbeat', {}, undefined, { boot: state.heartbeatAt === 0 }));
-  state.heartbeatAt = now + HEARTBEAT_MS;
+  state.heartbeatAt = now + HEARTBEAT_MS + Math.random() * 3 * 60_000;
+}
+
+function observePackagedRelease(reporting: boolean) {
+  if (state.releaseObserved || process.env.ETERX_DESKTOP_RELEASE_TRACKING !== '1' || !isDesktopRuntime()) return;
+  const version = process.env.ETERX_APP_VERSION;
+  if (!isTelemetryVersion(version)) return;
+  let initial: unknown;
+  try {
+    initial = JSON.parse(readFileSync(path.join(getEterxDataDir(), 'desktop-profile-origin.json'), 'utf8'));
+  } catch { return; }
+  if (!isObject(initial) || !isTelemetryVersion(initial.version) || typeof initial.firstLaunch !== 'boolean'
+      || typeof initial.at !== 'number' || !Number.isSafeInteger(initial.at) || initial.at <= 0 || initial.at > Date.now()) return;
+  const origin = { version: initial.version, firstLaunch: initial.firstLaunch, at: initial.at,
+    previousVersion: isTelemetryVersion(initial.previousVersion) ? initial.previousVersion : undefined };
+  state.releaseObserved = withStore(store => {
+    store.observeRelease(version, origin, (name, previousAppVersion, at) =>
+      makeEvent(store.token, name, {}, undefined, {
+        clientType: 'desktop', surface: 'desktop', observedBy: 'app_runtime', previousAppVersion,
+      }, undefined, at), reporting);
+    return true;
+  });
 }
 
 export function initializeTelemetry() {
   if (state.timer || process.env.NEXT_PHASE === 'phase-production-build') return;
   state.timer = setInterval(() => void tick(), TICK_MS + Math.random() * 3_000);
   state.timer.unref();
-  if (enabled()) withStore(store => heartbeat(store, Date.now()));
+  const allowed = enabled();
+  observePackagedRelease(allowed);
+  if (allowed) withStore(store => heartbeat(store, Date.now()));
 }

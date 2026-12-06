@@ -19,6 +19,7 @@ EterX telemetry records product activity as event metadata and numeric usage mea
 | `mcp.delegated_task.finished` | A delegated worker task's completion status, task category, mode and duration when available. |
 | `feature.used` | Use and outcome of measured features such as search, title generation, image or video generation, compaction, Builder, connectors, delegation and Live. |
 | `install.owner_observed` | A pseudonymous installation/profile identifier and observed counts of saved conversations and referenced workspaces. |
+| `install.created`, `install.updated`, `install.rolled_back` | The first packaged launch of a new profile or a change in the release used by that profile. Release changes include the previous version when known. |
 | `server.boot.heartbeat` | Runtime start and periodic presence, with runtime type and app version when available. |
 | `app.theme.observed` | Light, dark or system theme preference. |
 | `app.workspace_view.observed` | Focus or standard view. Ordinary folder views count as standard. |
@@ -34,6 +35,8 @@ EterX telemetry records product activity as event metadata and numeric usage mea
 Events can include their event name, a unique event ID and occurrence time; app version, release channel, operating system, platform, architecture and surface; and a pseudonymous installation identifier. Provider and model labels are included only when recognized as public catalog entries.
 
 When reported, usage measurements include request duration and count; input, output, total, cached, cache-write and reasoning tokens; audio and image tokens; generated image count; generated video or audio duration; and separate main, child and auxiliary activity counts. Missing provider usage is left unreported rather than estimated.
+
+Repeated provider requests, tool calls, delegated tasks, feature use and gateway messages can share a record. Grouped records include `eventCount` and retain the summed measurements for their provider, model, route and outcome where applicable. When timing is available, they include the total, minimum, maximum and counts in predefined duration ranges. Older records and individual observations represent one occurrence.
 
 Other recorded values are bounded categories or counts, such as request origin and type, interaction or permission mode, feature or tool category, outcome, error category, attachment count, active session count, conversation count and workspace count.
 

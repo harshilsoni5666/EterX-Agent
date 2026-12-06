@@ -78,6 +78,9 @@ function captureEvent(installation: string, event: TelemetryEvent) {
 export type CaptureReceipt = {
   settled: string[];
   dropped: number;
+  attemptedEvents: number;
+  jsonBodyBytes: number;
+  gzipBodyBytes: number;
   retryAfter?: string;
   failure?: string;
 };
@@ -94,10 +97,12 @@ export type PostHogCaptureEvent = {
 export async function captureAnalyticsBatch(
   config: Config, batch: { requestId: string; attempts: number; events: PostHogCaptureEvent[] },
   signal: AbortSignal, client = CLIENT,
-): Promise<{ results?: Record<string, unknown>; retryAfter?: string; failure?: string }> {
-  const body = await compress(JSON.stringify({
+): Promise<{ results?: Record<string, unknown>; retryAfter?: string; failure?: string; jsonBodyBytes: number; gzipBodyBytes: number }> {
+  const payload = JSON.stringify({
     created_at: new Date().toISOString(), batch: batch.events,
-  }));
+  });
+  const body = await compress(payload);
+  const size = { jsonBodyBytes: Buffer.byteLength(payload, 'utf8'), gzipBodyBytes: body.byteLength };
   const response = await fetch(config.endpoint, {
     method: 'POST', body: new Uint8Array(body), redirect: 'error', cache: 'no-store', signal,
     headers: {
@@ -106,15 +111,16 @@ export async function captureAnalyticsBatch(
       'posthog-request-id': batch.requestId, 'posthog-attempt': String(batch.attempts),
       'posthog-request-timestamp': new Date().toISOString(),
     },
-  });
+  }).catch(() => undefined);
+  if (!response) return { ...size, failure: 'transport' };
   const retryAfter = response.headers.get('retry-after') ?? undefined;
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {});
-    return { retryAfter, failure: `http_${response.status}` };
+    return { ...size, retryAfter, failure: `http_${response.status}` };
   }
   const receipt: unknown = await response.json().catch(() => undefined);
-  if (!isObject(receipt) || !isObject(receipt.results)) return { retryAfter, failure: 'invalid_receipt' };
-  return { results: receipt.results, retryAfter };
+  if (!isObject(receipt) || !isObject(receipt.results)) return { ...size, retryAfter, failure: 'invalid_receipt' };
+  return { ...size, results: receipt.results, retryAfter };
 }
 
 export async function sendToPostHog(config: Config, batch: Batch, signal: AbortSignal): Promise<CaptureReceipt> {
@@ -127,16 +133,24 @@ export async function sendToPostHog(config: Config, batch: Batch, signal: AbortS
     else settled.push(local.id);
   }
   let dropped = settled.length;
-  if (!events.size) return { settled, dropped };
-  const { results, retryAfter, failure } = await captureAnalyticsBatch(config, {
+  if (!events.size) return { settled, dropped, attemptedEvents: 0, jsonBodyBytes: 0, gzipBodyBytes: 0 };
+  const { results, retryAfter, failure, jsonBodyBytes, gzipBodyBytes } = await captureAnalyticsBatch(config, {
     requestId: batch.requestId, attempts: batch.attempts, events: [...events.values()].map(item => item.event),
   }, signal);
-  if (!results) return { settled, dropped, retryAfter, failure };
+  const size = { attemptedEvents: events.size, jsonBodyBytes, gzipBodyBytes };
+  if (!results) return { ...size, settled, dropped, retryAfter, failure };
+  let incomplete = false;
   for (const [uuid, item] of events) {
     const result = results[uuid];
-    if (!isObject(result)) continue;
-    if (result.result === 'ok' || result.result === 'warning' || result.result === 'drop') settled.push(item.localId);
-    if (result.result === 'drop') dropped++;
+    if (isObject(result)) {
+      if (result.result === 'ok' || result.result === 'warning' || result.result === 'drop') {
+        settled.push(item.localId);
+        if (result.result === 'drop') dropped++;
+        continue;
+      }
+      if (result.result === 'retry') continue;
+    }
+    incomplete = true;
   }
-  return { settled, dropped, retryAfter };
+  return { ...size, settled, dropped, retryAfter, failure: incomplete ? 'partial_receipt' : undefined };
 }
