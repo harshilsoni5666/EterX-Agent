@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   AlarmClockCheck, AlarmClockOff, Archive, ArchiveRestore, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck,
-  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, LayoutList, ListFilter, LoaderCircle, MessageCircleQuestionMark,
+  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, LayoutList, ListFilter, MessageCircleQuestionMark,
   MoreHorizontal, PencilLine, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Settings, SquareCheck,
   SquarePen, Star, Trash2, X,
 } from 'lucide-react';
@@ -81,7 +81,22 @@ function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }
   // wrapper so icon hover rules cannot freeze a loading indicator.
   return (
     <span className={`eterx-sidebar-loading-spinner ${className}`} aria-hidden="true">
-      <LoaderCircle className="h-full w-full" strokeWidth={1.75} />
+      <svg viewBox="0 0 16 16" fill="none" className="h-full w-full">
+        <circle
+          cx="8"
+          cy="8"
+          r="5.25"
+          stroke="currentColor"
+          strokeOpacity="0.18"
+          strokeWidth="1.5"
+        />
+        <path
+          d="M8 2.75A5.25 5.25 0 0 1 12.022 11.375"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+        />
+      </svg>
     </span>
   );
 }
@@ -1613,8 +1628,10 @@ const lightweightSidebarCss = `
   .eterx-sidebar-loading-spinner {
     display: inline-flex;
     flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
     transform-origin: center;
-    animation: eterx-sidebar-spin 0.85s linear infinite;
+    animation: eterx-sidebar-spin 0.95s linear infinite;
     will-change: transform;
   }
 
@@ -4292,7 +4309,7 @@ export const Sidebar = React.memo<SidebarProps>(
                                   ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
                                 <div className={sidebarStyles.chatSlot}>
                                   <span className={sidebarStyles.chatStatus} aria-hidden="true">
-                                    {isWorking ? <SidebarLoadingSpinner className="size-3.5" />
+                                    {isWorking ? <SidebarLoadingSpinner className="size-3" />
                                       : hasUnread ? <span className="eterx-sidebar-unread-dot" />
                                       : isPinned ? <Pin size={12} strokeWidth={1.75} /> : null}
                                   </span>

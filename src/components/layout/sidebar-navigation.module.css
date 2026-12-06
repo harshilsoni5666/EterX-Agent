@@ -255,8 +255,14 @@
 }
 
 .chatStatus {
-  padding-inline-end: 5px;
+  min-width: 26px;
+  min-height: 26px;
+  justify-content: center;
   color: var(--sidebar-muted-text);
+}
+
+.chatRow:is([aria-current='page'], [aria-pressed='true']) .chatStatus {
+  color: color-mix(in srgb, var(--sidebar-active-text) 72%, transparent);
 }
 
 .chatStatus:empty {
