@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CircleDot, FolderGit2, GitBranch, Loader2, MessageSquare, RefreshCw } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
@@ -8,6 +8,7 @@ import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
 import { developmentWorkspaceKey } from '../../../lib/development/state';
 import type { StartIssueWork } from '../../../lib/development/worktree-context';
+import { DevSelect, TrackerProjectPicker } from './dev-controls';
 import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
 
 export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, active, chatId, initial, onStart, onOpenItem }: {
@@ -30,23 +31,40 @@ export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, a
   const hasTarget = tracker !== 'repository' || Boolean(source.remote);
   const context = useDevelopmentRead<DevelopmentContext>(scope, !waitingRepository && hasTarget ? { action: 'context' } : null, active);
   const choices = useDevelopmentRead<{ key: string; name: string }[]>({ ...source, tracker }, context.data?.target.connected && tracker !== 'repository' ? { action: 'projects' } : null, active);
-  const suggestions = useId();
   const connected = context.data?.target.connected === true;
 
   return <div className="eterx-dev" aria-label="Issues">
     <div className="eterx-dev-scope">
-      <label>Issue tracker<select value={tracker} onChange={event => { setTracker(event.target.value as Tracker); setAccountSetup(null); }}>
-        <option value="repository">Git remote</option><option value="jira">Jira</option><option value="linear">Linear</option>
-      </select></label>
-      {tracker !== 'repository' && connected && <form key={tracker} className="eterx-dev-project" onSubmit={event => {
-        event.preventDefault();
-        const value = new FormData(event.currentTarget).get('project')?.toString().trim().toUpperCase() || '';
-        setProjects(current => ({ ...current, [tracker]: value }));
-      }}>
-        <label>{tracker === 'jira' ? 'Project key' : 'Team key'}<input name="project" list={suggestions} defaultValue={project} maxLength={32} placeholder={tracker === 'jira' ? 'PROJ' : 'ENG'} required /></label>
-        <datalist id={suggestions}>{choices.data?.map(option => <option key={option.key} value={option.key}>{option.name}</option>)}</datalist>
-        <button type="submit" className="eterx-git-button">Open</button>
-      </form>}
+      <div className="eterx-dev-picker-field">
+        <span>Issue tracker</span>
+        <DevSelect
+          ariaLabel="Issue tracker"
+          value={tracker}
+          active={active}
+          options={[
+            { value: 'repository', label: 'Git remote' },
+            { value: 'jira', label: 'Jira' },
+            { value: 'linear', label: 'Linear' },
+          ]}
+          onValueChange={nextTracker => {
+            setTracker(nextTracker as Tracker);
+            setAccountSetup(null);
+          }}
+        />
+      </div>
+      {tracker !== 'repository' && connected && (
+        <div className="eterx-dev-picker-field">
+          <span>{tracker === 'jira' ? 'Project' : 'Team'}</span>
+          <TrackerProjectPicker
+            tracker={tracker}
+            value={project}
+            choices={choices.data}
+            loading={choices.loading && !choices.data}
+            active={active}
+            onSelect={value => setProjects(current => ({ ...current, [tracker]: value }))}
+          />
+        </div>
+      )}
     </div>
     {waitingRepository && <Pending>Reading repository…</Pending>}
     {!waitingRepository && !hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
@@ -141,7 +159,7 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
   return <>
     <div className="eterx-dev-detail-heading">
       <span><code>{issue.label}</code><StatePill item={issue} /></span>
-      <button type="button" className="eterx-git-icon-button" aria-label="Refresh issue" disabled={result.loading} onClick={result.refresh}><RefreshCw size={14} /></button>
+      <button type="button" className={`eterx-git-icon-button${result.loading ? ' is-spinning' : ''}`} aria-label="Refresh issue" disabled={result.loading} onClick={result.refresh}><RefreshCw size={14} /></button>
       <ProviderLink url={issue.url} label={`Open issue in ${providerNames[target.provider]}`} />
     </div>
     <h2>{issue.title}</h2>
@@ -176,9 +194,19 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
       event.preventDefault();
       if (selectedTransition) action.ask({ title: 'Change issue status?', text: `${issue.label} · ${issue.status} → ${selectedTransition.name}`, input: { action: 'transition-issue', id, transition } });
     }}>
-      <select value={transition} aria-label="Issue status" disabled={Boolean(action.prompt)} onChange={event => setTransition(event.target.value)}><option value="">Change status</option>
-        {issue.transitions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-      </select><button type="submit" className="eterx-git-button" disabled={!transition || Boolean(action.prompt)}>Review</button>
+      <DevSelect
+        ariaLabel="Issue status"
+        placeholder="Change status"
+        value={transition}
+        active={active}
+        disabled={Boolean(action.prompt)}
+        options={[
+          { value: '', label: 'Change status' },
+          ...issue.transitions.map(option => ({ value: option.id, label: option.name })),
+        ]}
+        onValueChange={setTransition}
+      />
+      <button type="submit" className="eterx-git-button" disabled={!transition || Boolean(action.prompt)}>Review</button>
     </form>}
     {issue.transitionError && <p className="eterx-dev-meta">{issue.transitionError}</p>}
     {action.action === 'transition-issue' && action.prompt}

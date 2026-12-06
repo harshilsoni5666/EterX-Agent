@@ -1,12 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { ArrowRight, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, MoreHorizontal, RefreshCw, ScanLine, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Ban, CircleDot, FileDiff, GitBranch, GitMerge, GitPullRequest, MessageSquare, MoreHorizontal, Pencil, RefreshCw, RotateCcw, ScanLine, ShieldCheck } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, setPullWatch, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
 import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type MergeMethod, type Provider, type PullDiscussion, type PullMutation, type PullRequest } from '../../../lib/development/types';
 import { developmentWorkspaceKey } from '../../../lib/development/state';
+import { DevActionMenu, DevSelect, type DevActionMenuItem } from './dev-controls';
 import { PullDiff } from './pull-diff';
 import { PullChecksSection } from './pull-checks';
 import { PullReviewPanel } from './pull-review';
@@ -57,15 +58,15 @@ function PullWorkspace({ scope, context, active, chatId, branch, noun, initialId
         onSelect={setSelected} onCreate={() => setSelected('new')} version={version} />
       {selected && <WorkItemReader key={selected} active={active} listLabel={noun[0].toUpperCase() + noun.slice(1)}
         label={selected === 'new' ? 'New request' : 'Request details'} onBack={() => setSelected('')}>
-        {selected === 'new' ? <NewPull scope={scope} context={context} branch={branch} chatId={chatId} onUpdated={update} />
+        {selected === 'new' ? <NewPull scope={scope} context={context} active={active} branch={branch} chatId={chatId} onUpdated={update} />
           : <SelectedPull scope={scope} context={context} active={active} id={selected} chatId={chatId} version={version} onUpdated={update} review={review} onOpenItem={onOpenItem} />}
       </WorkItemReader>}
     </div>
   </>;
 }
 
-function NewPull({ scope, context, branch, chatId, onUpdated }: {
-  scope: DevelopmentScope; context: DevelopmentContext; branch: string; chatId: string | null; onUpdated: (message: string, id?: string) => void;
+function NewPull({ scope, context, active, branch, chatId, onUpdated }: {
+  scope: DevelopmentScope; context: DevelopmentContext; active: boolean; branch: string; chatId: string | null; onUpdated: (message: string, id?: string) => void;
 }) {
   const issues = useDevelopmentLinks(chatId).filter(link => link.item.kind === 'issue');
   const [related, setRelated] = useState(issues[0]?.item.url || '');
@@ -107,9 +108,25 @@ function NewPull({ scope, context, branch, chatId, onUpdated }: {
         </div>
         <label>Title<input value={title} onChange={event => setTitle(event.target.value)} required maxLength={255} /></label>
         <label>Description<textarea rows={5} value={description} onChange={event => setDescription(event.target.value)} maxLength={28_000} /></label>
-        {!!issues.length && <label>Related issue<select value={related} onChange={event => setRelated(event.target.value)}>
-          <option value="">No related issue</option>{issues.filter(link => link.item.url).map(link => <option key={link.target.key + link.item.id} value={link.item.url}>{link.item.label} · {link.item.title}</option>)}
-        </select></label>}
+        {!!issues.length && (
+          <div className="eterx-dev-picker-field">
+            <span>Related issue</span>
+            <DevSelect
+              ariaLabel="Related issue"
+              placeholder="No related issue"
+              value={related}
+              active={active}
+              disabled={Boolean(action.prompt)}
+              options={[
+                { value: '', label: 'No related issue' },
+                ...issues
+                  .filter(link => link.item.url)
+                  .map(link => ({ value: link.item.url!, label: `${link.item.label} · ${link.item.title}` })),
+              ]}
+              onValueChange={setRelated}
+            />
+          </div>
+        )}
         <label className="eterx-dev-check"><input type="checkbox" checked={draft} onChange={event => setDraft(event.target.checked)} />Open as draft</label>
       </fieldset>
       <button type="submit" className="eterx-git-button" disabled={!canPreview}>Review request</button>
@@ -177,7 +194,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   return <>
     <div className="eterx-dev-detail-heading">
       <span><code>{pull.label}</code><StatePill item={pull} /></span>
-      <button type="button" className="eterx-git-icon-button" aria-label="Refresh request" disabled={resource.loading} onClick={() => { resource.refresh(); discussion.refresh(); }}><RefreshCw size={14} /></button>
+      <button type="button" className={`eterx-git-icon-button${resource.loading || discussion.loading ? ' is-spinning' : ''}`} aria-label="Refresh request" disabled={resource.loading} onClick={() => { resource.refresh(); discussion.refresh(); }}><RefreshCw size={14} /></button>
       <ProviderLink url={pull.url} label={`Open request in ${providerNames[target.provider]}`} />
     </div>
     <h2>{pull.title}</h2>
@@ -196,12 +213,61 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         onClick={() => setMode(mode === 'merge' ? undefined : 'merge')}><GitMerge size={14} />Merge</button>}
       {pull.state === 'draft' && reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)}
         onClick={() => { setMode(undefined); requestState('ready', 'Mark ready for review'); }}>Ready for review</button>}
-      {pull.headSha && pull.base && <button type="button" className="eterx-git-icon-button" aria-label="Manage request" title="Manage request"
-        disabled={Boolean(action.prompt)} aria-expanded={mode === 'manage'} onClick={() => {
-          if (mode === 'manage') { setMode(undefined); return; }
-          setDetails({ title: pull.title, body: pull.description });
-          setMode('manage');
-        }}><MoreHorizontal size={17} /></button>}
+      {pull.headSha && pull.base && (
+        <DevActionMenu
+          label="Manage request"
+          active={active}
+          disabled={Boolean(action.prompt)}
+          trigger={<MoreHorizontal size={17} aria-hidden="true" />}
+          items={[
+            {
+              id: 'edit-details',
+              label: mode === 'manage' ? 'Close title & description editor' : 'Edit title & description',
+              icon: <Pencil size={14} />,
+              onSelect: () => {
+                if (mode === 'manage') {
+                  setMode(undefined);
+                  return;
+                }
+                setDetails({ title: pull.title, body: pull.description });
+                setMode('manage');
+              },
+            },
+            ...(pull.state === 'open' ? [{
+              id: 'move-draft',
+              label: 'Move to draft',
+              description: 'Mark request as work in progress',
+              icon: <CircleDot size={14} />,
+              separatorBefore: true,
+              onSelect: () => {
+                setMode(undefined);
+                requestState('draft', 'Move to draft');
+              },
+            }] : []),
+            ...(isOpen ? [{
+              id: 'close-request',
+              label: 'Close request',
+              icon: <Ban size={14} />,
+              danger: true,
+              separatorBefore: pull.state !== 'open',
+              onSelect: () => {
+                setMode(undefined);
+                requestState('close', 'Close');
+              },
+            }] : []),
+            ...(pull.state === 'closed' ? [{
+              id: 'reopen-request',
+              label: 'Reopen request',
+              icon: <RotateCcw size={14} />,
+              separatorBefore: true,
+              onSelect: () => {
+                setMode(undefined);
+                requestState('reopen', 'Reopen');
+              },
+            }] : []),
+          ] satisfies DevActionMenuItem[]}
+        />
+      )}
     </div>
     {mode === 'manage' && <section className="eterx-dev-assessment" aria-label="Manage request">
       <form className="eterx-dev-form" onSubmit={event => {
@@ -226,9 +292,21 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
       event.preventDefault();
       action.ask({ title: `Submit review on ${pull.label}?`, text: `${reviewLabel} · ${pull.headSha.slice(0, 8)}${text.trim() ? `\n\n${text.trim()}` : ''}`, input: { ...revision, action: 'review-pull', verdict, body: text.trim() } });
     }}>
-      <label>Verdict<select value={verdict} disabled={Boolean(action.prompt)} onChange={event => setVerdict(event.target.value as typeof verdict)}>
-        <option value="comment">Comment</option><option value="approve">Approve</option>{target.provider === 'github' && <option value="request-changes">Request changes</option>}
-      </select></label>
+      <div className="eterx-dev-picker-field">
+        <span>Verdict</span>
+        <DevSelect
+          ariaLabel="Review verdict"
+          value={verdict}
+          active={active}
+          disabled={Boolean(action.prompt)}
+          options={[
+            { value: 'comment', label: 'Comment' },
+            { value: 'approve', label: 'Approve' },
+            ...(target.provider === 'github' ? [{ value: 'request-changes', label: 'Request changes' }] : []),
+          ]}
+          onValueChange={value => setVerdict(value as typeof verdict)}
+        />
+      </div>
       <label>Review notes<textarea rows={4} value={text} onChange={event => setText(event.target.value)} disabled={Boolean(action.prompt)} maxLength={30_000} required={verdict !== 'approve'} /></label>
       <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || (verdict !== 'approve' && !text.trim())}>Review submission</button>
     </form>}
@@ -239,9 +317,20 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         input: { ...revision, action: 'merge-pull', method },
       });
     }}>
-      <label>Merge method<select value={method} disabled={Boolean(action.prompt)} onChange={event => setMethod(event.target.value as MergeMethod)}>
-        {methods.map(option => <option key={option} value={option}>{target.provider === 'gitlab' && option === 'merge' ? 'Project merge method' : mergeLabels[option]}</option>)}
-      </select></label>
+      <div className="eterx-dev-picker-field">
+        <span>Merge method</span>
+        <DevSelect
+          ariaLabel="Merge method"
+          value={method}
+          active={active}
+          disabled={Boolean(action.prompt)}
+          options={methods.map(option => ({
+            value: option,
+            label: target.provider === 'gitlab' && option === 'merge' ? 'Project merge method' : mergeLabels[option],
+          }))}
+          onValueChange={value => setMethod(value as MergeMethod)}
+        />
+      </div>
       <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt)}>Review merge</button>
     </form>}
     {action.action !== 'comment-pull' && action.prompt}

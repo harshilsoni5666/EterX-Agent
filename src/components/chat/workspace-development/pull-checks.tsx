@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronDown, Circle, CircleDot, Clock3, RefreshCw, Terminal, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Clock3, RefreshCw, Terminal, XCircle } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import type { CheckMutation, CheckState, DevelopmentContext, DevelopmentScope, ItemPage, PullCheck, PullChecks, PullLog, PullRequest } from '../../../lib/development/types';
 import { Pending, ProviderLink, ReadError, useConfirmedAction } from './shared';
@@ -44,7 +44,7 @@ export function PullChecksSection({ scope, context, pull, active, version, onUpd
       <div className="eterx-dev-overview-meta" aria-label="Check counts">
         {Object.entries(data.counts).filter(([, count]) => count).map(([state, count]) => <span key={state}><CheckIcon state={state as CheckState} />{count} {statusNames[state as CheckState]}</span>)}
       </div>
-      <button type="button" className="eterx-git-icon-button" aria-label="Refresh checks" disabled={result.loading} onClick={result.refresh}><RefreshCw size={14} /></button>
+      <button type="button" className={`eterx-git-icon-button${result.loading ? ' is-spinning' : ''}`} aria-label="Refresh checks" disabled={result.loading} onClick={result.refresh}><RefreshCw size={14} /></button>
     </div>
     {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
     {data.warnings.map(warning => <p className="eterx-dev-meta" key={warning}>{warning}</p>)}
@@ -55,7 +55,7 @@ export function PullChecksSection({ scope, context, pull, active, version, onUpd
     {data.runs.length > 0 && <section aria-label={context.target.provider === 'github' ? 'Actions workflows' : 'Pipelines'}>
       <h3>{context.target.provider === 'github' ? 'Actions workflows' : 'Pipelines'}</h3>
       <div className="eterx-dev-check-list">{data.runs.map(item => <div key={item.id}>
-        <CheckRow check={item}><button type="button" className="eterx-git-button" aria-expanded={run === item.id} onClick={() => setRun(value => value === item.id ? '' : item.id)}><ChevronDown size={13} />Jobs</button></CheckRow>
+        <CheckRow check={item}><button type="button" className={`eterx-git-button eterx-dev-check-jobs${run === item.id ? ' is-open' : ''}`} aria-expanded={run === item.id} onClick={() => setRun(value => value === item.id ? '' : item.id)}><ChevronDown size={13} />Jobs</button></CheckRow>
         {run === item.id && <CheckJobs key={run + ':' + pull.headSha} scope={scope} context={context} pull={pull} run={item}
           active={active} version={version} onUpdated={message => { result.refresh(); onUpdated(message); }} />}
       </div>)}</div>
@@ -81,7 +81,7 @@ function CheckJobs({ scope, context, pull, run, active, version, onUpdated }: {
   });
   return <div className="eterx-dev-check-jobs">
     <div className="eterx-dev-actions">
-      <button type="button" className="eterx-git-button" disabled={jobs.loading} onClick={jobs.refresh}><RefreshCw size={13} />Refresh jobs</button>
+      <button type="button" className={`eterx-git-button${jobs.loading ? ' is-spinning' : ''}`} disabled={jobs.loading} onClick={jobs.refresh}><RefreshCw size={13} />Refresh jobs</button>
       {run.state === 'failed' && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} onClick={() => ask(true)}>Retry failed</button>}
       {github && run.state !== 'pending' && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} onClick={() => ask(false)}>Rerun all</button>}
     </div>
@@ -94,15 +94,15 @@ function CheckJobs({ scope, context, pull, run, active, version, onUpdated }: {
       <button type="button" className="eterx-git-button" aria-expanded={job === item.id} onClick={() => setJob(value => value === item.id ? '' : item.id)}><Terminal size={13} />Log</button>
     </CheckRow>)}
     {(pages.length > 1 || jobs.data?.next) && <div className="eterx-dev-pager">
-      <button type="button" disabled={pages.length === 1 || jobs.loading} aria-label="Previous page of jobs" onClick={() => { setPages(value => value.slice(0, -1)); setJob(''); }}>‹</button>
+      <button type="button" disabled={pages.length === 1 || jobs.loading} aria-label="Previous page of jobs" onClick={() => { setPages(value => value.slice(0, -1)); setJob(''); }}><ChevronLeft size={15} /></button>
       <span>Page {pages.length}</span>
       <button type="button" disabled={!jobs.data?.next || jobs.loading} aria-label="Next page of jobs" onClick={() => {
         const next = jobs.data?.next;
         if (next) { setPages(value => [...value, next]); setJob(''); }
-      }}>›</button>
+      }}><ChevronRight size={15} /></button>
     </div>}
     {job && <section className="eterx-dev-job-log" aria-label="Job log">
-      <header><Terminal size={14} /><strong>{selectedJob?.name || 'Job log'}</strong><button type="button" disabled={logs.loading} onClick={logs.refresh} title="Reload log" aria-label="Reload log"><RefreshCw size={13} /></button></header>
+      <header><Terminal size={14} /><strong>{selectedJob?.name || 'Job log'}</strong><button type="button" className={logs.loading ? 'is-spinning' : undefined} disabled={logs.loading} onClick={logs.refresh} title="Reload log" aria-label="Reload log"><RefreshCw size={13} /></button></header>
       {logs.loading && !logs.data && <Pending>Loading job log…</Pending>}
       {logs.error && <ReadError retry={logs.refresh}>{logs.error}</ReadError>}
       {logs.data && <pre tabIndex={0}>{logs.data.text || 'The provider returned an empty log.'}</pre>}

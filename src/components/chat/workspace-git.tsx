@@ -6,6 +6,7 @@ import type { DevelopmentLink } from '../../lib/development/links';
 import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree-context';
 import { WorkspaceIssues } from './workspace-development/issues';
 import { WorkspacePullRequests } from './workspace-development/pull-requests';
+import { DevSelect } from './workspace-development/dev-controls';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, selectGitRemote, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
@@ -359,10 +360,23 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   return <div className="eterx-git" aria-label="Git workspace" aria-busy={!!busy}>
     <div className="eterx-git-toolbar">
       <FolderOpen size={15} />
-      <select aria-label="Repository folder" disabled={!!busy || !!workspacePath} value={root} onChange={event => { setSelectedRoot(event.target.value); setLinkedItem(undefined); }}>
-        {!root && <option value="">Choose a folder</option>}
-        {[...new Set([root, ...roots].filter(Boolean))].map(folder => <option key={folder} value={folder}>{basename(folder)}</option>)}
-      </select>
+      <DevSelect
+        ariaLabel="Repository folder"
+        placeholder="Choose a folder"
+        value={root}
+        disabled={!!busy || !!workspacePath}
+        active={isActive && visible}
+        triggerClassName="eterx-git-folder-select"
+        options={[
+          ...(!root ? [{ value: '', label: 'Choose a folder' }] : []),
+          ...[...new Set([root, ...roots].filter(Boolean))].map(folder => ({
+            value: folder,
+            label: basename(folder),
+            description: folder,
+          })),
+        ]}
+        onValueChange={next => { setSelectedRoot(next); setLinkedItem(undefined); }}
+      />
       {!workspacePath && <Tooltip text="Choose repository folder" showOnFocus><button className="eterx-git-icon-button" aria-label="Choose repository folder" disabled={!!busy} onClick={() => void chooseFolder()}><Plus size={16} /></button></Tooltip>}
       <Tooltip text="Refresh Git" showOnFocus><button className="eterx-git-icon-button" aria-label="Refresh Git" disabled={!!busy || loading || !root} onClick={refresh}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button></Tooltip>
       {current && <Tooltip text="Commit author settings" showOnFocus><button className="eterx-git-icon-button" aria-label="Commit author settings" disabled={!!busy || identityLoading} onClick={() => void editIdentity()}>{identityLoading ? <Loader2 size={15} className="animate-spin" /> : <UserRound size={15} />}</button></Tooltip>}

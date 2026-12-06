@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, FolderGit2, GitBranch, GitFork, RefreshCw } from 'lucide-react';
+import { ChevronDown, CircleAlert, FolderGit2, GitBranch, GitFork, GitPullRequest, RefreshCw } from 'lucide-react';
 import { GIT_CHANGED_EVENT, readGit, selectGitRemote } from '../../../lib/git/client';
 import type { GitRepository } from '../../../lib/git/types';
 import type { DevelopmentLink } from '../../../lib/development/links';
@@ -11,6 +11,7 @@ import { isAbsolutePathLike, normalizePathForComparison } from '../../../lib/pat
 import { projectFolderName } from '../../../lib/project-folders';
 import { developmentScopeResetKey } from '../../../lib/development/state';
 import { ProjectFolderPicker, useProjectFolderBrowse } from '../../layout/project-folder-picker';
+import { DevSelect } from './dev-controls';
 import { WorkspaceIssues } from './issues';
 import { WorkspacePullRequests } from './pull-requests';
 import { Pending, ReadError } from './shared';
@@ -148,25 +149,37 @@ export function DevelopmentPage({
           )}
         </div>
         {repository && repository.remotes.length > 0 && (
-          <label className={styles.remote}>
-            <GitFork size={15} aria-hidden="true" />
-            <select aria-label="Git remote" value={remote} onChange={event => {
-              setRemoteChoice({ folder, remote: event.target.value });
+          <DevSelect
+            ariaLabel="Git remote"
+            value={remote}
+            active={active}
+            icon={<GitFork size={14} />}
+            options={repository.remotes.map(name => ({ value: name, label: name }))}
+            onValueChange={nextRemote => {
+              setRemoteChoice({ folder, remote: nextRemote });
               setNavigation(undefined);
-            }}>
-              {repository.remotes.map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
-          </label>
+            }}
+          />
         )}
         {repository?.branch && <span className={styles.branch} title={repository.branch}>
           <GitBranch size={15} aria-hidden="true" /><span>{repository.branch}</span>
         </span>}
         {folder && gitEnabled && (
-          <button type="button" className={`eterx-git-icon-button ${styles.refresh}`} title="Refresh repository"
+          <button type="button" className={`eterx-git-icon-button ${styles.refresh}${repositoryLoading ? ' is-spinning' : ''}`} title="Refresh repository"
             aria-label="Refresh repository" disabled={repositoryLoading} onClick={refreshRepository}>
             <RefreshCw size={15} aria-hidden="true" />
           </button>
         )}
+        <div className="eterx-dev-segmented" role="group" aria-label="Development views">
+          <button type="button" className={`eterx-dev-segmented-btn${view === 'pull-requests' ? ' is-active' : ''}`}
+            aria-pressed={view === 'pull-requests'} onClick={() => onNavigate('pull-requests')}>
+            <GitPullRequest size={14} aria-hidden="true" />Pull requests
+          </button>
+          <button type="button" className={`eterx-dev-segmented-btn${view === 'issues' ? ' is-active' : ''}`}
+            aria-pressed={view === 'issues'} onClick={() => onNavigate('issues')}>
+            <CircleAlert size={14} aria-hidden="true" />Issues
+          </button>
+        </div>
       </div>
       {pickerError && <ReadError>{pickerError}</ReadError>}
       {current?.error && <ReadError retry={refreshRepository}>{current.error}</ReadError>}

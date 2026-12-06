@@ -1,9 +1,10 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { FileDiff, MessageSquarePlus } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FileDiff, MessageSquarePlus } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
 import type { DevelopmentContext, DevelopmentScope, DiffLocation, ItemComment, ItemPage, PullFile, PullMutation, PullRequest } from '../../../lib/development/types';
+import { PullFilePicker } from './dev-controls';
 import { dateText, ItemMarkdown, Pending, ReadError, useConfirmedAction } from './shared';
 
 type PatchLine = { kind: 'header' | 'context' | 'added' | 'removed'; text: string; left?: number; right?: number };
@@ -39,16 +40,19 @@ export function PullDiff({ scope, context, pull, comments, active, version, onPo
     {!pull.headSha && <ReadError>The provider hasn’t reported a revision for this request.</ReadError>}
     {result.data?.items.length === 0 && <div className="eterx-dev-empty"><FileDiff size={25} /><strong>No changed files</strong></div>}
     {!!result.data?.items.length && <div className="eterx-dev-file-picker">
-      <label>Changed files<select value={selected?.path || ''} onChange={event => setFile(event.target.value)}>
-        {result.data.items.map(item => <option key={item.path} value={item.path}>{item.path}  +{item.additions} −{item.deletions}</option>)}
-      </select></label>
+      <PullFilePicker
+        items={result.data.items}
+        value={selected?.path || ''}
+        active={active}
+        onSelect={setFile}
+      />
       {(pages.length > 1 || result.data.next) && <div className="eterx-dev-pager">
-        <button type="button" disabled={pages.length === 1 || result.loading} onClick={() => { setPages(value => value.slice(0, -1)); setFile(''); }} aria-label="Previous page of files">‹</button>
+        <button type="button" disabled={pages.length === 1 || result.loading} onClick={() => { setPages(value => value.slice(0, -1)); setFile(''); }} aria-label="Previous page of files"><ChevronLeft size={15} /></button>
         <span>Page {pages.length}</span>
         <button type="button" disabled={!result.data.next || result.loading} onClick={() => {
           const next = result.data?.next;
           if (next) { setPages(value => [...value, next]); setFile(''); }
-        }} aria-label="Next page of files">›</button>
+        }} aria-label="Next page of files"><ChevronRight size={15} /></button>
       </div>}
     </div>}
     {selected && <FilePatch key={pull.headSha + ':' + selected.path} file={selected} scope={scope} context={context}

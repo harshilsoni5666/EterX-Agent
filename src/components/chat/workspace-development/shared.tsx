@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, CircleHelp, ExternalLink, GitMerge, GitPullRequest, Link2, Loader2, Plus, RefreshCw, Search, Unlink2, UserRound } from 'lucide-react';
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, CircleHelp, ExternalLink, GitMerge, GitPullRequest, Link2, Loader2, Plus, RefreshCw, Search, Unlink2, UserRound, X } from 'lucide-react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { mutateDevelopment, useDevelopmentRead } from '../../../lib/development/client';
@@ -133,8 +133,13 @@ export function WorkItemBrowser<T extends WorkItem>({ scope, target, noun, query
       <form className="eterx-dev-search" role="search" onSubmit={event => { event.preventDefault(); if (draft.trim() !== search) { setPages(['']); setSearch(draft.trim()); } }}>
         <Search size={15} aria-hidden="true" />
         <input type="search" aria-label={`Search ${noun}`} placeholder={`Search ${noun}…`} maxLength={150} value={draft} onChange={event => { setDraft(event.target.value); if (!event.target.value) { setSearch(''); setPages(['']); } }} />
+        {draft && (
+          <button type="button" className="eterx-dev-search-clear" aria-label={`Clear ${noun} search`} onClick={() => { setDraft(''); setSearch(''); setPages(['']); }}>
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
       </form>
-      <button type="button" className="eterx-git-icon-button" aria-label={`Refresh ${noun}`} disabled={result.loading} onClick={result.refresh}><RefreshCw size={15} /></button>
+      <button type="button" className={`eterx-git-icon-button${result.loading ? ' is-spinning' : ''}`} aria-label={`Refresh ${noun}`} disabled={result.loading} onClick={result.refresh}><RefreshCw size={15} /></button>
       <button type="button" className="eterx-git-button" aria-label={`New ${noun.slice(0, -1)}`} onClick={onCreate}><Plus size={15} />New</button>
     </div>
     <div className="eterx-dev-filters" role="group" aria-label={`Filter ${noun} by status`}>
