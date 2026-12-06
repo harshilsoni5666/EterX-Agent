@@ -13,23 +13,45 @@ import { appStorage, appStorageReady, subscribeAppStorageKeys } from '../../lib/
 import { preloadAppPanel } from '../../lib/preload-app-panel';
 import { readRecentProjects, RECENT_PROJECTS_KEY, rememberProject, type RecentProject } from '../../lib/project-folders';
 import { buildSidebarNavigation, DEFAULT_SIDEBAR_PREFERENCES, getSidebarProjects, type SidebarChat, type SidebarPreferences } from '../../lib/sidebar-navigation';
-import { isSidebarNavigationPreference, readSidebarPreferences, saveSidebarProject, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
+import { isSidebarNavigationPreference, readSidebarPreferences, saveSidebarProject, setSidebarEntries, setSidebarOption, setSidebarOrderKeys } from '../../lib/sidebar-navigation-preferences';
 import type { ActiveView } from './workspace-navigation';
 import { IMPORT_LABELS, type ImportOrigin } from '../../lib/imports/types';
-import { chatWorkspaceKey, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
-import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
+import { chatMatchesScope, chatWorkspaceKey, chatWorkspaceName, RECENTS_CHAT_SCOPE, type ChatScope } from '../../lib/chat-scope';
+import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposition, type ChatFocusMutation, type ChatFocusUpdate, type FocusGroup, type FocusQuestionTarget, type FocusStatus } from '../../lib/chat-focus';
+import { canSnoozeChat, resolveSnoozeOptions } from '../../lib/sidebar-snooze';
+import { DESKTOP_SIDEBAR_MIN_WIDTH, showSidebarUndoNotice, useDesktopSidebarPreferences } from '../../lib/sidebar-triage';
+import { planForwardNavigation, planSidebarReorder, resolveSidebarFolderDot, shouldRecedeSidebarRow } from '../../lib/sidebar-sort';
+import { handleSidebarTreeKeyDown } from '../../lib/sidebar-pointer';
+import { useChatTerminalCounts } from '../../lib/chat-terminal-store';
+import { useDevelopmentSummaries, useWorkspaceBranches } from '../../lib/sidebar-focus-signals';
+import type { DevelopmentLink } from '../../lib/development/links';
 import { getAskUserResponseKey } from '../../lib/ask-user';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
 import { formatScheduledDateTime, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
-import { FocusChatPreview, FocusRowContent, FocusRowTitle, FocusTaskRow, useFocusDeviceName, useSidebarFocus } from './sidebar-focus';
+import { FocusChatPreview, FocusRowContent, FocusRowTitle, FocusTaskRow, useFocusDeviceName, useSidebarFocus, type FocusRowVariant } from './sidebar-focus';
 import { FocusQuestionButton, FocusRowActions } from './sidebar-focus-actions';
 import { updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { FocusChatHover } from './sidebar-focus-hover';
+import { CustomSnoozeDialog } from './custom-snooze-dialog';
+import { useFocusTriage } from './sidebar-focus-triage';
+import {
+  collectTransferFiles,
+  getFocusAutoSettleCandidates,
+  parseSidebarThreadDrag,
+  queueSidebarDroppedFiles,
+  resolveDragDropPosition,
+  resolveFocusMultiSelect,
+  serializeSidebarThreadDrag,
+  SIDEBAR_THREAD_DRAG,
+  useDesktopFocusList,
+  useDesktopFocusSweep,
+} from './desktop-focus-list';
+import { FocusFolder } from './sidebar-focus-folder';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../chat/chat-history-notice';
 import { ProjectPickerLabel, ProjectPickerSearch } from './project-folder-picker';
 import pickerStyles from './project-folder-picker.module.css';
 import sidebarStyles from './sidebar-navigation.module.css';
-import { getPrimaryModifierLabel } from '../../lib/platform';
+import { getClientPlatform, getPrimaryModifierLabel } from '../../lib/platform';
 import { SidebarHistory, SidebarNavigationDialog, SidebarOrganizationMenu, type SidebarEdit } from './sidebar-navigation';
 import { SidebarProjectDialog } from './sidebar-project-dialog';
 
@@ -38,6 +60,7 @@ const SIDEBAR_LEGACY_DEFAULT_WIDTH = 256;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_AUTO_CLOSE_EDGE = 28;
+const MAIN_PANE_MIN_WIDTH = 640;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
 const FOCUS_SHELVES_STORAGE_KEY = 'eterx.sidebar.focusShelves';
 const CHAT_MENU_INSET = 8;
@@ -48,6 +71,8 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const CHAT_RENDER_BATCH = 160;
+const INITIAL_SETTLED_COUNT = 10;
+const MORE_SETTLED_COUNT = 25;
 const CHAT_SCROLL_SELECTOR = '[data-sidebar-chat-scroll]';
 
 function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }) {
@@ -57,6 +82,36 @@ function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }
     <span className={`eterx-sidebar-loading-spinner ${className}`} aria-hidden="true">
       <LoaderCircle className="h-full w-full" strokeWidth={1.75} />
     </span>
+  );
+}
+
+function SidebarRestoreEdge({ onOpen }: { onOpen: () => void }) {
+  const start = React.useRef<{ pointerId: number; x: number } | null>(null);
+  return (
+    <button
+      type="button"
+      aria-label="Restore sidebar"
+      aria-controls="eterx-sidebar-content"
+      className="eterx-sidebar-restore-edge"
+      onPointerDown={event => {
+        if (event.button !== 0 || event.pointerType !== 'mouse') return;
+        start.current = { pointerId: event.pointerId, x: event.clientX };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={event => {
+        if (start.current?.pointerId !== event.pointerId || event.clientX - start.current.x < SIDEBAR_AUTO_CLOSE_EDGE) return;
+        start.current = null;
+        onOpen();
+      }}
+      onLostPointerCapture={() => { start.current = null; }}
+      onClick={event => {
+        onOpen();
+        if (event.detail === 0) requestAnimationFrame(() => {
+          const content = document.getElementById('eterx-sidebar-content');
+          content?.querySelector<HTMLButtonElement>('.eterx-sidebar-toggle, nav button')?.focus();
+        });
+      }}
+    />
   );
 }
 
@@ -143,7 +198,9 @@ function ImportOriginMark({ origin, folder }: { origin: ImportOrigin; folder?: s
   );
 }
 
-const getSidebarViewportMax = (_viewportWidth: number) => SIDEBAR_MAX_WIDTH;
+const getSidebarViewportMax = (viewportWidth: number) => viewportWidth < DESKTOP_SIDEBAR_MIN_WIDTH
+  ? SIDEBAR_MAX_WIDTH
+  : Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, viewportWidth - MAIN_PANE_MIN_WIDTH));
 
 const getSidebarViewportMin = (_viewportWidth: number) => {
   return SIDEBAR_MIN_WIDTH;
@@ -327,6 +384,24 @@ const lightweightSidebarCss = `
     box-shadow: none !important;
   }
 
+  .eterx-sidebar-shell[hidden] {
+    display: none !important;
+  }
+
+  .eterx-sidebar-restore-edge {
+    position: absolute;
+    inset: var(--eterx-shell-topbar-height) auto 0 0;
+    width: 5px;
+    z-index: 101;
+    background: transparent;
+    cursor: ew-resize;
+  }
+
+  .eterx-sidebar-restore-edge:hover,
+  .eterx-sidebar-restore-edge:focus-visible {
+    background: color-mix(in srgb, var(--sidebar-status-blue) 35%, transparent);
+  }
+
   .eterx-sidebar-focus-list {
     --sidebar-focus-working: #54a6ff;
     --sidebar-focus-done: #68d6b5;
@@ -386,7 +461,9 @@ const lightweightSidebarCss = `
   .eterx-sidebar-focus-shelf {
     display: flex;
     flex-direction: column;
+    flex: 0 1 auto;
     min-block-size: 33px;
+    overflow: hidden;
   }
 
   .eterx-sidebar-focus-shelf > .eterx-sidebar-focus-group {
@@ -403,6 +480,8 @@ const lightweightSidebarCss = `
     border-radius: 9px;
     text-align: left;
     cursor: pointer;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 74px;
     transition: background-color 140ms ease;
   }
 
@@ -412,7 +491,13 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-row:is([aria-current="page"], [aria-pressed="true"]) {
-    background: var(--sidebar-hover-bg);
+    background: var(--sidebar-active-bg);
+    box-shadow: inset 0 0 0 1px var(--sidebar-active-border);
+  }
+
+  .eterx-sidebar-focus-row[data-multi-selected="true"] {
+    background: color-mix(in srgb, var(--sidebar-status-blue) 12%, var(--sidebar-active-bg));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sidebar-status-blue) 45%, transparent);
   }
 
   .eterx-sidebar-focus-card {
@@ -494,6 +579,273 @@ const lightweightSidebarCss = `
     mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent);
   }
 
+  .eterx-sidebar-focus-title.eterx-sidebar-focus-title-wrap {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    mask-image: none;
+  }
+
+  .eterx-sidebar-focus-row.eterx-sidebar-focus-row-slim {
+    min-height: 34px;
+    padding-block: 3px;
+    contain-intrinsic-block-size: auto 34px;
+  }
+
+  .eterx-sidebar-focus-card.eterx-sidebar-focus-card-slim {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .eterx-sidebar-focus-slim-title {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  [data-desktop-focus-scroll] {
+    --focus-fade-top: 0px;
+    --focus-fade-bottom: 0px;
+    mask-image: linear-gradient(to bottom, transparent, black var(--focus-fade-top), black calc(100% - var(--focus-fade-bottom)), transparent);
+  }
+
+  [data-desktop-focus-scroll][data-scroll-top] { --focus-fade-top: 9px; }
+  [data-desktop-focus-scroll][data-scroll-bottom] { --focus-fade-bottom: 9px; }
+
+  .eterx-sidebar-focus-row[data-swept],
+  .eterx-sidebar-focus-row[data-drop-position="inside"],
+  .eterx-sidebar-focus-shelf[data-drop-active="true"] > .eterx-sidebar-focus-group,
+  .eterx-focus-folder-drop[data-drop-active="true"] > .eterx-focus-folder > .eterx-focus-folder-header {
+    background: var(--sidebar-active-bg);
+    box-shadow: inset 0 0 0 1px var(--sidebar-status-blue);
+  }
+
+  .eterx-sidebar-focus-row[data-drop-position="before"]::before,
+  .eterx-sidebar-focus-row[data-drop-position="after"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 8px;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--sidebar-status-blue);
+    pointer-events: none;
+  }
+
+  .eterx-sidebar-focus-row[data-drop-position="before"]::before {
+    top: -1px;
+  }
+
+  .eterx-sidebar-focus-row[data-drop-position="after"]::after {
+    bottom: -1px;
+  }
+
+  .eterx-focus-jump-hint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--sidebar-active-border);
+    background: var(--sidebar-active-bg);
+    color: var(--sidebar-muted-text);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .eterx-focus-folder {
+    margin: 0 3px;
+  }
+
+  .eterx-focus-folder-header {
+    position: relative;
+    display: flex;
+    align-items: center;
+    color: var(--sidebar-muted-text);
+    border-radius: 7px;
+    padding-right: 5px;
+    min-height: 30px;
+  }
+
+  .eterx-focus-folder-header:hover { background: var(--sidebar-hover-bg); }
+  .eterx-focus-folder-header button {
+    display: flex;
+    align-items: center;
+    padding: 4px 6px;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .eterx-focus-folder-header button:first-child {
+    min-width: 0;
+    flex: 1;
+    font-size: 12px;
+  }
+
+  .eterx-focus-folder-chevron { flex-shrink: 0; }
+  .eterx-focus-folder-header [aria-expanded="true"] .eterx-focus-folder-chevron { transform: rotate(90deg); }
+
+  .eterx-focus-folder-count {
+    font-size: 11px;
+    margin-right: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .eterx-focus-folder-header > .eterx-focus-folder-add { display: none; }
+  .eterx-focus-folder-header:is(:hover, :focus-within) > .eterx-focus-folder-add { display: flex; }
+  .eterx-focus-folder-header:is(:hover, :focus-within) > .eterx-focus-folder-count { display: none; }
+
+  .eterx-focus-folder-dot {
+    border-radius: 50%;
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    background: var(--sidebar-status-blue);
+  }
+
+  .eterx-focus-folder-dot[data-kind="failed"],
+  .eterx-focus-folder-dot[data-kind="attention"] { background: var(--sidebar-focus-error); }
+  .eterx-focus-folder-dot[data-kind="working"] { background: var(--sidebar-focus-working); }
+  .eterx-focus-folder > div:not(.eterx-focus-folder-header) { padding-left: 12px; }
+
+  .eterx-focus-show-more {
+    align-self: start;
+    padding: 5px 8px;
+    border-radius: 6px;
+    color: var(--sidebar-muted-text);
+    cursor: pointer;
+    font-size: 11px;
+  }
+  .eterx-focus-show-more:hover { background: var(--sidebar-hover-bg); }
+
+  .eterx-sidebar-focus-card[data-compact] {
+    gap: 2px;
+  }
+
+  .eterx-focus-workspace-label {
+    display: inline-flex;
+    min-width: 0;
+    gap: 5px;
+    align-items: center;
+  }
+
+  .eterx-focus-workspace-dim {
+    filter: grayscale(.75);
+    opacity: .7;
+  }
+
+  .eterx-sidebar-focus-row:is(:hover, :focus-within, [aria-current]) .eterx-focus-workspace-dim {
+    filter: none;
+    opacity: 1;
+  }
+
+  .eterx-focus-branch-chip,
+  .eterx-focus-meta-chip,
+  .eterx-focus-dev-chip,
+  .eterx-focus-terminal-chip,
+  .eterx-focus-provider-stack {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    color: var(--sidebar-muted-text);
+    white-space: nowrap;
+    font-size: 11px;
+  }
+
+  .eterx-focus-branch-chip > span,
+  .eterx-focus-dev-chip > span {
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+
+  .eterx-focus-branch-chip > svg,
+  .eterx-focus-dev-chip > svg,
+  .eterx-focus-meta-chip > svg {
+    flex: 0 0 auto;
+  }
+
+  :is(.eterx-focus-terminal-chip, .eterx-focus-dev-chip, .eterx-focus-preview-link) {
+    border-radius: 5px;
+    cursor: pointer;
+    padding: 2px 3px;
+  }
+
+  :is(.eterx-focus-terminal-chip, .eterx-focus-dev-chip, .eterx-focus-preview-link):is(:hover, :focus-visible) {
+    background: var(--sidebar-hover-bg);
+    color: var(--sidebar-hover-text);
+  }
+
+  .eterx-focus-dev-chip[data-pr-state="merged"] {
+    color: var(--sidebar-status-blue);
+  }
+
+  .eterx-focus-terminal-chip svg {
+    animation: eterx-focus-terminal-pulse 2s ease-in-out infinite;
+  }
+
+  @keyframes eterx-focus-terminal-pulse {
+    0%, 100% { opacity: .65; }
+    50% { opacity: 1; }
+  }
+
+  .eterx-focus-provider-stack {
+    flex: 0 0 auto;
+    gap: 0;
+  }
+
+  .eterx-sidebar-focus-provider-prior {
+    opacity: .55;
+    filter: grayscale(1);
+    margin-right: -4px;
+  }
+
+  .eterx-focus-draft-row {
+    display: flex;
+    min-height: 34px;
+    align-items: center;
+    gap: 7px;
+    margin: 0 6px 4px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    color: var(--sidebar-muted-text);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .eterx-focus-draft-row:is(:hover, :focus-visible, [aria-current]) {
+    color: var(--sidebar-hover-text);
+    background: var(--sidebar-hover-bg);
+  }
+
+  .eterx-focus-draft-pill,
+  .eterx-sidebar-focus-status:is([data-status="approval"], [data-status="limited"]) {
+    color: var(--sidebar-focus-error, var(--sidebar-status-blue));
+  }
+
+  .eterx-sidebar-focus-status:is([data-status="waiting"], [data-status="pending"]) {
+    color: var(--sidebar-muted-text);
+  }
+
+  .eterx-focus-preview-link {
+    display: flex;
+    align-items: center;
+    text-align: left;
+    gap: 5px;
+  }
+
+  .eterx-sidebar-focus-row[data-title-pending] .eterx-sidebar-focus-title {
+    animation: eterx-focus-terminal-pulse 2s ease-in-out infinite;
+  }
+
   .eterx-sidebar-focus-title-input {
     width: 100%;
     background: transparent;
@@ -502,6 +854,11 @@ const lightweightSidebarCss = `
   .eterx-sidebar-focus-row:not([data-focus-status], [aria-current="page"], [aria-pressed="true"], [data-focus-unread]) .eterx-sidebar-focus-title {
     color: var(--sidebar-text);
     font-weight: 520;
+  }
+
+  .eterx-sidebar-focus-row:not(:hover, :focus-within, [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
+    color: var(--sidebar-muted-text);
+    font-weight: 450;
   }
 
   .eterx-sidebar-focus-age,
@@ -566,9 +923,18 @@ const lightweightSidebarCss = `
     color: var(--sidebar-focus-working);
   }
 
+  .eterx-sidebar-focus-status[data-status="working"] .eterx-sidebar-focus-status-icon svg {
+    animation: eterx-sidebar-spin 2.8s linear infinite;
+    will-change: transform;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .eterx-sidebar-focus-row {
       transition: none !important;
+    }
+
+    .eterx-sidebar-focus-status[data-status="working"] .eterx-sidebar-focus-status-icon svg {
+      animation: none;
     }
   }
 
@@ -699,6 +1065,68 @@ const lightweightSidebarCss = `
     cursor: wait;
   }
 
+  .eterx-sidebar-focus-row:is(:hover, :focus-within) .eterx-focus-row-end:has(.eterx-focus-woke-button),
+  .eterx-focus-row-end:has(.eterx-focus-woke-button) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    --focus-row-result-visibility: visible;
+  }
+
+  .eterx-focus-woke-button {
+    position: relative;
+    display: grid;
+    padding: 3px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+
+  .eterx-focus-woke-button > span {
+    display: inline-flex;
+    align-items: center;
+    justify-content: end;
+    gap: 3px;
+    grid-area: 1 / 1;
+  }
+
+  .eterx-focus-woke-dismiss,
+  .eterx-focus-woke-button:is(:hover, :focus-visible) .eterx-focus-woke-default {
+    visibility: hidden;
+  }
+
+  .eterx-focus-woke-button:is(:hover, :focus-visible) .eterx-focus-woke-dismiss {
+    visibility: visible;
+  }
+
+  .eterx-focus-undo-notice {
+    position: absolute;
+    inset: auto 8px 8px;
+    z-index: 31;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border: 1px solid var(--composer-menu-line);
+    border-radius: 9px;
+    background: var(--composer-menu-surface);
+    color: var(--composer-menu-ink);
+    box-shadow: var(--composer-menu-shadow);
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+
+  .eterx-focus-undo-notice button {
+    flex: 0 0 auto;
+    border-radius: 5px;
+    color: var(--sidebar-status-blue);
+    cursor: pointer;
+    padding: 2px 5px;
+  }
+
+  .eterx-focus-undo-notice button:hover {
+    background: var(--sidebar-hover-bg);
+  }
+
   .eterx-focus-input-button {
     display: inline-grid;
     justify-items: end;
@@ -799,6 +1227,10 @@ const lightweightSidebarCss = `
     font-size: 12px;
     line-height: 1.4;
     pointer-events: none;
+  }
+
+  .eterx-focus-preview.eterx-focus-preview-interactive {
+    pointer-events: auto;
   }
 
   :root[data-theme="light"] .eterx-focus-preview {
@@ -1218,12 +1650,14 @@ const lightweightSidebarCss = `
 interface ChatSession extends ChatFocusDisposition, SidebarChat {
   traceLogs: any[];
   modelSelection?: string;
+  titleState?: 'temporary' | 'generated' | 'manual';
 }
 
-type ChatActionKind = 'copy' | 'window' | 'snooze' | 'resume';
+type ChatActionKind = 'copy' | 'window' | 'snooze' | 'resume' | 'triage';
 
 interface SidebarProps {
   isOpen: boolean;
+  desktop: boolean;
   titlebarExternal?: boolean;
   setIsOpen: (open: boolean) => void;
   createNewChat: (projectPath?: string) => void;
@@ -1234,6 +1668,12 @@ interface SidebarProps {
   focusGroup: FocusGroup | null;
   onFocusGroupChange: (group: FocusGroup | null) => void;
   onSetChatSettled: (id: string, settled: boolean) => void;
+  onUpdateChatFocus: (id: string, update: ChatFocusUpdate, expectedUpdatedAt?: number) => ChatFocusMutation | null;
+  draftChatIds?: ReadonlySet<string>;
+  terminalDraftId: string;
+  onOpenChatTerminal: (chatId: string) => void;
+  onOpenDevelopmentLink: (chatId: string, link: DevelopmentLink) => void;
+  onPrefetchChat: (chatId: string) => Promise<void>;
   focusedQuestion?: FocusQuestionTarget | null;
   onOpenFocusQuestion: (target: FocusQuestionTarget, trigger: HTMLButtonElement) => void;
   onOpenFocusTask: (task: ScheduledTaskRecord) => void;
@@ -1261,8 +1701,9 @@ interface SidebarProps {
 
 export const Sidebar = React.memo<SidebarProps>(
   ({
-    isOpen, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, isSearchOpen, activeView, setActiveView, runningChats, unreadChats, onSettingsClick,
-    liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
+    isOpen, desktop, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, isSearchOpen, activeView, setActiveView, runningChats, unreadChats, onSettingsClick,
+    liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, onUpdateChatFocus, draftChatIds, terminalDraftId,
+    onOpenChatTerminal, onOpenDevelopmentLink, onPrefetchChat, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
 }) => {
   const reduceMotion = useReducedMotion();
   const [menuState, setMenuState] = React.useState<{
@@ -1287,7 +1728,7 @@ export const Sidebar = React.memo<SidebarProps>(
     try {
       await action(id);
       setMenuState(current => current?.id === id ? null : current);
-      if (kind === 'snooze' || kind === 'resume') restoreChatMenuFocus(menuState?.rowKey);
+      if (kind === 'snooze' || kind === 'resume' || kind === 'triage') restoreChatMenuFocus(menuState?.rowKey);
     } catch (error) {
       setChatActionError({ id, kind, message: error instanceof Error ? error.message : 'Could not complete the action. Please try again.' });
     } finally {
@@ -1302,6 +1743,26 @@ export const Sidebar = React.memo<SidebarProps>(
   const [sidebarWidth, setSidebarWidth] = React.useState(SIDEBAR_DEFAULT_WIDTH);
   const [isResizingSidebar, setIsResizingSidebar] = React.useState(false);
   const focusMode = focusGroup !== null;
+  const desktopFocus = desktop && focusMode;
+  const sidebarMounted = isOpen || desktop;
+  const desktopPreferences = useDesktopSidebarPreferences();
+  const branches = useWorkspaceBranches(desktopFocus && isOpen && desktopPreferences.rowPlacement.branch !== 'hidden');
+  const developmentSummaries = useDevelopmentSummaries(desktopFocus);
+  const terminalCounts = useChatTerminalCounts(desktopFocus && isOpen);
+  const hasFreshDraft = desktopFocus && desktopPreferences.showUnsentDrafts &&
+    (!!draftChatIds?.has('new_chat') || !!terminalCounts.get(terminalDraftId));
+  const [focusSelectedIds, setFocusSelectedIds] = React.useState<Set<string>>(() => new Set());
+  const focusSelectionAnchorRef = React.useRef<string | null>(null);
+  const [jumpHintsVisible, setJumpHintsVisible] = React.useState(false);
+  const [focusDropTarget, setFocusDropTarget] = React.useState<
+    | { kind: 'row'; chatId: string; position: 'before' | 'after' | 'inside' }
+    | { kind: 'shelf'; group: FocusGroup }
+    | { kind: 'folder'; key: string }
+    | null
+  >(null);
+  const [focusLiveAnnouncement, setFocusLiveAnnouncement] = React.useState('');
+  const triage = useFocusTriage({ desktop, updateChat: onUpdateChatFocus, advance: advanceAfterTriage });
+  const [customSnooze, setCustomSnooze] = React.useState<{ ids: string[]; title: string; trigger: HTMLElement | null } | null>(null);
   const [focusShelves, setFocusShelves] = React.useState({ pinned: true, working: false, snoozed: false, settled: false });
   const focusShelvesChanged = React.useRef(false);
   const focusDeviceName = useFocusDeviceName(focusMode && isOpen);
@@ -1323,7 +1784,7 @@ export const Sidebar = React.memo<SidebarProps>(
     });
     return () => { disposed = true; };
   }, [focusMode]);
-  const chatScope = focusMode ? RECENTS_CHAT_SCOPE : selectedChatScope;
+  const chatScope = focusMode && !desktop ? RECENTS_CHAT_SCOPE : selectedChatScope;
   const selectedProjectPath = chatScope.kind === 'project' ? chatScope.path : null;
   const selectedImportFolder = chatScope.kind === 'folder' ? chatScope.name : null;
   const [navigationPreferences, setNavigationPreferences] = React.useState<SidebarPreferences>(DEFAULT_SIDEBAR_PREFERENCES);
@@ -1355,6 +1816,16 @@ export const Sidebar = React.memo<SidebarProps>(
     if (restoreFocus) scopeMenuTriggerRef.current?.focus({ preventScroll: true });
     setScopeMenuOpen(false);
   }, []);
+  React.useEffect(() => {
+    if (isOpen) return;
+    closeScopeMenu();
+    setMenuState(null);
+    setCustomSnooze(null);
+    setFocusDropTarget(null);
+    setJumpHintsVisible(false);
+    setNavigationEdit(null);
+    setProjectDialogTrigger(null);
+  }, [closeScopeMenu, isOpen]);
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
   const snoozeTriggerRef = React.useRef<HTMLButtonElement>(null);
   const returnFocusToSnooze = React.useRef(false);
@@ -1516,11 +1987,27 @@ export const Sidebar = React.memo<SidebarProps>(
     () => projectOptions.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
     [projectOptions, selectedProjectPath],
   );
-  const scopeLabel = focusMode ? 'Focus mode' : selectedImportFolder || activeProject?.label || 'All chats';
-  const ScopeIcon = focusMode ? ListFilter : chatScope.kind === 'recents' ? History : FolderClosed;
+  const scopeLabel = focusMode && chatScope.kind === 'recents' ? 'Focus mode' : selectedImportFolder || activeProject?.label || 'All chats';
+  const ScopeIcon = focusMode && chatScope.kind === 'recents' ? ListFilter : chatScope.kind === 'recents' ? History : FolderClosed;
   const ScopeChevron = scopeMenuOpen ? ChevronUp : ChevronDown;
-  const { groups: focusGroups, details: focusDetails, unlinkedTasks, taskStates, getWorkspace } = useSidebarFocus({
-    enabled: focusMode, ledger: liveChatLedger, chats, chatScope, runningChats,
+  const focusChats = React.useMemo(() => desktopFocus ? chats.filter(chat =>
+    !navigationPreferences.archivedChats.has(chat.id) && chatMatchesScope(chat, chatScope)) : chats,
+  [chatScope, chats, desktopFocus, navigationPreferences.archivedChats]);
+  const focusSortMode = desktopFocus
+    ? desktopPreferences.sortFocusBy === 'created'
+      ? 'oldest'
+      : desktopPreferences.sortFocusBy === 'title'
+        ? 'title'
+        : navigationPreferences.sort
+    : 'recent';
+  const { groups: focusGroups, details: focusDetails, unlinkedTasks, taskStates, clock: focusClock, getWorkspace } = useSidebarFocus({
+    enabled: focusMode, desktop: desktopFocus, ledger: liveChatLedger, chats: focusChats, chatScope, runningChats,
+    pinnedChatIds: desktopFocus ? navigationPreferences.pinnedChats : undefined,
+    pinOrderKeys: desktopFocus ? navigationPreferences.pinOrderKeys : undefined,
+    activeOrderKeys: desktopFocus ? navigationPreferences.activeOrderKeys : undefined,
+    sortMode: focusSortMode,
+    pendingTriageIds: desktopFocus ? triage.pendingIds : undefined,
+    workingShelfEnabled: !desktopFocus || desktopPreferences.workingShelfEnabled,
   });
   const focusExitStatuses = React.useMemo(() => {
     const statuses = new Map<string, FocusStatus | undefined>();
@@ -1528,12 +2015,157 @@ export const Sidebar = React.memo<SidebarProps>(
     taskStates.forEach((value, id) => statuses.set('task:' + id, value.status));
     return statuses;
   }, [focusDetails, taskStates]);
-  const preserveFocusRows = (key: string, rows: React.ReactNode) => focusMode ? (
+  const preserveFocusRows = (key: string, rows: React.ReactNode) => focusMode && !desktopFocus ? (
     <AnimatePresence key={key} custom={focusExitStatuses} initial={false}>{rows}</AnimatePresence>
   ) : rows;
   const activeChatIds = React.useMemo(() => (
     activeView === 'chat' ? new Set([activeChatId, ...(additionalActiveChatIds ?? [])]) : new Set<string | null>()
   ), [activeChatId, activeView, additionalActiveChatIds]);
+  function advanceAfterTriage(ids: ReadonlySet<string>) {
+    if (activeView !== 'chat') return;
+    const target = planForwardNavigation({
+      activeChatId,
+      dismissedIds: ids,
+      orderedVisibleLists: focusSections.filter(section => section.id !== 'settled' && section.id !== 'snoozed').map(section => section.chats),
+      fallbackProjectPath: selectedProjectPath ?? chats.find(chat => chat.id === activeChatId)?.workspacePath,
+    });
+    if (target?.kind === 'chat') loadChat(target.chatId);
+    if (target?.kind === 'new-chat') createNewChat(target.projectPath ?? undefined);
+  }
+
+  const toggleFocusPin = (ids: string | readonly string[]) => {
+    const idList = (Array.isArray(ids) ? [...ids] : [ids]).filter(Boolean);
+    if (idList.length === 0) return;
+    const prefs = readSidebarPreferences();
+    const allPinned = idList.every(id => prefs.pinnedChats.has(id));
+    setSidebarEntries('pinned-chat', idList, allPinned ? null : '1');
+    if (allPinned) {
+      showSidebarUndoNotice({
+        label: idList.length === 1 ? 'Unpinned chat' : `Unpinned ${idList.length} chats`,
+        undo: () => { setSidebarEntries('pinned-chat', idList, '1'); },
+      });
+    }
+    setFocusLiveAnnouncement(allPinned ? 'Unpinned selection' : 'Pinned selection');
+  };
+
+  const wakeFocusChats = async (ids: readonly string[]) => {
+    for (const id of ids) {
+      const live = liveChatLedger.getChat(id);
+      const trace = live && readFocusTrace(live.traceLogs);
+      if (trace?.threadSnooze && trace.snoozableRunId) await setThreadSnooze(id, trace.snoozableRunId, null);
+    }
+    triage.change(ids, 'unsnooze');
+  };
+
+  const resolveFocusActionIds = (chatId: string): string[] => {
+    if (desktopFocus && focusSelectedIds.size > 1 && focusSelectedIds.has(chatId)) {
+      const existing = new Set(focusChats.map(chat => chat.id));
+      const matched = [...focusSelectedIds].filter(id => existing.has(id));
+      if (matched.length > 0) return matched;
+    }
+    return [chatId];
+  };
+
+  const showCustomSnooze = (ids: string | string[], trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null) => {
+    const idList = Array.isArray(ids) ? ids : [ids];
+    if (idList.length === 0) return;
+    const title = idList.length === 1
+      ? (chats.find(chat => chat.id === idList[0])?.title ?? '')
+      : `${idList.length} selected chats`;
+    setCustomSnooze({ ids: idList, title, trigger });
+  };
+  const closeCustomSnooze = () => {
+    const trigger = customSnooze?.trigger;
+    const id = customSnooze?.ids[0];
+    setCustomSnooze(null);
+    window.requestAnimationFrame(() => {
+      if (trigger?.isConnected && !trigger.closest('[inert], [hidden]')) {
+        trigger.focus({ preventScroll: true });
+        return;
+      }
+      const row = Array.from(chatListRef.current?.querySelectorAll<HTMLElement>('[data-chat-id]:not([inert] *)') ?? [])
+        .find(candidate => candidate.dataset.chatId === id);
+      (row ?? scopeMenuTriggerRef.current)?.focus({ preventScroll: true });
+    });
+  };
+  const handleFocusTriageDrop = async (targetGroup: FocusGroup, rawDrag: string, targetChatId?: string, position: 'before' | 'after' = 'before') => {
+    const payload = parseSidebarThreadDrag(rawDrag);
+    if (!payload || targetGroup === 'working') return;
+    shiftGuard.current?.recordInput();
+    const chatIds = payload.chatIds;
+    const settledIds = chatIds.filter(id => focusDetails.get(id)?.group === 'settled');
+    const snoozedIds = chatIds.filter(id => focusDetails.get(id)?.group === 'snoozed' && !focusDetails.get(id)?.runWakeAt);
+
+    if (targetGroup === 'settled') {
+      const settleable = chatIds.filter(id => {
+        const detail = focusDetails.get(id);
+        return detail && !detail.isLiveRun && detail.group !== 'settled' && canSettleFocusItem(detail.status);
+      });
+      if (settleable.length > 0) {
+        triage.change(settleable, 'settle');
+        setFocusSelectedIds(new Set());
+      }
+      return;
+    }
+
+    if (targetGroup === 'snoozed') {
+      const snoozable = chatIds.filter(id => {
+        const detail = focusDetails.get(id);
+        return detail && !detail.runWakeAt && canSnoozeChat({
+          hasPendingInput: detail.status === 'input',
+          hasPendingApproval: detail.status === 'approval',
+          queuedTurnAt: detail.queuedTurnAt,
+          now: focusClock,
+        });
+      });
+      if (snoozable.length > 0) {
+        const defaultWakeAt = resolveSnoozeOptions(Date.now(), {
+          includeIndefinite: false,
+          presets: desktopPreferences.snoozePresets,
+        }).find(option => option.id === 'in-3-hours')?.wakeAt ?? Date.now() + 3 * HOUR_MS;
+        triage.change(snoozable, 'snooze', defaultWakeAt);
+        setFocusSelectedIds(new Set());
+      }
+      return;
+    }
+
+    if (settledIds.length > 0) triage.change(settledIds, 'unsettle');
+    if (snoozedIds.length > 0) await wakeFocusChats(snoozedIds);
+
+    if (targetGroup === 'pinned') {
+      setSidebarEntries('pinned-chat', chatIds, '1');
+    } else if (payload.sourceGroup === 'pinned') {
+      setSidebarEntries('pinned-chat', chatIds, null);
+    }
+
+    if (targetChatId && !chatIds.includes(targetChatId)) {
+      const field = targetGroup === 'pinned' ? 'pin-order' : 'active-order';
+      const existingKeys = new Map(
+        field === 'pin-order' ? navigationPreferences.pinOrderKeys : navigationPreferences.activeOrderKeys,
+      );
+      const currentIds = (targetGroup === 'pinned' ? focusGroups.pinned : focusGroups.attention).map(c => c.id);
+      for (const id of chatIds) {
+        if (!currentIds.includes(id)) currentIds.push(id);
+      }
+      let ordered = [...currentIds];
+      for (let offset = 0; offset < chatIds.length; offset += 1) {
+        const movedId = chatIds[offset];
+        const siblings = ordered.filter(id => id !== movedId);
+        const targetIdx = siblings.indexOf(targetChatId);
+        if (targetIdx < 0) break;
+        const insertAt = position === 'after' ? targetIdx + 1 + offset : targetIdx;
+        const updates = planSidebarReorder(ordered, movedId, insertAt, existingKeys);
+        updates.forEach((value, key) => existingKeys.set(key, value));
+        siblings.splice(Math.max(0, Math.min(insertAt, siblings.length)), 0, movedId);
+        ordered = siblings;
+      }
+      setSidebarOrderKeys(field, existingKeys);
+    }
+    setFocusSelectedIds(new Set());
+    setFocusLiveAnnouncement(
+      targetGroup === 'pinned' ? `Pinned ${chatIds.length} ${chatIds.length === 1 ? 'chat' : 'chats'}` : 'Updated chat order',
+    );
+  };
   const focusSections = React.useMemo(() => FOCUS_GROUPS.map(section => {
     const { id } = section;
     const expanded = id === 'attention' || focusShelves[id];
@@ -1545,20 +2177,96 @@ export const Sidebar = React.memo<SidebarProps>(
       tasks: expanded ? unlinkedTasks[id] : [],
     };
   }), [activeChatIds, focusGroups, focusShelves, unlinkedTasks]);
+  const focusJumpTargets = React.useMemo(() => {
+    if (!desktopFocus) return [] as ChatSession[];
+    const seen = new Set<string>();
+    const list: ChatSession[] = [];
+    for (const groupId of ['pinned', 'attention', 'working'] as const) {
+      const section = focusSections.find(s => s.id === groupId);
+      if (!section) continue;
+      for (const chat of section.chats) {
+        if (seen.has(chat.id)) continue;
+        seen.add(chat.id);
+        list.push(chat);
+        if (list.length >= 9) return list;
+      }
+    }
+    return list;
+  }, [desktopFocus, focusSections]);
+  const jumpHintByChatId = React.useMemo(() => {
+    const map = new Map<string, number>();
+    focusJumpTargets.forEach((chat, index) => { map.set(chat.id, index + 1); });
+    return map;
+  }, [focusJumpTargets]);
   const displayedChats = React.useMemo(() => (
     focusMode ? focusSections.flatMap(section => section.chats) : navigation.selectableChats
   ), [navigation.selectableChats, focusMode, focusSections]);
+  React.useEffect(() => {
+    if (!desktopFocus || focusSelectedIds.size === 0) return;
+    const validIds = new Set(focusChats.map(chat => chat.id));
+    let changed = false;
+    const next = new Set<string>();
+    focusSelectedIds.forEach(id => {
+      if (validIds.has(id)) next.add(id);
+      else changed = true;
+    });
+    if (changed) setFocusSelectedIds(next);
+  }, [desktopFocus, focusChats, focusSelectedIds]);
+  React.useEffect(() => {
+    if (triage.notice?.label) setFocusLiveAnnouncement(triage.notice.label);
+    else if (triage.error) setFocusLiveAnnouncement(triage.error);
+  }, [triage.error, triage.notice]);
+  React.useEffect(() => {
+    if (!desktopFocus) return;
+    if (desktopPreferences.autoSettleAfterDays === null && !desktopPreferences.autoSettleOnPrMerge) return;
+    const candidates = getFocusAutoSettleCandidates({
+      items: focusGroups.attention.flatMap(chat => {
+        if (activeChatIds.has(chat.id)) return [];
+        const detail = focusDetails.get(chat.id);
+        const summary = developmentSummaries.get(chat.id);
+        const prs = summary?.pullRequests ?? [];
+        const hasOpenPr = prs.some(link => link.item.state !== 'merged' && link.item.state !== 'closed');
+        const allPrsMerged = prs.length > 0 && prs.every(link => link.item.state === 'merged');
+        return [{
+          id: chat.id,
+          group: detail?.group ?? 'attention',
+          status: detail?.status,
+          updatedAt: chat.updatedAt,
+          activityAt: detail?.settledAt ?? chat.updatedAt,
+          isPinned: navigationPreferences.pinnedChats.has(chat.id),
+          isWorking: Boolean(detail?.isLiveRun),
+          hasOpenPullRequest: hasOpenPr,
+          allPullRequestsMerged: allPrsMerged,
+        }];
+      }),
+      afterDays: desktopPreferences.autoSettleAfterDays,
+      autoSettleOnPrMerge: desktopPreferences.autoSettleOnPrMerge,
+      keepPullRequests: desktopPreferences.autoSettleKeepPullRequests,
+      now: focusClock,
+    });
+    for (const id of candidates) {
+      onUpdateChatFocus(id, { focusSettled: true, focusWakeAt: null });
+    }
+  }, [
+    activeChatIds, desktopFocus, desktopPreferences.autoSettleAfterDays,
+    desktopPreferences.autoSettleKeepPullRequests, desktopPreferences.autoSettleOnPrMerge,
+    developmentSummaries, focusClock, focusDetails, focusGroups.attention,
+    navigationPreferences.pinnedChats, onUpdateChatFocus,
+  ]);
   const focusGroupButtons = React.useRef<Partial<Record<FocusGroup, HTMLButtonElement | null>>>({});
   const menuChat = menuState ? chats.find(chat => chat.id === menuState.id) : undefined;
   const menuChatPinned = menuChat ? navigationPreferences.pinnedChats.has(menuChat.id) : false;
   const menuChatArchived = menuChat ? navigationPreferences.archivedChats.has(menuChat.id) : false;
   const menuChatSection = menuChat ? navigationPreferences.chatSections.get(menuChat.id) ?? '' : '';
   const menuFocusChat = focusMode && menuState ? focusDetails.get(menuState.id) : undefined;
+  const menuBatchIds = menuState ? resolveFocusActionIds(menuState.id) : [];
+  const isBatchMenu = menuBatchIds.length > 1;
   const showRunOptions = Boolean(menuState && runningChats?.has(menuState.id));
   const liveMenuChat = useLiveChat(showRunOptions ? liveChatLedger : undefined, menuState?.id || '');
   const menuRun = liveMenuChat ? readFocusTrace(liveMenuChat.traceLogs) : undefined;
   const menuRunId = menuRun?.snoozableRunId;
   const [visibleChatCount, setVisibleChatCount] = React.useState(CHAT_RENDER_BATCH);
+  const [settledCount, setSettledCount] = React.useState(INITIAL_SETTLED_COUNT);
 
   React.useEffect(() => {
     if (!scopeMenuOpen) return;
@@ -1630,6 +2338,7 @@ export const Sidebar = React.memo<SidebarProps>(
   const [now, setNow] = React.useState(() => Date.now());
   const resizeStartRef = React.useRef({ x: 0, width: SIDEBAR_DEFAULT_WIDTH });
   const resizeCurrentWidthRef = React.useRef(SIDEBAR_DEFAULT_WIDTH);
+  const preferredSidebarWidthRef = React.useRef(SIDEBAR_DEFAULT_WIDTH);
   const resizeLastClientXRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
@@ -1652,18 +2361,20 @@ export const Sidebar = React.memo<SidebarProps>(
       const storedWidth = Number(appStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
       if (Number.isFinite(storedWidth) && storedWidth >= SIDEBAR_MIN_WIDTH && storedWidth <= SIDEBAR_MAX_WIDTH) {
         if (storedWidth === SIDEBAR_LEGACY_DEFAULT_WIDTH) {
-          const upgradedWidth = getAdaptiveSidebarDefault(window.innerWidth);
-          appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(upgradedWidth));
-          resizeCurrentWidthRef.current = upgradedWidth;
-          setSidebarWidth(upgradedWidth);
+          appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+          preferredSidebarWidthRef.current = SIDEBAR_DEFAULT_WIDTH;
+          const nextWidth = clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+          resizeCurrentWidthRef.current = nextWidth;
+          setSidebarWidth(nextWidth);
           return;
         }
+        preferredSidebarWidthRef.current = storedWidth;
         const nextWidth = clampSidebarWidth(storedWidth);
         resizeCurrentWidthRef.current = nextWidth;
         setSidebarWidth(nextWidth);
         return;
       }
-      const adaptiveWidth = getAdaptiveSidebarDefault(window.innerWidth);
+      const adaptiveWidth = clampSidebarWidth(getAdaptiveSidebarDefault(window.innerWidth));
       resizeCurrentWidthRef.current = adaptiveWidth;
       setSidebarWidth(adaptiveWidth);
     };
@@ -1672,10 +2383,11 @@ export const Sidebar = React.memo<SidebarProps>(
   }, []);
 
   React.useEffect(() => {
-    const responsiveMin = getSidebarViewportMin(viewportWidth);
-    const responsiveMax = getSidebarViewportMax(viewportWidth);
-    setSidebarWidth(current => Math.min(responsiveMax, Math.max(responsiveMin, current)));
-  }, [viewportWidth]);
+    if (isResizingSidebar) return;
+    const width = Math.min(getSidebarViewportMax(viewportWidth), Math.max(getSidebarViewportMin(viewportWidth), preferredSidebarWidthRef.current));
+    resizeCurrentWidthRef.current = width;
+    setSidebarWidth(width);
+  }, [isResizingSidebar, viewportWidth]);
 
   React.useEffect(() => {
     document.documentElement.style.setProperty('--eterx-shell-sidebar-width', `${sidebarWidth}px`);
@@ -1703,15 +2415,13 @@ export const Sidebar = React.memo<SidebarProps>(
 
     const stopResize = () => {
       if (resizeLastClientXRef.current !== null && resizeLastClientXRef.current <= SIDEBAR_AUTO_CLOSE_EDGE) {
-        const adaptiveWidth = getAdaptiveSidebarDefault(window.innerWidth);
-        resizeCurrentWidthRef.current = adaptiveWidth;
-        setSidebarWidth(adaptiveWidth);
         setIsResizingSidebar(false);
         setIsOpen(false);
         return;
       }
 
       setIsResizingSidebar(false);
+      preferredSidebarWidthRef.current = resizeCurrentWidthRef.current;
       appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(resizeCurrentWidthRef.current));
     };
 
@@ -1745,6 +2455,13 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [isResizingSidebar, setIsOpen]);
 
   const chatListRef = React.useRef<HTMLDivElement>(null);
+  const focusScopeKey = chatScope.kind === 'project' ? chatWorkspaceKey(chatScope.path)
+    : chatScope.kind === 'folder' ? 'import:' + chatScope.name : 'all';
+  const focusLayoutKey = desktopFocus ? JSON.stringify([
+    visibleChatCount, settledCount, desktopPreferences.groupFocusByProject, desktopPreferences.rowPlacement,
+    focusSections.map(section => [section.id, section.expanded, section.chats.map(chat => chat.id), section.tasks.map(task => task.id)]),
+  ]) : '';
+  const shiftGuard = useDesktopFocusList(chatListRef, desktopFocus && isOpen, focusLayoutKey, focusScopeKey);
   const dragPointerXRef = React.useRef<number | null>(null);
   const dragPointerYRef = React.useRef<number | null>(null);
   const lastDragTouchedChatRef = React.useRef<string | null>(null);
@@ -1761,6 +2478,75 @@ export const Sidebar = React.memo<SidebarProps>(
   const [selectedChatIds, setSelectedChatIds] = React.useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
+  const sweep = useDesktopFocusSweep(chatListRef, desktopFocus && isOpen && !isSelectMode, (ids, action) => {
+    shiftGuard.current?.recordInput();
+    try { triage.change(ids, action); }
+    catch (error) { triage.setError(error instanceof Error ? error.message : 'Could not update these chats.'); }
+  });
+
+  React.useEffect(() => {
+    if (!desktopFocus || !isOpen) {
+      setJumpHintsVisible(false);
+      return;
+    }
+    const isMac = getClientPlatform() === 'macos';
+    const isPrimaryOnly = (event: KeyboardEvent) => isMac
+      ? event.metaKey && !event.ctrlKey && !event.altKey
+      : event.ctrlKey && !event.metaKey && !event.altKey;
+    const hasOpenOverlay = () => Boolean(
+      menuState || scopeMenuOpen || customSnooze || navigationEdit || projectDialogTrigger || isSelectMode || editingChatRow,
+    );
+    let hintTimer: number | undefined;
+    const clearHints = () => {
+      window.clearTimeout(hintTimer);
+      hintTimer = undefined;
+      setJumpHintsVisible(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (hasOpenOverlay()) {
+        clearHints();
+        return;
+      }
+      if ((event.key === (isMac ? 'Meta' : 'Control')) && !event.altKey && !event.shiftKey && !event.repeat) {
+        if (hintTimer === undefined) {
+          hintTimer = window.setTimeout(() => {
+            hintTimer = undefined;
+            if (!hasOpenOverlay()) setJumpHintsVisible(true);
+          }, 200);
+        }
+        return;
+      }
+      if (!event.shiftKey && isPrimaryOnly(event) && event.key >= '1' && event.key <= '9') {
+        const targetChat = focusJumpTargets[Number(event.key) - 1];
+        if (!targetChat) return;
+        event.preventDefault();
+        clearHints();
+        setFocusSelectedIds(new Set());
+        loadChat(targetChat.id);
+        setActiveView('chat');
+      } else {
+        window.clearTimeout(hintTimer);
+        hintTimer = undefined;
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === (isMac ? 'Meta' : 'Control')) clearHints();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearHints);
+    document.addEventListener('visibilitychange', clearHints);
+    return () => {
+      clearHints();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearHints);
+      document.removeEventListener('visibilitychange', clearHints);
+    };
+  }, [
+    customSnooze, desktopFocus, editingChatRow, focusJumpTargets, isOpen, isSelectMode,
+    loadChat, menuState, navigationEdit, projectDialogTrigger, scopeMenuOpen, setActiveView,
+  ]);
 
   // Smart drag selection states
   const [isDragSelecting, setIsDragSelecting] = React.useState(false);
@@ -1779,6 +2565,7 @@ export const Sidebar = React.memo<SidebarProps>(
       previousFocusGroupRef.current = focusGroup;
       revealedActiveChatRef.current = null;
       setVisibleChatCount(requiredCount);
+      setSettledCount(INITIAL_SETTLED_COUNT);
       setScopeMenuOpen(false);
       setMenuState(null);
       setIsSelectMode(false);
@@ -1793,7 +2580,8 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [activeChatId, activeFocusGroup, chatScope, displayedChats, focusGroup, focusSections, visibleChatCount]);
 
   React.useEffect(() => {
-    if (!isOpen || !activeChatId || activeView !== 'chat') {
+    if (!isOpen) return;
+    if (!activeChatId || activeView !== 'chat') {
       revealedActiveChatRef.current = null;
       return;
     }
@@ -1837,10 +2625,19 @@ export const Sidebar = React.memo<SidebarProps>(
     if (nextWidth === sidebarWidth) return;
 
     event.preventDefault();
+    preferredSidebarWidthRef.current = nextWidth;
     resizeCurrentWidthRef.current = nextWidth;
     setSidebarWidth(nextWidth);
     appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(nextWidth));
   }, [isMobile, sidebarWidth, viewportWidth]);
+
+  const resetSidebarWidth = () => {
+    preferredSidebarWidthRef.current = SIDEBAR_DEFAULT_WIDTH;
+    const width = clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+    resizeCurrentWidthRef.current = width;
+    setSidebarWidth(width);
+    appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+  };
 
   React.useEffect(() => {
     selectedChatIdsRef.current = selectedChatIds;
@@ -2061,13 +2858,14 @@ export const Sidebar = React.memo<SidebarProps>(
   React.useEffect(() => {
     const handleKeyDown = (KeyboardEvent: any) => {
       if (KeyboardEvent.key === 'Escape') {
-        if (showDeleteConfirm || isSelectMode || menuState) {
+        if (showDeleteConfirm || isSelectMode || menuState || focusSelectedIds.size > 0) {
           KeyboardEvent.preventDefault();
           const openMenuRow = menuState?.rowKey;
           setMenuState(null);
           if (showDeleteConfirm) setShowDeleteConfirm(false);
           else if (isSelectMode) exitSelectMode();
-          else restoreChatMenuFocus(openMenuRow);
+          else if (openMenuRow) restoreChatMenuFocus(openMenuRow);
+          else setFocusSelectedIds(new Set());
         }
       }
 
@@ -2079,14 +2877,16 @@ export const Sidebar = React.memo<SidebarProps>(
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [exitSelectMode, handleSelectAllToggle, isSelectMode, menuState, restoreChatMenuFocus, showDeleteConfirm]);
+  }, [exitSelectMode, focusSelectedIds.size, handleSelectAllToggle, isSelectMode, menuState, restoreChatMenuFocus, showDeleteConfirm]);
 
   const handleBulkDelete = () => {
     if (isDeleting) return;
-    const idsToDelete = [...selectedChatIds].filter(id => displayedChats.some(chat => chat.id === id));
+    const validIds = new Set([...displayedChats.map(chat => chat.id), ...focusChats.map(chat => chat.id)]);
+    const idsToDelete = [...selectedChatIds].filter(id => validIds.has(id));
     if (idsToDelete.length === 0) {
       setShowDeleteConfirm(false);
       setIsSelectMode(false);
+      setFocusSelectedIds(new Set());
       commitSelectedChatIds(new Set());
       return;
     }
@@ -2098,6 +2898,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
     window.setTimeout(() => {
       commitSelectedChatIds(new Set());
+      setFocusSelectedIds(new Set());
       setIsDeleting(false);
       setShowDeleteConfirm(false);
       setIsSelectMode(false);
@@ -2106,7 +2907,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
   const handleScopeSelect = (scope: ChatScope) => {
     closeScopeMenu(true);
-    changeFocusGroup(null);
+    if (!desktopFocus) changeFocusGroup(null);
     startProjectTransition(() => onChatScopeChange(scope));
   };
 
@@ -2224,7 +3025,7 @@ export const Sidebar = React.memo<SidebarProps>(
             <SidebarScopeMenuItem
               label="All chats"
               icon={<History className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
-              selected={!focusMode && chatScope.kind === 'recents'}
+              selected={(!focusMode || desktopFocus) && chatScope.kind === 'recents'}
               onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
             />
             {matchingScopeFolders.length > 0 && <div className="px-2 pt-2 pb-1 text-[11px] text-[var(--composer-menu-muted)]">Folders</div>}
@@ -2291,7 +3092,7 @@ export const Sidebar = React.memo<SidebarProps>(
     setProjectDialogTrigger(null);
   };
 
-  const renderChatSections = (renderChatRow: (chat: ChatSession, listId?: string) => React.ReactNode) => {
+  const renderChatSections = (renderChatRow: (chat: ChatSession, listId?: string, variant?: FocusRowVariant) => React.ReactNode) => {
     const renderRemainingChats = (chatCount: number) => chatCount > visibleChatCount && (
       <div className="px-3 py-2 text-center text-[11px] text-[var(--sidebar-muted-text)]">
         Scroll for {chatCount - visibleChatCount} older chats
@@ -2313,35 +3114,165 @@ export const Sidebar = React.memo<SidebarProps>(
         )} />;
     }
 
-    const renderFocusRows = (section: typeof focusSections[number]) => (
-      <>
-        {preserveFocusRows('tasks', !isSelectMode && section.tasks.map(task => (
-          <FocusTaskRow
-            key={task.id}
-            task={task}
-            workspace={getWorkspace(task)}
-            status={taskStates.get(task.id)?.status}
-            deviceName={focusDeviceName}
-            now={now}
-            onOpen={onOpenFocusTask}
+    const renderFocusTasks = (section: typeof focusSections[number], limit = section.tasks.length) => (
+      preserveFocusRows('tasks', !isSelectMode && section.tasks.slice(0, limit).map(task => (
+        <FocusTaskRow
+          key={task.id}
+          task={task}
+          workspace={getWorkspace(task)}
+          status={taskStates.get(task.id)?.status}
+          deviceName={focusDeviceName}
+          now={now}
+          layout={desktopFocus ? desktopPreferences : undefined}
+          variant={desktopFocus && desktopPreferences.slimShelvesEnabled && section.id === 'settled' ? 'slim' : 'card'}
+          onOpen={onOpenFocusTask}
+          onSettle={desktopFocus ? triage.settleTask : undefined}
+        />
+      )))
+    );
+
+    const renderProjectFolders = (rows: ChatSession[]) => {
+      const folderRows = new Map<string, { label: string; path?: string; scope: ChatScope; rows: ChatSession[] }>();
+      for (const chat of rows) {
+        const path = chat.workspacePath?.trim();
+        const key = path ? chatWorkspaceKey(path) : chat.importFolder ? 'import:' + chat.importFolder : 'no-project';
+        let folder = folderRows.get(key);
+        if (!folder) {
+          folder = {
+            label: path ? navigationPreferences.projectNames.get(key) || chatWorkspaceName(path) : chat.importFolder || 'No project',
+            path,
+            scope: path ? { kind: 'project', path } : chat.importFolder ? { kind: 'folder', name: chat.importFolder } : RECENTS_CHAT_SCOPE,
+            rows: [],
+          };
+          folderRows.set(key, folder);
+        }
+        folder.rows.push(chat);
+      }
+      return [...folderRows].sort(([left], [right]) =>
+        Number(navigationPreferences.pinnedProjects.has(right)) - Number(navigationPreferences.pinnedProjects.has(left)),
+      ).map(([key, folder]) => (
+        <div
+          key={key}
+          className="eterx-focus-folder-drop"
+          data-drop-active={desktopFocus && focusDropTarget?.kind === 'folder' && focusDropTarget.key === key ? 'true' : undefined}
+          onDragOver={desktopFocus ? event => {
+            if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            setFocusDropTarget(current => current?.kind === 'folder' && current.key === key ? current : { kind: 'folder', key });
+          } : undefined}
+          onDragLeave={desktopFocus ? event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocusDropTarget(current => current?.kind === 'folder' && current.key === key ? null : current);
+            }
+          } : undefined}
+          onDrop={desktopFocus ? event => {
+            const payload = parseSidebarThreadDrag(event.dataTransfer.getData(SIDEBAR_THREAD_DRAG));
+            setFocusDropTarget(null);
+            if (!payload) return;
+            event.preventDefault();
+            event.stopPropagation();
+            shiftGuard.current?.recordInput();
+            for (const id of payload.chatIds) {
+              moveChatToProject(id, folder.path ?? null);
+            }
+            setFocusLiveAnnouncement(`Moved ${payload.chatIds.length} ${payload.chatIds.length === 1 ? 'chat' : 'chats'} to ${folder.label}`);
+          } : undefined}
+        >
+          <FocusFolder
+            folderKey={key}
+            label={folder.label}
+            path={folder.path}
+            pinned={navigationPreferences.pinnedProjects.has(key)}
+            rows={folder.rows}
+            activeIds={activeChatIds}
+            dot={resolveSidebarFolderDot(folder.rows.map(chat => ({
+              status: focusDetails.get(chat.id)?.status,
+              hasUnread: unreadChats?.has(chat.id),
+              isWorking: runningChats?.has(chat.id),
+            })))}
+            renderRow={chat => renderChatRow(chat, 'main', desktopPreferences.multilineFolderRows ? 'folder-multiline' : 'folder')}
+            onBrowse={() => handleScopeSelect(folder.scope)}
+            onCreate={() => {
+              if (!folder.path) onChatScopeChange(folder.scope);
+              createNewChat(folder.path);
+              setActiveView('chat');
+            }}
+            onError={triage.setError}
           />
-        )))}
-        {preserveFocusRows('chats', section.chats.slice(0, visibleChatCount).map(chat => renderChatRow(chat)))}
+        </div>
+      ));
+    };
+
+    const renderFocusRows = (section: typeof focusSections[number]) => {
+      if (desktopFocus && section.id === 'settled') {
+        const sorted = [
+          ...section.chats.map(chat => ({ id: chat.id, at: focusDetails.get(chat.id)?.settledAt ?? chat.updatedAt, chat })),
+          ...section.tasks.map(task => ({ id: 'task:' + task.id, at: task.focusSettledAt ?? task.updatedAt ?? task.createdAt, task })),
+        ].sort((left, right) => right.at - left.at);
+        const visible = sorted.filter((row, index) => index < settledCount || activeChatIds.has(row.id));
+        return (
+          <>
+            {visible.map(row => 'chat' in row ? renderChatRow(row.chat) : renderFocusTasks({ ...section, tasks: [row.task] }))}
+            {section.expanded && sorted.length > visible.length && (
+              <button type="button" data-sidebar-tree-item="true" className="eterx-focus-show-more"
+                onClick={() => setSettledCount(count => count + MORE_SETTLED_COUNT)}>
+                Show {Math.min(MORE_SETTLED_COUNT, sorted.length - visible.length)} older settled
+              </button>
+            )}
+          </>
+        );
+      }
+      const rows = section.chats.slice(0, visibleChatCount);
+      const groupByProject = desktopFocus && section.id === 'attention' && desktopPreferences.groupFocusByProject
+        && chatScope.kind === 'recents' && !isSelectMode;
+      return (
+      <>
+        {renderFocusTasks(section)}
+        {groupByProject ? renderProjectFolders(rows) : preserveFocusRows('chats', rows.map(chat => renderChatRow(chat)))}
         {renderRemainingChats(section.chats.length)}
       </>
-    );
+      );
+    };
 
     const renderFocusShelf = (section: typeof focusSections[number]) => {
       const { id: shelf, expanded, label, count, empty } = section;
       if (shelf === 'attention' || (count === 0 && shelf !== 'settled')) return null;
       const sectionId = 'eterx-sidebar-focus-' + shelf;
+      const acceptsDrop = desktopFocus && shelf !== 'working';
+      const isDropActive = acceptsDrop && focusDropTarget?.kind === 'shelf' && focusDropTarget.group === shelf;
       return (
-        <section key={shelf} className="eterx-sidebar-focus-shelf">
+        <section
+          key={shelf}
+          className="eterx-sidebar-focus-shelf"
+          data-sidebar-section-group={desktopFocus || undefined}
+          data-drop-active={isDropActive ? 'true' : undefined}
+          onDragOver={acceptsDrop ? event => {
+            if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            setFocusDropTarget(current => current?.kind === 'shelf' && current.group === shelf ? current : { kind: 'shelf', group: shelf });
+          } : undefined}
+          onDragLeave={acceptsDrop ? event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocusDropTarget(current => current?.kind === 'shelf' && current.group === shelf ? null : current);
+            }
+          } : undefined}
+          onDrop={acceptsDrop ? event => {
+            const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
+            setFocusDropTarget(null);
+            if (!raw) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void handleFocusTriageDrop(shelf, raw);
+          } : undefined}
+        >
           <button
             ref={button => { focusGroupButtons.current[shelf] = button; }}
             type="button"
             aria-expanded={expanded}
             aria-controls={sectionId}
+            data-sidebar-tree-item={desktopFocus ? 'true' : undefined}
             onClick={() => {
               if (isSelectMode) exitSelectMode();
               const next = { ...focusShelves, [shelf]: !expanded };
@@ -2361,6 +3292,7 @@ export const Sidebar = React.memo<SidebarProps>(
             id={sectionId}
             className="eterx-sidebar-focus-scroll"
             data-sidebar-chat-scroll
+            data-desktop-focus-scroll={desktopFocus || undefined}
             onScroll={event => handleChatScroll(event, section.chats.length)}
             hidden={!expanded && section.chats.length === 0}
           >
@@ -2378,11 +3310,40 @@ export const Sidebar = React.memo<SidebarProps>(
     const shelves = focusSections.filter(section => section.id !== 'pinned' && section.id !== 'attention');
     return (
       <>
+        {hasFreshDraft && !isSelectMode && (
+          <button type="button" className="eterx-focus-draft-row" data-sidebar-tree-item="true"
+            aria-current={isNewChatActive ? 'page' : undefined}
+            onClick={() => { createNewChat(); setActiveView('chat'); }}>
+            <PencilLine size={14} aria-hidden="true" />
+            <span>New chat draft</span>
+          </button>
+        )}
         {pinned && renderFocusShelf(pinned)}
         <div
           className="eterx-sidebar-focus-scroll eterx-sidebar-focus-attention"
           data-sidebar-chat-scroll
+          data-desktop-focus-scroll={desktopFocus || undefined}
           onScroll={event => handleChatScroll(event, attention.chats.length)}
+          onDragOver={desktopFocus ? event => {
+            if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
+            if ((event.target as Element)?.closest('[data-chat-id]')) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? current : { kind: 'shelf', group: 'attention' });
+          } : undefined}
+          onDragLeave={desktopFocus ? event => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? null : current);
+            }
+          } : undefined}
+          onDrop={desktopFocus ? event => {
+            const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
+            setFocusDropTarget(null);
+            if (!raw) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void handleFocusTriageDrop('attention', raw);
+          } : undefined}
         >
           {renderFocusRows(attention)}
         </div>
@@ -2403,6 +3364,8 @@ export const Sidebar = React.memo<SidebarProps>(
         }}
         transition={reduceMotion ? { duration: 0 } : { duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
         data-focus-mode={focusMode || undefined}
+        inert={!isOpen}
+        hidden={!isOpen}
         className="eterx-sidebar-shell relative shadow-none flex flex-col shrink-0 z-[100] h-full overflow-hidden [-webkit-app-region:no-drag]"
       >
 
@@ -2463,7 +3426,7 @@ export const Sidebar = React.memo<SidebarProps>(
           </nav>
 
           {/* Expanded chat list */}
-          {isOpen ? (
+          {sidebarMounted ? (
             <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden pt-2">
               {showHistoryToolbar && <div className="relative z-30 mb-1.5 flex min-h-7 items-center justify-between pl-3.5 pr-2">
                 {isSelectMode ? (
@@ -2522,6 +3485,39 @@ export const Sidebar = React.memo<SidebarProps>(
                 aria-label={focusMode ? 'Focus mode threads' : undefined}
                 ref={chatListRef}
                 data-sidebar-chat-scroll={focusMode ? undefined : true}
+                onKeyDown={desktopFocus ? event => {
+                  if (event.key === 'F2' && !event.ctrlKey && !event.metaKey && !event.altKey && !isSelectMode) {
+                    const row = (event.target instanceof Element ? event.target.closest<HTMLElement>('[data-sidebar-row="thread"][data-chat-id]') : null);
+                    const id = row?.dataset.chatId;
+                    const chat = id ? chats.find(item => item.id === id) : undefined;
+                    if (chat && focusDetails.get(chat.id)?.group !== 'working') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setEditingChatRow(`main:${chat.id}`);
+                      setEditTitle(chat.title);
+                      return;
+                    }
+                  }
+                  handleSidebarTreeKeyDown(event, chatListRef.current);
+                } : undefined}
+                onPointerDownCapture={desktopFocus ? event => {
+                  if (shiftGuard.current?.shouldSuppressPress(event.target)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  } else shiftGuard.current?.recordInput();
+                } : undefined}
+                onClickCapture={desktopFocus ? event => {
+                  if (event.detail && (sweep.suppressClick() || shiftGuard.current?.shouldSuppressPress(event.target))) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                } : undefined}
+                onContextMenuCapture={desktopFocus ? event => {
+                  if (shiftGuard.current?.shouldSuppressPress(event.target)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                } : undefined}
                 onScroll={!focusMode && isSelectMode ? event => handleChatScroll(event, displayedChats.length) : undefined}
                 className={`relative z-10 min-h-0 min-w-0 flex-1 ${focusMode
                   ? 'eterx-sidebar-focus-list overflow-hidden'
@@ -2530,7 +3526,7 @@ export const Sidebar = React.memo<SidebarProps>(
               >
                 <ChatHistoryNotice status={historyStatus} onRetry={retryHistory}
                   className="mx-1 my-2 rounded-xl px-3 py-2 text-[var(--sidebar-muted-text)]" />
-                {historyStatus === 'ready' && (focusMode ? focusSections.every(section => section.count === 0)
+                {historyStatus === 'ready' && (focusMode ? !hasFreshDraft && focusSections.every(section => section.count === 0)
                   : (isSelectMode || !navigation.allChats) && displayedChats.length === 0 && !navigationPreferences.showArchivedChats) && (
                   isProjectPending ? (
                     <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
@@ -2543,16 +3539,20 @@ export const Sidebar = React.memo<SidebarProps>(
                     </div>
                   )
                 )}
-                {renderChatSections((chat, listId = 'main') => {
+                {renderChatSections((chat, listId = 'main', folderVariant) => {
                     const rowKey = `${listId}:${chat.id}`;
                     const statusId = `sidebar-chat-status-${rowKey}`;
                     const isActive = activeChatIds.has(chat.id);
                     const focusChat = focusDetails.get(chat.id);
                     const focusWorkspace = focusMode ? getWorkspace(chat) : undefined;
                     const focusCommits = focusChat?.commits ?? [];
+                    const branchInfo = focusWorkspace && branches.get(chatWorkspaceKey(focusWorkspace.path));
+                    const developmentSummary = developmentSummaries.get(chat.id);
+                    const hasUnsentDraft = desktopFocus && desktopPreferences.showUnsentDrafts && !isActive && !!draftChatIds?.has(chat.id);
+                    const openLink = (link: DevelopmentLink) => onOpenDevelopmentLink(chat.id, link);
                     const importProvider = chat.importOrigin?.provider === 'claude' ? 'anthropic'
                       : chat.importOrigin?.provider === 'codex' ? 'codex' : undefined;
-                    const isWorking = focusMode ? focusChat?.group === 'working' : runningChats?.has(chat.id) ?? false;
+                    const isWorking = focusMode ? focusChat?.status === 'working' : runningChats?.has(chat.id) ?? false;
                     const hasUnread = !isWorking && (!focusMode || !isActive) && (unreadChats?.has(chat.id) ?? false);
                     const isMenuOpen = menuState?.rowKey === rowKey;
                     const isSelected = selectedChatIds.has(chat.id);
@@ -2564,16 +3564,57 @@ export const Sidebar = React.memo<SidebarProps>(
                     const focusStatus = focusChat?.status === 'stopped' || (focusChat?.status === 'done' && !hasUnread)
                       ? undefined : focusChat?.status;
                     const task = focusChat?.task;
-                    const canSettle = focusChat && !runningChats?.has(chat.id) && canSettleFocusItem(focusChat.status);
-                    const focusActions = focusChat && !isSelectMode && (task || canSettle) ? (
+                    const variant: FocusRowVariant = folderVariant ?? (desktopFocus && desktopPreferences.slimShelvesEnabled &&
+                      (focusChat?.group === 'snoozed' || focusChat?.group === 'settled') ? 'slim' : 'card');
+                    const recede = desktopFocus && !!focusChat && shouldRecedeSidebarRow({
+                      group: focusChat.group, hasUnread, isActive, isSelected,
+                      needsAttention: ['input', 'approval', 'failed', 'limited', 'pending'].includes(focusChat.status ?? ''),
+                      isWoke: !!focusChat.wokeAt,
+                    });
+                    const canSettle = focusChat && (focusChat.group !== 'snoozed' || !desktopFocus)
+                      && !focusChat.isLiveRun && canSettleFocusItem(focusChat.status);
+                    const canSnooze = desktopFocus && !!focusChat && !focusChat.runWakeAt && canSnoozeChat({
+                      hasPendingInput: focusChat.status === 'input',
+                      hasPendingApproval: focusChat.status === 'approval',
+                      queuedTurnAt: focusChat.queuedTurnAt,
+                      now: focusClock,
+                    });
+                    const sweepAction = desktopFocus && focusChat && !isSelectMode
+                      ? canSettle ? focusChat.group === 'settled' ? 'unsettle' : 'settle'
+                        : focusChat.group === 'snoozed' && !focusChat.runWakeAt ? 'unsnooze' : undefined
+                      : undefined;
+                    const rowActionIds = resolveFocusActionIds(chat.id);
+                    const focusActions = focusChat && !isSelectMode && (desktopFocus || task || canSettle) ? (
                       <FocusRowActions
+                        title={rowActionIds.length > 1 ? `${rowActionIds.length} selected chats` : chat.title}
                         task={task}
                         onViewTask={onOpenFocusTask}
                         settled={focusChat.group === 'settled'}
+                        snoozed={desktopFocus && focusChat.group === 'snoozed'}
+                        pinned={isPinned}
+                        compact={desktopFocus && (variant !== 'card' || desktopPreferences.compactRows || sidebarWidth < 276)}
+                        canSnooze={canSnooze}
+                        snoozePresets={desktopFocus ? desktopPreferences.snoozePresets : undefined}
+                        onSnooze={canSnooze ? wakeAt => {
+                          triage.change(rowActionIds, 'snooze', wakeAt);
+                          if (rowActionIds.length > 1) setFocusSelectedIds(new Set());
+                        } : undefined}
+                        onOpenCustomSnooze={canSnooze ? () => showCustomSnooze(rowActionIds) : undefined}
+                        onUnsnooze={desktopFocus && focusChat.group === 'snoozed' ? () => {
+                          void wakeFocusChats(rowActionIds);
+                          if (rowActionIds.length > 1) setFocusSelectedIds(new Set());
+                        } : undefined}
+                        onTogglePin={desktopFocus && !isArchived ? () => toggleFocusPin(rowActionIds) : undefined}
+                        onActionSweepStart={sweepAction ? event => sweep.start(event, chat.id, sweepAction) : undefined}
                         onSettle={canSettle ? async () => {
                           const settled = focusChat.group !== 'settled';
-                          if (task) await updateScheduledTaskFocus(task.id, { action: settled ? 'settle' : 'restore' });
-                          onSetChatSettled(chat.id, settled);
+                          if (desktopFocus) {
+                            triage.change(rowActionIds, settled ? 'settle' : 'unsettle');
+                            if (rowActionIds.length > 1) setFocusSelectedIds(new Set());
+                          } else {
+                            if (task) await updateScheduledTaskFocus(task.id, { action: settled ? 'settle' : 'restore' });
+                            onSetChatSettled(chat.id, settled);
+                          }
                         } : undefined}
                       />
                     ) : undefined;
@@ -2608,7 +3649,7 @@ export const Sidebar = React.memo<SidebarProps>(
                       />
                     ) : focusMode ? (
                       <>
-                        <FocusRowTitle title={chat.title} />
+                        <FocusRowTitle title={chat.title} wrapTwoLines={desktopFocus && (variant === 'folder-multiline' || variant === 'card' && desktopPreferences.titleWrapTwoLines)} />
                         {chat.isFavorite && <Star className="size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
                       </>
                     ) : (
@@ -2643,11 +3684,15 @@ export const Sidebar = React.memo<SidebarProps>(
                       </button>
                     );
 
+                    const isFocusMultiSelected = desktopFocus && !isSelectMode && focusSelectedIds.has(chat.id);
+                    const rowDropPosition = desktopFocus && focusDropTarget?.kind === 'row' && focusDropTarget.chatId === chat.id
+                      ? focusDropTarget.position : undefined;
                     const row = (
                       <div
                         key={chat.id}
                         role="button"
                         tabIndex={0}
+                        draggable={desktopFocus && !isSelectMode && editingChatRow !== rowKey}
                         aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : isWorking ? ', working' : hasUnread ? ', unread agent update' : '' }`}
                         aria-describedby={!focusMode && !isSelectMode ? statusId : undefined}
                         aria-pressed={isSelectMode ? isSelected : undefined}
@@ -2665,6 +3710,57 @@ export const Sidebar = React.memo<SidebarProps>(
                             applyChatSelection(chat.id, willSelect);
                           }
                         }}
+                        onDragStart={desktopFocus && !isSelectMode ? event => {
+                          const dragIds = focusSelectedIds.size > 1 && focusSelectedIds.has(chat.id)
+                            ? [...focusSelectedIds].filter(id => focusChats.some(c => c.id === id))
+                            : [chat.id];
+                          event.dataTransfer.effectAllowed = 'move';
+                          event.dataTransfer.setData(
+                            SIDEBAR_THREAD_DRAG,
+                            serializeSidebarThreadDrag({ chatIds: dragIds, sourceGroup: focusChat?.group ?? 'attention' }),
+                          );
+                          shiftGuard.current?.recordInput();
+                        } : undefined}
+                        onDragEnd={desktopFocus ? () => { setFocusDropTarget(null); } : undefined}
+                        onDragOver={desktopFocus && !isSelectMode ? event => {
+                          const hasThread = event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG);
+                          const hasFiles = event.dataTransfer.types.includes('Files');
+                          if (!hasThread && !hasFiles) return;
+                          if (hasThread && focusChat?.group === 'working') return;
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = hasFiles ? 'copy' : 'move';
+                          const position = hasFiles ? 'inside' : resolveDragDropPosition(event.clientY, event.currentTarget.getBoundingClientRect());
+                          setFocusDropTarget(current => (
+                            current?.kind === 'row' && current.chatId === chat.id && current.position === position
+                              ? current : { kind: 'row', chatId: chat.id, position }
+                          ));
+                        } : undefined}
+                        onDragLeave={desktopFocus ? event => {
+                          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                            setFocusDropTarget(current => current?.kind === 'row' && current.chatId === chat.id ? null : current);
+                          }
+                        } : undefined}
+                        onDrop={desktopFocus && !isSelectMode ? event => {
+                          const currentPos = focusDropTarget?.kind === 'row' && focusDropTarget.chatId === chat.id && focusDropTarget.position === 'after' ? 'after' : 'before';
+                          setFocusDropTarget(null);
+                          if (event.dataTransfer.types.includes('Files')) {
+                            const files = collectTransferFiles(event.dataTransfer);
+                            if (files.length > 0) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              queueSidebarDroppedFiles(chat.id, files);
+                              loadChat(chat.id);
+                              setActiveView('chat');
+                              setFocusLiveAnnouncement(`Attached ${files.length} ${files.length === 1 ? 'file' : 'files'} to ${chat.title}`);
+                            }
+                            return;
+                          }
+                          const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
+                          if (!raw || !focusChat || focusChat.group === 'working') return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void handleFocusTriageDrop(focusChat.group, raw, chat.id, currentPos);
+                        } : undefined}
                         onContextMenu={(e) => {
                           if (!e.currentTarget.contains(e.target as Node)) return;
                           if (isSelectMode) {
@@ -2676,13 +3772,39 @@ export const Sidebar = React.memo<SidebarProps>(
                           setMenuState({ id: chat.id, rowKey, x: e.clientX, y: e.clientY });
                         }}
                         data-chat-id={chat.id}
+                        data-sidebar-row={desktopFocus ? 'thread' : undefined}
+                        data-sidebar-tree-item={desktopFocus ? 'true' : undefined}
+                        data-sweep-action={sweepAction}
+                        data-swept={sweep.swept.has(chat.id) || undefined}
+                        data-multi-selected={isFocusMultiSelected ? 'true' : undefined}
+                        data-drop-position={rowDropPosition}
                         data-focus-status={focusStatus}
+                        data-title-pending={desktopFocus && isWorking && chat.titleState === 'temporary' || undefined}
                         data-focus-unread={focusMode && hasUnread ? 'true' : undefined}
                         data-menu-open={isMenuOpen ? 'true' : undefined}
                         aria-current={isActive && !isSelectMode ? 'page' : undefined}
                         onClick={(event) => {
                           // Portaled row actions must not activate the conversation.
                           if (!isSelectMode && event.currentTarget.contains(event.target as Node)) {
+                            if (desktopFocus) {
+                              const toggleKey = getClientPlatform() === 'macos' ? event.metaKey : event.ctrlKey;
+                              if (event.shiftKey || toggleKey) {
+                                event.preventDefault();
+                                const next = resolveFocusMultiSelect({
+                                  orderedIds: displayedChats.map(item => item.id),
+                                  selectedIds: focusSelectedIds,
+                                  anchorId: focusSelectionAnchorRef.current,
+                                  clickedId: chat.id,
+                                  shiftKey: event.shiftKey,
+                                  toggleKey,
+                                });
+                                setFocusSelectedIds(next.selectedIds);
+                                focusSelectionAnchorRef.current = next.anchorId;
+                                return;
+                              }
+                              if (focusSelectedIds.size > 0) setFocusSelectedIds(new Set());
+                              focusSelectionAnchorRef.current = chat.id;
+                            }
                             loadChat(chat.id); setActiveView('chat');
                           }
                         }}
@@ -2703,7 +3825,7 @@ export const Sidebar = React.memo<SidebarProps>(
                           setActiveView('chat');
                         }}
                         className={focusMode
-                          ? `eterx-sidebar-focus-row ${isSelectMode ? 'select-none touch-none' : ''}`
+                          ? `eterx-sidebar-focus-row ${variant !== 'card' ? 'eterx-sidebar-focus-row-slim' : ''} ${isSelectMode ? 'select-none touch-none' : ''}`
                           : sidebarStyles.chatRow + (isSelectMode ? ' select-none touch-none' : '')}
                       >
                         {isSelectMode && (
@@ -2718,16 +3840,33 @@ export const Sidebar = React.memo<SidebarProps>(
                         {focusWorkspace ? (
                           <FocusRowContent
                             rowId={'chat:' + chat.id}
+                            titleLabel={chat.title}
+                            layout={desktopFocus ? desktopPreferences : undefined}
+                            variant={variant}
+                            recede={recede}
                             workspace={focusWorkspace}
                             status={focusStatus}
                             age={timeLabel}
                             date={updatedTime}
+                            now={focusClock}
+                            nextRunAt={desktopFocus ? focusChat?.nextRunAt : undefined}
                             title={chatTitle}
                             deviceName={focusDeviceName}
                             startedAt={focusChat?.startedAt}
                             actions={focusActions}
                             input={focusInput}
+                            onDismissWoke={desktopFocus && focusChat?.wokeAt ? () => triage.dismissWoke(chat.id, focusChat.wokeAt!) : undefined}
                             model={focusChat?.model}
+                            providerHistory={focusChat?.providerHistory}
+                            branchInfo={branchInfo}
+                            worktree={chat.runLocation === 'worktree'}
+                            developmentSummary={!isSelectMode ? developmentSummary : undefined}
+                            runningSubagents={focusChat?.runningSubagents}
+                            terminalCount={terminalCounts.get(chat.id)}
+                            hasUnsentDraft={hasUnsentDraft}
+                            jumpHint={desktopFocus && jumpHintsVisible && !isSelectMode ? jumpHintByChatId.get(chat.id) : undefined}
+                            onOpenTerminal={!isSelectMode && desktopFocus ? () => onOpenChatTerminal(chat.id) : undefined}
+                            onOpenDevelopmentLink={!isSelectMode && desktopFocus ? openLink : undefined}
                             fallback={importProvider}
                             options={!isSelectMode ? chatOptionsButton : undefined}
                             commits={!isSelectMode ? focusCommits : undefined}
@@ -2769,7 +3908,11 @@ export const Sidebar = React.memo<SidebarProps>(
                     return focusWorkspace ? (
                       <FocusChatHover
                         key={chat.id}
-                        disabled={isSelectMode || Boolean(menuState) || scopeMenuOpen || editingChatRow === rowKey}
+                        desktop={desktopFocus}
+                        disabled={!isOpen || isSelectMode || Boolean(menuState) || scopeMenuOpen || editingChatRow === rowKey}
+                        workspacePath={focusWorkspace.path}
+                        workspaceSignalsEnabled={isOpen && desktopPreferences.rowPlacement.branch !== 'hidden'}
+                        onIntentPrefetch={desktopFocus ? () => { void onPrefetchChat(chat.id); } : undefined}
                         commits={focusCommits}
                         preview={
                           <FocusChatPreview
@@ -2779,6 +3922,11 @@ export const Sidebar = React.memo<SidebarProps>(
                             settled={focusChat?.group === 'settled'}
                             date={updatedTime}
                             model={focusChat?.model}
+                            providerHistory={focusChat?.providerHistory}
+                            branchInfo={branchInfo}
+                            developmentSummary={developmentSummary}
+                            hasUnsentDraft={hasUnsentDraft}
+                            onOpenDevelopmentLink={desktopFocus ? openLink : undefined}
                             fallback={importProvider}
                             commits={focusCommits}
                             task={task}
@@ -2791,13 +3939,23 @@ export const Sidebar = React.memo<SidebarProps>(
                     ) : row;
                 })}
               </div>
+              {desktop && (triage.notice || triage.error) && (
+                <div className="eterx-focus-undo-notice">
+                  <span role={triage.error ? 'alert' : 'status'}>{triage.error || triage.notice?.label}</span>
+                  {triage.error ? <button type="button" onClick={() => triage.setError('')}>Dismiss</button>
+                    : <button type="button" onClick={() => void triage.undo()}>Undo</button>}
+                </div>
+              )}
+              {desktopFocus && (
+                <div className="sr-only" aria-live="polite" aria-atomic="true">{focusLiveAnnouncement}</div>
+              )}
             </div>
           ) : (
             <div className="flex-1" />
           )}
 
           {/* Bottom Profile Area */}
-          {isOpen ? (
+          {sidebarMounted ? (
             <div className="eterx-sidebar-profile eterx-sidebar-settings-footer relative z-10 shrink-0 px-2 py-2">
               <Tooltip text="Open settings" side="right">
                 <button
@@ -2837,7 +3995,7 @@ export const Sidebar = React.memo<SidebarProps>(
           )}
         </div>
       </motion.aside>
-        {!isMobile && (
+        {isOpen && !isMobile && (
           <div
             className={`eterx-sidebar-resize-handle ${ isResizingSidebar ? 'eterx-sidebar-resize-handle-active' : '' }`}
           >
@@ -2851,10 +4009,24 @@ export const Sidebar = React.memo<SidebarProps>(
               aria-valuenow={sidebarWidth}
               onPointerDown={handleSidebarResizePointerDown}
               onKeyDown={handleSidebarResizeKeyDown}
+              onDoubleClick={desktop ? resetSidebarWidth : undefined}
               className="eterx-sidebar-resize-target"
             />
           </div>
         )}
+      {desktop && !isOpen && <SidebarRestoreEdge onOpen={() => setIsOpen(true)} />}
+      {desktopFocus && customSnooze && (
+        <CustomSnoozeDialog
+          key={customSnooze.ids.join(',')}
+          open={isOpen}
+          title={customSnooze.title}
+          onClose={closeCustomSnooze}
+          onSubmit={wakeAt => {
+            triage.change(customSnooze.ids, 'snooze', wakeAt);
+            if (customSnooze.ids.length > 1) setFocusSelectedIds(new Set());
+          }}
+        />
+      )}
 
       {navigationEdit && <SidebarNavigationDialog edit={navigationEdit} onClose={() => setNavigationEdit(null)} />}
       {projectDialogTrigger && <SidebarProjectDialog trigger={projectDialogTrigger} onCreate={registerProject}
@@ -2874,7 +4046,11 @@ export const Sidebar = React.memo<SidebarProps>(
               role="menu"
               tabIndex={-1}
               inert={destinationMenuStacked}
-              aria-label={menuState.snoozeRunId ? 'Snooze thread' : `Chat options for ${menuChat?.title || 'conversation'}`}
+              aria-label={menuState.snoozeRunId
+                ? 'Snooze thread'
+                : isBatchMenu
+                  ? `${menuBatchIds.length} selected chats`
+                  : `Chat options for ${menuChat?.title || 'conversation'}`}
               aria-busy={chatActionPending}
               aria-orientation="vertical"
               onKeyDown={(event) => {
@@ -2942,6 +4118,117 @@ export const Sidebar = React.memo<SidebarProps>(
                     </span>
                   )}
                 </>
+              ) : isBatchMenu ? (
+                <>
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-muted-text)]">
+                    {menuBatchIds.length} chats selected
+                  </div>
+                  {(() => {
+                    const settleable = menuBatchIds.filter(id => {
+                      const d = focusDetails.get(id);
+                      return d && !d.isLiveRun && d.group !== 'settled' && canSettleFocusItem(d.status);
+                    });
+                    const restorable = menuBatchIds.filter(id => focusDetails.get(id)?.group === 'settled');
+                    const snoozable = menuBatchIds.filter(id => {
+                      const d = focusDetails.get(id);
+                      return d && !d.runWakeAt && canSnoozeChat({
+                        hasPendingInput: d.status === 'input',
+                        hasPendingApproval: d.status === 'approval',
+                        queuedTurnAt: d.queuedTurnAt,
+                        now: focusClock,
+                      });
+                    });
+                    const wakeable = menuBatchIds.filter(id => focusDetails.get(id)?.group === 'snoozed' && !focusDetails.get(id)?.runWakeAt);
+                    const allPinned = menuBatchIds.every(id => navigationPreferences.pinnedChats.has(id));
+                    const archivable = menuBatchIds.filter(id => !runningChats?.has(id));
+                    return (
+                      <>
+                        {settleable.length > 0 && (
+                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                            onClick={() => {
+                              triage.change(settleable, 'settle');
+                              setFocusSelectedIds(new Set());
+                              setMenuState(null);
+                            }}>
+                            <CircleCheck strokeWidth={1.75} aria-hidden="true" /> Settle {settleable.length} chats
+                          </button>
+                        )}
+                        {restorable.length > 0 && (
+                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                            onClick={() => {
+                              triage.change(restorable, 'unsettle');
+                              setFocusSelectedIds(new Set());
+                              setMenuState(null);
+                            }}>
+                            <RotateCcw strokeWidth={1.75} aria-hidden="true" /> Move {restorable.length} to Attention Needed
+                          </button>
+                        )}
+                        {snoozable.length > 0 && (
+                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                            onClick={() => {
+                              showCustomSnooze(snoozable, chatMenuButtonRefs.current[menuState.rowKey] ?? null);
+                              setMenuState(null);
+                            }}>
+                            <Clock3 strokeWidth={1.75} aria-hidden="true" /> Snooze {snoozable.length} chats…
+                          </button>
+                        )}
+                        {wakeable.length > 0 && (
+                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                            onClick={() => {
+                              void wakeFocusChats(wakeable);
+                              setFocusSelectedIds(new Set());
+                              setMenuState(null);
+                            }}>
+                            <Play strokeWidth={1.75} aria-hidden="true" /> Wake {wakeable.length} chats
+                          </button>
+                        )}
+                        <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                          onClick={() => {
+                            toggleFocusPin(menuBatchIds);
+                            setFocusSelectedIds(new Set());
+                            setMenuState(null);
+                          }}>
+                          {allPinned ? <PinOff strokeWidth={1.75} aria-hidden="true" /> : <Pin strokeWidth={1.75} aria-hidden="true" />}
+                          {allPinned ? `Unpin ${menuBatchIds.length} chats` : `Pin ${menuBatchIds.length} chats`}
+                        </button>
+                        {archivable.length > 0 && (
+                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                            onClick={() => {
+                              setSidebarEntries('archived-chat', archivable, '1');
+                              advanceAfterTriage(new Set(archivable));
+                              showSidebarUndoNotice({
+                                label: `Archived ${archivable.length} chats`,
+                                undo: () => setSidebarEntries('archived-chat', archivable, null),
+                              });
+                              setFocusSelectedIds(new Set());
+                              setMenuState(null);
+                            }}>
+                            <Archive strokeWidth={1.75} aria-hidden="true" /> Archive {archivable.length} chats
+                          </button>
+                        )}
+                        <div role="separator" className="eterx-sidebar-action-divider" />
+                        <button type="button" role="menuitem" className="eterx-sidebar-action-item eterx-sidebar-menu-danger" disabled={chatActionPending}
+                          onClick={() => {
+                            setMenuState(null);
+                            if (desktopPreferences.confirmDelete) {
+                              commitSelectedChatIds(new Set(menuBatchIds));
+                              setShowDeleteConfirm(true);
+                            } else {
+                              if (deleteChats) deleteChats(menuBatchIds);
+                              else menuBatchIds.forEach(id => deleteChat(id));
+                              setFocusSelectedIds(new Set());
+                            }
+                          }}>
+                          <Trash2 strokeWidth={1.75} aria-hidden="true" /> Delete {menuBatchIds.length} chats
+                        </button>
+                        <button type="button" role="menuitem" className="eterx-sidebar-action-item"
+                          onClick={() => { setFocusSelectedIds(new Set()); setMenuState(null); }}>
+                          <X strokeWidth={1.75} aria-hidden="true" /> Clear selection
+                        </button>
+                      </>
+                    );
+                  })()}
+                </>
               ) : (
                 <>
               {menuRunId && (
@@ -2956,7 +4243,9 @@ export const Sidebar = React.memo<SidebarProps>(
                       setMenuState({ ...menuState, snoozeRunId: menuRunId });
                     }}>
                     <Clock3 strokeWidth={1.75} aria-hidden="true" />
-                    <span>{menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
+                  <span>{desktopFocus
+                    ? menuRun?.threadSnooze ? 'Change run pause' : 'Pause agent run'
+                    : menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
                     <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
                   </button>
                   {menuRun?.threadSnooze && (
@@ -2996,13 +4285,38 @@ export const Sidebar = React.memo<SidebarProps>(
                   <AlarmClockCheck strokeWidth={1.75} aria-hidden="true" /> Schedule task…
                 </button>
               )}
-              {menuFocusChat && !showRunOptions && canSettleFocusItem(menuFocusChat.status) && (
+              {desktopFocus && menuFocusChat && !menuFocusChat.runWakeAt && canSnoozeChat({
+                hasPendingInput: menuFocusChat.status === 'input',
+                hasPendingApproval: menuFocusChat.status === 'approval',
+                queuedTurnAt: menuFocusChat.queuedTurnAt,
+                now: focusClock,
+              }) && (
+                <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                  onClick={() => {
+                    showCustomSnooze(menuState.id, chatMenuButtonRefs.current[menuState.rowKey] ?? null);
+                    setMenuState(null);
+                  }}>
+                  <Clock3 strokeWidth={1.75} aria-hidden="true" /> {menuFocusChat.group === 'snoozed' ? 'Change snooze…' : 'Snooze chat…'}
+                </button>
+              )}
+              {desktopFocus && menuFocusChat?.group === 'snoozed' && !menuFocusChat.runWakeAt && (
+                <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                  onClick={() => void runChatAction(id => wakeFocusChats([id]), menuState.id, 'triage')}>
+                  <Play strokeWidth={1.75} aria-hidden="true" /> Wake now
+                </button>
+              )}
+              {menuFocusChat && !menuFocusChat.isLiveRun &&
+                (menuFocusChat.group !== 'snoozed' || !desktopFocus) && canSettleFocusItem(menuFocusChat.status) && (
                 <button
                   type="button"
                   role="menuitem"
                   disabled={chatActionPending}
                   onClick={(event) => {
                     event.stopPropagation();
+                    if (desktopFocus) {
+                      void runChatAction(async id => triage.change([id], menuFocusChat.group === 'settled' ? 'unsettle' : 'settle'), menuState.id, 'triage');
+                      return;
+                    }
                     onSetChatSettled(menuState.id, menuFocusChat.group !== 'settled');
                     setMenuState(null);
                     window.requestAnimationFrame(() => {
@@ -3028,10 +4342,11 @@ export const Sidebar = React.memo<SidebarProps>(
                 </> : <><ExternalLink strokeWidth={1.75} aria-hidden="true" /> Open in New Window</>}
               </button>
               <div role="separator" className="eterx-sidebar-action-divider" />
-              {!focusMode && !menuChatArchived && (
+              {(!focusMode || desktopFocus) && !menuChatArchived && (
                 <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
                   onClick={() => {
-                    setSidebarEntries('pinned-chat', [menuState.id], menuChatPinned ? null : '1');
+                    if (desktop) toggleFocusPin(menuState.id);
+                    else setSidebarEntries('pinned-chat', [menuState.id], menuChatPinned ? null : '1');
                     setMenuState(null);
                     restoreChatMenuFocus(menuState.rowKey);
                   }}>
@@ -3070,11 +4385,15 @@ export const Sidebar = React.memo<SidebarProps>(
               {renderDestinationTrigger('project')}
               {!focusMode && !menuChatArchived && renderDestinationTrigger('section')}
 
-              {!focusMode && (
+              {(!focusMode || desktopFocus) && (
                 <button type="button" role="menuitem" className="eterx-sidebar-action-item"
                   disabled={chatActionPending || (!menuChatArchived && showRunOptions)}
                   onClick={() => {
                     setSidebarEntries('archived-chat', [menuState.id], menuChatArchived ? null : '1');
+                    if (desktop && !menuChatArchived) {
+                      if (desktopFocus) advanceAfterTriage(new Set([menuState.id]));
+                      showSidebarUndoNotice({ label: 'Archived chat', undo: () => setSidebarEntries('archived-chat', [menuState.id], null) });
+                    }
                     setMenuState(null);
                     restoreChatMenuFocus(menuState.rowKey);
                   }}>

@@ -47,7 +47,7 @@ import { WorkPanel } from '../components/chat/work-panel';
 import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
 import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
-import { saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
+import { isTrackerIssue, saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
 import { developmentViewNames, isDevelopmentView, type DevelopmentView } from '../lib/development/types';
 import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
 import { useDevelopmentWatch } from '../lib/development/watch';
@@ -58,7 +58,7 @@ import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
 import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
-import { disposeChatTerminals, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
+import { disposeChatTerminals, showTerminal, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
 import {
   type LiveMissionEntry,
@@ -182,7 +182,9 @@ import {
 } from '../lib/agent/sub-agent-settings';
 import { PollingConcurrencyGate } from '../lib/agent/polling-coordinator';
 import { LiveChatLedger, projectChatMetadata } from '../lib/live-chat-ledger';
-import { mergeChatFocusDisposition, readFocusTrace, type ChatFocusDisposition, type FocusGroup, type FocusQuestionTarget } from '../lib/chat-focus';
+import { mergeChatFocusDisposition, readFocusTrace, type ChatFocusDisposition, type ChatFocusUpdate, type ChatFocusMutation, type FocusGroup, type FocusQuestionTarget } from '../lib/chat-focus';
+import { canSnoozeChat } from '../lib/sidebar-snooze';
+import { readPersistedFocusGroup, useDesktopSidebar, writePersistedFocusGroup } from '../lib/sidebar-triage';
 import { CHAT_GIT_COMMIT_EVENT, useGitPreferences } from '../lib/git/client';
 import { mergeChatCommitReceipts, type ChatCommitReceipt } from '../lib/git/chat-commits';
 import { yieldToMainThread } from '../lib/yield-to-main';
@@ -2115,9 +2117,11 @@ function DeepWorkUI() {
         workspacePath: chat.workspacePath,
         workspaceSelectionUpdatedAt: chat.workspaceSelectionUpdatedAt,
         modelSelection: chat.modelSelection,
+        titleState: chat.titleState,
         focusSettled: chat.focusSettled,
         focusUpdatedAt: chat.focusUpdatedAt,
         focusWakeAt: chat.focusWakeAt,
+        focusWokeDismissedAt: chat.focusWokeDismissedAt,
         runLocation: chat.runLocation,
         importOrigin: chat.importOrigin,
         importFolder: chat.importFolder,
@@ -2132,9 +2136,11 @@ function DeepWorkUI() {
         && prior.workspacePath === chat.workspacePath
         && prior.workspaceSelectionUpdatedAt === chat.workspaceSelectionUpdatedAt
         && prior.modelSelection === chat.modelSelection
+        && prior.titleState === chat.titleState
         && prior.focusSettled === chat.focusSettled
         && prior.focusUpdatedAt === chat.focusUpdatedAt
         && prior.focusWakeAt === chat.focusWakeAt
+        && prior.focusWokeDismissedAt === chat.focusWokeDismissedAt
         && prior.importOrigin === chat.importOrigin
         && prior.importFolder === chat.importFolder
         && prior.runLocation === chat.runLocation;
@@ -2194,12 +2200,35 @@ function DeepWorkUI() {
 
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const desktopSidebar = useDesktopSidebar();
+  const draftChatIds = useMemo(() => {
+    if (!desktopSidebar) return undefined;
+    return new Set(Object.entries(composerStates).flatMap(([id, draft]) =>
+      draft?.inputValue?.trim() || draft?.attachments?.length ? [id] : []));
+  }, [composerStates, desktopSidebar]);
   const [sidebarFocusGroup, setSidebarFocusGroup] = useState<FocusGroup | null>(null);
   const sidebarFocusGroupRef = useRef<FocusGroup | null>(null);
+  const focusPreferenceLoaded = useRef(false);
   const changeSidebarFocusGroup = useCallback((group: FocusGroup | null) => {
+    if (desktopSidebar) {
+      focusPreferenceLoaded.current = true;
+      writePersistedFocusGroup(group);
+    }
     sidebarFocusGroupRef.current = group;
     setSidebarFocusGroup(group);
-  }, []);
+  }, [desktopSidebar]);
+  useEffect(() => {
+    if (!desktopSidebar || focusPreferenceLoaded.current) return;
+    let cancelled = false;
+    void appStorageReady.then(() => {
+      if (cancelled || focusPreferenceLoaded.current) return;
+      focusPreferenceLoaded.current = true;
+      const saved = readPersistedFocusGroup();
+      sidebarFocusGroupRef.current = saved;
+      setSidebarFocusGroup(saved);
+    });
+    return () => { cancelled = true; };
+  }, [desktopSidebar]);
   const workspaceView = sidebarFocusGroup === null ? 'standard' : 'focus';
   useEffect(() => {
     reportTelemetryInteraction({ kind: 'workspace-view', view: workspaceView });
@@ -8156,20 +8185,43 @@ function DeepWorkUI() {
     });
   }, []);
 
-  const setChatSettled = useCallback((id: string, settled: boolean) => {
+  const updateChatFocus = useEventCallback((id: string, update: ChatFocusUpdate, expectedUpdatedAt?: number): ChatFocusMutation | null => {
     const previous = chatsRef.current;
     const target = previous.find(chat => chat.id === id);
-    if (!target) return;
-    if (settled && (runningChatsRef.current.has(id) || readFocusTrace(target.traceLogs).status === 'input')) return;
-    const next = previous.map(chat => chat.id === id ? {
-      ...chat,
-      focusSettled: settled,
-      focusWakeAt: null,
-      focusUpdatedAt: Math.max(Date.now(), Number(chat.focusUpdatedAt || 0) + 1),
-    } : chat);
-    setChats(next);
-    void persistChats();
-  }, [setChats]);
+    if (!target || (expectedUpdatedAt !== undefined && target.focusUpdatedAt !== expectedUpdatedAt)) return null;
+    const trace = readFocusTrace(target.traceLogs);
+    if (update.focusSettled && (runningChatsRef.current.has(id) || trace.status === 'input')) return null;
+    const now = Date.now();
+    if (update.focusWakeAt && update.focusWakeAt > now && !canSnoozeChat({
+      hasPendingInput: trace.status === 'input',
+      queuedTurnAt: trace.queuedTurnAt,
+      now,
+    })) return null;
+    const changesDisposition = 'focusSettled' in update || 'focusWakeAt' in update;
+    const updatedAt = changesDisposition ? Math.max(now, Number(target.focusUpdatedAt || 0) + 1) : target.focusUpdatedAt || 0;
+    setChats(previous.map(chat => chat === target ? {
+      ...target, ...update, ...(changesDisposition ? { focusUpdatedAt: updatedAt } : {}),
+    } : chat));
+    return {
+      previous: { focusSettled: target.focusSettled, focusWakeAt: target.focusWakeAt, focusUpdatedAt: target.focusUpdatedAt },
+      updatedAt,
+      saved: persistChats(),
+      save: persistChats,
+    };
+  });
+  const setChatSettled = useCallback((id: string, settled: boolean) => {
+    updateChatFocus(id, { focusSettled: settled, focusWakeAt: null });
+  }, [updateChatFocus]);
+
+  const openSidebarTerminal = useEventCallback((id: string) => {
+    loadChat(id);
+    showTerminal(id, 'bottom');
+  });
+  const openSidebarDevelopmentLink = useEventCallback((id: string, link: DevelopmentLink) => {
+    loadChat(id);
+    if (isTrackerIssue(link)) openTrackerIssue(link);
+    else openWorkspaceDevelopment(id, link);
+  });
 
   const rememberWorkspaceCommit = useEventCallback((event: Event) => {
     const receipt = (event as CustomEvent<{ chatId: string; commit: ChatCommitReceipt }>).detail;
@@ -16633,15 +16685,16 @@ function DeepWorkUI() {
         onReply={sendSteeringMessage}
       />
 
-      {sidebarOpen && (
+      {(sidebarOpen || desktopSidebar) && (
         <>
           {/* Responsive backdrop overlay to close sidebar on click-away */}
-          <div
+          {sidebarOpen && <div
             onClick={() => setSidebarOpen(false)}
             className="eterx-sidebar-overlay-backdrop fixed inset-0 bg-black/40 z-[199] transition-opacity duration-300"
-          />
+          />}
           <Sidebar
             isOpen={sidebarOpen}
+            desktop={desktopSidebar}
             titlebarExternal={desktopPlatform === 'macos'}
             setIsOpen={setSidebarOpen}
             createNewChat={createNewChat}
@@ -16652,6 +16705,12 @@ function DeepWorkUI() {
             focusGroup={sidebarFocusGroup}
             onFocusGroupChange={changeSidebarFocusGroup}
             onSetChatSettled={setChatSettled}
+            onUpdateChatFocus={updateChatFocus}
+            draftChatIds={draftChatIds}
+            terminalDraftId={terminalDraftId}
+            onOpenChatTerminal={openSidebarTerminal}
+            onOpenDevelopmentLink={openSidebarDevelopmentLink}
+            onPrefetchChat={hydrateChatHistory}
             focusedQuestion={focusQuestionTarget}
             onOpenFocusQuestion={openFocusQuestion}
             onOpenFocusTask={openFocusTask}

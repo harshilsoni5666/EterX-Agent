@@ -22,6 +22,7 @@ import { createPortal } from 'react-dom';
 import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Lightbulb, Brain, CodeXml, MessageCircle } from 'lucide-react';
 import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/coding-modes';
 import { CodingModeDetails } from './coding-mode-details';
+import { consumeSidebarDroppedFiles, SIDEBAR_FILE_DROP_EVENT } from './desktop-focus-list';
 import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
 import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
@@ -1787,6 +1788,21 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       }
     }
   }, [setAttachments, saveFileForAgent]);
+
+  useEffect(() => {
+    const consumeForActiveChat = () => {
+      if (!activeChatId) return;
+      const dropped = consumeSidebarDroppedFiles(activeChatId);
+      if (dropped.length > 0) addFilesAndUpload(dropped);
+    };
+    consumeForActiveChat();
+    const handleSidebarDrop = (event: Event) => {
+      const targetId = (event as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      if (targetId && targetId === activeChatId) consumeForActiveChat();
+    };
+    window.addEventListener(SIDEBAR_FILE_DROP_EVENT, handleSidebarDrop);
+    return () => window.removeEventListener(SIDEBAR_FILE_DROP_EVENT, handleSidebarDrop);
+  }, [activeChatId, addFilesAndUpload]);
 
   useEffect(() => {
     const handleClickOutside = () => {
