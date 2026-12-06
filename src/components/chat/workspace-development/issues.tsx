@@ -6,11 +6,12 @@ import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
 import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type Issue, type IssueDetail, type IssueMutation, type Provider, type Tracker } from '../../../lib/development/types';
+import { developmentWorkspaceKey } from '../../../lib/development/state';
 import type { StartIssueWork } from '../../../lib/development/worktree-context';
 import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, Pending, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
 
-export function WorkspaceIssues({ source, active, chatId, initial, onStart, onOpenItem }: {
-  source: DevelopmentScope; active: boolean; chatId: string | null; initial?: DevelopmentLink;
+export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, active, chatId, initial, onStart, onOpenItem }: {
+  source: DevelopmentScope; scopeKey?: string; repositoryLoading?: boolean; active: boolean; chatId: string | null; initial?: DevelopmentLink;
   onStart: (input: StartIssueWork) => Promise<void>; onOpenItem?: (link: DevelopmentLink) => void;
 }) {
   const [tracker, setTracker] = useState<Tracker>(initial?.scope.tracker || 'repository');
@@ -21,9 +22,13 @@ export function WorkspaceIssues({ source, active, chatId, initial, onStart, onOp
   const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
   const project = projects[tracker] || '';
   const { root, remote } = source;
+  useEffect(() => {
+    setAccountSetup(null);
+  }, [root, remote, tracker, scopeKey]);
   const scope = useMemo(() => ({ root, remote, tracker, ...(project ? { project } : {}) }), [root, remote, tracker, project]);
+  const waitingRepository = tracker === 'repository' && repositoryLoading && !source.remote;
   const hasTarget = tracker !== 'repository' || Boolean(source.remote);
-  const context = useDevelopmentRead<DevelopmentContext>(scope, hasTarget ? { action: 'context' } : null, active);
+  const context = useDevelopmentRead<DevelopmentContext>(scope, !waitingRepository && hasTarget ? { action: 'context' } : null, active);
   const choices = useDevelopmentRead<{ key: string; name: string }[]>({ ...source, tracker }, context.data?.target.connected && tracker !== 'repository' ? { action: 'projects' } : null, active);
   const suggestions = useId();
   const connected = context.data?.target.connected === true;
@@ -43,18 +48,19 @@ export function WorkspaceIssues({ source, active, chatId, initial, onStart, onOp
         <button type="submit" className="eterx-git-button">Open</button>
       </form>}
     </div>
-    {!hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
-    {context.loading && !context.data && <Pending>Opening issue tracker…</Pending>}
-    {context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
-    {context.error && tracker === 'repository' && <div className="eterx-dev-actions">
+    {waitingRepository && <Pending>Reading repository…</Pending>}
+    {!waitingRepository && !hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
+    {!waitingRepository && context.loading && !context.data && <Pending>Opening issue tracker…</Pending>}
+    {!waitingRepository && context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
+    {!waitingRepository && context.error && tracker === 'repository' && <div className="eterx-dev-actions">
       <button className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
       <button className="eterx-git-button" onClick={() => setAccountSetup('gitlab')}>Connect GitLab</button>
     </div>}
     {accountSetup && <AccountForm key={accountSetup} provider={accountSetup} onSaved={() => { setAccountSetup(null); context.refresh(); }} onCancel={() => setAccountSetup(null)} />}
-    {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
-    {connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
-    {connected && context.data?.target.project && <IssueWorkspace
-      key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope} context={context.data} active={active} chatId={chatId}
+    {!waitingRepository && context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
+    {!waitingRepository && connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
+    {!waitingRepository && connected && context.data?.target.project && <IssueWorkspace
+      key={developmentWorkspaceKey(scope, context.data.target, chatId, scopeKey)} scope={scope} context={context.data} active={active} chatId={chatId}
       initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} onStart={onStart} onOpenItem={onOpenItem}
     />}
   </div>;
@@ -155,6 +161,7 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
       }}>{starting ? <Loader2 size={14} className="animate-spin" /> : <GitBranch size={14} />}{starting ? 'Preparing worktree…' : 'Start in worktree'}</button>
       <LinkItemButton chatId={chatId} scope={scope} target={target} item={issue} onError={action.setError} />
     </div>
+    {action.action !== 'transition-issue' && action.action !== 'comment-issue' && action.error && <ReadError>{action.error}</ReadError>}
     {issue.labels.length > 0 && <div className="eterx-dev-tags" aria-label="Issue labels">{issue.labels.map(label => <span key={label}>{label}</span>)}</div>}
     {issue.assignees.length > 0 && <p className="eterx-dev-meta">Assigned to {issue.assignees.join(', ')}</p>}
     {issue.description ? <ItemMarkdown>{issue.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
@@ -191,6 +198,6 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
       <button type="submit" className="eterx-git-button" disabled={!comment.trim() || Boolean(action.prompt)}>Review comment</button>
     </form>
     {action.action === 'comment-issue' && action.prompt}
-    {action.error && <ReadError>{action.error}</ReadError>}
+    {(action.action === 'transition-issue' || action.action === 'comment-issue') && action.error && <ReadError>{action.error}</ReadError>}
   </>;
 }

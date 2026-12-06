@@ -9,6 +9,7 @@ import { developmentViewNames, type DevelopmentView } from '../../../lib/develop
 import type { DevelopmentWorkspaceActions } from '../../../lib/development/worktree-context';
 import { isAbsolutePathLike, normalizePathForComparison } from '../../../lib/path-utils';
 import { projectFolderName } from '../../../lib/project-folders';
+import { developmentScopeResetKey } from '../../../lib/development/state';
 import { ProjectFolderPicker, useProjectFolderBrowse } from '../../layout/project-folder-picker';
 import { WorkspaceIssues } from './issues';
 import { WorkspacePullRequests } from './pull-requests';
@@ -41,8 +42,24 @@ export function DevelopmentPage({
   const [pickerError, setPickerError] = useState('');
   const [revision, setRevision] = useState(0);
   const [repositoryResult, setRepositoryResult] = useState<RepositoryResult>();
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const scopeIdentity = developmentScopeResetKey(chatId, defaultFolder);
+  const previousScopeIdentity = useRef(scopeIdentity);
   const picker = useRef<HTMLDivElement>(null);
   const refreshRepository = useCallback(() => setRevision(value => value + 1), []);
+
+  useEffect(() => {
+    if (previousScopeIdentity.current === scopeIdentity) return;
+    previousScopeIdentity.current = scopeIdentity;
+    setFolderChoice(initialItem?.scope.root || undefined);
+    setRemoteChoice(initialItem?.scope.root
+      ? { folder: initialItem.scope.root, remote: initialItem.scope.remote } : undefined);
+    setNavigation(initialItem ? { link: initialItem, request: 1 } : undefined);
+    setPickerOpen(false);
+    setPickerError('');
+    setRepositoryResult(undefined);
+    setSessionNonce(value => value + 1);
+  }, [initialItem, scopeIdentity]);
 
   const folder = folderChoice ?? defaultFolder ?? '';
   const current = repositoryResult?.folder === folder && gitEnabled ? repositoryResult : undefined;
@@ -51,6 +68,7 @@ export function DevelopmentPage({
   const remote = selectGitRemote(repository, remoteChoice?.folder === folder ? remoteChoice.remote : '');
   const root = repository?.root ?? '';
   const scope = useMemo(() => ({ root, remote }), [root, remote]);
+  const scopeKey = `${scopeIdentity}:${sessionNonce}`;
   const browsingPulls = view === 'pull-requests';
 
   useEffect(() => {
@@ -158,13 +176,16 @@ export function DevelopmentPage({
         </ReadError>
       )}
       <div className={styles.surface} hidden={browsingPulls}>
-        <WorkspaceIssues key={issueEntry?.request ?? 0} source={scope} active={active && !browsingPulls}
+        <WorkspaceIssues key={`${sessionNonce}:${issueEntry?.request ?? 0}`} source={scope} scopeKey={scopeKey}
+          repositoryLoading={Boolean(folder && gitEnabled && (!gitReady || (repositoryLoading && !repository)))}
+          active={active && !browsingPulls}
           chatId={chatId} initial={issueEntry?.link} onStart={startIssueWork} onOpenItem={openItem} />
       </div>
       <div className={styles.surface} hidden={!browsingPulls}>
         {!gitReady || (repositoryLoading && !repository) ? <Pending>Reading repository…</Pending>
           : gitEnabled && repository && remote ? (
-            <WorkspacePullRequests key={pullEntry?.request ?? 0} scope={scope} active={active && browsingPulls}
+            <WorkspacePullRequests key={`${sessionNonce}:${pullEntry?.request ?? 0}`} scope={scope} scopeKey={scopeKey}
+              active={active && browsingPulls}
               chatId={chatId} initial={pullEntry?.link} branch={repository.detached ? '' : repository.branch}
               localHead={sameChatFolder ? repository.head : ''} reviewModel={reviewModel}
               onDraftFix={draftReviewFix} onOpenItem={openItem} />

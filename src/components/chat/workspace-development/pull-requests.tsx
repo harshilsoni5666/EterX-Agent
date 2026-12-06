@@ -6,6 +6,7 @@ import { useDevelopmentRead } from '../../../lib/development/client';
 import { refreshDevelopmentLink, setPullWatch, useDevelopmentLinks, type DevelopmentLink } from '../../../lib/development/links';
 import { openWorkspaceDevelopment } from '../../../lib/side-workspace-store';
 import { providerNames, type DevelopmentContext, type DevelopmentScope, type MergeMethod, type Provider, type PullDiscussion, type PullMutation, type PullRequest } from '../../../lib/development/types';
+import { developmentWorkspaceKey } from '../../../lib/development/state';
 import { PullDiff } from './pull-diff';
 import { PullChecksSection } from './pull-checks';
 import { PullReviewPanel } from './pull-review';
@@ -15,11 +16,14 @@ import { AccountForm, dateText, ItemMarkdown, LinkItemButton, Pending, ProviderL
 type ReviewControls = { localHead: string; reviewModel: string; onDraftFix: (prompt: string) => void };
 const mergeLabels: Record<MergeMethod, string> = { squash: 'Squash and merge', merge: 'Create a merge commit', rebase: 'Rebase and merge' };
 
-export function WorkspacePullRequests({ scope, active, chatId, branch, initial, onOpenItem, ...review }: ReviewControls & {
-  scope: DevelopmentScope; active: boolean; chatId: string | null; branch: string; initial?: DevelopmentLink;
+export function WorkspacePullRequests({ scope, scopeKey, active, chatId, branch, initial, onOpenItem, ...review }: ReviewControls & {
+  scope: DevelopmentScope; scopeKey?: string; active: boolean; chatId: string | null; branch: string; initial?: DevelopmentLink;
   onOpenItem?: (link: DevelopmentLink) => void;
 }) {
   const [accountSetup, setAccountSetup] = useState<Provider | null>(null);
+  useEffect(() => {
+    setAccountSetup(null);
+  }, [scope.root, scope.remote, scopeKey]);
   const context = useDevelopmentRead<DevelopmentContext>(scope, scope.remote ? { action: 'context' } : null, active);
   if (!scope.remote) return <div className="eterx-dev"><div className="eterx-dev-empty"><GitPullRequest size={26} /><strong>Add a Git remote</strong><span>Pull requests belong to a GitHub or GitLab repository.</span></div></div>;
   const noun = context.data?.target.provider === 'gitlab' ? 'merge requests' : 'pull requests';
@@ -32,7 +36,7 @@ export function WorkspacePullRequests({ scope, active, chatId, branch, initial, 
     </div>}
     {accountSetup && <AccountForm key={accountSetup} provider={accountSetup} onSaved={() => { setAccountSetup(null); context.refresh(); }} onCancel={() => setAccountSetup(null)} />}
     {context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
-    {context.data?.target.connected && <PullWorkspace key={context.data.target.key + ':' + context.data.target.connectionVersion} scope={scope}
+    {context.data?.target.connected && <PullWorkspace key={developmentWorkspaceKey(scope, context.data.target, chatId, scopeKey)} scope={scope}
       context={context.data} active={active} chatId={chatId} branch={branch} noun={noun}
       initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} review={review} onOpenItem={onOpenItem} />}
   </div>;
@@ -119,7 +123,13 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
   scope: DevelopmentScope; context: DevelopmentContext; active: boolean; id: string; chatId: string | null; version: number;
   onUpdated: (message: string) => void; review: ReviewControls; onOpenItem?: (link: DevelopmentLink) => void;
 }) {
-  const [tab, setTab] = useState<'overview' | 'files' | 'checks' | 'discussion' | 'agent-review'>('overview');
+  type PullTab = 'overview' | 'files' | 'checks' | 'discussion' | 'agent-review';
+  const [tab, setTab] = useState<PullTab>('overview');
+  const [visitedTabs, setVisitedTabs] = useState<Set<PullTab>>(() => new Set(['overview']));
+  const selectTab = (next: PullTab) => {
+    setTab(next);
+    setVisitedTabs(current => current.has(next) ? current : new Set([...current, next]));
+  };
   const [mode, setMode] = useState<'review' | 'merge' | 'manage'>();
   const [details, setDetails] = useState({ title: '', body: '' });
   const [text, setText] = useState('');
@@ -181,9 +191,9 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
       <LinkItemButton chatId={chatId} scope={scope} target={target} item={pull} onError={action.setError} />
       {(isOpen || watch?.enabled) && <PullWatchButton chatId={chatId} link={link} onError={action.setError} />}
       {reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'review'}
-        onClick={() => { setMode(mode === 'review' ? undefined : 'review'); setTab('overview'); }}><ShieldCheck size={14} />Review</button>}
+        onClick={() => setMode(mode === 'review' ? undefined : 'review')}><ShieldCheck size={14} />Review</button>}
       {mergeAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)} aria-expanded={mode === 'merge'}
-        onClick={() => { setMode(mode === 'merge' ? undefined : 'merge'); setTab('overview'); }}><GitMerge size={14} />Merge</button>}
+        onClick={() => setMode(mode === 'merge' ? undefined : 'merge')}><GitMerge size={14} />Merge</button>}
       {pull.state === 'draft' && reviewAllowed && <button type="button" className="eterx-git-button" disabled={Boolean(action.prompt)}
         onClick={() => { setMode(undefined); requestState('ready', 'Mark ready for review'); }}>Ready for review</button>}
       {pull.headSha && pull.base && <button type="button" className="eterx-git-icon-button" aria-label="Manage request" title="Manage request"
@@ -191,7 +201,6 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
           if (mode === 'manage') { setMode(undefined); return; }
           setDetails({ title: pull.title, body: pull.description });
           setMode('manage');
-          setTab('overview');
         }}><MoreHorizontal size={17} /></button>}
     </div>
     {mode === 'manage' && <section className="eterx-dev-assessment" aria-label="Manage request">
@@ -236,19 +245,20 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
       <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt)}>Review merge</button>
     </form>}
     {action.action !== 'comment-pull' && action.prompt}
+    {action.action !== 'comment-pull' && action.error && <ReadError>{action.error}</ReadError>}
     {resource.error && <ReadError retry={resource.refresh}>{resource.error}</ReadError>}
     <div className="eterx-dev-detail-tabs" aria-label="Request sections" role="group">
-      <button type="button" aria-pressed={tab === 'overview'} disabled={Boolean(action.prompt)} onClick={() => setTab('overview')}>Overview</button>
-      <button type="button" aria-pressed={tab === 'files'} disabled={Boolean(action.prompt)} onClick={() => setTab('files')}><FileDiff size={14} />Files{pull.fileCount !== undefined && <small>{pull.fileCount}</small>}</button>
-      <button type="button" aria-pressed={tab === 'checks'} disabled={Boolean(action.prompt)} onClick={() => setTab('checks')}><ShieldCheck size={14} />Checks</button>
-      <button type="button" aria-pressed={tab === 'discussion'} disabled={Boolean(action.prompt)} onClick={() => setTab('discussion')}><MessageSquare size={14} />Discussion{pull.commentCount > 0 && <small>{pull.commentCount}</small>}</button>
-      {chatId && <button type="button" aria-pressed={tab === 'agent-review'} disabled={Boolean(action.prompt)} onClick={() => setTab('agent-review')}><ScanLine size={14} />Agent review</button>}
+      <button type="button" aria-pressed={tab === 'overview'} disabled={Boolean(action.prompt)} onClick={() => selectTab('overview')}>Overview</button>
+      <button type="button" aria-pressed={tab === 'files'} disabled={Boolean(action.prompt)} onClick={() => selectTab('files')}><FileDiff size={14} />Files{pull.fileCount !== undefined && <small>{pull.fileCount}</small>}</button>
+      <button type="button" aria-pressed={tab === 'checks'} disabled={Boolean(action.prompt)} onClick={() => selectTab('checks')}><ShieldCheck size={14} />Checks</button>
+      <button type="button" aria-pressed={tab === 'discussion'} disabled={Boolean(action.prompt)} onClick={() => selectTab('discussion')}><MessageSquare size={14} />Discussion{pull.commentCount > 0 && <small>{pull.commentCount}</small>}</button>
+      {chatId && <button type="button" aria-pressed={tab === 'agent-review'} disabled={Boolean(action.prompt)} onClick={() => selectTab('agent-review')}><ScanLine size={14} />Agent review</button>}
     </div>
-    {tab === 'overview' && <>
+    <div hidden={tab !== 'overview'}>
       {isOpen && <div className="eterx-dev-overview-meta">
         <span><GitMerge size={14} />{pull.mergeability === 'conflict' ? 'Merge conflicts' : pull.mergeability === 'blocked' ? 'Merge blocked' : pull.mergeability === 'ready' ? 'No merge conflicts reported' : 'Merge status pending'}</span>
         {discussion.data?.currentApproval && <span><ShieldCheck size={14} />{discussion.data.currentApproval}</span>}
-        {pull.additions !== undefined && <span><small className="is-added">+{pull.additions}</small><small className="is-removed">−{pull.deletions}</small></span>}
+        {pull.additions !== undefined && <span><small className="is-added">+{pull.additions}</small><small className="is-removed">−{pull.deletions ?? 0}</small></span>}
       </div>}
       {pull.description ? <ItemMarkdown>{pull.description}</ItemMarkdown> : <p className="eterx-dev-meta">No description.</p>}
       {chatId && relatedIssue && <div className="eterx-dev-related">
@@ -258,12 +268,18 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         </button>
       </div>}
       <PullWatchActivity chatId={chatId} link={link} />
-    </>}
-    {tab === 'files' && <PullDiff key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} comments={discussion.data?.comments || []} onPosted={onUpdated} />}
-    {tab === 'checks' && <PullChecksSection key={pull.headSha} scope={scope} context={context} pull={pull} active={active} version={version} onUpdated={onUpdated} />}
-    {tab === 'agent-review' && chatId && <PullReviewPanel request={{ scope, targetKey: target.key, id, head: pull.headSha, base: pull.base, chatId, modelSelection: review.reviewModel }}
-      localHead={review.localHead} onDraft={review.onDraftFix} />}
-    {tab === 'discussion' && <>
+    </div>
+    {visitedTabs.has('files') && <div hidden={tab !== 'files'}>
+      <PullDiff key={pull.headSha} scope={scope} context={context} pull={pull} active={active && tab === 'files'} version={version} comments={discussion.data?.comments || []} onPosted={onUpdated} />
+    </div>}
+    {visitedTabs.has('checks') && <div hidden={tab !== 'checks'}>
+      <PullChecksSection key={pull.headSha} scope={scope} context={context} pull={pull} active={active && tab === 'checks'} version={version} onUpdated={onUpdated} />
+    </div>}
+    {chatId && visitedTabs.has('agent-review') && <div hidden={tab !== 'agent-review'}>
+      <PullReviewPanel request={{ scope, targetKey: target.key, id, head: pull.headSha, base: pull.base, chatId, modelSelection: review.reviewModel }}
+        localHead={review.localHead} onDraft={review.onDraftFix} />
+    </div>}
+    {visitedTabs.has('discussion') && <div hidden={tab !== 'discussion'}>
       {discussion.loading && !discussion.data && <Pending>Loading discussion…</Pending>}
       {discussion.error && <ReadError retry={discussion.refresh}>{discussion.error}</ReadError>}
       {discussion.data?.more && <p className="eterx-dev-meta">Open this request on {providerNames[target.provider]} for the full discussion.</p>}
@@ -282,7 +298,7 @@ function SelectedPull({ scope, context, active, id, chatId, version, onUpdated, 
         <button type="submit" className="eterx-git-button" disabled={Boolean(action.prompt) || !note.trim()}>Review comment</button>
       </form>
       {action.action === 'comment-pull' && action.prompt}
-    </>}
-    {action.error && <ReadError>{action.error}</ReadError>}
+      {action.action === 'comment-pull' && action.error && <ReadError>{action.error}</ReadError>}
+    </div>}
   </>;
 }

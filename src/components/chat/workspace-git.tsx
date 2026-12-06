@@ -128,6 +128,16 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
     root: linkedItem?.scope.root || repositoryRoot || root, remote: linkedItem?.scope.remote ?? remote,
   }), [linkedItem?.scope.root, linkedItem?.scope.remote, repositoryRoot, root, remote]);
   const developmentViewKey = JSON.stringify([current?.root, remote, linkNavigation, linkedItem?.scope]);
+  const [visitedDevViews, setVisitedDevViews] = useState<Set<'issues' | 'pull-requests'>>(() =>
+    view === 'issues' || view === 'pull-requests' ? new Set([view]) : new Set(),
+  );
+  useEffect(() => {
+    setVisitedDevViews(view === 'issues' || view === 'pull-requests' ? new Set([view]) : new Set());
+  }, [developmentViewKey]);
+  useEffect(() => {
+    if (view !== 'issues' && view !== 'pull-requests') return;
+    setVisitedDevViews(current => current.has(view) ? current : new Set([...current, view]));
+  }, [view]);
   const listKey = JSON.stringify([current?.root, view]);
   const list = lists?.key === listKey ? lists : null;
   const selectionKey = JSON.stringify([root, selection, current?.revision, nonce]);
@@ -278,7 +288,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   const chooseFolder = async () => {
     const api = (window as any).electronAPI;
     if (!api?.selectFolder) { setShowFolderInput(value => !value); return; }
-    try { const next = await api.selectFolder(); if (typeof next === 'string' && next) { onAddFolder(next); setSelectedRoot(next); } }
+    try { const next = await api.selectFolder(); if (typeof next === 'string' && next) { onAddFolder(next); setSelectedRoot(next); setLinkedItem(undefined); } }
     catch (error) { setFeedback({ error: true, text: messageOf(error) }); }
   };
   const editIdentity = async () => {
@@ -293,6 +303,16 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
     finally { if (mounted.current) setIdentityLoading(false); }
   };
   const chooseView = (next: GitView) => { setView(next); setSelection(null); setFilter(''); setConfirmation(null); setLinkedItem(undefined); };
+  const openDevelopmentItem = useCallback((link: DevelopmentLink) => {
+    if (link.scope.root) setSelectedRoot(link.scope.root);
+    if (link.scope.remote) setRemoteChoice(link.scope.remote);
+    setLinkedItem(link);
+    setLinkNavigation(value => value + 1);
+    setSelection(null);
+    setFilter('');
+    setConfirmation(null);
+    setView(link.item.kind === 'issue' ? 'issues' : 'pull-requests');
+  }, []);
   const confirm = (title: string, detail: string, label: string, input: GitMutation, danger = false) => setConfirmation({ title, detail, label, input: { ...input, confirmed: true }, danger });
   const pushBranch = () => {
     if (!current || locked || !remote) return;
@@ -339,7 +359,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   return <div className="eterx-git" aria-label="Git workspace" aria-busy={!!busy}>
     <div className="eterx-git-toolbar">
       <FolderOpen size={15} />
-      <select aria-label="Repository folder" disabled={!!busy || !!workspacePath} value={root} onChange={event => setSelectedRoot(event.target.value)}>
+      <select aria-label="Repository folder" disabled={!!busy || !!workspacePath} value={root} onChange={event => { setSelectedRoot(event.target.value); setLinkedItem(undefined); }}>
         {!root && <option value="">Choose a folder</option>}
         {[...new Set([root, ...roots].filter(Boolean))].map(folder => <option key={folder} value={folder}>{basename(folder)}</option>)}
       </select>
@@ -348,7 +368,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
       {current && <Tooltip text="Commit author settings" showOnFocus><button className="eterx-git-icon-button" aria-label="Commit author settings" disabled={!!busy || identityLoading} onClick={() => void editIdentity()}>{identityLoading ? <Loader2 size={15} className="animate-spin" /> : <UserRound size={15} />}</button></Tooltip>}
       <Tooltip text="Open repository terminal" showOnFocus><button className="eterx-git-icon-button" aria-label="Open repository terminal" disabled={!root} onClick={() => void openTerminal()}><TerminalSquare size={15} /></button></Tooltip>
     </div>
-    {showFolderInput && <form className="eterx-git-inline-form" onSubmit={event => { event.preventDefault(); const next = folderInput.trim(); if (next) { onAddFolder(next); setSelectedRoot(next); setShowFolderInput(false); } }}><input autoFocus aria-label="Absolute repository folder" placeholder="Absolute folder path" value={folderInput} onChange={event => setFolderInput(event.target.value)} /><button type="submit">Open</button></form>}
+    {showFolderInput && <form className="eterx-git-inline-form" onSubmit={event => { event.preventDefault(); const next = folderInput.trim(); if (next) { onAddFolder(next); setSelectedRoot(next); setLinkedItem(undefined); setShowFolderInput(false); } }}><input autoFocus aria-label="Absolute repository folder" placeholder="Absolute folder path" value={folderInput} onChange={event => setFolderInput(event.target.value)} /><button type="submit">Open</button></form>}
     {root && <div className="eterx-git-root" aria-description={current?.root || root}>{current?.root || root}</div>}
     {identity && identity.root === current?.root && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); if (!locked) void perform(action('set-identity', { name: identity.name, email: identity.email }), 'Saving identity…'); }}><label>Commit author<input autoFocus value={identity.name} maxLength={200} disabled={!!busy} onChange={event => setIdentity({ ...identity, name: event.target.value })} required /></label><label>Commit email<input type="email" value={identity.email} maxLength={320} disabled={!!busy} onChange={event => setIdentity({ ...identity, email: event.target.value })} required /></label><p>This identity appears in commits. Saving overrides the identity for this repository only.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setIdentity(null)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !identity.name.trim() || !identity.email.trim()}>Save identity</button></div></form>}
     {(rootError || statusError) && <div className="eterx-git-notice is-error" role="alert"><AlertCircle size={15} /><span>{statusError || rootError}</span><button onClick={refresh} disabled={loading}>Retry</button></div>}
@@ -383,11 +403,23 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
         </div>
         {addingRemote && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); void perform(action('add-remote', { remote: remoteName, url: remoteUrl }), 'Adding remote…'); }}><label>Remote name<input autoFocus value={remoteName} onChange={event => setRemoteName(event.target.value)} placeholder="origin" disabled={!!busy} required /></label><label>Repository URL<input value={remoteUrl} onChange={event => setRemoteUrl(event.target.value)} placeholder="https://host/owner/repository.git" disabled={!!busy} required /></label><p>Uses your system Git credentials. Adding a remote does not push files.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setAddingRemote(false)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !remoteName.trim() || !remoteUrl.trim()}>Add remote</button></div></form>}
         <div className="eterx-git-nav" role="tablist" aria-label="Git views">{views.map((item, index) => <button key={item.id} role="tab" tabIndex={view === item.id ? 0 : -1} aria-selected={view === item.id} onClick={() => chooseView(item.id)} onKeyDown={event => { if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? views.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + views.length) % views.length; chooseView(views[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement)?.focus(); }}><item.icon size={14} /><span>{item.title}</span>{item.id === 'changes' && currentStatus.files.length > 0 && <small>{currentStatus.files.length}</small>}</button>)}</div>
-        {view === 'issues' ? <WorkspaceIssues key={developmentViewKey} source={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem} onStart={development.startIssueWork} />
-          : view === 'pull-requests' ? <WorkspacePullRequests key={developmentViewKey} scope={developmentScope} active={isActive && visible} chatId={chatId} initial={linkedItem}
-            branch={!currentStatus.detached && currentStatus.root === developmentScope.root ? currentStatus.branch : ''}
-            localHead={currentStatus.root === developmentScope.root ? currentStatus.head : ''} reviewModel={development.reviewModel} onDraftFix={development.draftReviewFix} />
-          : <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
+        {(view === 'issues' || visitedDevViews.has('issues')) && (
+          <div className="eterx-dev-tab-panel" hidden={view !== 'issues'}>
+            <WorkspaceIssues key={`issues:${developmentViewKey}`} source={developmentScope} scopeKey={developmentViewKey}
+              active={isActive && visible && view === 'issues'} chatId={chatId} initial={linkedItem}
+              onStart={development.startIssueWork} onOpenItem={openDevelopmentItem} />
+          </div>
+        )}
+        {(view === 'pull-requests' || visitedDevViews.has('pull-requests')) && (
+          <div className="eterx-dev-tab-panel" hidden={view !== 'pull-requests'}>
+            <WorkspacePullRequests key={`pulls:${developmentViewKey}`} scope={developmentScope} scopeKey={developmentViewKey}
+              active={isActive && visible && view === 'pull-requests'} chatId={chatId} initial={linkedItem}
+              branch={!currentStatus.detached && currentStatus.root === developmentScope.root ? currentStatus.branch : ''}
+              localHead={currentStatus.root === developmentScope.root ? currentStatus.head : ''} reviewModel={development.reviewModel}
+              onDraftFix={development.draftReviewFix} onOpenItem={openDevelopmentItem} />
+          </div>
+        )}
+        {!remoteView && <div className={'eterx-git-body' + (selection ? ' has-preview' : '')}>
           <div className="eterx-git-list-pane" role="tabpanel" aria-label={views.find(item => item.id === view)?.title}>
             <div className="eterx-git-filter"><Search size={14} /><input aria-label={`Filter ${view}`} placeholder={view === 'history' ? 'Filter loaded commits…' : `Filter ${view}…`} value={filter} onChange={event => setFilter(event.target.value)} />{filter && <button aria-label="Clear filter" onClick={() => setFilter('')}><X size={13} /></button>}</div>
             {listError && view !== 'changes' && <div role="alert" className="eterx-git-notice is-error"><span>{listError}</span><button onClick={refresh}>Retry</button></div>}

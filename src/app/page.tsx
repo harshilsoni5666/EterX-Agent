@@ -48,6 +48,7 @@ import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
 import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
 import { isTrackerIssue, saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
+import { advanceDevelopmentLink, clearDevelopmentLinkIfPresent, shouldClearDevelopmentLinkOnNavigate, type DevelopmentLinkRequest } from '../lib/development/state';
 import { developmentViewNames, isDevelopmentView, type DevelopmentView } from '../lib/development/types';
 import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
 import { useDevelopmentWatch } from '../lib/development/watch';
@@ -2249,7 +2250,7 @@ function DeepWorkUI() {
   const [headerSearchQuery, setHeaderSearchQuery] = useState("");
   const [activeView, setActiveViewState] = useState<ActiveView>('chat');
   const [developmentView, setDevelopmentView] = useState<DevelopmentView | null>(null);
-  const [developmentLink, setDevelopmentLink] = useState<{ item: DevelopmentLink; request: number }>();
+  const [developmentLink, setDevelopmentLink] = useState<DevelopmentLinkRequest>({ request: 0 });
   const [gatewayScreen, setGatewayScreen] = useState(false);
   useEffect(() => {
     const onGatewayScreen = (event: Event) => setGatewayScreen(Boolean((event as CustomEvent).detail));
@@ -2658,6 +2659,7 @@ function DeepWorkUI() {
 
   const setActiveView = useCallback((view: ActiveView) => {
     setIsUsageOpen(false);
+    setIsSettingsOpen(false);
     if (view !== 'chat') {
       if (isDevelopmentView(view)) {
         setDevelopmentView(view);
@@ -2669,6 +2671,8 @@ function DeepWorkUI() {
       setBuildingAgentName(null);
       setWorkPanel(null);
       setHeaderMenuOpen(false);
+      setChatActionMenuOpen(false);
+      setIsEditingChatTitle(false);
       setGithubDropdownOpen(false);
       setHoveredSubmenu(null);
       setHeaderSearchOpen(false);
@@ -2678,13 +2682,18 @@ function DeepWorkUI() {
     setActiveViewState(view);
   }, []);
   const navigateWorkspace = useCallback((view: ActiveView) => {
+    if (isDevelopmentView(view)) {
+      setDevelopmentLink(previous => shouldClearDevelopmentLinkOnNavigate(activeViewRef.current, view, previous?.item)
+        ? clearDevelopmentLinkIfPresent(previous)
+        : previous);
+    }
     setActiveView(view);
     if (view === 'chat' && workspaceControls.expanded) {
       updateWorkspace(terminalChatId, { expanded: false });
     }
   }, [setActiveView, terminalChatId, workspaceControls.expanded]);
   const openTrackerIssue = useCallback((item: DevelopmentLink) => {
-    setDevelopmentLink(previous => ({ item, request: (previous?.request ?? 0) + 1 }));
+    setDevelopmentLink(previous => advanceDevelopmentLink(previous, item));
     setActiveView('issues');
   }, [setActiveView]);
   const openFocusTask = useCallback((task: ScheduledTaskRecord) => {
@@ -7541,6 +7550,7 @@ function DeepWorkUI() {
 
   const loadChat = useEventCallback((id: string) => {
     setIsUsageOpen(false);
+    setDevelopmentLink(clearDevelopmentLinkIfPresent);
     // Read through the live ref so a sidebar callback from an earlier render
     // cannot hydrate the chat with an older in-memory stream snapshot.
     let chat = chatsRef.current.find(c => c.id === id);
@@ -7977,6 +7987,7 @@ function DeepWorkUI() {
   const createNewChat = useCallback((projectPath?: string) => {
     setRequestedWindowChatId(null);
     setIsUsageOpen(false);
+    setDevelopmentLink(clearDevelopmentLinkIfPresent);
     setNewChatEntryId(previous => previous + 1);
     const scope = sidebarChatScopeRef.current;
     draftImportFolderRef.current = !projectPath && scope.kind === 'folder' ? scope.name : undefined;
@@ -17326,13 +17337,15 @@ function DeepWorkUI() {
             >
               {developmentView && (
                 <div className={isDevelopmentView(activeView) ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
-                  <DevelopmentPage key={developmentLink?.request ?? 0} view={developmentView} initialItem={developmentLink?.item}
-                    active={isDevelopmentView(activeView) && documentVisible && !isUsageOpen && !isSettingsOpen}
-                    defaultFolder={sidebarChatScope.kind === 'project' ? sidebarChatScope.path : activeWorkspacePath}
-                    chatFolder={activeWorkspacePath} chatId={activeChatId}
-                    gitReady={developmentGit.ready} gitEnabled={developmentGit.gitIntegration}
-                    onNavigate={setActiveView} onOpenGitSettings={openGitSettings} startIssueWork={startIssueWork}
-                    draftReviewFix={draftDevelopmentReviewFix} reviewModel={activeModelSelection} />
+                  <WorkspacePaneVisibleContext.Provider value={!isUsageOpen && !isSettingsOpen && isDevelopmentView(activeView)}>
+                    <DevelopmentPage key={developmentLink.request} view={developmentView} initialItem={developmentLink.item}
+                      active={isDevelopmentView(activeView) && documentVisible && !isUsageOpen && !isSettingsOpen}
+                      defaultFolder={sidebarChatScope.kind === 'project' ? sidebarChatScope.path : activeWorkspacePath}
+                      chatFolder={activeWorkspacePath} chatId={activeChatId}
+                      gitReady={developmentGit.ready} gitEnabled={developmentGit.gitIntegration}
+                      onNavigate={setActiveView} onOpenGitSettings={openGitSettings} startIssueWork={startIssueWork}
+                      draftReviewFix={draftDevelopmentReviewFix} reviewModel={activeModelSelection} />
+                  </WorkspacePaneVisibleContext.Provider>
                 </div>
               )}
               {isDevelopmentView(activeView) ? null : activeView === 'agents' && !buildingAgentId ? (

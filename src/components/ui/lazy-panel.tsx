@@ -75,7 +75,7 @@ export function createLazyPanel<Props extends object>(
     };
     if (renderFallback) return renderFallback(props, { failed, slow, reloading, retry, reload });
 
-    return <div className="flex h-full min-h-[240px] w-full items-center justify-center bg-[var(--eterx-channel-surface)] px-6 text-[#353230] dark:text-white/90" aria-busy={!failed}>
+    return <div className="flex h-full min-h-[240px] w-full items-center justify-center bg-[var(--eterx-channel-surface,var(--background))] px-6 text-[var(--foreground)]" aria-busy={!failed}>
       <div className="max-w-sm text-center">
         {!failed && <span className="mx-auto mb-4 block h-5 w-5 animate-spin rounded-full border-2 border-current border-r-transparent opacity-50" aria-hidden="true" />}
         <p role="status" aria-live="polite" className="text-sm font-medium">{failed ? `${label} couldn’t open` : `Opening ${label}…`}</p>
