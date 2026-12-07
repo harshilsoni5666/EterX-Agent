@@ -42,6 +42,11 @@ export type TerminalShellInvocation = {
   windowsVerbatimArguments?: boolean;
 };
 
+export function isPowerShellShell(shellPath?: string): boolean {
+  const shellName = path.basename(String(shellPath || '').trim()).toLowerCase();
+  return ['powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'].includes(shellName);
+}
+
 /**
  * Build an explicit shell invocation instead of relying on Node's `shell`
  * option. Node uses cmd.exe-style switches even when a custom Windows shell
@@ -64,12 +69,14 @@ export function buildTerminalShellInvocation(
     : requestedShell || resolveTerminalShell();
   const shellName = path.basename(resolvedShell).toLowerCase();
 
-  if (['powershell', 'powershell.exe', 'pwsh', 'pwsh.exe'].includes(shellName)) {
+  if (isPowerShellShell(resolvedShell)) {
     // Pass the script as UTF-16LE instead of letting Windows reinterpret quotes
     // and Unicode. PowerShell uses the same switches on macOS and Linux.
+    // Silence PowerShell progress streams so non-interactive -EncodedCommand runs
+    // do not write CLIXML progress records (such as module-load notices) to stderr.
     // Capture the last command's status inside the script block. Returning
     // from & { ... } can reset $? and hide a native program's failure.
-    const script = `$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $OutputEncoding;\n$ErrorActionPreference = 'Stop'\ntry {\n& {\n${command}\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\n}\nexit 0\n} catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`;
+    const script = `$OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $OutputEncoding;\n$ProgressPreference = 'SilentlyContinue'\n$ErrorActionPreference = 'Stop'\ntry {\n& {\n${command}\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }\n}\nexit 0\n} catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`;
     return {
       file: resolvedShell,
       args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-InputFormat', 'Text', '-OutputFormat', 'Text', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],

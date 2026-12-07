@@ -10,6 +10,11 @@ import {
   workspaceRunCommandTool,
 } from '../src/lib/agent/tools/workspace/execution';
 import { terminalBackgroundHandoffNote, terminalTimeoutNote } from '../src/lib/agent/tools/core/terminal_timeout';
+import { buildTerminalShellInvocation } from '../src/lib/agent/tools/core/shell_resolver';
+import {
+  createPowerShellStderrSanitizer,
+  stripPowerShellClixmlProgress,
+} from '../src/lib/agent/tools/core/terminal_background';
 
 assert.equal(resolveModelOutputChars('npm test', undefined), 24_000);
 assert.equal(resolveModelOutputChars('Get-Content src/app.ts', undefined), 24_000);
@@ -56,6 +61,40 @@ async function main(): Promise<void> {
 
   // Request a page above the default limit and verify that a large source read
   // still returns the exact beginning and end without dropping characters.
+  const psInvocation = buildTerminalShellInvocation('Write-Output ok', 'powershell.exe');
+  const encodedScriptIndex = psInvocation.args.indexOf('-EncodedCommand');
+  assert.ok(encodedScriptIndex >= 0, 'PowerShell invocation should use -EncodedCommand');
+  const decodedScript = Buffer.from(psInvocation.args[encodedScriptIndex + 1], 'base64').toString('utf16le');
+  assert.match(decodedScript, /\$ProgressPreference = 'SilentlyContinue'/);
+
+  const progressOnlyClixml =
+    '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
+    '<Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T></TN>' +
+    '<MS><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj></Objs>\r\n';
+  assert.equal(stripPowerShellClixmlProgress(progressOnlyClixml), '');
+
+  const mixedClixml =
+    'before\n' +
+    '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
+    '<Obj S="progress" RefId="0"><MS><AV>Working</AV></MS></Obj>' +
+    '<S S="Error">Real error</S></Objs>';
+  const strippedMixed = stripPowerShellClixmlProgress(mixedClixml);
+  assert.ok(!strippedMixed.includes('S="progress"'));
+  assert.ok(strippedMixed.includes('<S S="Error">Real error</S>'));
+  assert.ok(strippedMixed.startsWith('before\n'));
+
+  const sanitizer = createPowerShellStderrSanitizer(true);
+  let streamed = '';
+  for (const part of [
+    progressOnlyClixml.slice(0, 12),
+    progressOnlyClixml.slice(12, 40),
+    progressOnlyClixml.slice(40),
+  ]) {
+    streamed += sanitizer.push(part);
+  }
+  streamed += sanitizer.flush();
+  assert.equal(streamed, '');
+
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'eterx-terminal-output-'));
   const filename = path.join(root, 'large-source.txt');
   try {
@@ -70,7 +109,24 @@ async function main(): Promise<void> {
     });
     assert.equal(emptyResult.success, true, emptyResult.stderr);
     assert.equal(emptyResult.stdout, '');
+    assert.equal(emptyResult.stderr, '');
     assert.equal(emptyResult.message, 'Command completed successfully with no output.');
+
+    if (process.platform === 'win32') {
+      const progressResult: any = await workspaceRunCommandTool.execute({
+        command: "$ProgressPreference = 'Continue'; Write-Progress -Activity 'Test' -Completed",
+        cwd: root,
+      }, {
+        workspaceRoot: root,
+        workspacePath: root,
+        allowedPaths: [root],
+        projectId: 'terminal-output-policy-test',
+      });
+      assert.equal(progressResult.success, true, progressResult.stderr);
+      assert.equal(progressResult.stdout, '');
+      assert.equal(progressResult.stderr, '');
+      assert.equal(progressResult.message, 'Command completed successfully with no output.');
+    }
 
     await fs.writeFile(filename, source, 'utf8');
     const quoted = filename.replace(/'/g, "''");

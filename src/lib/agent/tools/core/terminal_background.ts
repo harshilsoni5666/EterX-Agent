@@ -12,7 +12,7 @@ import {
   terminalTimeoutNote
 } from './terminal_timeout';
 import { authorizeToolCommand } from '../security/command_broker';
-import { buildTerminalShellInvocation } from './shell_resolver';
+import { buildTerminalShellInvocation, isPowerShellShell } from './shell_resolver';
 import { getEterxWorkspaceDir } from '../../storage-paths';
 import { managedWorkspaces } from '../../workspace/managed';
 import { resolveTerminalOutputKind, terminalOutputPageChars, type TerminalOutputKind } from '../../source-read-policy';
@@ -396,10 +396,15 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
 
     const stdoutDecoder = new StringDecoder('utf8');
     const stderrDecoder = new StringDecoder('utf8');
+    const stderrSanitizer = createPowerShellStderrSanitizer(
+      isPowerShellShell(task.shell) || /\b(?:powershell|pwsh)(?:\.exe)?\b/i.test(task.command),
+    );
     let decodersFlushed = false;
     const onData = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
       if (decodersFlushed) return;
-      const text = stream === 'stdout' ? stdoutDecoder.write(chunk) : stderrDecoder.write(chunk);
+      const rawText = stream === 'stdout' ? stdoutDecoder.write(chunk) : stderrDecoder.write(chunk);
+      const text = stream === 'stderr' ? stderrSanitizer.push(rawText) : rawText;
+      if (!text) return;
       appendTaskOutput(task, stream, text);
       scheduleTaskFlush(task, options.traceThrottleMs || DEFAULT_TRACE_THROTTLE_MS);
       scheduleTaskStatusPersist(task);
@@ -408,7 +413,8 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
       if (decodersFlushed) return;
       decodersFlushed = true;
       appendTaskOutput(task, 'stdout', stdoutDecoder.end());
-      appendTaskOutput(task, 'stderr', stderrDecoder.end());
+      const remainingStderr = stderrSanitizer.push(stderrDecoder.end()) + stderrSanitizer.flush();
+      appendTaskOutput(task, 'stderr', remainingStderr);
     };
 
     task.stop = (exitCode = 143) => {
@@ -1447,4 +1453,198 @@ function isProcessAlive(pid: number): boolean {
     // signal it. Treating that as dead creates false failures after restarts.
     return error?.code === 'EPERM';
   }
+}
+
+const POWERSHELL_CLIXML_HEADER = '#< CLIXML';
+const POWERSHELL_CLIXML_OPEN = '<Objs';
+const POWERSHELL_CLIXML_CLOSE = '</Objs>';
+const MAX_CLIXML_BUFFER_CHARS = 128_000;
+
+function findClixmlObjsStart(text: string, fromIndex: number): { index: number; incomplete: boolean } | null {
+  let cursor = fromIndex;
+  while (cursor < text.length) {
+    const index = text.indexOf(POWERSHELL_CLIXML_OPEN, cursor);
+    if (index === -1) return null;
+    const nextPos = index + POWERSHELL_CLIXML_OPEN.length;
+    if (nextPos === text.length) return { index, incomplete: true };
+    const nextChar = text[nextPos];
+    if (nextChar === ' ' || nextChar === '\t' || nextChar === '\r' || nextChar === '\n' || nextChar === '>') {
+      return { index, incomplete: false };
+    }
+    cursor = nextPos;
+  }
+  return null;
+}
+
+function trailingClixmlPrefixLength(text: string): number {
+  const candidates = [POWERSHELL_CLIXML_HEADER, POWERSHELL_CLIXML_OPEN];
+  const maxCheck = Math.min(text.length, Math.max(...candidates.map(c => c.length)) - 1);
+  for (let len = maxCheck; len >= 1; len--) {
+    const tail = text.slice(text.length - len);
+    if (candidates.some(candidate => candidate.startsWith(tail))) return len;
+  }
+  return 0;
+}
+
+function findMatchingObjEnd(inner: string, afterOpenTagIndex: number): number {
+  const tagPattern = /<\/?Obj(?=[\s>/])/g;
+  tagPattern.lastIndex = afterOpenTagIndex;
+  let depth = 1;
+  while (depth > 0) {
+    const match = tagPattern.exec(inner);
+    if (!match) return -1;
+    const tagEnd = inner.indexOf('>', match.index + match[0].length);
+    if (tagEnd === -1) return -1;
+    if (match[0] === '</Obj') {
+      depth -= 1;
+    } else if (inner[tagEnd - 1] !== '/') {
+      depth += 1;
+    }
+    tagPattern.lastIndex = tagEnd + 1;
+    if (depth === 0) return tagEnd + 1;
+  }
+  return -1;
+}
+
+function stripProgressObjectsFromEnvelope(envelope: string): string | null {
+  const openTagEnd = envelope.indexOf('>');
+  const closeStart = envelope.lastIndexOf(POWERSHELL_CLIXML_CLOSE);
+  if (openTagEnd === -1 || closeStart <= openTagEnd) return null;
+
+  const openTag = envelope.slice(0, openTagEnd + 1);
+  const inner = envelope.slice(openTagEnd + 1, closeStart);
+  const objPattern = /<Obj(?=[\s>/])/g;
+  let kept = '';
+  let pos = 0;
+
+  while (pos < inner.length) {
+    objPattern.lastIndex = pos;
+    const match = objPattern.exec(inner);
+    if (!match) {
+      kept += inner.slice(pos);
+      break;
+    }
+    kept += inner.slice(pos, match.index);
+    const tagEnd = inner.indexOf('>', match.index + 4);
+    if (tagEnd === -1) return null;
+    const objOpenTag = inner.slice(match.index, tagEnd + 1);
+    const objEnd = inner[tagEnd - 1] === '/' ? tagEnd + 1 : findMatchingObjEnd(inner, tagEnd + 1);
+    if (objEnd === -1) return null;
+    const isProgress = /\sS=(?:"progress"|'progress')(?=[\s/>])/i.test(objOpenTag);
+    if (!isProgress) kept += inner.slice(match.index, objEnd);
+    pos = objEnd;
+  }
+
+  return kept.trim().length === 0 ? '' : `${openTag}${kept}${POWERSHELL_CLIXML_CLOSE}`;
+}
+
+function sanitizePowerShellClixmlChunk(input: string, final: boolean): { emit: string; rest: string } {
+  let out = '';
+  let cursor = 0;
+
+  while (cursor < input.length) {
+    const headerIdx = input.indexOf(POWERSHELL_CLIXML_HEADER, cursor);
+    const objsMatch = findClixmlObjsStart(input, cursor);
+    const objsIdx = objsMatch ? objsMatch.index : -1;
+
+    if (headerIdx === -1 && objsIdx === -1) {
+      const tail = input.slice(cursor);
+      const holdLen = final ? 0 : trailingClixmlPrefixLength(tail);
+      out += tail.slice(0, tail.length - holdLen);
+      return { emit: out, rest: tail.slice(tail.length - holdLen) };
+    }
+
+    let blockStart: number;
+    let objsStart: number;
+    let objsIncomplete = false;
+
+    if (headerIdx !== -1 && (objsIdx === -1 || headerIdx < objsIdx)) {
+      out += input.slice(cursor, headerIdx);
+      const afterHeaderStart = headerIdx + POWERSHELL_CLIXML_HEADER.length;
+      const wsMatch = input.slice(afterHeaderStart).match(/^(?:[ \t]*\r?\n[ \t]*)?/);
+      const afterWsStart = afterHeaderStart + (wsMatch ? wsMatch[0].length : 0);
+
+      if (afterWsStart === input.length || (!final && POWERSHELL_CLIXML_OPEN.startsWith(input.slice(afterWsStart)))) {
+        if (!final) return { emit: out, rest: input.slice(headerIdx) };
+        out += input.slice(headerIdx);
+        return { emit: out, rest: '' };
+      }
+
+      const headerObjs = findClixmlObjsStart(input, afterWsStart);
+      if (!headerObjs || headerObjs.index !== afterWsStart) {
+        out += POWERSHELL_CLIXML_HEADER;
+        cursor = afterHeaderStart;
+        continue;
+      }
+
+      blockStart = headerIdx;
+      objsStart = afterWsStart;
+      objsIncomplete = headerObjs.incomplete;
+    } else {
+      out += input.slice(cursor, objsIdx);
+      blockStart = objsIdx;
+      objsStart = objsIdx;
+      objsIncomplete = Boolean(objsMatch?.incomplete);
+    }
+
+    const closeIdx = objsIncomplete ? -1 : input.indexOf(POWERSHELL_CLIXML_CLOSE, objsStart);
+    if (closeIdx === -1) {
+      if (!final && input.length - blockStart < MAX_CLIXML_BUFFER_CHARS) {
+        return { emit: out, rest: input.slice(blockStart) };
+      }
+      out += input.slice(blockStart);
+      return { emit: out, rest: '' };
+    }
+
+    const envelopeEnd = closeIdx + POWERSHELL_CLIXML_CLOSE.length;
+    const cleaned = stripProgressObjectsFromEnvelope(input.slice(objsStart, envelopeEnd));
+    if (cleaned === null) {
+      out += input.slice(blockStart, envelopeEnd);
+      cursor = envelopeEnd;
+    } else if (cleaned === '') {
+      // Remove any single line break immediately following a progress-only CLIXML block.
+      const trailingNl = input.slice(envelopeEnd).match(/^\r?\n/);
+      cursor = envelopeEnd + (trailingNl ? trailingNl[0].length : 0);
+    } else {
+      out += input.slice(blockStart, objsStart) + cleaned;
+      cursor = envelopeEnd;
+    }
+  }
+
+  return { emit: out, rest: '' };
+}
+
+/**
+ * Strip PowerShell CLIXML progress records (`<Obj S="progress">`) from stderr
+ * while leaving errors, warnings, and plain stderr text intact.
+ */
+export function stripPowerShellClixmlProgress(text: string): string {
+  if (!text) return '';
+  return sanitizePowerShellClixmlChunk(text, true).emit;
+}
+
+/**
+ * Create a chunked stderr sanitizer so CLIXML progress envelopes split across
+ * stream buffers are removed cleanly before terminal output is recorded.
+ */
+export function createPowerShellStderrSanitizer(enabled: boolean): {
+  push: (text: string) => string;
+  flush: () => string;
+} {
+  let pending = '';
+  return {
+    push(text: string): string {
+      if (!text) return '';
+      if (!enabled) return text;
+      const { emit, rest } = sanitizePowerShellClixmlChunk(pending + text, false);
+      pending = rest;
+      return emit;
+    },
+    flush(): string {
+      if (!pending) return '';
+      const { emit } = sanitizePowerShellClixmlChunk(pending, true);
+      pending = '';
+      return emit;
+    },
+  };
 }
