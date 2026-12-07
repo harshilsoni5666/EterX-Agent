@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, CircleAlert, FolderGit2, GitBranch, GitFork, GitPullRequest, RefreshCw } from 'lucide-react';
+import { ChevronDown, CircleAlert, FolderClosed, FolderGit2, GitBranch, GitFork, GitPullRequest, RefreshCw } from 'lucide-react';
 import { GIT_CHANGED_EVENT, readGit, selectGitRemote } from '../../../lib/git/client';
 import type { GitRepository } from '../../../lib/git/types';
 import type { DevelopmentLink } from '../../../lib/development/links';
@@ -48,6 +48,7 @@ export function DevelopmentPage({
   const scopeIdentity = developmentScopeResetKey(chatId, defaultFolder);
   const previousScopeIdentity = useRef(scopeIdentity);
   const picker = useRef<HTMLDivElement>(null);
+  const pickerMenu = useRef<HTMLDivElement>(null);
   const refreshRepository = useCallback(() => setRevision(value => value + 1), []);
 
   useEffect(() => {
@@ -99,10 +100,13 @@ export function DevelopmentPage({
       return;
     }
     const dismiss = (event: PointerEvent) => {
-      if (event.target instanceof Node && !picker.current?.contains(event.target)) setPickerOpen(false);
+      if (!(event.target instanceof Node)) return;
+      if (!picker.current?.contains(event.target) && !pickerMenu.current?.contains(event.target)) {
+        setPickerOpen(false);
+      }
     };
-    document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
   }, [active, pickerOpen]);
 
   const selectFolder = (path: string | null) => {
@@ -133,20 +137,31 @@ export function DevelopmentPage({
     <section className={`eterx-git ${styles.page}`} aria-label={developmentViewNames[view]}>
       <div className={styles.toolbar}>
         <div ref={picker} className={styles.project}>
-          <button className={styles.scopeButton} type="button" aria-expanded={pickerOpen}
+          <button className={styles.scopeButton} type="button" aria-haspopup="dialog" aria-expanded={pickerOpen}
             aria-label={folder ? `Repository folder · ${projectFolderName(folder)}` : 'Choose repository folder'}
             title={folder || undefined} disabled={!gitEnabled} onClick={() => setPickerOpen(open => !open)}>
-            <FolderGit2 size={16} aria-hidden="true" />
+            <FolderClosed size={15} strokeWidth={1.85} aria-hidden="true" />
             <span>{folder ? projectFolderName(folder) : 'Choose repository'}</span>
-            <ChevronDown size={13} aria-hidden="true" />
+            <ChevronDown size={13} className={styles.chevron} aria-hidden="true" />
           </button>
           {pickerOpen && active && (
-            <ProjectFolderPicker appearance className={styles.folderPicker} workspacePath={folder || null}
-              workspaceName={projectFolderName(folder)} locked={!gitEnabled} onSelect={selectFolder} onBrowse={browse}
+            <ProjectFolderPicker
+              workspacePath={folder || null}
+              workspaceName={projectFolderName(folder)}
+              locked={!gitEnabled}
+              allowClear={false}
+              absoluteOnly
+              browseLabel="Browse folders…"
+              portalAnchorRef={picker}
+              menuRef={pickerMenu}
+              portalAlign="start"
+              onSelect={selectFolder}
+              onBrowse={browse}
               onClose={() => {
                 setPickerOpen(false);
                 picker.current?.querySelector('button')?.focus({ preventScroll: true });
-              }} />
+              }}
+            />
           )}
         </div>
         {repository && repository.remotes.length > 0 && (

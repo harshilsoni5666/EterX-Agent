@@ -1,13 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
+import { AlertCircle, Archive, ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, CircleDot, Copy, ExternalLink, FileDiff, FolderClosed, FolderOpen, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, History, Loader2, Minus, Plus, RefreshCw, RotateCcw, Search, TerminalSquare, Trash2, UserRound, X } from 'lucide-react';
 import type { DevelopmentLink } from '../../lib/development/links';
 import type { DevelopmentWorkspaceActions } from '../../lib/development/worktree-context';
 import { WorkspaceIssues } from './workspace-development/issues';
 import { WorkspacePullRequests } from './workspace-development/pull-requests';
-import { DevSelect } from './workspace-development/dev-controls';
 import { GitPaneSkeleton } from './workspace-development/skeletons';
+import { ProjectFolderPicker, projectFolderName, useProjectFolderBrowse } from '../layout/project-folder-picker';
+import { isAbsolutePathLike } from '../../lib/path-utils';
 import { CHAT_GIT_COMMIT_EVENT, GIT_CHANGED_EVENT, mutateGit, readGit, selectGitRemote, useGitPreferences } from '../../lib/git/client';
 import type { GitBranch as Branch, GitCommit, GitDiff, GitFile, GitMutation, GitStash, GitStatus, GitView } from '../../lib/git/types';
 import { addWorkspaceTab, openWorkspaceReview, updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
@@ -115,8 +116,9 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
   const [remoteUrl, setRemoteUrl] = useState('');
   const [identity, setIdentity] = useState<{ root: string; name: string; email: string } | null>(null);
   const [identityLoading, setIdentityLoading] = useState(false);
-  const [folderInput, setFolderInput] = useState('');
-  const [showFolderInput, setShowFolderInput] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const folderAnchor = useRef<HTMLDivElement>(null);
+  const folderMenu = useRef<HTMLDivElement>(null);
   const [fileLimit, setFileLimit] = useState(150);
   const currentStatus = status?.key === root ? status.data : null;
   const current = currentStatus?.available ? currentStatus : null;
@@ -301,12 +303,36 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
       await createTerminal(owner, current?.root || root || undefined);
     } catch (error) { setFeedback({ error: true, text: messageOf(error) }); }
   };
-  const chooseFolder = async () => {
-    const api = (window as any).electronAPI;
-    if (!api?.selectFolder) { setShowFolderInput(value => !value); return; }
-    try { const next = await api.selectFolder(); if (typeof next === 'string' && next) { onAddFolder(next); setSelectedRoot(next); setLinkedItem(undefined); } }
-    catch (error) { setFeedback({ error: true, text: messageOf(error) }); }
-  };
+  const applyFolder = useCallback((path: string | null) => {
+    if (!path) return;
+    onAddFolder(path);
+    setSelectedRoot(path);
+    setLinkedItem(undefined);
+  }, [onAddFolder]);
+  const folderLocked = !!busy || !!workspacePath || !(isActive && visible);
+  const browseFolder = useProjectFolderBrowse(
+    owner,
+    root || null,
+    folderLocked,
+    applyFolder,
+    () => setFeedback({ error: true, text: 'Could not open that folder. Choose or paste an absolute path.' }),
+    isAbsolutePathLike,
+  );
+  useEffect(() => {
+    if (!folderPickerOpen) return;
+    if (folderLocked) {
+      setFolderPickerOpen(false);
+      return;
+    }
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (!folderAnchor.current?.contains(event.target) && !folderMenu.current?.contains(event.target)) {
+        setFolderPickerOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [folderLocked, folderPickerOpen]);
   const editIdentity = async () => {
     if (!current || identityLoading) return;
     if (identity) { setIdentity(null); return; }
@@ -374,30 +400,46 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
 
   return <div className="eterx-git" aria-label="Git workspace" aria-busy={!!busy}>
     <div className="eterx-git-toolbar">
-      <FolderOpen size={15} />
-      <DevSelect
-        ariaLabel="Repository folder"
-        placeholder="Choose a folder"
-        value={root}
-        disabled={!!busy || !!workspacePath}
-        active={isActive && visible}
-        triggerClassName="eterx-git-folder-select"
-        options={[
-          ...(!root ? [{ value: '', label: 'Choose a folder' }] : []),
-          ...[...new Set([root, ...roots].filter(Boolean))].map(folder => ({
-            value: folder,
-            label: basename(folder),
-            description: folder,
-          })),
-        ]}
-        onValueChange={next => { setSelectedRoot(next); setLinkedItem(undefined); }}
-      />
-      {!workspacePath && <Tooltip text="Choose repository folder" showOnFocus><button className="eterx-git-icon-button" aria-label="Choose repository folder" disabled={!!busy} onClick={() => void chooseFolder()}><Plus size={16} /></button></Tooltip>}
+      <div ref={folderAnchor} className="eterx-git-folder-picker">
+        <button
+          type="button"
+          className="eterx-git-folder-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={folderPickerOpen}
+          aria-label={root ? `Repository folder · ${projectFolderName(root)}` : 'Choose repository folder'}
+          title={root || 'Choose repository folder'}
+          disabled={!!busy || !!workspacePath}
+          onClick={() => setFolderPickerOpen(open => !open)}
+        >
+          <FolderClosed size={14} strokeWidth={1.85} aria-hidden="true" />
+          <span>{root ? projectFolderName(root) : 'Choose a folder'}</span>
+          <ChevronDown size={12} className="eterx-git-folder-chevron" aria-hidden="true" />
+        </button>
+        {folderPickerOpen && !folderLocked && (
+          <ProjectFolderPicker
+            workspacePath={root || null}
+            workspaceName={projectFolderName(root)}
+            locked={folderLocked}
+            allowClear={false}
+            absoluteOnly
+            browseLabel="Browse folders…"
+            extraFolders={roots}
+            portalAnchorRef={folderAnchor}
+            menuRef={folderMenu}
+            portalAlign="start"
+            onSelect={applyFolder}
+            onBrowse={() => void browseFolder()}
+            onClose={() => {
+              setFolderPickerOpen(false);
+              folderAnchor.current?.querySelector('button')?.focus({ preventScroll: true });
+            }}
+          />
+        )}
+      </div>
       <Tooltip text="Refresh Git" showOnFocus><button className="eterx-git-icon-button" aria-label="Refresh Git" disabled={!!busy || loading || !root} onClick={refresh}><RefreshCw size={15} className={loading ? 'animate-spin' : ''} /></button></Tooltip>
       {current && <Tooltip text="Commit author settings" showOnFocus><button className="eterx-git-icon-button" aria-label="Commit author settings" disabled={!!busy || identityLoading} onClick={() => void editIdentity()}>{identityLoading ? <Loader2 size={15} className="animate-spin" /> : <UserRound size={15} />}</button></Tooltip>}
       <Tooltip text="Open repository terminal" showOnFocus><button className="eterx-git-icon-button" aria-label="Open repository terminal" disabled={!root} onClick={() => void openTerminal()}><TerminalSquare size={15} /></button></Tooltip>
     </div>
-    {showFolderInput && <form className="eterx-git-inline-form" onSubmit={event => { event.preventDefault(); const next = folderInput.trim(); if (next) { onAddFolder(next); setSelectedRoot(next); setLinkedItem(undefined); setShowFolderInput(false); } }}><input autoFocus aria-label="Absolute repository folder" placeholder="Absolute folder path" value={folderInput} onChange={event => setFolderInput(event.target.value)} /><button type="submit">Open</button></form>}
     {root && <div className="eterx-git-root" aria-description={current?.root || root}>{current?.root || root}</div>}
     {identity && identity.root === current?.root && <form className="eterx-git-form" onSubmit={event => { event.preventDefault(); if (!locked) void perform(action('set-identity', { name: identity.name, email: identity.email }), 'Saving identity…'); }}><label>Commit author<input autoFocus value={identity.name} maxLength={200} disabled={!!busy} onChange={event => setIdentity({ ...identity, name: event.target.value })} required /></label><label>Commit email<input type="email" value={identity.email} maxLength={320} disabled={!!busy} onChange={event => setIdentity({ ...identity, email: event.target.value })} required /></label><p>This identity appears in commits. Saving overrides the identity for this repository only.</p><div className="eterx-git-form-actions"><button type="button" onClick={() => setIdentity(null)}>Cancel</button><button className="eterx-git-primary" disabled={locked || !identity.name.trim() || !identity.email.trim()}>Save identity</button></div></form>}
     {(rootError || statusError) && <div className="eterx-git-notice is-error" role="alert"><AlertCircle size={15} /><span>{statusError || rootError}</span><button onClick={refresh} disabled={loading}>Retry</button></div>}
@@ -407,7 +449,7 @@ export function WorkspaceGit({ owner, chatId, tab, isActive, workspacePath, root
       <strong>{confirmation.title}</strong><p>{confirmation.detail}</p><div><button autoFocus onClick={() => setConfirmation(null)}>Cancel</button><button className="eterx-git-primary" disabled={!!busy || !!statusError || loading} onClick={() => void perform(confirmation.input, confirmation.label + '…')}>{confirmation.label}</button></div>
     </section>}
 
-    {!root ? <div className="eterx-git-placeholder"><GitBranch size={30} strokeWidth={1.4} /><h3>Your repository, within reach</h3><p>{rootsLoading ? 'Finding your workspace folders…' : 'Choose a project to review changes, create commits, and manage branches.'}</p>{!rootsLoading && <button className="eterx-git-button" onClick={() => void chooseFolder()}><FolderOpen size={15} />Choose project folder</button>}</div>
+    {!root ? <div className="eterx-git-placeholder"><GitBranch size={30} strokeWidth={1.4} /><h3>Your repository, within reach</h3><p>{rootsLoading ? 'Finding your workspace folders…' : 'Choose a project to review changes, create commits, and manage branches.'}</p>{!rootsLoading && <button className="eterx-git-button" onClick={() => void browseFolder()}><FolderOpen size={15} />Choose project folder</button>}</div>
       : !currentStatus ? (loading
         ? <GitPaneSkeleton mode="repo" label="Reading repository…" />
         : <div className="eterx-git-placeholder"><p>Refresh to read this repository.</p></div>)

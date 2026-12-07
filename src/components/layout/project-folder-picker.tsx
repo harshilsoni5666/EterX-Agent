@@ -30,6 +30,16 @@ export function ProjectPickerSearch({ value, onChange, autoFocus = false, placeh
         value={value}
         onChange={event => onChange(event.target.value)}
       />
+      {value && (
+        <button
+          type="button"
+          className={styles.clear}
+          aria-label="Clear project search"
+          onClick={() => onChange('')}
+        >
+          <X size={13} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      )}
     </label>
   );
 }
@@ -79,7 +89,23 @@ export function useProjectFolderBrowse(owner: string, workspacePath: string | nu
   }, []);
 }
 
-export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSelect, onBrowse, onClose, portalAnchorRef, menuRef, className, appearance = false }: {
+export function ProjectFolderPicker({
+  workspacePath,
+  workspaceName,
+  locked,
+  onSelect,
+  onBrowse,
+  onClose,
+  portalAnchorRef,
+  menuRef,
+  portalAlign = 'center',
+  className,
+  appearance = false,
+  allowClear = !appearance,
+  browseLabel = appearance ? 'Browse folders…' : 'New project',
+  extraFolders = [],
+  absoluteOnly = Boolean(appearance),
+}: {
   workspacePath: string | null;
   workspaceName: string;
   locked: boolean;
@@ -88,8 +114,13 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
   onClose: () => void;
   portalAnchorRef?: RefObject<HTMLElement | null>;
   menuRef?: RefObject<HTMLDivElement | null>;
+  portalAlign?: 'center' | 'start';
   className?: string;
   appearance?: boolean;
+  allowClear?: boolean;
+  browseLabel?: string;
+  extraFolders?: string[];
+  absoluteOnly?: boolean;
 }) {
   const [search, setSearch] = useState('');
   const [recentProjects, setRecentProjects] = useState(readRecentProjects);
@@ -99,17 +130,18 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
   const pathKey = normalizePathForComparison(workspacePath || '');
   const query = search.trim().toLowerCase();
   const pastedPath = search.trim();
-  const looksLikePath = appearance ? isAbsolutePathLike(pastedPath) : /[/\\]/.test(pastedPath);
+  const looksLikePath = absoluteOnly ? isAbsolutePathLike(pastedPath) : /[/\\]/.test(pastedPath);
   const folders = [
     ...(workspacePath ? [{ path: workspacePath, name: workspaceName }] : []),
+    ...extraFolders.filter(Boolean).map(path => ({ path, name: '' })),
     ...recentProjects,
   ];
-  const projects = labelProjectFolders(appearance ? folders.filter(folder => isAbsolutePathLike(folder.path)) : folders)
+  const projects = labelProjectFolders(absoluteOnly ? folders.filter(folder => isAbsolutePathLike(folder.path)) : folders)
     .filter(project => project.label.toLowerCase().includes(query) || project.path.toLowerCase().includes(query));
 
   const select = (path: string | null) => {
     if (locked) return;
-    if (appearance || !path || normalizePathForComparison(path) !== pathKey) {
+    if (absoluteOnly || !path || normalizePathForComparison(path) !== pathKey) {
       if (path) rememberProject(path);
       onSelect(path);
     }
@@ -168,9 +200,9 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
       </div>
       <div className={styles.actions}>
         <button type="button" disabled={locked} className={styles.row + ' ' + styles.action} onClick={() => { onClose(); onBrowse(); }}>
-          <Plus className={styles.icon} strokeWidth={1.8} aria-hidden="true" /><span>{appearance ? 'Browse folders…' : 'New project'}</span>
+          <Plus className={styles.icon} strokeWidth={1.8} aria-hidden="true" /><span>{browseLabel}</span>
         </button>
-        {!appearance && <button type="button" disabled={locked} className={styles.row + ' ' + styles.action} aria-pressed={!workspacePath} onClick={() => select(null)}>
+        {allowClear && <button type="button" disabled={locked} className={styles.row + ' ' + styles.action} aria-pressed={!workspacePath} onClick={() => select(null)}>
           <X className={styles.icon} strokeWidth={1.8} aria-hidden="true" /><span className={styles.label}>Don&apos;t work in a project</span>
           {!workspacePath && <Check className={styles.check} strokeWidth={2} aria-hidden="true" />}
         </button>}
@@ -189,10 +221,11 @@ export function ProjectFolderPicker({ workspacePath, workspaceName, locked, onSe
   return (
     <AdaptiveMenu
       fade
-      className={styles.surface + ' ' + styles.popover}
+      className={[styles.surface, styles.popover, className].filter(Boolean).join(' ')}
       data-project-picker=""
       heightLimit={360}
       minPreferredSpace={160}
+      portalAlign={portalAlign}
       portalAnchorRef={portalAnchorRef}
       menuRef={menuRef}
       role="dialog"

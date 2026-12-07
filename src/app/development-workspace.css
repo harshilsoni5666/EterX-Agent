@@ -754,11 +754,11 @@
   color: var(--ws-text);
 }
 
-.eterx-dev-check-jobs svg {
+.eterx-dev-check-jobs-btn svg {
   transition: transform 150ms ease;
 }
 
-.eterx-dev-check-jobs.is-open svg {
+.eterx-dev-check-jobs-btn.is-open svg {
   transform: rotate(180deg);
 }
 
@@ -811,13 +811,67 @@
   color: var(--ws-text);
 }
 
-.eterx-git-folder-select {
+.eterx-git-folder-picker {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  max-width: none;
+}
+
+.eterx-git .eterx-git-folder-trigger {
+  width: 100%;
+  min-width: 0;
   height: 30px;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 0 9px;
+  border: 1px solid var(--ws-border);
+  border-radius: 9px;
+  background: var(--ws-surface);
+  color: var(--ws-text);
   font-size: 12.5px;
   font-weight: 600;
+  text-align: left;
+}
+
+.eterx-git .eterx-git-folder-trigger:hover:not(:disabled),
+.eterx-git .eterx-git-folder-trigger[aria-expanded="true"] {
+  background: var(--ws-hover);
+  border-color: color-mix(in srgb, var(--ws-border) 65%, var(--ws-accent, #7aa2ff) 35%);
+}
+
+.eterx-git .eterx-git-folder-trigger:focus-visible {
+  outline: 1px solid var(--ws-muted);
+  outline-offset: 1px;
+}
+
+.eterx-git .eterx-git-folder-trigger:disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.eterx-git .eterx-git-folder-trigger > svg:first-child {
+  flex: 0 0 auto;
+  color: var(--ws-muted);
+}
+
+.eterx-git .eterx-git-folder-trigger > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.eterx-git-folder-chevron {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--ws-muted);
+  transition: transform 150ms ease, color 150ms ease;
+}
+
+.eterx-git-folder-trigger[aria-expanded="true"] .eterx-git-folder-chevron {
+  transform: rotate(180deg);
+  color: var(--ws-text);
 }
 
 

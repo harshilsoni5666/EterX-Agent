@@ -79,6 +79,15 @@
   color: var(--ws-muted);
 }
 
+.chevron {
+  transition: transform 150ms ease, color 150ms ease;
+}
+
+.scopeButton[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+  color: var(--ws-text);
+}
+
 .scopeButton span,
 .branch span {
   overflow: hidden;
@@ -108,26 +117,6 @@
 
 .refresh {
   margin-left: auto;
-}
-
-.folderPicker {
-  position: absolute;
-  z-index: 5;
-  top: calc(100% + 6px);
-  left: 0;
-  width: min(304px, calc(100cqw - 26px));
-  padding: 6px;
-  overflow: hidden;
-  border: 1px solid var(--ws-border);
-  border-radius: 13px;
-  background: var(--ws-bg);
-  box-shadow: 0 12px 32px rgb(0 0 0 / .24);
-}
-
-.folderPicker :global(.eterx-status-popout-project) {
-  display: flex;
-  flex-direction: column;
-  max-width: 100%;
 }
 
 .page :is(.scopeButton, .remote):focus-within {

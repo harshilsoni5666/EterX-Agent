@@ -56,7 +56,7 @@ export function PullChecksSection({ scope, context, pull, active, version, onUpd
     {data.runs.length > 0 && <section aria-label={context.target.provider === 'github' ? 'Actions workflows' : 'Pipelines'}>
       <h3>{context.target.provider === 'github' ? 'Actions workflows' : 'Pipelines'}</h3>
       <div className="eterx-dev-check-list">{data.runs.map(item => <div key={item.id}>
-        <CheckRow check={item}><button type="button" className={`eterx-git-button eterx-dev-check-jobs${run === item.id ? ' is-open' : ''}`} aria-expanded={run === item.id} onClick={() => setRun(value => value === item.id ? '' : item.id)}><ChevronDown size={13} />Jobs</button></CheckRow>
+        <CheckRow check={item}><button type="button" className={`eterx-git-button eterx-dev-check-jobs-btn${run === item.id ? ' is-open' : ''}`} aria-expanded={run === item.id} onClick={() => setRun(value => value === item.id ? '' : item.id)}><ChevronDown size={13} />Jobs</button></CheckRow>
         {run === item.id && <CheckJobs key={run + ':' + pull.headSha} scope={scope} context={context} pull={pull} run={item}
           active={active} version={version} onUpdated={message => { result.refresh(); onUpdated(message); }} />}
       </div>)}</div>
