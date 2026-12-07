@@ -2,7 +2,7 @@
 
 import { memo, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { Bot, Cable, CalendarCheck2, CircleAlert, Gauge, GitPullRequest, House, type LucideProps } from 'lucide-react';
+import { Cable, CalendarCheck2, CircleAlert, Gauge, GitPullRequest, House, Users, type LucideProps } from 'lucide-react';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { developmentViewNames, type DevelopmentView } from '../../lib/development/types';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
@@ -37,7 +37,7 @@ function HomeIcon(props: LucideProps) {
 const primaryViews = [
   { view: 'chat', label: 'Home', Icon: HomeIcon },
   { view: 'projects', label: 'Tasks', Icon: CalendarCheck2 },
-  { view: 'agents', label: 'Agents', Icon: Bot },
+  { view: 'agents', label: 'Agents', Icon: Users },
   { view: 'channels', label: 'Channels', Icon: Cable },
 ] as const;
 
