@@ -2340,8 +2340,8 @@ export const Sidebar = React.memo<SidebarProps>(
     () => projectOptions.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
     [projectOptions, selectedProjectPath],
   );
-  const scopeLabel = focusMode && chatScope.kind === 'recents' ? 'Focus mode' : selectedImportFolder || activeProject?.label || 'All chats';
-  const ScopeIcon = focusMode && chatScope.kind === 'recents' ? ListFilter : chatScope.kind === 'recents' ? Layers : FolderClosed;
+  const scopeLabel = selectedImportFolder || activeProject?.label || 'All chats';
+  const ScopeIcon = chatScope.kind === 'recents' ? Layers : FolderClosed;
   const ScopeChevron = scopeMenuOpen ? ChevronUp : ChevronDown;
   const focusChats = React.useMemo(() => desktopFocus ? chats.filter(chat =>
     !navigationPreferences.archivedChats.has(chat.id) && chatMatchesScope(chat, chatScope)) : chats,
@@ -3380,7 +3380,7 @@ export const Sidebar = React.memo<SidebarProps>(
           />}
           <div ref={scopeMenuListRef} className={pickerStyles.list}>
             <SidebarScopeMenuItem
-              label={focusMode ? 'All projects' : 'All chats'}
+              label="All chats"
               icon={<Layers className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
               selected={(!focusMode || desktopFocus) && chatScope.kind === 'recents'}
               onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
@@ -3789,7 +3789,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 className="eterx-focus-empty-action"
                 onClick={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
               >
-                Show all projects
+                Show all chats
               </button>
             )}
           </div>
@@ -4866,7 +4866,7 @@ export const Sidebar = React.memo<SidebarProps>(
                     }}
                   >
                     <Filter strokeWidth={1.75} aria-hidden="true" />
-                    <span className="truncate">{alreadyFiltered ? 'Show all projects' : `Filter by ${filterName}`}</span>
+                    <span className="truncate">{alreadyFiltered ? 'Show all chats' : `Filter by ${filterName}`}</span>
                   </button>
                 );
               })()}
