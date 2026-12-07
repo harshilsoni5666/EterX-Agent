@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
 import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, ArrowLeftRight, CornerUpRight } from 'lucide-react';
 import { InlineRunNotice } from './inline-run-notice';
+import { ChatFeedLoadingSkeleton } from './chat-feed-skeleton';
 import { UserMessageText } from './user-message-text';
 import { openChatImage } from './image-gallery';
 import { ChatMediaContext, ChatMediaOwnerContext, ChatMediaItem, findChatMedia } from './chat-media';
@@ -86,6 +87,8 @@ interface ChatFeedProps {
   onEditUserMessage?: (text: string) => void;
   isSubAgentTab?: boolean;
   liveState?: string;
+  isConversationLoading?: boolean;
+  conversationLoadingLabel?: string;
 }
 
 import { safeCopyTextToClipboard } from '../ui/copy-button';
@@ -2758,7 +2761,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   focusedQuestion,
   arrivingComposerRunId,
   arrivingFollowUpId,
-  ref, traceLogs: incomingTraceLogs, chatId, isThinking, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, workspacePath, media
+  ref, traceLogs: incomingTraceLogs, chatId, isThinking, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, isConversationLoading = false, conversationLoadingLabel, workspacePath, media
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
   const questionSource = useLiveChat(focusedQuestion?.ledger, focusedQuestion?.chatId || '');
@@ -3396,7 +3399,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       return `assistant:${ currentOwner }`;
     });
   })();
-  const isEmptyNewChatFeed = !hasFeedContent && !isThinking;
+  const showConversationSkeleton = !hasFeedContent && isConversationLoading && liveState !== 'connecting';
+  const isEmptyNewChatFeed = !hasFeedContent && !isThinking && !showConversationSkeleton;
   const navigateToTurn = (turn: { idx: number; responseIdx?: number | null }, turnIndex: number) => {
     const scrollToTurn = () => {
       const container = scrollContainerRef.current;
@@ -3596,6 +3600,13 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                   Connecting...
                 </ActivityShimmer>
               </div>
+            )}
+
+            {showConversationSkeleton && (
+              <ChatFeedLoadingSkeleton
+                isCompressed={isCompressed}
+                label={conversationLoadingLabel}
+              />
             )}
 
             {hasFeedContent && (
