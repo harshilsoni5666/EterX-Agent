@@ -241,6 +241,7 @@ export interface ChatInputProps {
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
   greeting: string;
   traceLogsLength: number;
+  suppressEmptyHome?: boolean;
   enteringConversation?: boolean;
   agentMode?: MainAgentMode;
   onModeChange?: (mode: MainAgentMode) => void;
@@ -847,7 +848,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   showVoiceControls = true,
   inputValue, inputValueRevision = 0, setInputValue, onInputValueChange, isThinking, canStop = false, dictation, handleSend, handleStop, handleSteer = () => { },
   approvalRunActive = isThinking,
-  toggleSpeech, attachments, setAttachments, greeting, traceLogsLength, enteringConversation,
+  toggleSpeech, attachments, setAttachments, greeting, traceLogsLength, suppressEmptyHome = false, enteringConversation,
   agentMode = 'think', onModeChange = () => { },
   thinkingLevel = 'low', onThinkingLevelChange = () => { },
   pinnedItems = [], setPinnedItems = () => { },
@@ -2264,7 +2265,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const liveAnimateState: any = { boxShadow: 'none' };
   const liveTransition: any = { duration: 0.2, ease: "easeOut" };
 
-  const isEmptyHome = traceLogsLength === 0 && liveState === 'idle';
+  const isEmptyHome = !suppressEmptyHome && traceLogsLength === 0 && liveState === 'idle';
   // New chats can already have a reserved/persisted ID while still showing
   // the centered empty composer. Anchor direction follows layout, not ID.
   const isNewChatHome = isEmptyHome;
@@ -2619,7 +2620,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           {!isLiveActive && <button type="button" disabled={managedWorkspace.busy} onClick={startLiveWithWorkspace} className="shrink-0 rounded-lg px-2 py-1 font-medium hover:bg-white/10">Retry Live</button>}
         </div>
       )}
-      {traceLogsLength === 0 && !isThinking && liveState === 'idle' && (
+      {isEmptyHome && !isThinking && (
           <div
             className={`absolute bottom-full left-1/2 -translate-x-1/2 flex flex-col items-center w-full pointer-events-none ${ isCompressed ? 'mb-4 max-w-[460px]' : 'mb-6 max-w-[660px]' }`}
           >

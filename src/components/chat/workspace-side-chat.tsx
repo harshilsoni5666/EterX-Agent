@@ -280,10 +280,12 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   return <FilePanelReveal value={() => actions.openMain(id)}><div className="eterx-conversation-layout eterx-workspace-side-layout">
     {proxyControls.enabled && <WorkspaceProxyControls key={id} chatId={id} controls={proxyControls} load={() => actionsRef.current.loadProxy(id)} send={(request, onProgress) => actionsRef.current.sendProxy(id, request, onProgress)} refreshRun={() => actionsRef.current.refreshProxyRun(id)} />}
     <div className="eterx-workspace-side-conversation eterx-conversation-pane">
-    <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
+    {historyStatus === 'unavailable' && (
+      <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
+    )}
     {proxyControls.enabled && proxyConnectionError && <div className="eterx-workspace-inline-error" role="alert">{proxyConnectionError}<button onClick={() => setProxyConnectionRevision(revision => revision + 1)}>Retry Proxy connection</button></div>}
     {error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}
-    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} />
+    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} isConversationLoading={historyLoading} conversationLoadingLabel="Loading conversation…" />
     <ChatInput
       {...controls}
       compacting={Boolean(controls.compacting || contextUsage?.compactionInProgress)}

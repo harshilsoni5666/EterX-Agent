@@ -39,6 +39,7 @@ import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../component
 import { ChatInput } from '../components/layout/chat-input';
 import { ChatFeed, type ChatFeedHandle, type FocusedQuestion } from '../components/chat/chat-feed';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
+import { resolveConversationSurfaceState } from '../lib/chat-loading-state';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
 import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
 import { useChatMedia, useChatMediaRevision } from '../components/chat/chat-media';
@@ -16490,15 +16491,25 @@ function DeepWorkUI() {
     if (lastComposerSend && !visibleComposerSend) setLastComposerSend(null);
   }, [lastComposerSend, visibleComposerSend]);
 
-  const isNewChatSurface =
-    activeView === 'chat' &&
-    !activeChatId &&
-    !requestedWindowChatId &&
-    traceLogs.length === 0 &&
-    liveState === 'idle';
-  const selectedConversationHistoryStatus = activeChatId && !activeSubAgentTab && !isThinking && traceLogs.length === 0
-    ? chatDetailStatuses.get(activeChatId) ?? 'ready'
-    : 'ready';
+  const activeChatDetailStatus = activeChatId ? chatDetailStatuses.get(activeChatId) ?? 'ready' : 'ready';
+  const {
+    selectedConversationHistoryStatus,
+    isConversationLoading,
+    conversationLoadingLabel,
+    suppressEmptyHome,
+    isNewChatSurface,
+  } = resolveConversationSurfaceState({
+    activeView,
+    activeChatId,
+    requestedWindowChatId,
+    activeSubAgentTab,
+    traceLogsLength: traceLogs.length,
+    isThinking,
+    liveState,
+    chatHistoryStatus,
+    activeChatDetailStatus,
+    activeChatSummaryOnly: activeWorkspaceChat?.summaryOnly,
+  });
 
   const handleClosedSidebarHandlePointerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -17865,16 +17876,18 @@ function DeepWorkUI() {
                     </AnimatePresence>
                     {startupReady && isNewChatSurface && <NewChatRipple key={newChatEntryId} containerRef={conversationPaneRef} />}
                     {requestedWindowChatId && !activeChatId && (
-                      chatHistoryStatus !== 'ready' ? (
+                      chatHistoryStatus === 'unavailable' ? (
                         <ChatHistoryNotice status={chatHistoryStatus} onRetry={retryChatHistory}
                           className="shrink-0 justify-center px-4 py-3 text-[var(--muted-foreground)]" />
-                      ) : !chats.some(chat => chat.id === requestedWindowChatId) && (
+                      ) : chatHistoryStatus === 'ready' && !chats.some(chat => chat.id === requestedWindowChatId) && (
                         <p role="status" className="shrink-0 px-4 py-3 text-center text-xs text-[var(--muted-foreground)]">This conversation is unavailable.</p>
                       )
                     )}
-                    {activeChatId && <ChatHistoryNotice status={selectedConversationHistoryStatus} conversation
-                      onRetry={() => { void hydrateChatHistory(activeChatId); }}
-                      className="shrink-0 justify-center px-4 py-3 text-[var(--muted-foreground)]" />}
+                    {activeChatId && selectedConversationHistoryStatus === 'unavailable' && (
+                      <ChatHistoryNotice status={selectedConversationHistoryStatus} conversation
+                        onRetry={() => { void hydrateChatHistory(activeChatId); }}
+                        className="shrink-0 justify-center px-4 py-3 text-[var(--muted-foreground)]" />
+                    )}
                     {proxyComposerError && !showProxyChat && (
                       <div role="alert" className="absolute inset-x-4 top-3 z-[70] mx-auto flex max-w-xl items-start gap-2 rounded-xl border border-red-400/20 bg-[var(--background)] px-3 py-2 text-[12px] leading-4 text-red-400">
                         <span className="min-w-0 flex-1 break-words">{proxyComposerError}</span>
@@ -17924,6 +17937,8 @@ function DeepWorkUI() {
                       isFeedActivityPaused={Boolean(selectedFeedPaused)}
                       isSubAgentTab={!!activeSubAgentTab}
                       liveState={isLiveSessionActive ? liveState : 'idle'}
+                      isConversationLoading={isConversationLoading}
+                      conversationLoadingLabel={conversationLoadingLabel}
                     />
 
                     <ChatInput
@@ -17946,6 +17961,7 @@ function DeepWorkUI() {
                       setAttachments={updateOwnedAttachments}
                       greeting={greeting}
                       traceLogsLength={traceLogs.length}
+                      suppressEmptyHome={suppressEmptyHome}
                       enteringConversation={visibleComposerSend?.fromFreshComposer}
                       agentMode={activeSubAgentTab ? activeSubAgentMode : agentMode}
                       onModeChange={handleAgentModeChange}
