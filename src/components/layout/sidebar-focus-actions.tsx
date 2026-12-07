@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { AlarmClock, AlarmClockOff, Calendar, Check, Clock3, Infinity as InfinityIcon, MessageCircleQuestionMark, Reply, Undo2, X } from 'lucide-react';
+import { AlarmClock, AlarmClockOff, Check, Clock3, MessageCircleQuestionMark, Reply, Undo2, X } from 'lucide-react';
 import { MAX_SERVER_RUN_SNOOZE_MS, resolveSnoozeOptions, type SnoozePresetId } from '../../lib/sidebar-snooze';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 
@@ -55,12 +55,18 @@ export function FocusRowSnoozeButton({
         triggerRef.current?.focus({ preventScroll: true });
       }
     };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      setMenuOpen(false);
+    };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.cancelAnimationFrame(frame);
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open, setMenuOpen]);
 
@@ -95,13 +101,17 @@ export function FocusRowSnoozeButton({
       {open && (
         <AdaptiveMenu
           portalAnchorRef={triggerRef}
+          portalAlign="start"
           menuRef={menuRef}
           heightLimit={320}
           role="menu"
           aria-label={`Snooze options for ${title}`}
-          className="eterx-sidebar-action-menu w-56 flex flex-col overflow-y-auto"
+          className="eterx-sidebar-action-menu w-[212px] flex flex-col overflow-y-auto"
           data-schedule-controls
           onClick={event => event.stopPropagation()}
+          onPointerDown={event => event.stopPropagation()}
+          onDoubleClick={event => event.stopPropagation()}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
           onKeyDown={event => {
             if (event.key === 'Tab') {
               setMenuOpen(false);
@@ -131,7 +141,6 @@ export function FocusRowSnoozeButton({
                   void onUnsnooze();
                 }}
               >
-                <AlarmClockOff size={14} strokeWidth={1.75} aria-hidden="true" />
                 <span>Wake now</span>
               </button>
               <div role="separator" className="eterx-sidebar-action-divider" />
@@ -151,18 +160,15 @@ export function FocusRowSnoozeButton({
                 }).find(preset => preset.id === option.id);
                 setMenuOpen(false);
                 triggerRef.current?.focus({ preventScroll: true });
-                if (selected) void onSnooze(selected.wakeAt);
+                void onSnooze(selected?.wakeAt ?? option.wakeAt);
               }}
             >
-              {option.isIndefinite ? (
-                <InfinityIcon size={14} strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <AlarmClock size={14} strokeWidth={1.75} aria-hidden="true" />
-              )}
               <span>{option.label}</span>
-              <span className="ms-auto text-end text-[11px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">
-                {option.subtitle}
-              </span>
+              {option.subtitle && (
+                <span className="ms-auto ps-4 text-end text-[12.5px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">
+                  {option.subtitle}
+                </span>
+              )}
             </button>
           ))}
           <div role="separator" className="eterx-sidebar-action-divider" />
@@ -176,8 +182,7 @@ export function FocusRowSnoozeButton({
               onOpenCustom();
             }}
           >
-            <Calendar size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>Custom…</span>
+            <span>Custom...</span>
           </button>
         </AdaptiveMenu>
       )}

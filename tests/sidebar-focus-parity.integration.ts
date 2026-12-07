@@ -61,7 +61,13 @@ assert.equal(canSnoozeChat({ queuedTurnAt: now - QUEUED_TURN_START_GRACE_MS - 1_
 
 const presets = resolveSnoozeOptions(now, { includeIndefinite: true });
 assert.ok(presets.some(option => option.id === 'later-today'));
-assert.ok(presets.some(option => option.id === 'indefinite' && option.wakeAt === INDEFINITE_SNOOZE_UNTIL));
+const indefinitePreset = presets.find(option => option.id === 'indefinite');
+assert.ok(indefinitePreset && indefinitePreset.wakeAt === INDEFINITE_SNOOZE_UNTIL);
+assert.equal(indefinitePreset.subtitle, '');
+const tomorrowPreset = presets.find(option => option.id === 'tomorrow');
+assert.ok(tomorrowPreset && !/^\d{2}:\d{2}$/.test(tomorrowPreset.subtitle));
+const nextWeekPreset = presets.find(option => option.id === 'next-week');
+assert.ok(nextWeekPreset && nextWeekPreset.subtitle.includes(' '));
 assert.equal(formatSnoozeWakeLabel(INDEFINITE_SNOOZE_UNTIL, now), '\u221E');
 
 // Completed background turns during snooze keep the thread snoozed; only blocking prompts or failures raise a hand.

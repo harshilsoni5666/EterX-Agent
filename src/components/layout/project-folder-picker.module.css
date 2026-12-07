@@ -7,7 +7,7 @@
   padding: 5px;
   border: 1px solid var(--composer-menu-line);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--composer-menu-surface) 60%, var(--background));
+  background: color-mix(in srgb, var(--composer-menu-surface) 42%, var(--background));
   color: var(--composer-menu-ink);
   box-shadow: var(--composer-menu-shadow);
 }
@@ -67,17 +67,46 @@
 }
 
 .list {
-  --eterx-sb-size: 6px;
-  --eterx-sb-thumb: var(--composer-menu-line);
-  --eterx-sb-thumb-hover: var(--composer-menu-muted);
+  --eterx-sb-size: 4px;
+  --eterx-sb-thumb: rgb(255 255 255 / 16%);
+  --eterx-sb-thumb-hover: rgb(255 255 255 / 32%);
   flex: 0 1 auto;
   min-block-size: 32px;
   max-block-size: 224px;
   overflow: hidden auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
   scrollbar-color: var(--eterx-sb-thumb) transparent;
   scroll-padding-block: 2px;
+}
+
+:global(:root[data-theme="light"]) .list {
+  --eterx-sb-thumb: rgb(0 0 0 / 16%);
+  --eterx-sb-thumb-hover: rgb(0 0 0 / 32%);
+}
+
+.list::-webkit-scrollbar {
+  width: var(--eterx-sb-size);
+}
+
+.list::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.list::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--eterx-sb-thumb);
+}
+
+.list::-webkit-scrollbar-thumb:hover {
+  background: var(--eterx-sb-thumb-hover);
 }
 
 .row {
@@ -98,11 +127,11 @@
 }
 
 .row:not(:disabled):is(:hover, :focus-visible) {
-  background: var(--composer-menu-active);
+  background: color-mix(in srgb, currentColor 6%, transparent);
 }
 
 .row:is([aria-pressed='true'], [aria-checked='true']) {
-  background: var(--composer-menu-selected);
+  background: color-mix(in srgb, currentColor 9%, transparent);
   color: var(--composer-menu-ink);
 }
 

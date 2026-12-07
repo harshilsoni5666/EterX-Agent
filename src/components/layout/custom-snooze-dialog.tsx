@@ -102,7 +102,7 @@ export function CustomSnoozeDialog({ open, title, isLiveRun = false, onClose, on
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="m-auto w-[min(360px,calc(100vw-32px))] rounded-[16px] border border-[var(--composer-menu-line)] bg-[var(--composer-menu-surface)] text-[var(--composer-menu-ink)] shadow-[var(--composer-menu-shadow)] backdrop:bg-black/50"
+      className="m-auto w-[min(360px,calc(100vw-32px))] rounded-[12px] border border-[var(--composer-menu-line)] bg-[color-mix(in_srgb,var(--composer-menu-surface)_42%,var(--background))] text-[var(--composer-menu-ink)] shadow-[var(--composer-menu-shadow)] backdrop:bg-black/60"
       onCancel={event => {
         event.preventDefault();
         if (!busy) onClose();
@@ -168,7 +168,7 @@ export function CustomSnoozeDialog({ open, title, isLiveRun = false, onClose, on
                 disabled={busy}
                 aria-label="Snooze duration unit"
                 onChange={event => { setUnit(event.target.value as DurationUnit); setError(''); }}
-                className="flex-1 rounded-[8px] border border-[var(--composer-menu-line)] bg-[var(--composer-menu-surface)] px-2.5 py-1.5 text-[13px] outline-hidden focus:border-[var(--composer-focus)]"
+                className="flex-1 rounded-[8px] border border-[var(--composer-menu-line)] bg-[color-mix(in_srgb,var(--composer-menu-surface)_42%,var(--background))] px-2.5 py-1.5 text-[13px] outline-hidden focus:border-[var(--composer-focus)]"
               >
                 <option value="minutes">Minutes</option>
                 <option value="hours">Hours</option>

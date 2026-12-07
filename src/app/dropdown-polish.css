@@ -20,7 +20,7 @@
 :root .eterx-agent-popout,
 :root .eterx-model-menu-popout,
 :root .eterx-status-popout,
-:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu])),
+:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)),
 :root .eterx-model-thinking-popout,
 :root .eterx-work-menu,
 :root .eterx-work-menu-flyout,
@@ -61,7 +61,7 @@
 :root .eterx-agent-popout,
 :root .eterx-model-menu-popout,
 :root .eterx-status-popout,
-:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu])),
+:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)),
 :root .eterx-model-thinking-popout,
 :root .eterx-theme-menu,
 :root .eterx-help-menu,
@@ -98,7 +98,7 @@
 /* Consistent, low-key row feedback. Explicit active and checked states remain
    visible so a menu is easy to scan without raising contrast everywhere. */
 :root .eterx-composer-shell :is(.eterx-status-menu-item, .eterx-agent-popout > button, .eterx-agent-popout .eterx-scrollbar button, .eterx-model-option-row > button),
-:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu])) [role^="menuitem"],
+:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"],
 :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-work-menu-task-row, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button) {
   border-radius: 11px !important;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease !important;
@@ -108,14 +108,14 @@
 :root .eterx-composer-shell .eterx-agent-popout button:not(:disabled):is(:hover, [aria-pressed="true"]),
 :root .eterx-composer-shell .eterx-model-option-row > button:is(:hover, [aria-pressed="true"], [aria-checked="true"]),
 :root .eterx-composer-shell .eterx-model-option-row[data-thinking-open="true"] > button,
-:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu])) [role^="menuitem"]:not(.eterx-sidebar-menu-danger):not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [aria-checked="true"], [data-active="true"]),
+:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"]:not(.eterx-sidebar-menu-danger):not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [aria-checked="true"], [data-active="true"]),
 :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button:not(.eterx-sidebar-menu-danger), .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"], [aria-checked="true"], [data-active="true"]) {
   background: var(--eterx-menu-hover) !important;
   color: var(--foreground, #f2f0ec) !important;
 }
 
 :root .eterx-composer-shell [data-adaptive-menu="true"] button:focus-visible,
-:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu])) [role^="menuitem"]:focus-visible,
+:root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"]:focus-visible,
 :root .eterx-model-thinking-popout button:focus-visible,
 :root :is(.eterx-agent-overflow-menu, .eterx-theme-menu, .eterx-help-menu, .eterx-github-menu, .eterx-github-submenu, .eterx-workspace-menu, .eterx-workspace-add-menu, .eterx-sidebar-menu, .eterx-sidebar-project-menu) button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--foreground, #fff) 36%, transparent) !important;
@@ -202,6 +202,75 @@
   flex-shrink: 0;
   margin: 4px 6px;
   background: var(--eterx-menu-line);
+}
+
+:root .eterx-sidebar-action-menu,
+:root .eterx-composer-shell .eterx-sidebar-action-menu[data-adaptive-menu="true"] {
+  z-index: 1010 !important;
+  box-sizing: border-box;
+  min-width: 196px !important;
+  padding: 4px !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  border-radius: 10px !important;
+  background: color-mix(in srgb, #141414 96%, #000000) !important;
+  color: var(--foreground, #f1f3f7) !important;
+  box-shadow: 0 18px 44px -18px rgb(0 0 0 / 80%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  overscroll-behavior: contain;
+  user-select: none;
+}
+
+:root[data-theme="light"] .eterx-sidebar-action-menu,
+:root[data-theme="light"] .eterx-composer-shell .eterx-sidebar-action-menu[data-adaptive-menu="true"] {
+  border-color: rgba(0, 0, 0, 0.09) !important;
+  background: #ffffff !important;
+  color: #18181b !important;
+  box-shadow: 0 14px 36px -14px rgb(0 0 0 / 16%) !important;
+}
+
+.eterx-sidebar-action-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px !important;
+  background: transparent;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 18px;
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+  outline: none;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.eterx-sidebar-action-item:not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [data-active="true"]) {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: var(--foreground, #f1f3f7) !important;
+  outline: none !important;
+}
+
+:root[data-theme="light"] .eterx-sidebar-action-item:not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [data-active="true"]) {
+  background: rgba(0, 0, 0, 0.055) !important;
+  color: #18181b !important;
+}
+
+.eterx-sidebar-action-item:is(:disabled, [aria-disabled="true"]) {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.eterx-sidebar-action-item > svg {
+  flex: none;
+  color: var(--sidebar-muted-text, #8f8f8f);
 }
 
 .eterx-sidebar-shell .eterx-sidebar-project-filter {

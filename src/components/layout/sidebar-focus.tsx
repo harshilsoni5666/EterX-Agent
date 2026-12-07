@@ -119,29 +119,9 @@ function FocusWorkingDuration({ startedAt }: { startedAt: number }) {
   return <span aria-hidden="true">{label}</span>;
 }
 
-let titleResizeObserver: ResizeObserver | undefined;
-
-function updateTitleFade(element: Element) {
-  element.toggleAttribute('data-overflow', element.scrollWidth - element.clientWidth > 1);
-}
-
 export function FocusRowTitle({ title, wrapTwoLines = false }: { title: string; wrapTwoLines?: boolean }) {
-  const titleRef = React.useRef<HTMLSpanElement>(null);
-  React.useLayoutEffect(() => {
-    const element = titleRef.current;
-    if (!element) return;
-    updateTitleFade(element);
-    if (typeof ResizeObserver === 'undefined') return;
-    titleResizeObserver ??= new ResizeObserver(entries => {
-      entries.forEach(entry => updateTitleFade(entry.target));
-    });
-    titleResizeObserver.observe(element);
-    return () => titleResizeObserver?.unobserve(element);
-  }, [title, wrapTwoLines]);
-
   return (
     <span
-      ref={titleRef}
       dir="auto"
       className={`eterx-sidebar-focus-title${wrapTwoLines ? ' eterx-sidebar-focus-title-wrap' : ''}`}
       title={title}

@@ -1,5 +1,3 @@
-import { formatScheduledDateTime } from './scheduled-tasks';
-
 export const INDEFINITE_SNOOZE_UNTIL = 253_402_300_799_000;
 export const INDEFINITE_SNOOZE_LABEL = '\u221E';
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1000;
@@ -159,10 +157,15 @@ export function resolveSnoozeOptions(now = Date.now(), options: {
     resolved.push({
       ...item,
       label: SNOOZE_PRESET_LABELS[item.id],
-      subtitle: item.isIndefinite ? 'Until woken' : formatSnoozeWakeLabel(item.wakeAt, now),
+      subtitle: item.isIndefinite ? '' : formatSnoozeWakeLabel(item.wakeAt, now),
     });
   }
   return resolved;
+}
+
+function formatCompactClock(date: Date): string {
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    .replace(/\b(AM|PM)\b/g, match => match.toLowerCase());
 }
 
 export function formatSnoozeWakeLabel(wakeAt: number | undefined, now = Date.now()): string {
@@ -172,14 +175,21 @@ export function formatSnoozeWakeLabel(wakeAt: number | undefined, now = Date.now
   if (diffMs <= 0) return 'Waking';
   const wakeDate = new Date(wakeAt);
   const nowDate = new Date(now);
-  if (
-    wakeDate.getFullYear() === nowDate.getFullYear()
-    && wakeDate.getMonth() === nowDate.getMonth()
-    && wakeDate.getDate() === nowDate.getDate()
-  ) {
-    return wakeDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const wakeStart = new Date(wakeDate.getFullYear(), wakeDate.getMonth(), wakeDate.getDate()).getTime();
+  const nowStart = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+  const dayDiff = Math.round((wakeStart - nowStart) / 86_400_000);
+  const clock = formatCompactClock(wakeDate);
+  if (dayDiff <= 1) return clock;
+  if (dayDiff < 7) {
+    const weekday = wakeDate.toLocaleDateString([], { weekday: 'short' });
+    return `${weekday} ${clock}`;
   }
-  return formatScheduledDateTime(wakeAt, false);
+  const monthDay = wakeDate.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: wakeDate.getFullYear() === nowDate.getFullYear() ? undefined : 'numeric',
+  });
+  return `${monthDay}, ${clock}`;
 }
 
 /** Find the earliest future finite wake timestamp so wake timers can sleep cleanly between deadlines. */

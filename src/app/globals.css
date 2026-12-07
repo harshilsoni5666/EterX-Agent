@@ -4963,7 +4963,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-sidebar-shell {
-  --sidebar-canvas: #0c0c0c;
+  --sidebar-canvas: var(--sidebar-shell-bg);
   background: var(--sidebar-canvas) !important;
   border-right-color: transparent !important;
   border-top-right-radius: var(--sidebar-shell-radius) !important;

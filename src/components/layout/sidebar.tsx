@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   AlarmClockCheck, AlarmClockOff, Archive, ArchiveRestore, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck,
-  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, LayoutList, ListFilter, MessageCircleQuestionMark,
+  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, Layers, LayoutList, ListFilter, MessageCircleQuestionMark,
   MoreHorizontal, PencilLine, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Settings, SquareCheck,
   SquarePen, Star, Trash2, X,
 } from 'lucide-react';
@@ -352,20 +352,24 @@ function SidebarScopeMenuItem({ label, title, icon, selected, onSelect }: {
 
 const lightweightSidebarCss = `
 :root[data-theme="dark"] .eterx-sidebar-shell {
-    --sidebar-hover-bg: #191919;
-    --sidebar-chat-hover-bg: #191919;
-    --sidebar-chat-active-bg: #222222;
-    --sidebar-toggle-hover-bg: #191919;
-    --sidebar-active-bg: #222222;
-    --sidebar-toggle-active-bg: rgba(255, 255, 255, 0.105);
-    --sidebar-active-border: rgba(255, 255, 255, 0.10);
+    --sidebar-hover-bg: rgba(255, 255, 255, 0.055);
+    --sidebar-chat-hover-bg: rgba(255, 255, 255, 0.055);
+    --sidebar-chat-active-bg: rgba(255, 255, 255, 0.085);
+    --sidebar-toggle-hover-bg: rgba(255, 255, 255, 0.06);
+    --sidebar-active-bg: rgba(255, 255, 255, 0.085);
+    --sidebar-toggle-active-bg: rgba(255, 255, 255, 0.09);
+    --sidebar-active-border: transparent;
     --sidebar-active-fade: rgba(15, 15, 15, 0.96);
-    --sidebar-menu-bg: #121212;
+    --sidebar-menu-bg: #0f0f0f;
     --sidebar-menu-border: transparent;
     --sidebar-active-shadow: none;
     --sidebar-unread-dot: #77BCFF;
     --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
-    --sidebar-time-text: #a0a0a0;
+    --sidebar-muted-text: #8f8f8f;
+    --sidebar-time-text: #8f8f8f;
+    --sidebar-hover-text: #f1f3f7;
+    --sidebar-active-text: #f1f3f7;
+    --sidebar-strong-text: #f1f3f7;
     --sidebar-status-blue: #9ccaff;
   }
 
@@ -457,7 +461,8 @@ const lightweightSidebarCss = `
     top: 4px;
     right: 2px;
     bottom: 4px;
-    width: 6px;
+    width: 8px;
+    padding-left: 4px;
     z-index: 15;
     opacity: 0;
     transition: opacity 220ms ease 250ms;
@@ -472,27 +477,27 @@ const lightweightSidebarCss = `
   .eterx-focus-scrollbar-thumb {
     width: 100%;
     border-radius: 9999px;
-    background: rgb(255 255 255 / 28%);
+    background: rgb(255 255 255 / 16%);
     transition: background-color 120ms ease;
     cursor: pointer;
   }
 
   .eterx-focus-scrollbar-track:is(:hover, [data-dragging]) .eterx-focus-scrollbar-thumb {
-    background: rgb(255 255 255 / 45%);
+    background: rgb(255 255 255 / 32%);
   }
 
   :root[data-theme="light"] .eterx-focus-scrollbar-thumb {
-    background: rgb(0 0 0 / 18%);
+    background: rgb(0 0 0 / 15%);
   }
 
   :root[data-theme="light"] .eterx-focus-scrollbar-track:is(:hover, [data-dragging]) .eterx-focus-scrollbar-thumb {
-    background: rgb(0 0 0 / 34%);
+    background: rgb(0 0 0 / 28%);
   }
 
   .eterx-sidebar-focus-scroll {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     min-block-size: 0;
     overflow: hidden auto;
     scrollbar-width: none;
@@ -503,7 +508,7 @@ const lightweightSidebarCss = `
     flex: 1 1 0;
     width: 100%;
     height: 100%;
-    padding: 3px 8px 6px;
+    padding: 4px 8px 8px;
   }
 
   .eterx-sidebar-focus-scroll[hidden] {
@@ -583,13 +588,13 @@ const lightweightSidebarCss = `
     align-items: center;
     flex-shrink: 0;
     width: 100%;
-    padding: 7px 9px;
+    padding: 6px 10px;
     border: 1px solid transparent;
-    border-radius: 7px;
+    border-radius: 6px;
     text-align: left;
     cursor: pointer;
     content-visibility: auto;
-    contain-intrinsic-block-size: auto 70px;
+    contain-intrinsic-block-size: auto 74px;
     transition: background-color 140ms ease, border-color 140ms ease, opacity 150ms ease;
   }
 
@@ -598,11 +603,11 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-row[data-has-draft="true"]:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]) {
-    background: color-mix(in srgb, var(--sidebar-focus-schedule) 5%, transparent);
+    background: color-mix(in srgb, #f59e0b 3.5%, transparent);
   }
 
   .eterx-sidebar-focus-row[data-has-draft="true"]:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]):is(:hover, :focus-visible) {
-    background: color-mix(in srgb, var(--sidebar-focus-schedule) 9%, transparent);
+    background: color-mix(in srgb, #f59e0b 6.5%, transparent);
   }
 
   .eterx-sidebar-focus-row:is(:hover, :focus-visible, [data-menu-open="true"]),
@@ -616,8 +621,8 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-row[data-multi-selected="true"] {
-    background: color-mix(in srgb, var(--sidebar-status-blue) 12%, var(--sidebar-active-bg));
-    border-color: color-mix(in srgb, var(--sidebar-status-blue) 45%, transparent);
+    background: color-mix(in srgb, var(--sidebar-status-blue) 10%, var(--sidebar-active-bg));
+    border-color: color-mix(in srgb, var(--sidebar-status-blue) 35%, transparent);
   }
 
   .eterx-sidebar-focus-card {
@@ -625,7 +630,7 @@ const lightweightSidebarCss = `
     grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     flex: 1;
-    row-gap: 2px;
+    row-gap: 3px;
   }
 
   .eterx-sidebar-focus-row-header,
@@ -651,7 +656,7 @@ const lightweightSidebarCss = `
     display: flex;
     align-items: center;
     gap: 5px;
-    color: color-mix(in srgb, var(--sidebar-muted-text) 85%, transparent);
+    color: var(--sidebar-muted-text);
   }
 
   .eterx-sidebar-focus-machine svg {
@@ -669,7 +674,7 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-workspace {
-    color: color-mix(in srgb, var(--sidebar-muted-text) 90%, transparent);
+    color: var(--sidebar-muted-text);
     font-weight: 400;
   }
 
@@ -690,15 +695,8 @@ const lightweightSidebarCss = `
     display: block;
     flex: 1;
     overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .eterx-sidebar-focus-title[data-overflow] {
-    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
-  }
-
-  .eterx-sidebar-focus-title[data-overflow]:dir(rtl) {
-    mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent);
   }
 
   .eterx-sidebar-focus-title.eterx-sidebar-focus-title-wrap {
@@ -707,7 +705,7 @@ const lightweightSidebarCss = `
     -webkit-box-orient: vertical;
     white-space: normal;
     overflow-wrap: anywhere;
-    mask-image: none;
+    text-overflow: clip;
   }
 
   .eterx-focus-pin-indicator {
@@ -1100,9 +1098,13 @@ const lightweightSidebarCss = `
     font-weight: 500;
   }
 
-  .eterx-sidebar-focus-row:not(:hover, :has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
+  .eterx-sidebar-focus-row:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
     color: color-mix(in srgb, var(--sidebar-strong-text) 75%, transparent);
     font-weight: 400;
+  }
+
+  .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible)):not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
+    color: color-mix(in srgb, var(--sidebar-strong-text) 92%, transparent);
   }
 
   .eterx-sidebar-focus-row:not(:hover, :has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card-slim[data-recede] .eterx-sidebar-focus-title {
@@ -1312,11 +1314,13 @@ const lightweightSidebarCss = `
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 22px;
+    min-height: 20px;
     padding: 0 5px;
-    border-radius: 5px;
-    font-size: 11.5px;
-    font-weight: 500;
+    border-radius: 6px;
+    background: transparent;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
     color: var(--sidebar-muted-text);
     cursor: pointer;
     white-space: nowrap;
@@ -1422,7 +1426,12 @@ const lightweightSidebarCss = `
   .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible)) .eterx-focus-input-button,
   .eterx-focus-input-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
     color: var(--sidebar-strong-text);
-    background: color-mix(in srgb, var(--sidebar-strong-text) 9%, transparent);
+    background: transparent;
+  }
+
+  .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible)) .eterx-focus-input-button,
+  .eterx-focus-input-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--sidebar-strong-text) 7%, transparent);
   }
 
   .eterx-focus-row-actions > button:focus-visible,
@@ -2310,7 +2319,7 @@ export const Sidebar = React.memo<SidebarProps>(
     [projectOptions, selectedProjectPath],
   );
   const scopeLabel = focusMode && chatScope.kind === 'recents' ? 'Focus mode' : selectedImportFolder || activeProject?.label || 'All chats';
-  const ScopeIcon = focusMode && chatScope.kind === 'recents' ? ListFilter : chatScope.kind === 'recents' ? History : FolderClosed;
+  const ScopeIcon = focusMode && chatScope.kind === 'recents' ? ListFilter : chatScope.kind === 'recents' ? Layers : FolderClosed;
   const ScopeChevron = scopeMenuOpen ? ChevronUp : ChevronDown;
   const focusChats = React.useMemo(() => desktopFocus ? chats.filter(chat =>
     !navigationPreferences.archivedChats.has(chat.id) && chatMatchesScope(chat, chatScope)) : chats,
@@ -3349,8 +3358,8 @@ export const Sidebar = React.memo<SidebarProps>(
           />}
           <div ref={scopeMenuListRef} className={pickerStyles.list}>
             <SidebarScopeMenuItem
-              label="All chats"
-              icon={<History className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
+              label={focusMode ? 'All projects' : 'All chats'}
+              icon={<Layers className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
               selected={(!focusMode || desktopFocus) && chatScope.kind === 'recents'}
               onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
             />
@@ -4002,7 +4011,7 @@ export const Sidebar = React.memo<SidebarProps>(
                         title={rowActionIds.length > 1 ? `${rowActionIds.length} selected chats` : chat.title}
                         settled={focusChat.group === 'settled'}
                         snoozed={desktopFocus && focusChat.group === 'snoozed'}
-                        compact={desktopFocus && (variant !== 'card' || desktopPreferences.compactRows || sidebarWidth < 276)}
+                        compact={desktopFocus && (variant !== 'card' || desktopPreferences.compactRows || sidebarWidth < 212)}
                         canSnooze={canSnooze}
                         snoozePresets={desktopFocus ? desktopPreferences.snoozePresets : undefined}
                         onSnooze={canSnooze ? wakeAt => {
@@ -4557,7 +4566,9 @@ export const Sidebar = React.memo<SidebarProps>(
                         setMenuState(null);
                       }}>
                       <span>{option.label}</span>
-                      <span className="ms-auto text-end text-[11px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">{option.subtitle}</span>
+                      {option.subtitle && (
+                        <span className="ms-auto ps-4 text-end text-[12px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">{option.subtitle}</span>
+                      )}
                     </button>
                   ))}
                   <div role="separator" className="eterx-sidebar-action-divider" />
@@ -4567,7 +4578,7 @@ export const Sidebar = React.memo<SidebarProps>(
                       setMenuState(null);
                       showCustomSnooze(menuState.id, anchor);
                     }}>
-                    <Clock3 strokeWidth={1.75} aria-hidden="true" /> Custom…
+                    <span>Custom...</span>
                   </button>
                 </>
               ) : menuState.snoozeRunId ? (

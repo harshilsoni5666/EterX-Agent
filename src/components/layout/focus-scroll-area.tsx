@@ -145,11 +145,7 @@ export function FocusScrollArea({
   };
 
   return (
-    <div
-      className="eterx-focus-scroll-root"
-      onPointerEnter={() => { syncMetrics(); setHovered(true); }}
-      onPointerLeave={() => setHovered(false)}
-    >
+    <div className="eterx-focus-scroll-root">
       <div
         ref={viewportRef}
         className={className}
@@ -167,6 +163,8 @@ export function FocusScrollArea({
           data-scrolling={scrolling || undefined}
           data-dragging={dragging || undefined}
           className="eterx-focus-scrollbar-track"
+          onPointerEnter={() => { syncMetrics(); setHovered(true); }}
+          onPointerLeave={() => setHovered(false)}
           onPointerDown={handleTrackPointerDown}
           onPointerMove={handleTrackPointerMove}
           onPointerUp={stopDrag}
