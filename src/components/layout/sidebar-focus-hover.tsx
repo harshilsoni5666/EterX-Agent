@@ -6,13 +6,44 @@ import type { ChatCommitReceipt } from '../../lib/git/chat-commits';
 import { useVisibleWorkspaceLease } from '../../lib/sidebar-focus-signals';
 
 type PreviewKind = 'chat' | 'commits';
-const CHAT_HOVER_DELAY = 520;
-const WARM_CHAT_HOVER_DELAY = 120;
-const REOPEN_WINDOW_MS = 400;
+const CHAT_HOVER_DELAY = 600;
+const WARM_CHAT_HOVER_DELAY = 260;
+const MOVE_SETTLE_DELAY = 220;
+const REOPEN_WINDOW_MS = 350;
 const COMMIT_HOVER_DELAY = 300;
-const PREFETCH_HOVER_DELAY = 150;
-const CLOSE_BRIDGE_DELAY = 140;
+const PREFETCH_HOVER_DELAY = 220;
+const CLOSE_BRIDGE_DELAY = 110;
+const MOVE_RESET_DISTANCE_PX = 3;
 let lastHoverClosedAt = 0;
+
+interface HoverOwnerEntry {
+  id: string;
+  isPopupHovered: () => boolean;
+  dismissNow: (recordClose?: boolean) => void;
+}
+
+interface PendingHoverEntry {
+  id: string;
+  cancel: () => void;
+}
+
+let activeHoverOwner: HoverOwnerEntry | null = null;
+let pendingHoverOwner: PendingHoverEntry | null = null;
+
+function cancelPendingHover(exceptId?: string) {
+  if (!pendingHoverOwner || pendingHoverOwner.id === exceptId) return;
+  const pending = pendingHoverOwner;
+  pendingHoverOwner = null;
+  pending.cancel();
+}
+
+function dismissOtherActiveHover(exceptId?: string, force = false) {
+  if (!activeHoverOwner || activeHoverOwner.id === exceptId) return;
+  if (!force && activeHoverOwner.isPopupHovered()) return;
+  const active = activeHoverOwner;
+  activeHoverOwner = null;
+  active.dismissNow(true);
+}
 
 export const focusRowExit = {
   opacity: [1, 1, 0],
@@ -57,39 +88,53 @@ export function FocusChatHover({
   const closeTimer = React.useRef<number | undefined>(undefined);
   const prefetchTimer = React.useRef<number | undefined>(undefined);
   const hoverKind = React.useRef<PreviewKind | null>(null);
+  const pointerPos = React.useRef<{ x: number; y: number } | null>(null);
   const [open, setOpen] = React.useState<PreviewKind | null>(null);
   const [position, setPosition] = React.useState<{ left: number; top: number } | null>(null);
   useVisibleWorkspaceLease(row, workspacePath, desktop && present && workspaceSignalsEnabled);
 
   const clearTimers = React.useCallback(() => {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
     window.clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
     window.clearTimeout(prefetchTimer.current);
-  }, []);
+    prefetchTimer.current = undefined;
+    if (pendingHoverOwner?.id === id) pendingHoverOwner = null;
+  }, [id]);
 
-  const dismiss = React.useCallback(() => {
+  const dismiss = React.useCallback((recordClose = true) => {
     clearTimers();
     hoverKind.current = null;
+    pointerPos.current = null;
+    if (activeHoverOwner?.id === id) activeHoverOwner = null;
     setOpen(current => {
-      if (current) lastHoverClosedAt = Date.now();
+      if (current && recordClose) lastHoverClosedAt = Date.now();
       return null;
     });
     setPosition(null);
-  }, [clearTimers]);
+  }, [clearTimers, id]);
 
   const scheduleDismiss = React.useCallback(() => {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
     window.clearTimeout(prefetchTimer.current);
+    prefetchTimer.current = undefined;
+    if (pendingHoverOwner?.id === id) pendingHoverOwner = null;
     window.clearTimeout(closeTimer.current);
     closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = undefined;
       if (panel.current?.matches(':hover') || row.current?.matches(':hover')) return;
-      dismiss();
+      dismiss(true);
     }, CLOSE_BRIDGE_DELAY);
-  }, [dismiss]);
+  }, [dismiss, id]);
 
-  React.useEffect(() => () => clearTimers(), [clearTimers]);
+  React.useEffect(() => () => {
+    clearTimers();
+    if (activeHoverOwner?.id === id) activeHoverOwner = null;
+  }, [clearTimers, id]);
   React.useEffect(() => {
-    if (disabled || (open === 'commits' && !commits.length)) dismiss();
+    if (disabled || (open === 'commits' && !commits.length)) dismiss(false);
   }, [commits.length, disabled, dismiss, open]);
 
   React.useLayoutEffect(() => {
@@ -132,14 +177,18 @@ export function FocusChatHover({
         dismiss();
       }
     };
+    const dismissOnScroll = (event: Event) => {
+      if (event.target instanceof Node && panel.current?.contains(event.target)) return;
+      dismiss(false);
+    };
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('scroll', dismissOnScroll, true);
     window.addEventListener('pointerdown', dismissOutside, true);
     return () => {
       observer?.disconnect();
       if (open === 'commits') trigger.removeAttribute('aria-describedby');
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('scroll', dismissOnScroll, true);
       window.removeEventListener('pointerdown', dismissOutside, true);
     };
   }, [disabled, dismiss, id, open]);
@@ -147,9 +196,37 @@ export function FocusChatHover({
   const show = (kind: PreviewKind) => {
     if (disabled || (kind === 'commits' && !commits.length)) return;
     window.clearTimeout(timer.current);
+    timer.current = undefined;
     window.clearTimeout(closeTimer.current);
+    closeTimer.current = undefined;
+    if (pendingHoverOwner?.id === id) pendingHoverOwner = null;
+    dismissOtherActiveHover(id, true);
+    activeHoverOwner = {
+      id,
+      isPopupHovered: () => Boolean(panel.current?.matches(':hover')),
+      dismissNow: recordClose => dismiss(recordClose),
+    };
     if (kind !== open) setPosition(null);
     setOpen(kind);
+  };
+
+  const scheduleShow = (kind: PreviewKind, delay: number) => {
+    window.clearTimeout(timer.current);
+    pendingHoverOwner = {
+      id,
+      cancel: () => {
+        window.clearTimeout(timer.current);
+        timer.current = undefined;
+        window.clearTimeout(prefetchTimer.current);
+        prefetchTimer.current = undefined;
+        hoverKind.current = null;
+      },
+    };
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      if (pendingHoverOwner?.id === id) pendingHoverOwner = null;
+      show(kind);
+    }, delay);
   };
 
   return (
@@ -163,29 +240,52 @@ export function FocusChatHover({
       onPointerOver={event => {
         if (disabled || event.pointerType !== 'mouse' || event.buttons) return;
         window.clearTimeout(closeTimer.current);
+        closeTimer.current = undefined;
+        cancelPendingHover(id);
         const kind = previewKind(event.target);
         if (kind === hoverKind.current) return;
         window.clearTimeout(timer.current);
+        timer.current = undefined;
         window.clearTimeout(prefetchTimer.current);
+        prefetchTimer.current = undefined;
         hoverKind.current = kind;
+        pointerPos.current = { x: event.clientX, y: event.clientY };
         if (!kind) {
-          dismiss();
+          dismiss(false);
           return;
         }
-        if (onIntentPrefetch) prefetchTimer.current = window.setTimeout(onIntentPrefetch, PREFETCH_HOVER_DELAY);
+        dismissOtherActiveHover(id, false);
+        if (onIntentPrefetch) {
+          prefetchTimer.current = window.setTimeout(() => {
+            prefetchTimer.current = undefined;
+            onIntentPrefetch();
+          }, PREFETCH_HOVER_DELAY);
+        }
         const warm = open !== null || Date.now() - lastHoverClosedAt <= REOPEN_WINDOW_MS;
         const delay = kind === 'commits' ? COMMIT_HOVER_DELAY : (warm ? WARM_CHAT_HOVER_DELAY : CHAT_HOVER_DELAY);
-        timer.current = window.setTimeout(() => show(kind), delay);
+        scheduleShow(kind, delay);
+      }}
+      onPointerMove={event => {
+        if (disabled || event.pointerType !== 'mouse' || event.buttons) return;
+        const kind = hoverKind.current;
+        if (!kind || open === kind || timer.current === undefined) return;
+        const prev = pointerPos.current;
+        pointerPos.current = { x: event.clientX, y: event.clientY };
+        if (!prev) return;
+        if (Math.hypot(event.clientX - prev.x, event.clientY - prev.y) < MOVE_RESET_DISTANCE_PX) return;
+        const warm = activeHoverOwner !== null || Date.now() - lastHoverClosedAt <= REOPEN_WINDOW_MS;
+        scheduleShow(kind, kind === 'commits' ? COMMIT_HOVER_DELAY : (warm ? MOVE_SETTLE_DELAY : CHAT_HOVER_DELAY));
       }}
       onPointerLeave={event => {
         hoverKind.current = null;
+        pointerPos.current = null;
         if (event.pointerType === 'mouse') scheduleDismiss();
-        else dismiss();
+        else dismiss(false);
       }}
-      onWheel={dismiss}
+      onWheel={() => dismiss(false)}
       onPointerDown={() => {
         onIntentPrefetch?.();
-        dismiss();
+        dismiss(false);
       }}
       onFocusCapture={event => {
         if (!event.target.matches(':focus-visible')) return;
@@ -195,7 +295,7 @@ export function FocusChatHover({
       onBlurCapture={event => {
         const nextTarget = event.relatedTarget as Node | null;
         if (nextTarget && (row.current?.contains(nextTarget) || panel.current?.contains(nextTarget))) return;
-        dismiss();
+        dismiss(false);
       }}
       onClickCapture={event => {
         if (!(event.target instanceof Element) || !event.target.closest(COMMIT_BADGE)) return;
@@ -204,7 +304,7 @@ export function FocusChatHover({
       onKeyDownCapture={event => {
         if (event.key === 'Escape' && (open || hoverKind.current)) {
           event.stopPropagation();
-          dismiss();
+          dismiss(false);
         }
       }}
     >
@@ -217,7 +317,7 @@ export function FocusChatHover({
           aria-label={open === 'commits' ? 'Chat commits' : 'Chat preview'}
           className="eterx-focus-preview eterx-focus-preview-interactive"
           data-kind={open}
-          style={position || { visibility: 'hidden' }}
+          style={position || { visibility: 'hidden', pointerEvents: 'none' }}
           onPointerEnter={() => window.clearTimeout(closeTimer.current)}
           onPointerLeave={event => {
             if (event.pointerType === 'mouse') scheduleDismiss();

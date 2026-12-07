@@ -594,12 +594,12 @@ const lightweightSidebarCss = `
     text-align: left;
     cursor: pointer;
     content-visibility: auto;
-    contain-intrinsic-block-size: auto 74px;
-    transition: background-color 140ms ease, border-color 140ms ease, opacity 150ms ease;
+    contain-intrinsic-block-size: auto 78px;
+    transition: none;
   }
 
-  .eterx-sidebar-focus-row[data-recede-working="true"]:not(:hover, :has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]) {
-    opacity: 0.7;
+  .eterx-sidebar-focus-row[data-recede-working="true"]:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], :has(:focus-visible)) {
+    opacity: 0.78;
   }
 
   .eterx-sidebar-focus-row[data-has-draft="true"]:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]) {
@@ -648,6 +648,11 @@ const lightweightSidebarCss = `
     color: var(--sidebar-muted-text);
     font-size: 12px;
     line-height: 16px;
+  }
+
+  .eterx-sidebar-focus-row-header {
+    height: 20px;
+    min-height: 20px;
   }
 
   .eterx-sidebar-focus-machine {
@@ -741,6 +746,7 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-row.eterx-sidebar-focus-row-slim {
+    height: 36px;
     min-height: 36px;
     padding: 0 9px;
     contain-intrinsic-block-size: auto 36px;
@@ -975,11 +981,10 @@ const lightweightSidebarCss = `
 
   .eterx-focus-workspace-dim {
     filter: grayscale(1);
-    opacity: .4;
-    transition: opacity 140ms ease, filter 140ms ease;
+    opacity: .48;
   }
 
-  .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible), [aria-current]) .eterx-focus-workspace-dim {
+  .eterx-sidebar-focus-row:is(:has(:focus-visible), [aria-current], [data-multi-selected="true"]) .eterx-focus-workspace-dim {
     filter: none;
     opacity: 1;
   }
@@ -1050,11 +1055,10 @@ const lightweightSidebarCss = `
   .eterx-focus-provider-stack {
     flex: 0 0 auto;
     gap: 0;
-    opacity: 0.72;
-    transition: opacity 140ms ease;
+    opacity: 0.78;
   }
 
-  .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible), [aria-current="page"], [data-multi-selected="true"]) .eterx-focus-provider-stack {
+  .eterx-sidebar-focus-row:is(:has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"]) .eterx-focus-provider-stack {
     opacity: 1;
   }
 
@@ -1121,10 +1125,6 @@ const lightweightSidebarCss = `
   .eterx-sidebar-focus-row:not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
     color: color-mix(in srgb, var(--sidebar-strong-text) 75%, transparent);
     font-weight: 400;
-  }
-
-  .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible)):not([aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card[data-recede] .eterx-sidebar-focus-title {
-    color: color-mix(in srgb, var(--sidebar-strong-text) 92%, transparent);
   }
 
   .eterx-sidebar-focus-row:not(:hover, :has(:focus-visible), [aria-current="page"], [aria-pressed="true"], [data-multi-selected="true"], [data-focus-unread]) .eterx-sidebar-focus-card-slim[data-recede] .eterx-sidebar-focus-title {
@@ -1275,6 +1275,8 @@ const lightweightSidebarCss = `
     flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
+    height: 20px;
+    min-height: 20px;
     margin-inline-start: auto;
     min-width: 0;
   }
@@ -1287,7 +1289,6 @@ const lightweightSidebarCss = `
   .eterx-focus-row-result {
     display: inline-flex;
     align-items: center;
-    transition: opacity 140ms ease;
   }
 
   .eterx-focus-row-actions {
@@ -1300,7 +1301,6 @@ const lightweightSidebarCss = `
     gap: 2px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 140ms ease;
   }
 
   .eterx-sidebar-focus-row:is(:hover, :has(:focus-visible)) .eterx-focus-row-end[data-has-actions] .eterx-focus-row-result,
@@ -1336,6 +1336,7 @@ const lightweightSidebarCss = `
     align-items: center;
     justify-content: center;
     gap: 4px;
+    height: 20px;
     min-height: 20px;
     padding: 0 5px;
     border-radius: 6px;
@@ -1371,7 +1372,9 @@ const lightweightSidebarCss = `
   .eterx-focus-woke-button {
     position: relative;
     display: grid;
-    padding: 2px 4px;
+    height: 20px;
+    min-height: 20px;
+    padding: 0 4px;
     border-radius: 5px;
     cursor: pointer;
   }
@@ -1896,7 +1899,7 @@ const lightweightSidebarCss = `
      app-wide hover policy from reintroducing slower filters or transforms. */
   @media (hover: hover) and (pointer: fine) {
     .eterx-sidebar-shell button:not(:disabled),
-    .eterx-sidebar-shell [role="button"]:not([aria-disabled="true"]),
+    .eterx-sidebar-shell [role="button"]:not(.eterx-sidebar-focus-row, .eterx-focus-pin-indicator, [aria-disabled="true"]),
     .eterx-sidebar-menu button:not(:disabled) {
       transition-property: background-color, border-color, color, opacity !important;
       transition-duration: 120ms !important;
