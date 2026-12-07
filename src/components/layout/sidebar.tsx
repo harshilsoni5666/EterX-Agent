@@ -1960,6 +1960,7 @@ interface ChatSession extends ChatFocusDisposition, SidebarChat {
   traceLogs: any[];
   modelSelection?: string;
   titleState?: 'temporary' | 'generated' | 'manual';
+  summaryOnly?: boolean;
 }
 
 type ChatActionKind = 'copy' | 'window' | 'snooze' | 'resume' | 'triage';

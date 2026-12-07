@@ -35,7 +35,7 @@ async function main(): Promise<void> {
 
   // These modules resolve their durable roots at import time, after the test
   // has isolated them from the user's real application data.
-  const [{ ContextFabric }, { loadChatById, loadChatSnapshot, saveChatSnapshot }, { stableScopeSegment }] = await Promise.all([
+  const [{ ContextFabric }, { loadChatById, loadChatHistory, loadChatSnapshot, patchChatSnapshot, saveChatSnapshot }, { stableScopeSegment }] = await Promise.all([
     import('../src/lib/agent/context-fabric'),
     import('../src/lib/chat-store'),
     import('../src/lib/agent/context-scope'),
@@ -213,6 +213,26 @@ async function main(): Promise<void> {
     ], 700), TypeError);
     assert.equal(await fs.readFile(primary, 'utf8'), largeSnapshot, 'a partially written snapshot must stay temporary');
     assert.equal((await fs.readdir(chatDirectory)).some(file => file.endsWith('.tmp')), false);
+
+    const { update: summaryUpdate } = await loadChatHistory(undefined, { summary: true });
+    const summaryLargeChat = (summaryUpdate.chats as any[]).find(chat => chat.id === 'large-snapshot');
+    assert.equal(summaryLargeChat?.summaryOnly, true);
+    assert.ok(summaryLargeChat.traceLogs.length > 0, 'non-empty chats must retain a summary trace marker');
+    assert.ok(JSON.stringify(summaryLargeChat).length < largeSnapshot.length / 10, 'summary listing should trim large transcript payloads');
+
+    const renamed = await patchChatSnapshot(
+      [{ id: 'large-snapshot', title: 'Renamed summary chat', traceLogs: [], summaryOnly: true }],
+      ['large-snapshot', 'after-large-snapshot'],
+      800,
+      [],
+      'summary-patch',
+      expectedSnapshot.savedAt,
+    );
+    assert.equal(renamed.applied, true);
+    const reloadedFull = await loadChatById('large-snapshot') as any;
+    assert.equal(reloadedFull?.title, 'Renamed summary chat');
+    assert.equal(reloadedFull?.summaryOnly, undefined, 'persisted snapshot entries must never retain summaryOnly');
+    assert.equal(reloadedFull?.traceLogs?.[0]?.text, longChat.traceLogs[0].text, 'summary-only metadata saves must preserve durable transcripts');
 
     console.log('Chat store checks passed: exact dialogue recovery and safe snapshot backup.');
   } finally {

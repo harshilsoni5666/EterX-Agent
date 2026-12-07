@@ -2613,7 +2613,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       });
     };
 
-    const durableLoad = requestJson('/api/chats', { cache: 'no-store', signal: controller.signal }, 15_000)
+    const durableLoad = requestJson('/api/chats?summary=1', { cache: 'no-store', signal: controller.signal }, 15_000)
       .then(response => response.ok ? response.json() : Promise.reject(new Error('Unable to load chats')));
     Promise.resolve(durableLoad)
       .then(async (snapshot: any) => {
@@ -2653,7 +2653,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       refreshInFlight = (async () => {
        if (lastSnapshotText === null) updateUsageStatus(status => status === 'error' ? 'loading' : status);
        try {
-      const snapshot = await requestJson('/api/chats', { cache: 'no-store', signal: controller.signal }, 15_000)
+      const snapshot = await requestJson('/api/chats?summary=1', { cache: 'no-store', signal: controller.signal }, 15_000)
         .then(response => response.ok ? response.json() : Promise.reject(new Error('Unable to load chats')));
       if (cancelled || !isAppVisible()) return;
       const snapshotText = JSON.stringify(snapshot);

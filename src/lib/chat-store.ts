@@ -13,12 +13,15 @@ import { normalizeImportedTraces } from './imports/presentation';
 import { mergeChatWorkspaceSelection } from './imports/workspace';
 import { mergeChatFocusDisposition } from './chat-focus';
 import { mergeChatInstructions, normalizeChatInstructions, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
-import { mergeChatCommitReceipts } from './git/chat-commits';
+import { mergeChatCommitReceipts, readChatCommitTraces } from './git/chat-commits';
+import { isAskUserPrompt } from './ask-user';
 import { normalizePathForComparison } from './path-utils';
 import { recordTelemetry } from './telemetry/runtime';
 import {
   mergeFeedTraceHistories,
   isConclusiveSettledAnswerTrace,
+  isFeedTurnBoundary,
+  isTerminalWorkTrace,
   recoverMissingUserTurnBoundaries,
   settleFeedTraceLifecycles,
   type RecoveredUserRequest,
@@ -65,6 +68,175 @@ const chatStore = chatStoreGlobal.__eterxChatStore ||= {
   instructionSelections: new Map(), chatsById: new Map(), deltaRevisions: new Set(),
 };
 const auditedDialogueChats = new WeakMap<object, any>();
+const summarizedListingChats = new WeakMap<object, any>();
+
+const SUMMARY_USAGE_TRACE_TYPES = new Set([
+  'model_selection',
+  'model_usage',
+  'context_usage',
+  'context_compaction',
+  'thread_snooze',
+  'sub_agent_spawn',
+  'sub_agent_complete',
+  'sub_agent_error',
+]);
+
+function isSummaryMainTrace(log: any): boolean {
+  return Boolean(
+    log && !log.subAgentId && !log.subAgentChatId && !log.isSubAgent
+    && (!log.subAgent || log.subAgent === 'Main') && !log.terminalTask && !log.auxiliaryRuntime,
+  );
+}
+
+function compactSummaryTrace(log: any, chatId: string, preserveFullFields: boolean): any {
+  if (!log || typeof log !== 'object') return log;
+  if (preserveFullFields) {
+    const {
+      attachments: _attachments,
+      files: _files,
+      images: _images,
+      diff: _diff,
+      raw: _raw,
+      stdout: _stdout,
+      stderr: _stderr,
+      output: _output,
+      toolArgs: _toolArgs,
+      richResponse: _richResponse,
+      ...rest
+    } = log;
+    return rest.ownerChatId ? rest : { ...rest, ownerChatId: chatId };
+  }
+  const compact: Record<string, any> = {
+    type: log.type,
+    ownerChatId: log.ownerChatId || chatId,
+  };
+  const copyFields = [
+    'id', 'status', 'timestamp', 'endTime', 'startTime', 'runId', 'turnId',
+    'rootRunId', 'rootTurnId', 'phase', 'chatMode', 'modelSelection', 'provider',
+    'model', 'modelId', '_queuedFollowUp', '_recoveredBoundary', 'isLive', 'code',
+    'error', 'subAgent', 'subAgentId', 'subAgentChatId', 'isSubAgent',
+    'terminalTask', 'auxiliaryRuntime', '_traceIdx', '_feedBoundaryId',
+    '_feedBoundaryOrder', '_feedEventOrder',
+  ];
+  for (const field of copyFields) {
+    if (log[field] !== undefined) compact[field] = log[field];
+  }
+  if (typeof log.text === 'string' && log.text) {
+    compact.text = log.text.slice(0, 240);
+  }
+  return compact;
+}
+
+function selectSummaryTraceLogs(logs: any[], chatId: string): any[] {
+  if (!Array.isArray(logs) || logs.length === 0) return [];
+  const boundary = logs.findLastIndex(log =>
+    isSummaryMainTrace(log) && isFeedTurnBoundary(log) && !log._queuedFollowUp && !log.isLive,
+  );
+  const turn = logs[boundary];
+  const runId = turn?.runId || turn?.turnId;
+  const belongsToRun = (log: any) => Boolean(runId && (
+    log?.runId === runId || log?.turnId === runId || log?.rootRunId === runId || log?.rootTurnId === runId
+  ));
+
+  const keepIndexes = new Map<number, boolean>();
+  const mark = (index: number, preserveFullFields: boolean) => {
+    if (index < 0 || index >= logs.length) return;
+    keepIndexes.set(index, Boolean(keepIndexes.get(index) || preserveFullFields));
+  };
+
+  if (boundary >= 0) mark(boundary, false);
+  if (runId) {
+    const firstRunIndex = logs.findIndex(log =>
+      isSummaryMainTrace(log) && log?.type === 'user_action' && !log._queuedFollowUp && !log.isLive && belongsToRun(log),
+    );
+    if (firstRunIndex >= 0) mark(firstRunIndex, false);
+  }
+
+  let terminalIndex = -1;
+  let lastQuestionIndex = -1;
+  let lastFailedIndex = -1;
+  let lastQueuedIndex = -1;
+  for (let index = 0; index < logs.length; index += 1) {
+    const log = logs[index];
+    if (!log || typeof log !== 'object') continue;
+    const type = String(log.type || '');
+    if (SUMMARY_USAGE_TRACE_TYPES.has(type)) {
+      mark(index, true);
+      continue;
+    }
+    if (isAskUserPrompt(log)) {
+      lastQuestionIndex = index;
+      if (belongsToRun(log) || (index > boundary && (!runId || (!log.runId && !log.turnId)))) {
+        mark(index, true);
+      }
+      continue;
+    }
+    if (isSummaryMainTrace(log) && isTerminalWorkTrace(log)) {
+      if (log.type === 'error' || ['error', 'failed'].includes(String(log.status).toLowerCase())) {
+        lastFailedIndex = index;
+      }
+      if (index > boundary && (!runId || (!log.runId && !log.turnId) || belongsToRun(log))) {
+        terminalIndex = index;
+      }
+    }
+    if (isSummaryMainTrace(log) && log._queuedFollowUp === true) {
+      lastQueuedIndex = index;
+    }
+  }
+
+  mark(terminalIndex, false);
+  mark(lastQuestionIndex, true);
+  mark(lastFailedIndex, false);
+  mark(lastQueuedIndex, false);
+
+  // Include conclusive settled answer only when looking at the full run confirms no continuation follows it.
+  if (terminalIndex < 0) {
+    for (let index = logs.length - 1; index > boundary; index -= 1) {
+      const log = logs[index];
+      if (!isSummaryMainTrace(log)) continue;
+      if (runId && (log.runId || log.turnId) && !belongsToRun(log)) continue;
+      if (isConclusiveSettledAnswerTrace(log, index, logs)) {
+        mark(index, false);
+        break;
+      }
+    }
+  }
+
+  // Keep a minimal last-entry marker so non-empty chats stay distinguishable from empty drafts.
+  if (keepIndexes.size === 0) {
+    mark(logs.length - 1, false);
+  }
+
+  return Array.from(keepIndexes.entries())
+    .sort((left, right) => left[0] - right[0])
+    .map(([index, preserveFullFields]) => compactSummaryTrace(logs[index], chatId, preserveFullFields));
+}
+
+export function summarizeChatForListing<T>(chat: T): T {
+  if (!chat || typeof chat !== 'object') return chat;
+  const record = chat as Record<string, any>;
+  if (record.summaryOnly === true) return chat;
+  const cached = summarizedListingChats.get(record);
+  if (cached) return cached as T;
+
+  const logs = Array.isArray(record.traceLogs) ? record.traceLogs : [];
+  const chatId = String(record.id || '');
+  const commits = mergeChatCommitReceipts(record.workspaceCommits, readChatCommitTraces(logs, chatId));
+  const summary = {
+    ...record,
+    ...(commits ? { workspaceCommits: commits } : {}),
+    traceLogs: selectSummaryTraceLogs(logs, chatId),
+    summaryOnly: true,
+  };
+  summarizedListingChats.set(record, summary);
+  return summary as T;
+}
+
+function stripSummaryMarker<T>(chat: T): T {
+  if (!chat || typeof chat !== 'object' || !('summaryOnly' in (chat as Record<string, any>))) return chat;
+  const { summaryOnly: _summaryOnly, ...clean } = chat as Record<string, any>;
+  return clean as T;
+}
 
 function cacheChatSnapshot(snapshot: PersistedChatSnapshot, primarySignature: string | null, committed = false) {
   const previous = chatStore.instructionSelections;
@@ -128,6 +300,23 @@ function normalizePersistedChat(chat: any): any | null {
   if (!chat || typeof chat !== 'object' || chat.id === undefined || chat.id === null) return null;
 
   const title = normalizeChatTitle(chat.title || chat.name);
+  if (chat.summaryOnly === true) {
+    return {
+      ...chat,
+      id: String(chat.id),
+      title,
+      chatInstructions: normalizeChatInstructions(chat.chatInstructions),
+      updatedAt: Number.isFinite(chat.updatedAt)
+        ? chat.updatedAt
+        : Number.isFinite(chat.updated_at)
+          ? chat.updated_at
+          : Number.isFinite(chat.createdAt)
+            ? chat.createdAt
+            : 0,
+      traceLogs: Array.isArray(chat.traceLogs) ? chat.traceLogs : [],
+      summaryOnly: true,
+    };
+  }
 
   const storedLogs = Array.isArray(chat.traceLogs)
     ? chat.traceLogs
@@ -768,16 +957,20 @@ export async function loadChatSnapshot(): Promise<PersistedChatSnapshot> {
   return { ...snapshot, chats: [...snapshot.chats] };
 }
 
-export async function loadChatHistory(knownRevision?: number) {
+export async function loadChatHistory(knownRevision?: number, options?: { summary?: boolean }) {
   await chatStore.queue.catch(() => {});
   const snapshot = await readFromDisk();
+  const summary = options?.summary === true;
   if (knownRevision === undefined || !chatStore.deltaRevisions.has(knownRevision) ||
       knownRevision >= snapshot.savedAt || snapshot !== chatStore.snapshot) {
-    return { snapshot, update: snapshot };
+    const update = summary
+      ? { ...snapshot, chats: snapshot.chats.map(summarizeChatForListing) }
+      : snapshot;
+    return { snapshot, update };
   }
   const chats = [];
   for (const { chat, changedAt } of chatStore.chatsById.values()) {
-    if (changedAt > knownRevision) chats.push(chat);
+    if (changedAt > knownRevision) chats.push(summary ? summarizeChatForListing(chat) : chat);
   }
   return { snapshot, update: { ...snapshot, chats, chatIds: [...chatStore.chatsById.keys()] } };
 }
@@ -799,7 +992,7 @@ function mergeChatForAction(durable: any, incoming: unknown) {
   const candidate = normalizePersistedChat(incoming);
   if (!candidate || candidate.id !== durable.id) throw new Error('Invalid conversation snapshot.');
   const newest = Number(candidate.updatedAt || 0) >= Number(durable.updatedAt || 0) ? candidate : durable;
-  return {
+  return stripSummaryMarker({
     ...durable,
     ...newest,
     ...(durable.importOrigin ? {
@@ -813,13 +1006,28 @@ function mergeChatForAction(durable: any, incoming: unknown) {
     ...mergeChatInstructions(durable, candidate),
     workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, candidate.workspaceCommits),
     updatedAt: Math.max(Number(durable.updatedAt || 0), Number(candidate.updatedAt || 0)),
-    traceLogs: mergeFeedTraceHistories(durable.traceLogs || [], candidate.traceLogs || []),
-  };
+    traceLogs: candidate.summaryOnly === true
+      ? (durable.traceLogs || [])
+      : mergeFeedTraceHistories(durable.traceLogs || [], candidate.traceLogs || []),
+  });
 }
 
 function mergeChatForSnapshot(durable: any, chat: any) {
-  if (!durable) return chat;
-  return normalizePersistedChat({
+  if (!durable) return normalizePersistedChat(stripSummaryMarker(chat));
+  if (chat?.summaryOnly === true) {
+    return normalizePersistedChat(stripSummaryMarker({
+      ...durable,
+      ...chat,
+      ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
+      ...mergeChatWorkspaceSelection(durable, chat),
+      ...mergeChatTitleMetadata(durable, chat),
+      ...mergeChatFocusDisposition(durable, chat),
+      ...mergeChatInstructions(durable, chat),
+      workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
+      traceLogs: durable.traceLogs || [],
+    }));
+  }
+  return normalizePersistedChat(stripSummaryMarker({
     ...durable,
     ...chat,
     ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
@@ -829,7 +1037,7 @@ function mergeChatForSnapshot(durable: any, chat: any) {
     ...mergeChatInstructions(durable, chat),
     workspaceCommits: mergeChatCommitReceipts(durable.workspaceCommits, chat.workspaceCommits),
     traceLogs: mergeFeedTraceHistories(durable.traceLogs || [], chat.traceLogs || []),
-  });
+  }));
 }
 
 function recordNewThread(chat: { id: string; workspacePath?: unknown }, source: 'chat_store' | 'copy') {

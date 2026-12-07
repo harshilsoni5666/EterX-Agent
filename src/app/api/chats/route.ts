@@ -44,7 +44,8 @@ export async function GET(req: NextRequest) {
     const knownRevision = req.nextUrl.searchParams.get('knownRevision');
     const revision = Number(knownRevision);
     const wantsDelta = req.nextUrl.searchParams.get('delta') === '1' && Number.isFinite(revision) && revision > 0;
-    const { snapshot, update } = await loadChatHistory(wantsDelta ? revision : undefined);
+    const summary = req.nextUrl.searchParams.get('summary') === '1';
+    const { snapshot, update } = await loadChatHistory(wantsDelta ? revision : undefined, { summary });
     if (snapshot.savedAt > 0 && knownRevision === String(snapshot.savedAt)) {
       return new NextResponse(null, { status: 204, headers: noStoreHeaders });
     }

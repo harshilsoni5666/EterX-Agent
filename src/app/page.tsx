@@ -666,6 +666,7 @@ interface ChatSession extends ChatTitleMetadata, ChatFocusDisposition, ChatInstr
   importFolder?: string;
   importPresentationVersion?: number;
   runLocation?: 'local' | 'sandbox' | 'worktree';
+  summaryOnly?: boolean;
 }
 
 type ComposerAttachment = {
@@ -1314,17 +1315,24 @@ const enforceChatTraceOwnership = (chat: ChatSession): ChatSession => {
 };
 
 const mergeCachedChatIntoDurable = (durable: ChatSession, cached: ChatSession): ChatSession => {
+  const traceLogs = durable.summaryOnly && cached.summaryOnly
+    ? (Number(cached.updatedAt || 0) >= Number(durable.updatedAt || 0) ? (cached.traceLogs || []) : (durable.traceLogs || []))
+    : durable.summaryOnly
+      ? (cached.traceLogs || [])
+      : cached.summaryOnly
+        ? (durable.traceLogs || [])
+        : mergeFeedTraceHistories(
+            durable.traceLogs || [],
+            cached.traceLogs || [],
+            cached.title || durable.title,
+          );
   return {
     ...durable,
     ...cached,
     ...mergeChatWorkspaceSelection(durable, cached),
     ...mergeChatFocusDisposition(durable, cached),
     ...mergeChatInstructions(durable, cached),
-    traceLogs: mergeFeedTraceHistories(
-      durable.traceLogs || [],
-      cached.traceLogs || [],
-      cached.title || durable.title,
-    ),
+    traceLogs,
   };
 };
 
@@ -1333,7 +1341,8 @@ const mergeConcurrentChatRevisions = (durable: ChatSession, current: ChatSession
   const durableUpdatedAt = Number(durable.updatedAt || 0);
   const currentUpdatedAt = Number(current.updatedAt || 0);
   const newestMetadata = currentUpdatedAt >= durableUpdatedAt ? current : durable;
-  return enforceChatTraceOwnership({
+  const summaryOnly = Boolean(durable.summaryOnly && current.summaryOnly);
+  const merged = enforceChatTraceOwnership({
     ...mergedHistory,
     ...newestMetadata,
     ...(durable.importOrigin ? { importOrigin: durable.importOrigin, importFolder: durable.importFolder, importPresentationVersion: durable.importPresentationVersion } : {}),
@@ -1347,6 +1356,9 @@ const mergeConcurrentChatRevisions = (durable: ChatSession, current: ChatSession
     traceLogs: mergedHistory.traceLogs,
     updatedAt: Math.max(durableUpdatedAt, currentUpdatedAt),
   });
+  if (summaryOnly) merged.summaryOnly = true;
+  else delete merged.summaryOnly;
+  return merged;
 };
 
 const readChatRunLocation = (chat?: ChatSession | null, saved?: RunLocation): RunLocation => {
@@ -6244,7 +6256,7 @@ function DeepWorkUI() {
         const pendingRevision = pendingChatRestoreRevisionRef.current;
         let readConfirmed = false;
         try {
-          const endpoint = baseRevision > 0 ? `/api/chats?delta=1&knownRevision=${baseRevision}` : '/api/chats';
+          const endpoint = baseRevision > 0 ? `/api/chats?delta=1&knownRevision=${baseRevision}&summary=1` : '/api/chats?summary=1';
           const response = await requestJson(endpoint, {
             cache: 'no-store', signal: restoreController.signal,
           }, 120_000);
@@ -6268,10 +6280,12 @@ function DeepWorkUI() {
             throw new Error('Chat restore returned an invalid chat list');
           }
           const storedIds = new Set<string>(snapshot.chatIds ?? storedChats.map(chat => chat.id));
-          const normalizeChat = (chat: ChatSession) => enforceChatTraceOwnership({
-            ...chat,
-            traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
-          });
+          const normalizeChat = (chat: ChatSession) => chat.summaryOnly
+            ? enforceChatTraceOwnership(chat)
+            : enforceChatTraceOwnership({
+                ...chat,
+                traceLogs: canonicalizeClientTraceLogs(chat.traceLogs || [], chat.id),
+              });
           const normalizedChats: ChatSession[] = [];
           let sliceStartedAt = performance.now();
           for (const chat of storedChats) {
@@ -6289,11 +6303,26 @@ function DeepWorkUI() {
             return chatSnapshotReadyRef.current;
           }
 
+          const localById = new Map(chatsRef.current.map(chat => [chat.id, chat]));
+          const staleHydratedIds = new Set<string>();
+          const preparedStoredChats = normalizedChats.map(stored => {
+            if (!stored.summaryOnly || !hydratedChatIdsRef.current.has(stored.id)) return stored;
+            const local = localById.get(stored.id);
+            if (!local || local.summaryOnly) return stored;
+            if (Number(stored.updatedAt || 0) > Number(local.updatedAt || 0)) {
+              staleHydratedIds.add(stored.id);
+            }
+            const preserved = { ...stored, traceLogs: local.traceLogs };
+            delete preserved.summaryOnly;
+            return preserved;
+          });
+          staleHydratedIds.forEach(id => hydratedChatIdsRef.current.delete(id));
+
           const firstRestore = !chatSnapshotReadyRef.current;
           const hasLocalChatsBeforeRestore = chatsRef.current.length > 0;
           const { chats: reconciled, restored, removedIds } = reconcileChatSnapshot({
             localChats: chatsRef.current,
-            storedChats: normalizedChats,
+            storedChats: preparedStoredChats,
             storedIds,
             previousStoredIds: storedChatIdsRef.current,
             pendingDeletions: pendingChatDeletionIdsRef.current,
@@ -6323,7 +6352,7 @@ function DeepWorkUI() {
           if (activeId && removedIds.has(activeId)) createNewChat();
           const restoredActive = restoredChats.find(chat => chat.id === activeChatIdRef.current);
           if (restoredActive) {
-            if (restoredActive !== previousActive) {
+            if (restoredActive !== previousActive && !restoredActive.summaryOnly) {
               setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
             }
             void hydrateChatHistory(restoredActive.id);
@@ -7126,14 +7155,18 @@ function DeepWorkUI() {
     );
   };
   const stripChatsForStorage = (chatList: ChatSession[]) =>
-    chatList.map(chat => ({
-      ...chat,
-      traceLogs: canonicalizeClientTraceLogs(
-        (chat.traceLogs || [])
-          .map(compactConsoleLogForStorage),
-        chat.id,
-      ),
-    }));
+    chatList.map(chat => (
+      chat.summaryOnly
+        ? { ...chat, traceLogs: [], summaryOnly: true }
+        : {
+            ...chat,
+            traceLogs: canonicalizeClientTraceLogs(
+              (chat.traceLogs || [])
+                .map(compactConsoleLogForStorage),
+              chat.id,
+            ),
+          }
+    ));
   const persistChats = async (keepalive = false): Promise<boolean> => {
     if (!chatSnapshotReadyRef.current) {
       debouncedSaveToFolder();
@@ -7485,7 +7518,7 @@ function DeepWorkUI() {
       else next.set(chatId, status);
       return next;
     });
-    if (!currentChat.traceLogs.length) updateStatus('loading');
+    if (!currentChat.traceLogs.length || currentChat.summaryOnly) updateStatus('loading');
     const controller = new AbortController();
     const request = (async () => {
       try {
@@ -7505,7 +7538,8 @@ function DeepWorkUI() {
           throw new Error('Chat detail returned an invalid conversation');
         }
 
-        const visibleRevision = activeChatIdRef.current === chatId
+        const wasDirty = persistedChatVersionsRef.current.get(chatId) !== chatPersistenceVersion(currentChat);
+        const visibleRevision: ChatSession = activeChatIdRef.current === chatId
           ? {
               ...currentChat,
               traceLogs: traceLogsRef.current,
@@ -7513,18 +7547,25 @@ function DeepWorkUI() {
                 Number(currentChat.updatedAt || 0),
                 Number(durableChat.updatedAt || 0),
               ),
+              ...(currentChat.summaryOnly && traceLogsRef.current.length === 0 ? { summaryOnly: true } : {}),
             }
           : currentChat;
+        if (visibleRevision.summaryOnly && visibleRevision.traceLogs !== traceLogsRef.current) {
+          visibleRevision.traceLogs = [];
+        }
         const hydratedChat = mergeConcurrentChatRevisions(durableChat, visibleRevision);
         if (workspaceSelectionsRef.current.has(chatId)) hydratedChat.workspacePath = workspaceSelectionsRef.current.get(chatId)!;
-        setChats(currentChats => currentChats.map(currentChat => {
-          if (currentChat.id !== chatId) return currentChat;
-          const merged = mergeConcurrentChatRevisions(hydratedChat, currentChat);
-          return enforceChatTraceOwnership({
+        let finalChat: ChatSession | undefined;
+        setChats(currentChats => currentChats.map(item => {
+          if (item.id !== chatId) return item;
+          const merged = mergeConcurrentChatRevisions(hydratedChat, item);
+          finalChat = enforceChatTraceOwnership({
             ...merged,
             ...(workspaceSelectionsRef.current.has(chatId) ? { workspacePath: workspaceSelectionsRef.current.get(chatId)! } : {}),
             traceLogs: canonicalizeClientTraceLogs(merged.traceLogs || [], chatId),
           });
+          delete finalChat.summaryOnly;
+          return finalChat;
         }));
 
         if (activeChatIdRef.current === chatId) {
@@ -7533,9 +7574,17 @@ function DeepWorkUI() {
         }
         hydratedChatIdsRef.current.add(chatId);
         updateStatus('ready');
-        // Persist exact recovered turns without blocking startup or other
-        // conversations on their context stores.
-        void persistChats();
+        const transcriptChanged = Boolean(durableChat.importOrigin) ||
+          wasDirty ||
+          visibleRevision.traceLogs.length > 0 ||
+          hydratedChat.traceLogs.length !== durableChat.traceLogs.length;
+        if (!transcriptChanged && finalChat) {
+          persistedChatVersionsRef.current.set(chatId, chatPersistenceVersion(finalChat));
+        } else {
+          // Persist exact recovered turns without blocking startup or other
+          // conversations on their context stores.
+          void persistChats();
+        }
       } catch {
         if (controller.signal.aborted) return;
         const currentChat = chatsRef.current.find(chat => chat.id === chatId);
@@ -7583,7 +7632,7 @@ function DeepWorkUI() {
       activeComposerSurfaceRef.current = 'main';
       activeChatIdRef.current = id;
       setActiveChatId(id);
-      setTraceLogs(canonicalizeClientTraceLogs(chat.traceLogs || [], id));
+      setTraceLogs(chat.summaryOnly ? [] : canonicalizeClientTraceLogs(chat.traceLogs || [], id));
       void hydrateChatHistory(id);
       const workspacePath = workspaceSelectionsRef.current.has(id)
         ? workspaceSelectionsRef.current.get(id)! : chat.workspacePath || null;
