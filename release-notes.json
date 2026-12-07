@@ -1,30 +1,30 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.57",
-  "summary": "Added Git issue and pull request workflows, scheduled work, persistent instructions, and image, video, and document tools while strengthening chat, agent, and cross-platform update reliability.",
+  "version": "0.1.58",
+  "summary": "Added desktop Focus triage, full-width Pull requests and Issues workspaces, Voice audio settings with local Parakeet speech models, and in-app CLI management while refining frosted glass surfaces, startup speed, and over 110 resolved issues.",
   "sections": [
     {
       "kind": "new",
       "items": [
         {
-          "title": "Git issues, worktrees, and pull requests",
-          "description": "Added issue tracking for GitHub, GitLab, Jira, and Linear, with project selection, search, discussion, and status updates. Started managed worktrees from issues with their context ready in chat, linked pull requests back to issues, and kept linked chats current as reviews, checks, comments, conflicts, and merge status changed. Added pull request and merge request creation, draft readiness, detail editing, line comments, reviews, close and reopen actions, merge confirmation, CI and pipeline logs, reruns, and independent reviews of published diffs."
+          "title": "Desktop Focus triage, drag reordering, and snooze controls",
+          "description": "Added the desktop Focus list workflow with Pinned, Attention, Working, Settled, and Snoozed shelves, working-exit grace, and persistent shelf states. Added multi-select triage, drag reordering across chats, shelves, and project folders, external file drops onto chat rows, inline and custom date or duration snooze controls, five-second undo banners with offline replay, keyboard quick-jump hints, F2 rename, local machine device labels, hover preview cards, and auto-settle controls in Appearance settings."
         },
         {
-          "title": "Scheduled work and persistent instructions",
-          "description": "Added scheduled tasks to the Work Panel with controls to run, reschedule, open, or cancel a task while retaining its history. Tasks use the chat’s saved workspace, run location, model, and pinned sources, and can start a fresh chat or continue an existing one. Added snooze and resume controls for working chats, pausing new model and tool calls at safe checkpoints. Added reusable chat instruction presets with a multi-select workspace picker, Markdown editor, slash commands, and retained instructions across follow-up turns and compaction."
+          "title": "Full-width Pull requests, Issues, and workspace navigation",
+          "description": "Added dedicated full-width workspace tabs for Pull requests and Issues alongside a right-side workspace navigation rail connecting Home, Tasks, Agents, Channels, Usage, and Subscription settings. Added a shared searchable project folder picker across Pull requests, Issues, Git panels, the composer, and Settings, together with modern custom dropdowns, searchable changed-file menus with diff counts, quick Jira and Linear connection controls, and a view switcher between Pull requests and Issues."
         },
         {
-          "title": "Image and video generation in chat",
-          "description": "Added image generation for signed-in ChatGPT plan accounts through the local app server, with a selectable image route and connection check. Image batches now show requested counts and live previews as files arrive, preserve completed results after partial failures, and keep galleries available after generation. Added video generation with provider and job status, visible failures, saved chat copies, playback, and download controls."
+          "title": "Voice settings and local Parakeet speech models",
+          "description": "Added a dedicated Voice tab in Settings with microphone and speaker selectors, live audio input metering, playback tests, and operating-system Bluetooth audio selection and reconnection. Expanded local speech support with 43 speech models alongside Whisper variants using checksum-verified, resumable downloads and a packaged local inference runtime with automatic CPU fallback. Made Parakeet Unified English the default for English and Auto-detect dictation with live preparation progress in the composer."
         },
         {
-          "title": "PDF and Office previews",
-          "description": "Added an in-app PDF reader with page navigation, fit-to-width zoom, text search, and password prompts. Added local DOCX reading and paged previews for Word, spreadsheets, presentations, and OpenDocument files when a converter is available. Reused these viewers across Files, the IDE panel, and chat attachments, with clearer messages when a page layout could not be produced."
+          "title": "In-app provider CLI downloads and Subscription vs. API views",
+          "description": "Added in-app downloads, update notices, executable discovery, and compatibility checks for Claude Code, Grok Build, and Antigravity CLIs in Subscription settings while preserving saved accounts across runtime switches. Split the model picker into separate Subscription and API views with direct account setup links and a top-bar Subscription shortcut."
         },
         {
-          "title": "Saved model favorites",
-          "description": "Added provider-specific model favorites that remain saved across chats."
+          "title": "Project creation, Steer markers, and onboarding polish",
+          "description": "Added inline sidebar project creation from new workspace folders or existing directories, custom chat sections with saved expansion state, Steer badges on queued steering follow-ups, executed model handoff dividers in the chat feed, and a one-time GitHub and feedback card after a user’s first completed task."
         }
       ]
     },
@@ -32,24 +32,20 @@
       "kind": "improved",
       "items": [
         {
-          "title": "Model picker and provider selection",
-          "description": "Improved search across model names, IDs, and provider names, with grouped results, keyboard navigation, and quick clearing. Added clearer current-model selection, provider-aware labels, compact tags, and a layout that remains usable in narrow windows. Refined thinking controls, focus return, and open and dismiss behavior."
+          "title": "Smoked glass design language and rebuilt model picker",
+          "description": "Unified the floating chat composer, model selector, permission selector, slash menu, Work Panel, Context strip, scroll-to-latest button, and context meter dialog with consistent frosted glass surfaces, hairline borders, and light-theme and reduced-transparency fallbacks. Redesigned the three-column model picker with a sliding provider indicator, favorites rail, inline search, reasoning options, Standard and Fast speed toggles, and adaptive compact sizing in narrow windows."
         },
         {
-          "title": "Work Panel and activity feed",
-          "description": "Refined Work Panel layout, theme colors, service rows, and sub-agent icons. Improved chat and task status groups, live arrival animations, action timestamps, terminal durations, hover previews, and scrolling. Expanded Focus chat access and kept long activity rows readable."
+          "title": "Sidebar layout, skeleton shimmers, and workspace transitions",
+          "description": "Updated EterX branding and app icons across platforms, standardized workspace navigation icons, removed animated sidebar backgrounds, smoothed side-workspace open and close transitions with a 65% default split, and added layout-matched skeleton loading shimmers for opening chats, Pull requests, Issues, and Git views. Kept Recents titles at full row width with trailing edge fades, refined working spinners and inline Needs input actions, and added an auto-hiding overlay scrollbar in Focus mode."
         },
         {
-          "title": "Voice dictation and composer",
-          "description": "Improved local Whisper dictation by sizing decoding to the recorded audio, cancelling stale previews, splitting long recordings at pauses, and preserving complete phrases. Moved microphone capture and resampling to an audio worklet and flushed the final audio packet before transcription completed. Shared dictation behavior across chat and Proxy composers, and refined send preferences, multiline input, slash commands, dropdown placement, and composer scrolling."
+          "title": "Composer dictation, chat activity, and Sub-Agents feed",
+          "description": "Added a live recording timer, audio level meter, and separate cancel and finish controls to chat dictation across main, side, and Proxy composers. Tightened consecutive message spacing, work timer display, live activity entrance transitions, and preview expansion within compact activity groups. Refined Sub-Agents live activity labels to clear stale tool names when idle and focused Workbench navigation on Services and Runs."
         },
         {
-          "title": "Connectors and service accounts",
-          "description": "Added account management for GitHub, GitLab, Jira, and Linear, plus a searchable catalog of other connectors. Settings now show verified identity, API host, and last check, with controls to verify, replace, or remove accounts. Improved fallback provider configuration and connector cancellation, validation, UTF-8 handling, and MCP error reporting."
-        },
-        {
-          "title": "Workspace tools and performance",
-          "description": "Improved file tree refresh, Review selection and counts, terminal startup and output paging, and workspace tools in detached chats. Reduced repeated processing of tool results, hashes, request budgets, harness context, and chat streaming updates. Kept other chats responsive during queue reads and parallel work."
+          "title": "Startup speed, memory efficiency, and telemetry durability",
+          "description": "Accelerated startup chat restore and Usage or Context settings tabs by loading lightweight conversation summaries on demand while safeguarding complete histories on disk. Reduced memory retention and event-loop pauses during long runs, terminal log rotation, trace trimming, concurrent checkpoints, and batched history saves. Added five-minute telemetry summary rollups, startup release and rollback tracking, and lock-safe batch delivery."
         }
       ]
     },
@@ -57,20 +53,20 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Chat history, attachments, and navigation",
-          "description": "Improved snapshot backups, recovery, profile isolation, and synchronization of edits and deletions across windows. Prevented stale windows from restoring deleted chats, routed attachment previews to their owning conversation, and preserved reading positions and turn navigation through late media updates and long histories."
+          "title": "Antigravity startup, tool compatibility, and session recovery",
+          "description": "Fixed Antigravity startup probe timeouts, minimum supported CLI version checks, and staged executable verification on install and updates. Improved turn failure diagnostics with quota reset details, account verification links, and automatic continuation recovery after mid-turn disconnects. Improved tool discovery, schema compatibility, thinking-level fallbacks, attachment decoding, and clean worker process shutdown on Windows."
         },
         {
-          "title": "Sub-agent and task reliability",
-          "description": "Fixed cancellation and ownership across nested workers, recovery of complete sub-agent answers, blocked Swarm status, and paginated reports. Preserved task outcomes and pending work through grouped terminal polls, and corrected early completion in Antigravity and completion notifications in Grok Build."
+          "title": "Pull requests, Issues, and workspace isolation",
+          "description": "Prevented stale thread, worktree, and repository selections from carrying across chat switches or worktrees, eliminated forced tab resets during review and merge actions, anchored inline errors beside the submitted controls, and suppressed premature empty-remote notices before Git initialization completes."
         },
         {
-          "title": "Windows, macOS, and Linux updates",
-          "description": "Improved update handoffs so user work is saved before restart. Windows now waits for the old process before installation and reopens the same installation afterward. macOS stages the replacement before shutdown and restores the previous app if startup fails. Linux AppImage replacement now uses fresh mount paths and restores the old image if the new one cannot start."
+          "title": "Chat surface recovery, activity visibility, and image viewer",
+          "description": "Kept loading, pending-window, and unavailable conversations anchored in the open chat view instead of returning to the New Chat home screen, prevented failed runs from appearing as final answers, kept unanswered turn activity expanded, removed spurious model-picker handoffs, and fixed clipboard image pixel copy, format-aware downloads, and viewer focus containment."
         },
         {
-          "title": "Search, tools, and notifications",
-          "description": "Improved search fallback timing and provider retries, explicit provider routing, connector cancellation, multi-file edit validation, and terminal task tracking. Fixed native notification identity and target-window screenshot capture, including fresh-image checks and cancellation."
+          "title": "Terminal output and 110+ additional fixes",
+          "description": "Silenced Windows PowerShell progress noise and filtered stray progress output so clean terminal commands preserve empty error streams and accurate completion messages. Resolved over 110 additional reliability, layout, hover, tooltip, scrolling, tab clipping, and subscription CLI discovery issues across more than 160 updates in this release."
         }
       ]
     }
