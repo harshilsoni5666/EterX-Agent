@@ -2,33 +2,21 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { promisify } from 'node:util';
+import {
+  isDeviceMachineKind,
+  normalizeDeviceName,
+  type DeviceMachineKind,
+  type LocalDeviceIdentity as SharedLocalDeviceIdentity,
+} from './device-identity-shared';
 
 const execFileAsync = promisify(execFile);
 
-export type DeviceMachineKind =
-  | 'server'
-  | 'laptop'
-  | 'desktop'
-  | 'linux'
-  | 'cloud'
-  | 'mac-mini'
-  | 'mac-studio';
+export type { DeviceMachineKind };
+export { isDeviceMachineKind, normalizeDeviceName };
 
-export interface LocalDeviceIdentity {
-  name: string;
-  kind: DeviceMachineKind;
+export interface LocalDeviceIdentity extends SharedLocalDeviceIdentity {
   platform: NodeJS.Platform;
 }
-
-const VALID_MACHINE_KINDS = new Set<DeviceMachineKind>([
-  'server',
-  'laptop',
-  'desktop',
-  'linux',
-  'cloud',
-  'mac-mini',
-  'mac-studio',
-]);
 
 // SMBIOS 3.x System Enclosure chassis types.
 const DMI_CHASSIS_KINDS: Readonly<Record<string, DeviceMachineKind>> = {
@@ -78,15 +66,6 @@ const VIRTUALIZATION_MARKERS = [
   'cloud',
   'virtual machine',
 ];
-
-export function normalizeDeviceName(value: string | null | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : null;
-}
-
-export function isDeviceMachineKind(value: unknown): value is DeviceMachineKind {
-  return typeof value === 'string' && VALID_MACHINE_KINDS.has(value as DeviceMachineKind);
-}
 
 export function machineKindFromAppleProductName(name: string): DeviceMachineKind | null {
   const normalized = name.trim().toLowerCase().replaceAll(/\s+/g, '');

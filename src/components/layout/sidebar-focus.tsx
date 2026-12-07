@@ -7,7 +7,7 @@ import {
   SquareDashed, SquarePen, Target, Terminal,
 } from 'lucide-react';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
-import { isDeviceMachineKind, normalizeDeviceName, type DeviceMachineKind } from '../../lib/device-identity';
+import { isDeviceMachineKind, normalizeDeviceName, type DeviceMachineKind } from '../../lib/device-identity-shared';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { chatMatchesScope, type ChatScope } from '../../lib/chat-scope';
