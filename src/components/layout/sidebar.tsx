@@ -652,7 +652,8 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-machine {
     min-width: 0;
-    flex: 1;
+    flex: 100 1 0%;
+    max-width: max-content;
     display: flex;
     align-items: center;
     gap: 5px;
@@ -961,9 +962,15 @@ const lightweightSidebarCss = `
 
   .eterx-focus-workspace-label {
     display: inline-flex;
+    flex: 0 0 auto;
     min-width: 0;
     gap: 5px;
     align-items: center;
+  }
+
+  .eterx-focus-workspace-label:has(.eterx-sidebar-focus-workspace) {
+    flex: 100 1 0%;
+    max-width: max-content;
   }
 
   .eterx-focus-workspace-dim {
@@ -989,6 +996,19 @@ const lightweightSidebarCss = `
     color: var(--sidebar-muted-text);
     white-space: nowrap;
     font-size: 11px;
+  }
+
+  .eterx-focus-branch-chip {
+    flex: 100 1 0%;
+    max-width: max-content;
+  }
+
+  .eterx-focus-footer-end {
+    margin-inline-start: auto;
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 6px;
   }
 
   .eterx-focus-branch-chip > span,
@@ -1255,7 +1275,8 @@ const lightweightSidebarCss = `
     flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
-    min-width: 28px;
+    margin-inline-start: auto;
+    min-width: 0;
   }
 
   .eterx-focus-row-end[data-has-input] {
@@ -1304,6 +1325,7 @@ const lightweightSidebarCss = `
   ) .eterx-focus-row-actions {
     position: static;
     transform: none;
+    margin-inline-end: -4px;
     opacity: 1;
     pointer-events: auto;
   }

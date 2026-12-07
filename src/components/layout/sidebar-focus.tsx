@@ -978,7 +978,10 @@ export function FocusRowContent({
     <span className="eterx-sidebar-focus-card">
       <span className="eterx-sidebar-focus-row-header">{draftIndicator}<FocusWorkspaceLabel workspace={workspace} />{pinIndicator}{statusEnd}</span>
       <span className="eterx-sidebar-focus-title-line">{title}</span>
-      <span className="eterx-sidebar-focus-row-footer">{device}{commitBadge}{provider}</span>
+      <span className="eterx-sidebar-focus-row-footer">
+        {device}
+        {(commitBadge || provider) && <span className="eterx-focus-footer-end">{commitBadge}{provider}</span>}
+      </span>
     </span>
   );
 
@@ -1051,12 +1054,14 @@ export function FocusRowContent({
     provider,
     time: layout.rowPlacement.time !== 'top' && age ? <span className="eterx-sidebar-focus-age" title={date}>{age}</span> : null,
   };
-  const renderTokens = (line: SidebarRowPlacement) => (Object.keys(tokens) as SidebarRowTokenId[])
-    .filter(token => tokens[token] && layout.rowPlacement[token] === line)
+  const renderTokens = (line: SidebarRowPlacement, filter?: (token: SidebarRowTokenId) => boolean) => (Object.keys(tokens) as SidebarRowTokenId[])
+    .filter(token => tokens[token] && layout.rowPlacement[token] === line && (!filter || filter(token)))
     .map(token => <React.Fragment key={token}>{tokens[token]}</React.Fragment>);
+  const isTrailingFooterToken = (token: SidebarRowTokenId) => token === 'commits' || token === 'time' || token === 'provider';
   const top = renderTokens('top');
   const middle = renderTokens('middle');
-  const bottom = renderTokens('bottom');
+  const bottomLead = renderTokens('bottom', token => !isTrailingFooterToken(token));
+  const bottomTrail = renderTokens('bottom', isTrailingFooterToken);
 
   return (
     <span className="eterx-sidebar-focus-card" data-compact={layout.compactRows || undefined} data-recede={recede || undefined}>
@@ -1068,7 +1073,12 @@ export function FocusRowContent({
         {statusEnd}
       </span>
       {(!layout.fitRows || middle.length > 0) && <span className="eterx-sidebar-focus-title-line">{middle}</span>}
-      {(!layout.fitRows || bottom.length > 0) && <span className="eterx-sidebar-focus-row-footer">{bottom}</span>}
+      {(!layout.fitRows || bottomLead.length > 0 || bottomTrail.length > 0) && (
+        <span className="eterx-sidebar-focus-row-footer">
+          {bottomLead}
+          {bottomTrail.length > 0 && <span className="eterx-focus-footer-end">{bottomTrail}</span>}
+        </span>
+      )}
     </span>
   );
 }
