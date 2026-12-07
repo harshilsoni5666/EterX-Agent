@@ -10,9 +10,15 @@ function SkeletonLine({ width, height = 11, radius = 6 }: { width: string; heigh
   );
 }
 
-export function DevelopmentContextSkeleton({ label = 'Opening workspace…' }: { label?: string }) {
+export function DevelopmentContextSkeleton({
+  label = 'Opening workspace…',
+  kind = 'pull',
+}: {
+  label?: string;
+  kind?: 'pull' | 'issue';
+}) {
   return (
-    <div className="eterx-dev-skeleton" role="status" aria-busy="true" aria-label={label}>
+    <div className="eterx-dev-skeleton eterx-dev-skeleton-page" role="status" aria-busy="true" aria-label={label}>
       <span className="eterx-dev-sr">{label}</span>
       <div className="eterx-dev-skeleton-account">
         <SkeletonLine width="24px" height={24} radius={999} />
@@ -21,17 +27,36 @@ export function DevelopmentContextSkeleton({ label = 'Opening workspace…' }: {
         <span className="eterx-dev-skeleton-spacer" />
         <SkeletonLine width="26px" height={26} radius={7} />
       </div>
-      <div className="eterx-dev-skeleton-controls">
-        <SkeletonLine width="100%" height={34} radius={9} />
-        <SkeletonLine width="32px" height={32} radius={8} />
-        <SkeletonLine width="64px" height={32} radius={8} />
+      <div className="eterx-dev-skeleton-split">
+        <div className="eterx-dev-skeleton-pane">
+          <div className="eterx-dev-skeleton-controls">
+            <SkeletonLine width="100%" height={34} radius={9} />
+            <SkeletonLine width="32px" height={32} radius={8} />
+            <SkeletonLine width="64px" height={32} radius={8} />
+          </div>
+          <div className="eterx-dev-skeleton-pills">
+            <SkeletonLine width="54px" height={26} radius={8} />
+            <SkeletonLine width="62px" height={26} radius={8} />
+            <SkeletonLine width="46px" height={26} radius={8} />
+          </div>
+          <WorkItemListSkeleton count={6} bare />
+        </div>
+        <div className="eterx-dev-skeleton-detail-pane">
+          <WorkItemDetailSkeleton kind={kind} bare />
+        </div>
       </div>
-      <div className="eterx-dev-skeleton-pills">
-        <SkeletonLine width="54px" height={26} radius={8} />
-        <SkeletonLine width="62px" height={26} radius={8} />
-        <SkeletonLine width="46px" height={26} radius={8} />
-      </div>
-      <WorkItemListSkeleton count={5} bare />
+    </div>
+  );
+}
+
+export function TrackerChoicesSkeleton({ label = 'Loading projects…' }: { label?: string }) {
+  return (
+    <div className="eterx-dev-skeleton eterx-dev-skeleton-choices" role="status" aria-busy="true" aria-label={label}>
+      <span className="eterx-dev-sr">{label}</span>
+      <SkeletonLine width="104px" height={28} radius={999} />
+      <SkeletonLine width="126px" height={28} radius={999} />
+      <SkeletonLine width="94px" height={28} radius={999} />
+      <SkeletonLine width="118px" height={28} radius={999} />
     </div>
   );
 }
@@ -131,6 +156,13 @@ export function WorkItemDetailSkeleton({
         {kind === 'pull' && <SkeletonLine width="76px" height={29} radius={8} />}
         <SkeletonLine width="29px" height={29} radius={8} />
       </div>
+      {kind === 'issue' && (
+        <div className="eterx-dev-skeleton-pills">
+          <SkeletonLine width="48px" height={20} radius={999} />
+          <SkeletonLine width="64px" height={20} radius={999} />
+          <SkeletonLine width="52px" height={20} radius={999} />
+        </div>
+      )}
       {kind === 'pull' && (
         <div className="eterx-dev-skeleton-tabs">
           <SkeletonLine width="74px" height={28} radius={8} />
@@ -145,6 +177,28 @@ export function WorkItemDetailSkeleton({
         <SkeletonLine width="72%" height={11} />
         <SkeletonLine width="54%" height={11} />
       </div>
+      {kind === 'issue' && (
+        <>
+          <div className="eterx-dev-skeleton-pills">
+            <SkeletonLine width="154px" height={30} radius={9} />
+            <SkeletonLine width="68px" height={30} radius={8} />
+          </div>
+          <div className="eterx-dev-skeleton-pills">
+            <SkeletonLine width="16px" height={16} radius={999} />
+            <SkeletonLine width="88px" height={13} />
+          </div>
+          {[0, 1].map(index => (
+            <div className="eterx-dev-skeleton-card" key={index}>
+              <div className="eterx-dev-skeleton-pills">
+                <SkeletonLine width="106px" height={11} />
+                <SkeletonLine width="68px" height={10} />
+              </div>
+              <SkeletonLine width="90%" height={10} />
+              <SkeletonLine width={index === 0 ? '68%' : '56%'} height={10} />
+            </div>
+          ))}
+        </>
+      )}
     </>
   );
 

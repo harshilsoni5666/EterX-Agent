@@ -228,34 +228,56 @@ export function useConfirmedAction<T extends DevelopmentMutation>(
   onApplied: (result: DevelopmentResult, input: T) => void,
 ) {
   const [confirmation, setConfirmation] = useState<Confirmation<T> | null>(null);
+  const [lastAction, setLastAction] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setErrorState] = useState('');
   const pending = useRef(false);
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const setError = (value: string) => {
+    if (!value) setLastAction(undefined);
+    setErrorState(value);
+  };
   const ask = (value: Confirmation<T>) => {
-    if (!pending.current) { setError(''); setConfirmation(value); }
+    if (!pending.current) {
+      setErrorState('');
+      setLastAction(value.input.action);
+      setConfirmation(value);
+    }
   };
   const submit = async () => {
     if (!confirmation || pending.current) return;
     pending.current = true;
     setBusy(true);
-    setError('');
+    setErrorState('');
+    setLastAction(confirmation.input.action);
     try {
       const result = await mutateDevelopment(scope, context.target, confirmation.input);
       if (!mounted.current) return;
       setConfirmation(null);
+      setLastAction(undefined);
       onApplied(result, confirmation.input);
     } catch (reason) {
       if (mounted.current) {
         setConfirmation(null);
-        setError(reason instanceof Error ? reason.message : 'The provider could not complete the action.');
+        setErrorState(reason instanceof Error ? reason.message : 'The provider could not complete the action.');
       }
     } finally {
       pending.current = false;
       if (mounted.current) setBusy(false);
     }
   };
-  const prompt = confirmation && <ConfirmAction context={context} confirmation={confirmation} busy={busy} onConfirm={() => void submit()} onCancel={() => setConfirmation(null)} />;
-  return { ask, setError, error, busy, prompt, action: confirmation?.input.action };
+  const prompt = confirmation && (
+    <ConfirmAction
+      context={context}
+      confirmation={confirmation}
+      busy={busy}
+      onConfirm={() => void submit()}
+      onCancel={() => {
+        setConfirmation(null);
+        if (!error) setLastAction(undefined);
+      }}
+    />
+  );
+  return { ask, setError, error, busy, prompt, action: confirmation?.input.action ?? lastAction };
 }

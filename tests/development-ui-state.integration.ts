@@ -123,9 +123,25 @@ function makeSampleLink(root = 'C:\\repos\\app', id = '42'): DevelopmentLink {
   const gitContent = fs.readFileSync(path.join(rootDir, 'src/components/chat/workspace-git.tsx'), 'utf8');
   assert.equal(/<select[\s>]/i.test(gitContent), false, 'workspace-git.tsx should not contain native <select>');
   assert.ok(gitContent.includes('eterx-dev-tab-panel'), 'workspace-git.tsx should retain visited dev tab panels');
+  assert.ok(gitContent.includes('ProjectFolderPicker'), 'workspace-git.tsx should use shared ProjectFolderPicker popover');
+  assert.equal(/\bappearance\b/.test(gitContent), false, 'workspace-git.tsx should use floating ProjectFolderPicker popover');
+
+  const devPageContent = fs.readFileSync(path.join(devDir, 'development-page.tsx'), 'utf8');
+  assert.ok(devPageContent.includes('portalAnchorRef'), 'development-page.tsx should anchor ProjectFolderPicker via portal');
+  assert.equal(/<ProjectFolderPicker[^>]*\bappearance\b/.test(devPageContent), false, 'development-page.tsx must not use legacy inline folder picker mode');
 
   const controlsContent = fs.readFileSync(path.join(devDir, 'dev-controls.tsx'), 'utf8');
   assert.ok(controlsContent.includes('EMPTY_VALUE_SENTINEL'), 'DevSelect must safely encode empty option values for Radix Select');
+
+  const sharedContent = fs.readFileSync(path.join(devDir, 'shared.tsx'), 'utf8');
+  assert.ok(sharedContent.includes('lastAction'), 'useConfirmedAction should preserve lastAction so inline form errors render properly');
+
+  const issuesContent = fs.readFileSync(path.join(devDir, 'issues.tsx'), 'utf8');
+  assert.ok(issuesContent.includes('TrackerChoicesSkeleton'), 'issues.tsx should show shimmer while Jira/Linear choices load');
+  assert.ok(issuesContent.includes('kind="issue"'), 'issues.tsx should use issue-shaped split skeletons');
+
+  const checksContent = fs.readFileSync(path.join(devDir, 'pull-checks.tsx'), 'utf8');
+  assert.ok(checksContent.includes('eterx-dev-check-jobs-btn'), 'pull-checks.tsx button should not collide with .eterx-dev-check-jobs panel class');
 
   const pullsContent = fs.readFileSync(path.join(devDir, 'pull-requests.tsx'), 'utf8');
   assert.ok(pullsContent.includes('visitedTabs'), 'SelectedPull must retain visited tabs');
@@ -135,6 +151,7 @@ function makeSampleLink(root = 'C:\\repos\\app', id = '42'): DevelopmentLink {
   assert.ok(cssContent.includes('[data-dev-popover="true"]'), 'CSS must define portal popover theme tokens');
   assert.ok(cssContent.includes('@keyframes devSkeletonSweep'), 'CSS must define shimmer animation');
   assert.ok(cssContent.includes('prefers-reduced-motion: reduce'), 'CSS must respect reduced motion');
+  assert.ok(cssContent.includes('.eterx-dev-project-quick'), 'CSS must style quick project/team chips for Issues');
 }
 
 console.log('development-ui-state integration checks passed.');

@@ -10,7 +10,7 @@ import { developmentWorkspaceKey } from '../../../lib/development/state';
 import type { StartIssueWork } from '../../../lib/development/worktree-context';
 import { DevSelect, TrackerProjectPicker } from './dev-controls';
 import { AccountForm, dateText, ItemIcon, ItemMarkdown, LinkItemButton, ProviderLink, ReadError, RepositoryAccount, StatePill, useConfirmedAction, WorkItemBrowser, WorkItemReader } from './shared';
-import { DevelopmentContextSkeleton, WorkItemDetailSkeleton } from './skeletons';
+import { DevelopmentContextSkeleton, TrackerChoicesSkeleton, WorkItemDetailSkeleton } from './skeletons';
 
 export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, active, chatId, initial, onStart, onOpenItem }: {
   source: DevelopmentScope; scopeKey?: string; repositoryLoading?: boolean; active: boolean; chatId: string | null; initial?: DevelopmentLink;
@@ -67,17 +67,42 @@ export function WorkspaceIssues({ source, scopeKey, repositoryLoading = false, a
         </div>
       )}
     </div>
-    {waitingRepository && <DevelopmentContextSkeleton label="Reading repository…" />}
+    {waitingRepository && <DevelopmentContextSkeleton kind="issue" label="Reading repository…" />}
     {!waitingRepository && !hasTarget && <div className="eterx-dev-empty"><FolderGit2 size={26} /><strong>No Git remote selected</strong><span>Add a remote or choose an issue tracker.</span></div>}
-    {!waitingRepository && context.loading && !context.data && <DevelopmentContextSkeleton label="Opening issue tracker…" />}
+    {!waitingRepository && context.loading && !context.data && <DevelopmentContextSkeleton kind="issue" label="Opening issue tracker…" />}
     {!waitingRepository && context.error && <ReadError retry={context.refresh}>{context.error}</ReadError>}
-    {!waitingRepository && context.error && tracker === 'repository' && <div className="eterx-dev-actions">
-      <button className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
-      <button className="eterx-git-button" onClick={() => setAccountSetup('gitlab')}>Connect GitLab</button>
+    {!waitingRepository && context.error && <div className="eterx-dev-actions">
+      {tracker === 'repository' ? <>
+        <button className="eterx-git-button" onClick={() => setAccountSetup('github')}>Connect GitHub</button>
+        <button className="eterx-git-button" onClick={() => setAccountSetup('gitlab')}>Connect GitLab</button>
+      </> : (
+        <button className="eterx-git-button" onClick={() => setAccountSetup(tracker)}>Connect {providerNames[tracker]}</button>
+      )}
     </div>}
     {accountSetup && <AccountForm key={accountSetup} provider={accountSetup} onSaved={() => { setAccountSetup(null); context.refresh(); }} onCancel={() => setAccountSetup(null)} />}
     {!waitingRepository && context.data && <RepositoryAccount key={context.data.target.key} context={context.data} refresh={context.refresh} />}
-    {!waitingRepository && connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty"><CircleDot size={26} /><strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong><span>Enter a key to view and link its issues.</span></div>}
+    {!waitingRepository && connected && tracker !== 'repository' && !project && <div className="eterx-dev-empty">
+      <CircleDot size={26} />
+      <strong>{tracker === 'jira' ? 'Choose a Jira project' : 'Choose a Linear team'}</strong>
+      <span>Pick a project below or choose one from the dropdown above.</span>
+      {choices.loading && !choices.data ? (
+        <TrackerChoicesSkeleton label={tracker === 'jira' ? 'Loading Jira projects…' : 'Loading Linear teams…'} />
+      ) : choices.data && choices.data.length > 0 ? (
+        <div className="eterx-dev-project-quick" role="group" aria-label={tracker === 'jira' ? 'Jira projects' : 'Linear teams'}>
+          {choices.data.slice(0, 8).map(option => (
+            <button
+              key={option.key}
+              type="button"
+              className="eterx-dev-project-chip"
+              onClick={() => setProjects(current => ({ ...current, [tracker]: option.key }))}
+            >
+              <span className="eterx-dev-key-badge">{option.key}</span>
+              <span>{option.name}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>}
     {!waitingRepository && connected && context.data?.target.project && <IssueWorkspace
       key={developmentWorkspaceKey(scope, context.data.target, chatId, scopeKey)} scope={scope} context={context.data} active={active} chatId={chatId}
       initialId={initial?.target.key === context.data.target.key ? initial.item.id : ''} onStart={onStart} onOpenItem={onOpenItem}
@@ -211,6 +236,7 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
     </form>}
     {issue.transitionError && <p className="eterx-dev-meta">{issue.transitionError}</p>}
     {action.action === 'transition-issue' && action.prompt}
+    {action.action === 'transition-issue' && action.error && <ReadError>{action.error}</ReadError>}
     {result.error && <ReadError retry={result.refresh}>{result.error}</ReadError>}
     <div className="eterx-dev-section-title"><MessageSquare size={14} /><h3>Discussion</h3></div>
     {issue.moreComments && <p className="eterx-dev-meta">Open this issue on {providerNames[target.provider]} to read the complete discussion.</p>}
@@ -227,6 +253,6 @@ function SelectedIssue({ scope, context, active, id, chatId, version, onUpdated,
       <button type="submit" className="eterx-git-button" disabled={!comment.trim() || Boolean(action.prompt)}>Review comment</button>
     </form>
     {action.action === 'comment-issue' && action.prompt}
-    {(action.action === 'transition-issue' || action.action === 'comment-issue') && action.error && <ReadError>{action.error}</ReadError>}
+    {action.action === 'comment-issue' && action.error && <ReadError>{action.error}</ReadError>}
   </>;
 }

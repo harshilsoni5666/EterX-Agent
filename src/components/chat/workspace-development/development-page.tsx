@@ -206,7 +206,7 @@ export function DevelopmentPage({
       )}
       <div className={styles.surface} hidden={browsingPulls}>
         <WorkspaceIssues key={`${sessionNonce}:${issueEntry?.request ?? 0}`} source={scope} scopeKey={scopeKey}
-          repositoryLoading={Boolean(folder && gitEnabled && (!gitReady || (repositoryLoading && !repository)))}
+          repositoryLoading={Boolean(gitEnabled && (!gitReady || (folder && repositoryLoading && !repository)))}
           active={active && !browsingPulls}
           chatId={chatId} initial={issueEntry?.link} onStart={startIssueWork} onOpenItem={openItem} />
       </div>
