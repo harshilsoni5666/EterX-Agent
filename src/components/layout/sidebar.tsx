@@ -53,7 +53,7 @@ import { ProjectPickerLabel, ProjectPickerSearch } from './project-folder-picker
 import pickerStyles from './project-folder-picker.module.css';
 import sidebarStyles from './sidebar-navigation.module.css';
 import { getClientPlatform, getPrimaryModifierLabel } from '../../lib/platform';
-import { SidebarHistory, SidebarNavigationDialog, SidebarOrganizationMenu, type SidebarEdit } from './sidebar-navigation';
+import { SidebarHistory, SidebarNavigationDialog, SidebarOrganizationMenu, useSidebarTitleOverflowSync, type SidebarEdit } from './sidebar-navigation';
 import { SidebarProjectDialog } from './sidebar-project-dialog';
 
 const SIDEBAR_DEFAULT_WIDTH = 308;
@@ -2835,6 +2835,11 @@ export const Sidebar = React.memo<SidebarProps>(
   const [selectedChatIds, setSelectedChatIds] = React.useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
+  useSidebarTitleOverflowSync(
+    chatListRef,
+    !focusMode && isOpen,
+    `${displayedChats.length}:${isSelectMode}:${visibleChatCount}:${editingChatRow ?? ''}`,
+  );
   const sweep = useDesktopFocusSweep(chatListRef, desktopFocus && isOpen && !isSelectMode, (ids, action) => {
     shiftGuard.current?.recordInput();
     try { triage.change(ids, action); }
@@ -4094,8 +4099,8 @@ export const Sidebar = React.memo<SidebarProps>(
                       </>
                     ) : (
                       <>
-                        <span className={sidebarStyles.chatTitle} title={chat.title}>{chat.title}</span>
-                        {chat.isFavorite && <Star className="ml-1 size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
+                        <span data-sidebar-chat-title="" className={sidebarStyles.chatTitle} title={chat.title}>{chat.title}</span>
+                        {chat.isFavorite && <Star className="ml-1.5 size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
                       </>
                     );
                     const chatOptionsButton = (
@@ -4333,32 +4338,34 @@ export const Sidebar = React.memo<SidebarProps>(
                           />
                         ) : (
                           <>
-                            <div className="flex min-w-0 flex-1 items-center">{chatTitle}</div>
-                            {!isSelectMode && (
-                              <div className={sidebarStyles.chatMeta}>
-                                {chat.importOrigin && <ImportOriginMark origin={chat.importOrigin} folder={chat.importFolder} />}
-                                <SidebarChatQuestion chatId={chat.id} statusId={statusId} title={chat.title}
-                                  ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
-                                <div className={sidebarStyles.chatSlot}>
+                            <div className={sidebarStyles.chatContent}>
+                              <div className={sidebarStyles.chatTitleWrap}>{chatTitle}</div>
+                              {!isSelectMode && editingChatRow !== rowKey && (
+                                <div className={sidebarStyles.chatMeta}>
+                                  {chat.importOrigin && <ImportOriginMark origin={chat.importOrigin} folder={chat.importFolder} />}
+                                  <SidebarChatQuestion chatId={chat.id} statusId={statusId} title={chat.title}
+                                    ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
                                   <span className={sidebarStyles.chatStatus} aria-hidden="true">
                                     {isWorking ? <SidebarLoadingSpinner className="size-3" />
                                       : hasUnread ? <span className="eterx-sidebar-unread-dot" />
                                       : isPinned ? <Pin size={12} strokeWidth={1.75} /> : null}
                                   </span>
-                                  <div className={sidebarStyles.chatActions}>
-                                    {!isArchived && (
-                                      <button type="button" className={sidebarStyles.iconButton} aria-pressed={isPinned}
-                                        aria-label={isPinned ? "Unpin chat" : "Pin chat"} title={isPinned ? "Unpin chat" : "Pin chat"}
-                                        onClick={event => {
-                                          event.stopPropagation();
-                                          setSidebarEntries("pinned-chat", [chat.id], isPinned ? null : "1");
-                                        }}>
-                                        {isPinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
-                                      </button>
-                                    )}
-                                    {chatOptionsButton}
-                                  </div>
                                 </div>
+                              )}
+                            </div>
+                            {!isSelectMode && editingChatRow !== rowKey && (
+                              <div className={sidebarStyles.chatActions}>
+                                {!isArchived && (
+                                  <button type="button" className={sidebarStyles.iconButton} aria-pressed={isPinned}
+                                    aria-label={isPinned ? "Unpin chat" : "Pin chat"} title={isPinned ? "Unpin chat" : "Pin chat"}
+                                    onClick={event => {
+                                      event.stopPropagation();
+                                      setSidebarEntries("pinned-chat", [chat.id], isPinned ? null : "1");
+                                    }}>
+                                    {isPinned ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
+                                  </button>
+                                )}
+                                {chatOptionsButton}
                               </div>
                             )}
                           </>

@@ -196,3 +196,17 @@ export function buildSidebarNavigation<T extends SidebarChat>(
     selectableChats: [...pinnedChats, ...regularChats, ...(preferences.showArchivedChats ? archivedChats : [])],
   };
 }
+
+/**
+ * Updates `data-overflow="true"` on normal-sidebar title elements in one batched
+ * read/write pass so overflowing labels fade cleanly without forced reflows.
+ */
+export function syncSidebarTitleOverflows(container: Pick<ParentNode, 'querySelectorAll'> | null) {
+  if (!container) return;
+  const titles = container.querySelectorAll<HTMLElement>('[data-sidebar-chat-title]');
+  const states = Array.from(titles, element => [element, element.scrollWidth > element.clientWidth + 1] as const);
+  for (const [element, overflow] of states) {
+    if (overflow) element.dataset.overflow = 'true';
+    else delete element.dataset.overflow;
+  }
+}

@@ -66,6 +66,7 @@
 }
 
 .projectRow {
+  position: relative;
   display: flex;
   width: 100%;
   min-width: 0;
@@ -76,8 +77,8 @@
   border-radius: 9px;
 }
 
-.projectRow:is(:hover, :focus-within, :has(.rowAction[data-state='open'])),
-.chatRow:is(:hover, :focus-within, [data-menu-open='true']),
+.projectRow:is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])),
+.chatRow:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']),
 .newChat:is(:hover, :focus-visible),
 .showMore:hover {
   background: var(--sidebar-hover-bg);
@@ -92,10 +93,27 @@
 
 .projectTitle {
   flex: 1;
+  min-width: 0;
   align-self: stretch;
   gap: 9px;
-  padding: 3px 4px 3px 10px;
+  padding-block: 3px;
+  padding-inline: 10px 6px;
   color: inherit;
+}
+
+.projectTitleText {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
 }
 
 .projectTitle svg {
@@ -156,12 +174,100 @@
     opacity: 0;
   }
 
-  .rowAction {
+  .rowAction,
+  .projectActions {
     transition: opacity 110ms ease-out;
   }
 
-  .projectRow:is(:hover, :focus-within, :has(.rowAction[data-state='open'])) .rowAction {
+  .projectActions {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 4px;
+    z-index: 2;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .projectActions {
     opacity: 1;
+    pointer-events: auto;
+  }
+
+  .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .rowAction {
+    opacity: 1;
+  }
+
+  .projectRow:has(.projectNameEditor) .projectActions {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .projectTitleText {
+    --project-mask-x: 0px;
+    text-overflow: clip;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 74px),
+      rgb(0 0 0 / 72%) calc(100% - 64px),
+      rgb(0 0 0 / 24%) calc(100% - 56px),
+      transparent calc(100% - 50px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 74px),
+      rgb(0 0 0 / 72%) calc(100% - 64px),
+      rgb(0 0 0 / 24%) calc(100% - 56px),
+      transparent calc(100% - 50px),
+      transparent 100%
+    );
+    -webkit-mask-size: calc(100% + 74px) 100%;
+    mask-size: calc(100% + 74px) 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: var(--project-mask-x) 0;
+    mask-position: var(--project-mask-x) 0;
+    transition: -webkit-mask-position 120ms ease-out, mask-position 120ms ease-out;
+  }
+
+  .projectTitleText[data-overflow='true'] {
+    --project-mask-x: -24px;
+  }
+
+  .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .projectTitleText {
+    --project-mask-x: -74px;
+  }
+
+  .projectTitleText:dir(rtl) {
+    --project-mask-x: -74px;
+    -webkit-mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 74px),
+      rgb(0 0 0 / 72%) calc(100% - 64px),
+      rgb(0 0 0 / 24%) calc(100% - 56px),
+      transparent calc(100% - 50px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 74px),
+      rgb(0 0 0 / 72%) calc(100% - 64px),
+      rgb(0 0 0 / 24%) calc(100% - 56px),
+      transparent calc(100% - 50px),
+      transparent 100%
+    );
+  }
+
+  .projectTitleText[data-overflow='true']:dir(rtl) {
+    --project-mask-x: -50px;
+  }
+
+  .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .projectTitleText:dir(rtl) {
+    --project-mask-x: 0px;
   }
 }
 
@@ -215,19 +321,41 @@
 }
 
 .chatRow {
+  position: relative;
   display: flex;
   min-width: 0;
   min-height: 33px;
   align-items: center;
-  padding: 2px 5px 2px var(--sidebar-chat-inset, 10px);
+  padding-block: 2px;
+  padding-inline: var(--sidebar-chat-inset, 10px) 5px;
   border-radius: 9px;
   text-align: start;
   cursor: pointer;
 }
 
-.chatTitle {
+.chatContent {
+  display: flex;
   min-width: 0;
   flex: 1;
+  align-items: center;
+  padding-inline-end: 5px;
+}
+
+.chatContent:has(.chatStatus:not(:empty)) {
+  padding-inline-end: 0;
+}
+
+.chatTitleWrap {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+}
+
+.chatTitle {
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -241,9 +369,8 @@
   margin-inline-start: 4px;
 }
 
-.chatSlot {
-  display: flex;
-  align-items: center;
+.chatMeta:not(:has(> :not(:empty))) {
+  display: none;
 }
 
 .chatStatus,
@@ -269,30 +396,191 @@
   display: none;
 }
 
+@media (hover: none) {
+  .projectTitleText[data-overflow='true'],
+  .chatTitle[data-overflow='true'] {
+    text-overflow: clip;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 20px),
+      rgb(0 0 0 / 72%) calc(100% - 11px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 20px),
+      rgb(0 0 0 / 72%) calc(100% - 11px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+  }
+
+  .projectTitleText[data-overflow='true']:dir(rtl),
+  .chatTitle[data-overflow='true']:dir(rtl) {
+    -webkit-mask-image: linear-gradient(
+      to left,
+      #000 calc(100% - 20px),
+      rgb(0 0 0 / 72%) calc(100% - 11px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to left,
+      #000 calc(100% - 20px),
+      rgb(0 0 0 / 72%) calc(100% - 11px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+  }
+}
+
 @media (hover: hover) {
-  .chatSlot {
-    display: grid;
-    justify-items: end;
+  .chatTitle[data-overflow='true'] {
+    text-overflow: clip;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 22px),
+      rgb(0 0 0 / 72%) calc(100% - 12px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 22px),
+      rgb(0 0 0 / 72%) calc(100% - 12px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
   }
 
-  .chatSlot > * {
-    grid-area: 1 / 1;
+  .chatTitle[data-overflow='true']:dir(rtl) {
+    -webkit-mask-image: linear-gradient(
+      to left,
+      #000 calc(100% - 22px),
+      rgb(0 0 0 / 72%) calc(100% - 12px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
+    mask-image: linear-gradient(
+      to left,
+      #000 calc(100% - 22px),
+      rgb(0 0 0 / 72%) calc(100% - 12px),
+      rgb(0 0 0 / 24%) calc(100% - 4px),
+      transparent
+    );
   }
 
-  .chatStatus,
+  .chatContent {
+    --chat-mask-x: 0px;
+    transition: -webkit-mask-position 120ms ease-out, mask-position 120ms ease-out;
+  }
+
+  .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))) .chatContent {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 80px),
+      rgb(0 0 0 / 72%) calc(100% - 70px),
+      rgb(0 0 0 / 24%) calc(100% - 62px),
+      transparent calc(100% - 56px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      #000 0,
+      #000 calc(100% - 80px),
+      rgb(0 0 0 / 72%) calc(100% - 70px),
+      rgb(0 0 0 / 24%) calc(100% - 62px),
+      transparent calc(100% - 56px),
+      transparent 100%
+    );
+    -webkit-mask-size: calc(100% + 80px) 100%;
+    mask-size: calc(100% + 80px) 100%;
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    -webkit-mask-position: var(--chat-mask-x) 0;
+    mask-position: var(--chat-mask-x) 0;
+  }
+
+  .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent {
+    --chat-mask-x: -80px;
+  }
+
+  .chatRow:has(.chatActions:has(> :only-child)):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent {
+    --chat-mask-x: -52px;
+  }
+
+  .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))) .chatContent:dir(rtl) {
+    --chat-mask-x: -80px;
+    -webkit-mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 80px),
+      rgb(0 0 0 / 72%) calc(100% - 70px),
+      rgb(0 0 0 / 24%) calc(100% - 62px),
+      transparent calc(100% - 56px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to left,
+      #000 0,
+      #000 calc(100% - 80px),
+      rgb(0 0 0 / 72%) calc(100% - 70px),
+      rgb(0 0 0 / 24%) calc(100% - 62px),
+      transparent calc(100% - 56px),
+      transparent 100%
+    );
+  }
+
+  .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent:dir(rtl) {
+    --chat-mask-x: 0px;
+  }
+
+  .chatRow:has(.chatActions:has(> :only-child)):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent:dir(rtl) {
+    --chat-mask-x: -28px;
+  }
+
   .chatActions {
-    transition: opacity 110ms ease-out;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 5px;
+    z-index: 2;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease-out;
   }
 
-  .chatActions,
-  .chatRow:is(:hover, :focus-within, [data-menu-open='true']) .chatStatus {
+  .chatStatus {
+    transition: opacity 120ms ease-out;
+  }
+
+  .chatRow:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatStatus {
     opacity: 0;
     pointer-events: none;
   }
 
-  .chatRow:is(:hover, :focus-within, [data-menu-open='true']) .chatActions {
+  .chatRow:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatActions {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .chatRow:has(:global(.eterx-sidebar-chat-input)) .chatMeta {
+    transition: padding-inline-end 120ms ease-out;
+  }
+
+  .chatRow:has(:global(.eterx-sidebar-chat-input)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatMeta {
+    padding-inline-end: 54px;
+  }
+
+  .chatRow:has(:global(.eterx-sidebar-chat-input)):has(.chatActions:has(> :only-child)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatMeta {
+    padding-inline-end: 26px;
+  }
+
+  .chatRow:has(:global(.eterx-sidebar-chat-input)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatStatus {
+    min-width: 0;
+    width: 0;
+    overflow: hidden;
   }
 }
 
@@ -704,7 +992,11 @@
   .menu[data-state='open'] { animation: none; }
   .sectionHeading svg,
   .rowAction,
+  .projectActions,
+  .projectTitleText,
   .chatRow,
+  .chatContent,
+  .chatMeta,
   .chatStatus,
   .chatActions,
   .newChat,

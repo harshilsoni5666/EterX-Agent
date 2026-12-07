@@ -8,11 +8,55 @@ import {
 import type { ChatScope } from '../../lib/chat-scope';
 import { subscribeAppStorageKeys } from '../../lib/client-storage';
 import { getClientPlatform } from '../../lib/platform';
-import type { buildSidebarNavigation, SidebarChat, SidebarPreferences, SidebarProject } from '../../lib/sidebar-navigation';
+import { syncSidebarTitleOverflows, type buildSidebarNavigation, type SidebarChat, type SidebarPreferences, type SidebarProject } from '../../lib/sidebar-navigation';
 import { isSidebarExpansionPreference, readSidebarExpandedGroups, saveSidebarProject, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
 import { openLocalFilePath } from '../chat/local-file-link';
 import { Tooltip } from '../ui/tooltip';
 import styles from './sidebar-navigation.module.css';
+
+export { syncSidebarTitleOverflows };
+
+export function useSidebarTitleOverflowSync(
+  containerRef: React.RefObject<HTMLElement | null>,
+  enabled: boolean,
+  syncKey?: string,
+) {
+  React.useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!enabled || !container) return;
+    let frameId = 0;
+    let disposed = false;
+    const syncNow = () => {
+      if (!disposed) syncSidebarTitleOverflows(container);
+    };
+    const scheduleSync = () => {
+      if (disposed || frameId !== 0) return;
+      frameId = window.requestAnimationFrame(() => {
+        frameId = 0;
+        syncNow();
+      });
+    };
+    syncNow();
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    resizeObserver?.observe(container);
+    const mutationObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleSync) : null;
+    mutationObserver?.observe(container, { childList: true, subtree: true, characterData: true });
+    const handleTransitionEnd = (event: TransitionEvent) => {
+      if (event.propertyName === 'padding-inline-end' || event.propertyName === 'padding-right' || event.propertyName === 'padding-left') {
+        scheduleSync();
+      }
+    };
+    container.addEventListener('transitionend', handleTransitionEnd);
+    void document.fonts?.ready?.then(scheduleSync);
+    return () => {
+      disposed = true;
+      if (frameId !== 0) window.cancelAnimationFrame(frameId);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      container.removeEventListener('transitionend', handleTransitionEnd);
+    };
+  }, [containerRef, enabled, syncKey]);
+}
 
 type SidebarEdit = {
   kind: 'section';
@@ -360,50 +404,52 @@ function SidebarProjectRow<T extends SidebarChat>({
                 else onScope({ kind: 'project', path: project.path });
               }}>
               {expanded ? <FolderOpen size={16} aria-hidden="true" /> : <FolderClosed size={16} aria-hidden="true" />}
-              <span>{project.label}</span>
+              <span data-sidebar-chat-title="" className={styles.projectTitleText}>{project.label}</span>
             </button>
           )}
           <span id={`${id}-project-details`} className="sr-only">{projectActivity}. {project.path}</span>
-          <Menu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
-            <Menu.Trigger asChild>
-              <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} aria-label={`Options for ${project.label}`}>
-                <MoreHorizontal size={16} aria-hidden="true" />
-              </button>
-            </Menu.Trigger>
-            <NavigationMenu align="start" alignOffset={-5} aria-label={`Project options for ${project.label}`}
-              onCloseAutoFocus={event => {
-                if (skipMenuFocusRestore.current) event.preventDefault();
-                skipMenuFocusRestore.current = false;
-              }} onKeyDown={activateProjectShortcut}>
-              <Menu.Item className={styles.item} aria-keyshortcuts="P" data-shortcut="p"
-                onSelect={() => moveProject('pinned-project', pinned ? null : '1')}>
-                {pinned ? <PinOff /> : <Pin />}<span>{pinned ? 'Unpin project' : 'Pin project'}</span><MenuShortcut letter="P" />
-              </Menu.Item>
-              <Menu.Item className={styles.item} aria-keyshortcuts="E" data-shortcut="e" onSelect={() => {
-                skipMenuFocusRestore.current = true;
-                renameFinished.current = false;
-                setDraftName(project.name);
-              }}>
-                <PencilLine /><span>Edit name</span><MenuShortcut letter="E" />
-              </Menu.Item>
-              <Menu.Separator className={styles.separator} />
-              <Menu.Item className={styles.item} aria-keyshortcuts="O" data-shortcut="o" onSelect={() => void openProjectFolder()}>
-                <FolderOpen /><span>{getProjectFolderActionLabel()}</span><MenuShortcut letter="O" />
-              </Menu.Item>
-              <Menu.Item className={styles.item} aria-keyshortcuts="A" data-shortcut="a" disabled={archivable.length === 0}
-                onSelect={() => setSidebarEntries('archived-chat', archivable.map(chat => chat.id), '1')}>
-                <Archive /><span>Archive chats</span><MenuShortcut letter="A" />
-              </Menu.Item>
-              <Menu.Separator className={styles.separator} />
-              <Menu.Item className={styles.item} onSelect={() => moveProject('hidden-project', '1')}>
-                <X /><span>Remove project</span>
-              </Menu.Item>
-            </NavigationMenu>
-          </Menu.Root>
-          <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} title="New project chat"
-            aria-label={`New chat in ${project.label}`} onClick={startProjectChat}>
-            <SquarePen size={15} aria-hidden="true" />
-          </button>
+          <div className={styles.projectActions}>
+            <Menu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+              <Menu.Trigger asChild>
+                <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} aria-label={`Options for ${project.label}`}>
+                  <MoreHorizontal size={16} aria-hidden="true" />
+                </button>
+              </Menu.Trigger>
+              <NavigationMenu align="start" alignOffset={-5} aria-label={`Project options for ${project.label}`}
+                onCloseAutoFocus={event => {
+                  if (skipMenuFocusRestore.current) event.preventDefault();
+                  skipMenuFocusRestore.current = false;
+                }} onKeyDown={activateProjectShortcut}>
+                <Menu.Item className={styles.item} aria-keyshortcuts="P" data-shortcut="p"
+                  onSelect={() => moveProject('pinned-project', pinned ? null : '1')}>
+                  {pinned ? <PinOff /> : <Pin />}<span>{pinned ? 'Unpin project' : 'Pin project'}</span><MenuShortcut letter="P" />
+                </Menu.Item>
+                <Menu.Item className={styles.item} aria-keyshortcuts="E" data-shortcut="e" onSelect={() => {
+                  skipMenuFocusRestore.current = true;
+                  renameFinished.current = false;
+                  setDraftName(project.name);
+                }}>
+                  <PencilLine /><span>Edit name</span><MenuShortcut letter="E" />
+                </Menu.Item>
+                <Menu.Separator className={styles.separator} />
+                <Menu.Item className={styles.item} aria-keyshortcuts="O" data-shortcut="o" onSelect={() => void openProjectFolder()}>
+                  <FolderOpen /><span>{getProjectFolderActionLabel()}</span><MenuShortcut letter="O" />
+                </Menu.Item>
+                <Menu.Item className={styles.item} aria-keyshortcuts="A" data-shortcut="a" disabled={archivable.length === 0}
+                  onSelect={() => setSidebarEntries('archived-chat', archivable.map(chat => chat.id), '1')}>
+                  <Archive /><span>Archive chats</span><MenuShortcut letter="A" />
+                </Menu.Item>
+                <Menu.Separator className={styles.separator} />
+                <Menu.Item className={styles.item} onSelect={() => moveProject('hidden-project', '1')}>
+                  <X /><span>Remove project</span>
+                </Menu.Item>
+              </NavigationMenu>
+            </Menu.Root>
+            <button type="button" className={`${styles.iconButton} ${styles.rowAction}`} title="New project chat"
+              aria-label={`New chat in ${project.label}`} onClick={startProjectChat}>
+              <SquarePen size={15} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </Tooltip>
       {chats && (
