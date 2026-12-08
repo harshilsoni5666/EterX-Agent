@@ -1,4 +1,5 @@
 import { isFeedTurnBoundary, isSettledAnswerTrace, orderFeedTimelineLogs } from './chat-feed-lifecycle';
+import { modelEntryKey } from './agent/model-selector-store';
 import { selectSubAgentUsageLogs } from './chat-usage-scope';
 import { normalizeStreamTimestamp } from './streaming-lifecycle';
 
@@ -130,11 +131,22 @@ export function projectSubAgentFeed(logs: any[], agent: any, chatId: string | nu
   });
   if (task && !feed.some(log => isFeedTurnBoundary(log) && log.turnId === taskTurnId)) {
     const startedAt = firstSpawn?.startTime || firstSpawn?.timestamp || agent.startedAt || 1;
+    const spawnMember = Array.isArray(firstSpawn?.agentDetails)
+      ? firstSpawn.agentDetails.find((detail: any) =>
+          workerId(detail) === identity
+          || (text(detail?.name).toLowerCase() && text(detail?.name).toLowerCase() === text(agent.name).toLowerCase())
+        )
+      : undefined;
+    const spawnProvider = text(spawnMember?.selectedModelProvider || firstSpawn?.selectedModelProvider);
+    const spawnModel = text(spawnMember?.selectedModelName || firstSpawn?.selectedModelName);
     feed.unshift({
       type: 'user_action', text: task, id: taskTurnId,
       ownerChatId: chatId || undefined,
       runId: `subagent-run:${identity}:${taskTurnId}`, turnId: taskTurnId,
       source: 'human', directToSubAgent: true,
+      ...(spawnProvider ? { selectedModelProvider: spawnProvider } : {}),
+      ...(spawnModel ? { selectedModelName: spawnModel } : {}),
+      ...(spawnProvider && spawnModel ? { modelSelection: modelEntryKey(spawnProvider, spawnModel) } : {}),
       timestamp: startedAt, startTime: startedAt, endTime: startedAt,
     });
   }
