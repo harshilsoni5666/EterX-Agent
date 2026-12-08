@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { resolveCodexSubscriptionModel } from '../src/lib/chatgpt-subscription-client';
 import {
   importedChatHasLocalContinuation,
@@ -271,6 +273,33 @@ function makeSnapshot(overrides: Record<string, any> = {}) {
   // Unsupported model never exposes fast mode even when override is true.
   assert.equal(getModelFastMode('anthropic:claude-sonnet-4-5', true), null);
   assert.equal(readModelFastRequest('anthropic:claude-sonnet-4-5', true), null);
+}
+
+// 7. Page and side-chat components keep the imported composer resolution and fast-mode wiring.
+{
+  const repoRoot = process.cwd();
+  const pageSource = fs.readFileSync(path.join(repoRoot, 'src/app/page.tsx'), 'utf8');
+  for (const symbol of [
+    'resolveImportedComposerDefaults',
+    'reconcileImportedChatComposer',
+    'readSideChatSettings',
+    'fastMode',
+    'readRuntimeModelWireCapabilities',
+    'onFastModeChange',
+    "modelSource: 'user'",
+  ]) {
+    assert.ok(pageSource.includes(symbol), `src/app/page.tsx must keep ${symbol}`);
+  }
+
+  const sideChatSource = fs.readFileSync(path.join(repoRoot, 'src/components/chat/workspace-side-chat.tsx'), 'utf8');
+  for (const symbol of [
+    'fastMode',
+    'onFastModeChange',
+    "modelSource: 'user'",
+    'importedSignature',
+  ]) {
+    assert.ok(sideChatSource.includes(symbol), `src/components/chat/workspace-side-chat.tsx must keep ${symbol}`);
+  }
 }
 
 console.log('Import composer defaults integration checks passed.');

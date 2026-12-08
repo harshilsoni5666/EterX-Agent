@@ -195,6 +195,7 @@ async function repairPreviousImport(state: ImportState) {
         const currentLogs = normalizeImportedTraces(chat.traceLogs || []);
         const incoming = new Map(replacement.map(log => [log.id, log]));
         const sourceId = chat.id.replace(/^import-/, '');
+        const original = sourceItems.get(chat.id);
         const receipt = latestState.receipts[sourceId];
         const sourceLogs = currentLogs.filter(log => log.importedFrom).map(log => {
           const next = incoming.get(log.id); incoming.delete(log.id);
@@ -205,13 +206,12 @@ async function repairPreviousImport(state: ImportState) {
         });
         for (const next of incoming.values()) if (!receipt?.messageHashes?.[next.id]) sourceLogs.push(next);
         if (receipt) {
-          const original = sourceItems.get(chat.id);
           if (original) receipt.fingerprint = original.fingerprint;
           receipt.messageHashes = { ...receipt.messageHashes, ...Object.fromEntries(sourceLogs.map(log => [log.id, digest(string(log.text)).slice(0, 16)])) };
         }
         report.updated++; report.chatIds.push(chat.id); changed = true;
         return { ...chat, workspacePath: connectedImportWorkspace(chat, workspaceRoots.get(chat.id) || null), traceLogs: [...sourceLogs, ...currentLogs.filter(log => !log.importedFrom)], importPresentationVersion: IMPORT_PRESENTATION_VERSION,
-          importOrigin: withImportOriginSourceSettings({ ...chat.importOrigin, syncedAt: Date.now() }, item) };
+          importOrigin: withImportOriginSourceSettings({ ...chat.importOrigin, syncedAt: Date.now() }, original) };
       });
       return changed ? chats : current;
     });

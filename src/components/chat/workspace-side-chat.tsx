@@ -16,6 +16,7 @@ import { measureContextHistory } from '../../lib/context-usage-meter';
 import { summarizeChatUsage } from '../../lib/chat-command-state';
 import { selectMainContextLogs, traceBelongsToUsageChat } from '../../lib/chat-usage-scope';
 import { MODEL_PROVIDER_MODE, parseModelEntryKey } from '../../lib/agent/model-selector-store';
+import type { ImportedComposerModelSource } from '../../lib/imports/composer-defaults';
 import { FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
 import { useLocalDictation } from '../../lib/use-local-dictation';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
@@ -28,7 +29,7 @@ import type { ProxyAgentControlState } from './proxy-agent-controls';
 import { WorkspaceProxyControls, type WorkspaceProxyRequest } from './workspace-proxy-controls';
 import type { ProxyManagerSnapshot } from '../../lib/proxy-chat-client';
 export type SideChatSession = { id: string; title: string; traceLogs: any[]; workspacePath?: string | null; workspaceSelectionUpdatedAt?: number; modelSelection?: string; updatedAt: number; isFavorite?: boolean };
-export type SideChatSettings = { modelSelection: string; selectedAgent: { agentId: string | null; agentName: string; chatMode?: boolean }; thinkingLevel: MainAgentThinkingLevel; agentMode: MainAgentMode; workspacePath: string | null; runLocation: 'local' | 'sandbox' | 'worktree' };
+export type SideChatSettings = { modelSelection: string; selectedAgent: { agentId: string | null; agentName: string; chatMode?: boolean }; thinkingLevel: MainAgentThinkingLevel; agentMode: MainAgentMode; fastMode?: boolean; modelSource?: ImportedComposerModelSource; importedSignature?: string; workspacePath: string | null; runLocation: 'local' | 'sandbox' | 'worktree' };
 export type SideChatDraft = { text: string; attachments: any[]; pinnedItems: any[]; settings: SideChatSettings };
 type SideChatControls = Pick<ChatInputProps,
   'chatInstructions' | 'onCancelChatInstruction' |
@@ -112,8 +113,32 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
     if (alive.current) setSettingsState(next);
   }, [id, saveDraft]);
   const restoreDraft = useCallback(() => {
-    if (!alive.current || edited.current) return;
+    if (!alive.current) return;
     const draft = actionsRef.current.draft(id);
+    if (edited.current) {
+      if (latest.current.settings.modelSource === 'user') return;
+      const prev = latest.current.settings;
+      if (
+        prev.modelSelection === draft.settings.modelSelection
+        && prev.thinkingLevel === draft.settings.thinkingLevel
+        && prev.fastMode === draft.settings.fastMode
+        && prev.agentMode === draft.settings.agentMode
+        && prev.modelSource === draft.settings.modelSource
+        && prev.importedSignature === draft.settings.importedSignature
+      ) return;
+      const nextSettings = {
+        ...prev,
+        modelSelection: draft.settings.modelSelection,
+        thinkingLevel: draft.settings.thinkingLevel,
+        fastMode: draft.settings.fastMode,
+        agentMode: draft.settings.agentMode,
+        modelSource: draft.settings.modelSource,
+        importedSignature: draft.settings.importedSignature,
+      };
+      latest.current = { ...latest.current, settings: nextSettings };
+      setSettingsState(nextSettings);
+      return;
+    }
     latest.current = draft;
     textRef.current = draft.text;
     setTextState(draft.text);
@@ -322,14 +347,16 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       chatModelSelection={settings.modelSelection}
       onModelSelectionChange={modelSelection => {
         const entry = parseModelEntryKey(modelSelection);
-        updateSettings({ modelSelection, agentMode: entry ? MODEL_PROVIDER_MODE[entry.provider] : latest.current.settings.agentMode });
+        updateSettings({ modelSelection, modelSource: 'user', agentMode: entry ? MODEL_PROVIDER_MODE[entry.provider] : latest.current.settings.agentMode });
       }}
+      fastMode={settings.fastMode}
+      onFastModeChange={fastMode => updateSettings({ fastMode, ...(fastMode !== undefined ? { modelSource: 'user' } : {}) })}
       selectedAgent={settings.selectedAgent.agentId}
       selectedAgentName={settings.selectedAgent.agentName}
       chatMode={settings.selectedAgent.chatMode}
       onAgentChange={(agentId, agentName, chatMode) => updateSettings({ selectedAgent: normalizeChatAgentSelection({ agentId, agentName, chatMode }) })}
       thinkingLevel={settings.thinkingLevel}
-      onThinkingLevelChange={thinkingLevel => updateSettings({ thinkingLevel })}
+      onThinkingLevelChange={(thinkingLevel, userInitiated) => updateSettings({ thinkingLevel, ...(userInitiated ? { modelSource: 'user' } : {}) })}
       agentMode={settings.agentMode}
       onModeChange={agentMode => updateSettings({ agentMode })}
       workspacePath={settings.workspacePath}

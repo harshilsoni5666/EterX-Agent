@@ -10,6 +10,13 @@ import { readChatPlanMode, writeChatPlanMode, readChatSwarmMode, writeChatSwarmM
 import { isRequestTimeout, isRequestUnavailable, requestJson } from '../lib/request-json';
 import { useImportSync, IMPORT_UPDATED_EVENT } from '../lib/imports/client';
 import type { ImportOrigin } from '../lib/imports/types';
+import {
+  importedChatHasLocalContinuation,
+  resolveImportedComposerDefaults,
+  shouldApplyImportedComposerDefaults,
+  type ImportedComposerModelSource,
+  type ResolvedImportedComposerDefaults,
+} from '../lib/imports/composer-defaults';
 import { mergeChatWorkspaceSelection } from '../lib/imports/workspace';
 import { buildChatInstructionPrompt, mergeChatInstructions, normalizeChatInstructions, type ChatInstruction, type ChatInstructionMetadata } from '../lib/chat-instructions';
 import { useLocalDictation } from '../lib/use-local-dictation';
@@ -709,6 +716,7 @@ type QueuedRunOptions = {
   modelSelection: string;
   selectedAgent: SelectedAgentState;
   thinkingLevel: MainAgentThinkingLevel;
+  fastMode?: boolean;
   pinnedItems: PinnedItem[];
   clientRunId?: string;
   clientCreatedAt?: number;
@@ -1013,11 +1021,14 @@ const readRuntimeModelThinkingCapability = (selection = readRuntimeChatModelSele
   }
 };
 
-const readRuntimeModelWireCapabilities = (selection = readRuntimeChatModelSelection()): string[] => {
+const readRuntimeModelWireCapabilities = (
+  selection = readRuntimeChatModelSelection(),
+  fastOverride?: boolean,
+): string[] => {
   if (typeof window === 'undefined') return [];
   const entry = parseModelEntryKey(selection);
   if (!entry) return [];
-  const fast = readModelFastRequest(selection);
+  const fast = readModelFastRequest(selection, fastOverride);
   const requestOptions = fast ? [fast] : [];
   if (isAccountModelProvider(entry.provider)) return withFastRequestTags(subscriptionModelWireCapabilities(entry.provider, entry.modelId), requestOptions).slice(0, 100);
   try {
@@ -1466,6 +1477,9 @@ function DeepWorkUI() {
     selectedAgent: SelectedAgentState;
     agentMode: MainAgentMode;
     thinkingLevel: MainAgentThinkingLevel;
+    fastMode?: boolean;
+    modelSource?: ImportedComposerModelSource;
+    importedSignature?: string;
     attachments: ComposerAttachment[];
     pinnedItems: PinnedItem[];
     chatModelSelection: string;
@@ -1475,6 +1489,8 @@ function DeepWorkUI() {
   // Keep the first render identical on the server and client. Browser-stored
   // model preferences are applied by the settings effect after hydration.
   const [activeModelSelection, setActiveModelSelection] = useState<string>(AUTO_MODEL_SELECTION);
+  const [composerFastMode, setComposerFastMode] = useState<boolean | undefined>(undefined);
+  const reconcileActiveImportedChatRef = useRef<(() => void) | null>(null);
   const composerRuntimeSelectionRef = useRef({
     modelSelection: activeModelSelection,
     // Keep the complete composer selection stable during SSR hydration. The
@@ -1483,6 +1499,7 @@ function DeepWorkUI() {
     selectedAgent: { agentId: null, agentName: 'General', chatMode: false } as SelectedAgentState,
     agentMode: 'think' as MainAgentMode,
     thinkingLevel: 'low' as MainAgentThinkingLevel,
+    fastMode: undefined as boolean | undefined,
     runLocation: 'local' as 'local' | 'sandbox' | 'worktree',
   });
   // Global Settings are defaults for a composer that has no owner yet. They
@@ -1677,6 +1694,7 @@ function DeepWorkUI() {
       selectedAgent: target.selectedAgent || composerRuntimeSelectionRef.current.selectedAgent,
       agentMode: target.agentMode || composerRuntimeSelectionRef.current.agentMode,
       thinkingLevel: target.thinkingLevel || composerRuntimeSelectionRef.current.thinkingLevel,
+      fastMode: target.fastMode,
       runLocation: target.runLocation,
     };
     inputValueRef.current = target.inputValue;
@@ -1686,6 +1704,7 @@ function DeepWorkUI() {
     setSelectedAgentState(target.selectedAgent);
     setAgentMode(target.agentMode);
     setThinkingLevelState(target.thinkingLevel);
+    setComposerFastMode(target.fastMode);
     setAttachments(target.attachments);
     setPinnedItems(target.pinnedItems ?? []);
     // Guard: if chatModelSelection is missing (old stored state), keep current selection
@@ -1711,8 +1730,14 @@ function DeepWorkUI() {
         const currentOwnerWasAlreadyEdited = locallyEditedComposerOwnersRef.current.has(ownerKey);
         const mergedStates = { ...currentStates, ...stored } as Record<string, ChatComposerState>;
         for (const key of locallyEditedComposerOwnersRef.current) {
-          if (currentStates[key]) mergedStates[key] = currentStates[key];
-          else delete mergedStates[key];
+          if (currentStates[key]) {
+            const diskUserOwned = stored[key]?.modelSource === 'user' && currentStates[key].modelSource !== 'user';
+            mergedStates[key] = diskUserOwned
+              ? { ...stored[key], inputValue: currentStates[key].inputValue || stored[key].inputValue }
+              : currentStates[key];
+          } else {
+            delete mergedStates[key];
+          }
         }
 
         // Install the imperative snapshot before React renders it. Settings,
@@ -1736,6 +1761,7 @@ function DeepWorkUI() {
         ) {
           applyComposerState(restoredOwner);
         }
+        reconcileActiveImportedChatRef.current?.();
       } catch { }
     });
     return () => { cancelled = true; };
@@ -1876,6 +1902,17 @@ function DeepWorkUI() {
       ...state,
       chatModelSelection: selection,
       agentMode: nextMode,
+      modelSource: 'user',
+    }));
+  }, [updateComposerState]);
+
+  const handleFastModeChange = useCallback((enabled: boolean | undefined) => {
+    composerRuntimeSelectionRef.current.fastMode = enabled;
+    setComposerFastMode(enabled);
+    updateComposerState(state => ({
+      ...state,
+      fastMode: enabled,
+      ...(enabled !== undefined ? { modelSource: 'user' as const } : {}),
     }));
   }, [updateComposerState]);
 
@@ -2853,6 +2890,7 @@ function DeepWorkUI() {
         setActiveModelSelection(requestedSelection);
         updateComposerState(state => ({ ...state, chatModelSelection: requestedSelection }));
       }
+      reconcileActiveImportedChatRef.current?.();
     };
 
     applyStoredSettings();
@@ -3307,11 +3345,16 @@ function DeepWorkUI() {
     } catch { }
   }, []);
 
-  const setThinkingLevel = useCallback((level: MainAgentThinkingLevel) => {
+  const setThinkingLevel = useCallback((level: MainAgentThinkingLevel, userInitiated = true) => {
     const safeLevel = normalizeMainAgentThinkingLevel(level);
     composerRuntimeSelectionRef.current.thinkingLevel = safeLevel;
     setThinkingLevelState(safeLevel);
-    updateComposerState(state => ({ ...state, thinkingLevel: safeLevel }));
+    updateComposerState(state => ({
+      ...state,
+      thinkingLevel: safeLevel,
+      ...(userInitiated ? { modelSource: 'user' as const } : {}),
+    }));
+    if (!userInitiated) return;
     try {
       appStorage.setItem(MAIN_AGENT_THINKING_LEVEL_STORAGE_KEY, safeLevel);
     } catch { }
@@ -6379,6 +6422,7 @@ function DeepWorkUI() {
             if (restoredActive !== previousActive && !restoredActive.summaryOnly) {
               setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
             }
+            reconcileActiveImportedChatRef.current?.();
             void hydrateChatHistory(restoredActive.id);
           }
           setChatHistoryStatus('ready');
@@ -7595,6 +7639,7 @@ function DeepWorkUI() {
         if (activeChatIdRef.current === chatId) {
           setTraceLogs(canonicalizeClientTraceLogs(hydratedChat.traceLogs || [], chatId));
           setActiveWorkspacePath(hydratedChat.workspacePath || null);
+          reconcileImportedChatComposer(finalChat || hydratedChat);
         }
         hydratedChatIdsRef.current.add(chatId);
         updateStatus('ready');
@@ -7623,6 +7668,149 @@ function DeepWorkUI() {
     chatDetailRequestsRef.current.set(chatId, { promise: request, controller });
     return request;
   });
+
+  const resolveChatBoundaryDefaults = (chat: ChatSession) => {
+    const chatLogs = chat.traceLogs || [];
+    const latestUserBoundaryIndex = chatLogs.findLastIndex((log: any) => log?.type === 'user_action');
+    const latestUserBoundary = latestUserBoundaryIndex >= 0
+      ? chatLogs[latestUserBoundaryIndex]
+      : undefined;
+    const latestTurnLogs = latestUserBoundaryIndex >= 0
+      ? chatLogs.slice(latestUserBoundaryIndex)
+      : chatLogs;
+    const latestMainModelTrace = latestTurnLogs.findLast((log: any) =>
+      log?.type === 'model_selection' &&
+      !log?.subAgentId &&
+      !log?.subAgentChatId &&
+      !log?.auxiliaryRuntime &&
+      String(log?.provider || '').trim() &&
+      String(log?.model || '').trim()
+    );
+    const lastRunModelSelection = latestMainModelTrace
+      ? modelEntryKey(String(latestMainModelTrace.provider), String(latestMainModelTrace.model))
+      : composerDefaultsRef.current.modelSelection;
+    const boundaryModelProvider = String(latestUserBoundary?.selectedModelProvider || '').trim();
+    const boundaryModelName = String(
+      latestUserBoundary?.selectedModelName || latestUserBoundary?.selectedModelId || '',
+    ).trim();
+    const boundaryModelSelection = parseModelEntryKey(latestUserBoundary?.modelSelection)
+      ? String(latestUserBoundary.modelSelection)
+      : boundaryModelProvider && boundaryModelName
+        ? modelEntryKey(boundaryModelProvider, boundaryModelName)
+        : '';
+    // The user boundary is the immutable admission record for this query.
+    // A later model_selection trace can describe an adapter alias, recovery
+    // model, or stale replay; it must not replace the model the user chose in
+    // the composer. Runtime traces are fallback evidence only for legacy
+    // boundaries that did not persist their requested selection.
+    const recoveredChatModelSelection = boundaryModelSelection
+      || (latestMainModelTrace
+        ? modelEntryKey(String(latestMainModelTrace.provider), String(latestMainModelTrace.model))
+        : lastRunModelSelection);
+    const lastRunAgentSelection = latestUserBoundary
+      ? normalizePrimaryAgentSelection({
+          agentId: latestUserBoundary.selectedAgentId,
+          agentName: latestUserBoundary.selectedAgentName,
+          chatMode: latestUserBoundary.chatMode === true,
+        })
+      : { ...GENERAL_AGENT_SELECTION };
+    return {
+      latestUserBoundary,
+      recoveredChatModelSelection,
+      lastRunAgentSelection,
+    };
+  };
+
+  const buildResolvedChatComposerState = (
+    chat: ChatSession,
+    existing?: ChatComposerState,
+  ): ChatComposerState | null => {
+    const resolved = resolveImportedComposerDefaults(chat, composerDefaultsRef.current.thinkingLevel);
+    if (shouldApplyImportedComposerDefaults(existing, resolved)) {
+      const base: ChatComposerState = existing || (() => {
+        const { latestUserBoundary, recoveredChatModelSelection, lastRunAgentSelection } = resolveChatBoundaryDefaults(chat);
+        return {
+          inputValue: '',
+          runLocation: readChatRunLocation(chat, undefined),
+          selectedAgent: lastRunAgentSelection,
+          agentMode: readRuntimeAgentMode(composerDefaultsRef.current.agentMode, recoveredChatModelSelection),
+          thinkingLevel: normalizeMainAgentThinkingLevel(
+            latestUserBoundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel,
+          ),
+          attachments: [],
+          pinnedItems: [],
+          chatModelSelection: recoveredChatModelSelection,
+        };
+      })();
+      if (resolved.status === 'resolved') {
+        return {
+          ...base,
+          chatModelSelection: resolved.modelSelection!,
+          agentMode: resolved.agentMode!,
+          thinkingLevel: resolved.thinkingLevel!,
+          fastMode: resolved.fastMode,
+          modelSource: 'import',
+          importedSignature: resolved.importedSignature,
+        };
+      }
+      return {
+        ...base,
+        chatModelSelection: composerDefaultsRef.current.modelSelection,
+        agentMode: readRuntimeAgentMode(composerDefaultsRef.current.agentMode, composerDefaultsRef.current.modelSelection),
+        thinkingLevel: normalizeMainAgentThinkingLevel(
+          existing?.thinkingLevel || resolveChatBoundaryDefaults(chat).latestUserBoundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel,
+        ),
+        fastMode: undefined,
+        modelSource: resolved.modelSource,
+        importedSignature: undefined,
+      };
+    }
+    if (existing) return null;
+    const { latestUserBoundary, recoveredChatModelSelection, lastRunAgentSelection } = resolveChatBoundaryDefaults(chat);
+    const uncontinuedCodexImport = chat.importOrigin?.provider === 'codex' && !importedChatHasLocalContinuation(chat);
+    return {
+      inputValue: '',
+      runLocation: readChatRunLocation(chat, undefined),
+      selectedAgent: lastRunAgentSelection,
+      agentMode: readRuntimeAgentMode(composerDefaultsRef.current.agentMode, recoveredChatModelSelection),
+      thinkingLevel: normalizeMainAgentThinkingLevel(
+        latestUserBoundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel,
+      ),
+      attachments: [],
+      pinnedItems: [],
+      chatModelSelection: recoveredChatModelSelection,
+      ...(uncontinuedCodexImport ? { modelSource: 'default' as const } : {}),
+    };
+  };
+
+  const reconcileImportedChatComposer = useEventCallback((chat: ChatSession | null | undefined) => {
+    if (!chat) return;
+    const ownerKey = composerStateKey(chat.id, 'main');
+    const existing = composerStatesRef.current[ownerKey];
+    const nextState = buildResolvedChatComposerState(chat, existing);
+    if (!nextState) return;
+    if (
+      existing
+      && existing.chatModelSelection === nextState.chatModelSelection
+      && existing.agentMode === nextState.agentMode
+      && existing.thinkingLevel === nextState.thinkingLevel
+      && existing.fastMode === nextState.fastMode
+      && existing.modelSource === nextState.modelSource
+      && existing.importedSignature === nextState.importedSignature
+    ) {
+      return;
+    }
+    updateComposerStateAtKey(ownerKey, current => buildResolvedChatComposerState(chat, current) || current);
+    if (activeChatIdRef.current === chat.id && activeComposerSurfaceRef.current === 'main') {
+      applyComposerState(composerStatesRef.current[ownerKey] || nextState);
+    }
+  });
+  reconcileActiveImportedChatRef.current = () => {
+    const activeId = activeChatIdRef.current;
+    if (!activeId) return;
+    const activeChat = chatsRef.current.find(chat => chat.id === activeId);
+    if (activeChat) reconcileImportedChatComposer(activeChat);
+  };
 
   const loadChat = useEventCallback((id: string, options?: { focusComposer?: boolean }) => {
     setIsUsageOpen(false);
@@ -7669,68 +7857,15 @@ function DeepWorkUI() {
         setSidebarChatScope(chatScopeForChat(scopedChat));
       }
       const storedState = composerStatesRef.current[id];
-      const chatLogs = chat.traceLogs || [];
-      const latestUserBoundaryIndex = chatLogs.findLastIndex((log: any) => log?.type === 'user_action');
-      const latestUserBoundary = latestUserBoundaryIndex >= 0
-        ? chatLogs[latestUserBoundaryIndex]
-        : undefined;
-      const latestTurnLogs = latestUserBoundaryIndex >= 0
-        ? chatLogs.slice(latestUserBoundaryIndex)
-        : chatLogs;
-      const latestMainModelTrace = latestTurnLogs.findLast((log: any) =>
-        log?.type === 'model_selection' &&
-        !log?.subAgentId &&
-        !log?.subAgentChatId &&
-        !log?.auxiliaryRuntime &&
-        String(log?.provider || '').trim() &&
-        String(log?.model || '').trim()
-      );
-      const lastRunModelSelection = latestMainModelTrace
-        ? modelEntryKey(String(latestMainModelTrace.provider), String(latestMainModelTrace.model))
-        : composerDefaultsRef.current.modelSelection;
-      const boundaryModelProvider = String(latestUserBoundary?.selectedModelProvider || '').trim();
-      const boundaryModelName = String(
-        latestUserBoundary?.selectedModelName || latestUserBoundary?.selectedModelId || '',
-      ).trim();
-      const boundaryModelSelection = parseModelEntryKey(latestUserBoundary?.modelSelection)
-        ? String(latestUserBoundary.modelSelection)
-        : boundaryModelProvider && boundaryModelName
-          ? modelEntryKey(boundaryModelProvider, boundaryModelName)
-          : '';
-      // The user boundary is the immutable admission record for this query.
-      // A later model_selection trace can describe an adapter alias, recovery
-      // model, or stale replay; it must not replace the model the user chose in
-      // the composer. Runtime traces are fallback evidence only for legacy
-      // boundaries that did not persist their requested selection.
-      const recoveredChatModelSelection = boundaryModelSelection
-        || (latestMainModelTrace
-          ? modelEntryKey(String(latestMainModelTrace.provider), String(latestMainModelTrace.model))
-          : lastRunModelSelection);
-      const lastRunAgentSelection = latestUserBoundary
-        ? normalizePrimaryAgentSelection({
-            agentId: latestUserBoundary.selectedAgentId,
-            agentName: latestUserBoundary.selectedAgentName,
-            chatMode: latestUserBoundary.chatMode === true,
-          })
-        : { ...GENERAL_AGENT_SELECTION };
+      const nextState = buildResolvedChatComposerState(chat, storedState);
       const appliedState = applyComposerState({
-        ...(storedState || {
-          inputValue: '',
-          selectedAgent: lastRunAgentSelection,
-          agentMode: readRuntimeAgentMode(composerDefaultsRef.current.agentMode, recoveredChatModelSelection),
-          thinkingLevel: normalizeMainAgentThinkingLevel(
-            latestUserBoundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel,
-          ),
-          attachments: [],
-          pinnedItems: [],
-          chatModelSelection: recoveredChatModelSelection,
-        }),
-        runLocation: readChatRunLocation(chat, storedState?.runLocation),
+        ...(nextState || storedState!),
+        runLocation: readChatRunLocation(chat, (nextState || storedState)?.runLocation),
       });
       // Legacy chats may predate composer snapshots. Claim the resolved
       // defaults as soon as the chat opens so a later settings/storage event
       // cannot keep treating this real chat as an unowned global surface.
-      if (!storedState) {
+      if (!storedState || nextState) {
         updateComposerStateAtKey(id, () => appliedState);
       }
       if (window.innerWidth < 960) setSidebarOpen(false);
@@ -11862,7 +11997,7 @@ function DeepWorkUI() {
             },
             thinkingLevel: runOptions?.thinkingLevel,
             modelThinkingCapability: readRuntimeModelThinkingCapability(runOptions?.modelSelection),
-            modelWireCapabilities: readRuntimeModelWireCapabilities(runOptions?.modelSelection),
+            modelWireCapabilities: readRuntimeModelWireCapabilities(runOptions?.modelSelection, runOptions?.fastMode),
           } : {}),
         }),
       });
@@ -12479,6 +12614,7 @@ function DeepWorkUI() {
       planImplementation?: PlanImplementation;
       selectedAgent?: SelectedAgentState;
       thinkingLevel?: MainAgentThinkingLevel;
+      fastMode?: boolean;
           /** Explicit execution target for background/gateway/scheduled dispatches. */
       workspacePath?: string | null;
       importFolder?: string;
@@ -12571,6 +12707,7 @@ function DeepWorkUI() {
           selectedAgent: normalizePrimaryAgentSelection(targetComposerState?.selectedAgent || { agentId: null, agentName: 'General' }),
           agentMode: targetComposerState?.agentMode || 'think' as MainAgentMode,
           thinkingLevel: targetComposerState?.thinkingLevel || 'low' as MainAgentThinkingLevel,
+          fastMode: targetComposerState?.fastMode,
         };
     // null explicitly means no project; only undefined may inherit a workspace.
     const workspaceOwnerAtSend = resolveWorkspaceOwner(sendTarget.fromFreshComposer ? draftOwnerAtSend : targetChatIdAtSend);
@@ -12694,6 +12831,7 @@ function DeepWorkUI() {
         modelSelection: runOptionsOverride?.modelSelection || composerContext.modelSelection,
         selectedAgent: runSelectedAgent,
         thinkingLevel: runOptionsOverride?.thinkingLevel || composerContext.thinkingLevel,
+        fastMode: runOptionsOverride?.fastMode !== undefined ? runOptionsOverride.fastMode : composerContext.fastMode,
         pinnedItems: [...(runOptionsOverride?.pinnedItems || targetComposerState?.pinnedItems || pinnedItems)],
         clientRunId: admissionClientRunId,
         clientCreatedAt: admissionClientCreatedAt,
@@ -12764,6 +12902,9 @@ function DeepWorkUI() {
     const runAgentMode = MODEL_PROVIDER_MODE[runModelEntry.provider];
     const contextBudgetModelEntry = runModelEntry;
     const runThinkingLevel = runOptionsOverride?.thinkingLevel || composerContext.thinkingLevel;
+    const runFastMode = runOptionsOverride?.fastMode !== undefined
+      ? runOptionsOverride.fastMode
+      : composerContext.fastMode;
     const runPinnedItems = runOptionsOverride?.pinnedItems || (useActiveComposerContext ? pinnedItems : targetComposerState?.pinnedItems || []);
     const runSelectedAgentId = runSelectedAgent.agentId;
     const runSelectedAgentName = scheduledAutonomy ? 'Autonomous' : runSelectedAgent.agentName;
@@ -12850,6 +12991,8 @@ function DeepWorkUI() {
         selectedAgent: runSelectedAgent,
         agentMode: runAgentMode,
         thinkingLevel: runThinkingLevel,
+        fastMode: runFastMode,
+        modelSource: 'user',
         attachments: [],
         pinnedItems: [...runPinnedItems],
         chatModelSelection: requestedRunModelSelection,
@@ -13026,6 +13169,12 @@ function DeepWorkUI() {
     // the model that was actually admitted most recently. Neither source is a
     // global preference, so switching or creating chats cannot cross-pollute
     // the selector label.
+    if (!shouldCreateTargetChat && targetChatIdAtSend) {
+      const existingComposer = composerStatesRef.current[targetChatIdAtSend];
+      if (existingComposer && existingComposer.modelSource !== 'user') {
+        updateComposerStateAtKey(targetChatIdAtSend, state => ({ ...state, modelSource: 'user' }));
+      }
+    }
     setChats(currentChats => {
       const target = currentChats.find(chat => chat.id === chatIdToUse);
       if (!target || target.modelSelection === requestedRunModelSelection) return currentChats;
@@ -13097,7 +13246,8 @@ function DeepWorkUI() {
               runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection
             ),
             modelWireCapabilities: readRuntimeModelWireCapabilities(
-              runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection
+              runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection,
+              runFastMode,
             ),
             runId: clientRunId,
             ...(directRun.pendingPredecessors.length ? { replacesRunIds: directRun.pendingPredecessors } : {}),
@@ -13845,7 +13995,8 @@ function DeepWorkUI() {
             runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection
           ),
           modelWireCapabilities: readRuntimeModelWireCapabilities(
-            runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection
+            runModelEntry ? modelEntryKey(runModelEntry.provider, runModelEntry.modelId) : runModelSelection,
+            runFastMode,
           ),
           selectedModel: runModelEntry ? { provider: runModelEntry.provider, modelId: runModelEntry.modelId } : null,
           // Auto resolves to the concrete model entry chosen from the live
@@ -14321,24 +14472,29 @@ function DeepWorkUI() {
   const readSideChatSettings = (id: string): SideChatSettings => {
     const chat = chatsRef.current.find(chat => chat.id === id);
     const saved = composerStatesRef.current[id];
+    const resolved = chat ? buildResolvedChatComposerState(chat, saved) : null;
+    const effective = resolved || saved;
     const boundary = chat?.traceLogs.findLast(isFeedTurnBoundary);
     const boundaryModel = parseModelEntryKey(boundary?.modelSelection)
       ? String(boundary.modelSelection)
       : boundary?.selectedModelProvider && (boundary?.selectedModelName || boundary?.selectedModelId)
         ? modelEntryKey(boundary.selectedModelProvider, boundary.selectedModelName || boundary.selectedModelId)
         : undefined;
-    const modelSelection = saved?.chatModelSelection || chat?.modelSelection || boundaryModel || composerDefaultsRef.current.modelSelection;
+    const modelSelection = effective?.chatModelSelection || chat?.modelSelection || boundaryModel || composerDefaultsRef.current.modelSelection;
     return {
       modelSelection,
-      selectedAgent: normalizePrimaryAgentSelection(saved?.selectedAgent || (boundary ? {
+      selectedAgent: normalizePrimaryAgentSelection(effective?.selectedAgent || (boundary ? {
         agentId: boundary.selectedAgentId,
         agentName: boundary.selectedAgentName,
         chatMode: boundary.chatMode === true,
       } : GENERAL_AGENT_SELECTION)),
-      thinkingLevel: normalizeMainAgentThinkingLevel(saved?.thinkingLevel || boundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel),
-      agentMode: saved?.agentMode || readRuntimeAgentMode(composerDefaultsRef.current.agentMode, modelSelection),
+      thinkingLevel: normalizeMainAgentThinkingLevel(effective?.thinkingLevel || boundary?.thinkingLevel || composerDefaultsRef.current.thinkingLevel),
+      agentMode: effective?.agentMode || readRuntimeAgentMode(composerDefaultsRef.current.agentMode, modelSelection),
+      fastMode: effective?.fastMode,
+      modelSource: effective?.modelSource,
+      importedSignature: effective?.importedSignature,
       workspacePath: workspaceSelectionsRef.current.has(id) ? workspaceSelectionsRef.current.get(id)! : chat?.workspacePath || null,
-      runLocation: readChatRunLocation(chat, saved?.runLocation),
+      runLocation: readChatRunLocation(chat, effective?.runLocation),
     };
   };
   const handleSendLatestRef = useRef(handleSend);
@@ -14529,6 +14685,13 @@ function DeepWorkUI() {
     },
     saveDraft: (id, draft, persist = true) => {
       const chat = chatsRef.current.find(item => item.id === id);
+      const saved = composerStatesRef.current[id];
+      const modelSource = draft.settings.modelSource
+        ?? (saved && (
+          saved.chatModelSelection !== draft.settings.modelSelection
+          || saved.thinkingLevel !== draft.settings.thinkingLevel
+          || saved.fastMode !== draft.settings.fastMode
+        ) ? 'user' : saved?.modelSource);
       const next: ChatComposerState = {
         inputValue: draft.text,
         attachments: draft.attachments,
@@ -14537,6 +14700,9 @@ function DeepWorkUI() {
         selectedAgent: normalizePrimaryAgentSelection(draft.settings.selectedAgent),
         thinkingLevel: draft.settings.thinkingLevel,
         agentMode: draft.settings.agentMode,
+        fastMode: draft.settings.fastMode,
+        ...(modelSource ? { modelSource } : {}),
+        ...(draft.settings.importedSignature ? { importedSignature: draft.settings.importedSignature } : saved?.importedSignature && modelSource === 'import' ? { importedSignature: saved.importedSignature } : {}),
         runLocation: readChatRunLocation(chat, draft.settings.runLocation),
       };
       locallyEditedComposerOwnersRef.current.add(id);
@@ -14619,6 +14785,8 @@ function DeepWorkUI() {
         selectedAgent: settings.selectedAgent,
         thinkingLevel: settings.thinkingLevel,
         agentMode: settings.agentMode,
+        fastMode: settings.fastMode,
+        ...(settings.modelSource ? { modelSource: settings.modelSource } : {}),
         runLocation: settings.runLocation,
       }));
       if (!chatsRef.current.some(chat => chat.id === id)) workspaceSelectionsRef.current.set(id, settings.workspacePath);
@@ -15656,14 +15824,18 @@ function DeepWorkUI() {
     const modelName = String(boundary?.selectedModelName || boundary?.selectedModelId || '').trim();
     return provider && modelName ? modelEntryKey(provider, modelName) : undefined;
   }, [activeChatId, traceLogs]);
-  const effectiveMainModelSelection = composerStates[
+  const activeComposerState = composerStates[
     composerStateKey(activeChatId || 'new_chat', 'main')
-  ]?.chatModelSelection
+  ];
+  const effectiveMainModelSelection = activeComposerState?.chatModelSelection
     || activeChatOwnedModelSelection
     || activeQueryOwnedModelSelection
     // Global selection is a New Chat default only. Falling through to it for
     // a real chat is precisely how one chat's model appeared in another bar.
     || (!activeChatId ? activeModelSelection : AUTO_MODEL_SELECTION);
+  const effectiveMainFastMode = activeComposerState?.fastMode !== undefined
+    ? activeComposerState.fastMode
+    : composerFastMode;
   proxyChatModelRef.current = { owner: activeChatId || 'new_chat', selection: effectiveMainModelSelection };
   const effectiveProxyModelEntry = parseModelEntryKey(proxyFollowChatModel ? effectiveMainModelSelection : proxyModelSelection);
   const effectiveProxyModelSelection = effectiveProxyModelEntry
@@ -18049,6 +18221,8 @@ function DeepWorkUI() {
                       prepareManagedWorkspace={!activeChatId && activeRunLocation !== 'local' && !workspaceSelectionsRef.current.has(terminalDraftId)}
                       chatModelSelection={activeSubAgentTab ? effectiveSubAgentModelSelection : effectiveMainModelSelection}
                       onModelSelectionChange={activeSubAgentTab ? handleSubAgentModelSelectionChange : handleModelSelectionChange}
+                      fastMode={activeSubAgentTab ? undefined : effectiveMainFastMode}
+                      onFastModeChange={activeSubAgentTab ? undefined : handleFastModeChange}
                       onOpenSettingsTab={openSettingsWindow}
                       chatTitle={activeSubAgentTab ? activeSubAgentInfo?.name || 'Subagent' : chats.find(chat => chat.id === activeChatId)?.title || 'New chat'}
                       chatUsage={composerChatUsage}
