@@ -22,6 +22,8 @@ import { buildChatInstructionPrompt, mergeChatInstructions, normalizeChatInstruc
 import { useLocalDictation } from '../lib/use-local-dictation';
 import { useDesktopUpdates } from '../lib/desktop-updates';
 import { SubscriptionLimitAlert } from '../components/layout/subscription-limit-alerts';
+import { ChatLimitRecoveryBannerSlot, ChatLimitRecoveryMonitor } from '../components/chat/chat-limit-recovery-controller';
+import type { ChatLimitCandidate } from '../lib/usage/use-chat-limit-recovery';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../lib/app-visibility';
 import Loading from './loading';
 import { reloadApp } from '../lib/reload-app';
@@ -13295,7 +13297,11 @@ function DeepWorkUI() {
               { touchUpdatedAt: true },
             );
           } else if (event.type === 'error') {
-            throw new Error(formatAgentErrorDetail(event.error, 'Chat stream failed.'));
+            const streamError = new Error(formatAgentErrorDetail(event.error, 'Chat stream failed.')) as Error & { limitDetails?: unknown };
+            if (event.limitDetails && typeof event.limitDetails === 'object') {
+              streamError.limitDetails = event.limitDetails;
+            }
+            throw streamError;
           } else if (event.type === 'done') {
             streamCompleted = true;
             const finalText = String(event.data?.text || '').trim();
@@ -13378,6 +13384,7 @@ function DeepWorkUI() {
           previous => processServerTraces([{
             type: 'error',
             data: formatAgentErrorDetail(error?.message ?? error, 'Chat request failed.').slice(0, 240),
+            ...(error?.limitDetails && typeof error.limitDetails === 'object' ? { limitDetails: error.limitDetails } : {}),
             status: 'failed',
             ownerChatId: chatIdToUse!,
             runId: clientRunId,
@@ -16712,6 +16719,40 @@ function DeepWorkUI() {
     activeChatSummaryOnly: activeWorkspaceChat?.summaryOnly,
   });
 
+  const activeLimitModelProvider = parseModelEntryKey(effectiveMainModelSelection)?.provider ?? null;
+  const limitRecoveryCandidates = useMemo<ChatLimitCandidate[]>(
+    () =>
+      nonBuilderChats.map(chat => {
+        const chatLogs = chat.id === activeChatId ? traceLogs : chat.traceLogs || [];
+        const modelProvider =
+          parseModelEntryKey(chat.modelSelection)?.provider ??
+          (chatLogs.findLast((log: any) => log?.type === 'user_action')?.selectedModelProvider as string | undefined) ??
+          null;
+        return {
+          chatId: chat.id,
+          logs: chatLogs,
+          modelProvider,
+          busy: runningChats.has(chat.id) || (chat.id === activeChatId && isThinking),
+          settled: Boolean(chat.focusSettled),
+        };
+      }),
+    [activeChatId, isThinking, nonBuilderChats, runningChats, traceLogs],
+  );
+  const resumeLimitPausedChat = useCallback(
+    (chatId: string, prompt: string) =>
+      handleSendLatestRef.current(prompt, [], chatId, {
+        clearComposer: false,
+        backgroundChat: chatId !== activeChatIdRef.current,
+      }),
+    [],
+  );
+  const updateLimitChatSnooze = useCallback(
+    (chatId: string, wakeAt: number | null) => {
+      updateChatFocus(chatId, { focusWakeAt: wakeAt });
+    },
+    [updateChatFocus],
+  );
+
   const handleClosedSidebarHandlePointerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -16957,6 +16998,16 @@ function DeepWorkUI() {
         </div>
         <div className="flex-1 pointer-events-none" />
       </div>
+      <ChatLimitRecoveryMonitor
+        activeChatId={activeChatId}
+        activeChatLogs={traceLogs}
+        activeChatModelProvider={activeLimitModelProvider}
+        activeChatBusy={composerIsThinking}
+        activeChatSettled={Boolean(activeWorkspaceChat?.focusSettled)}
+        candidates={limitRecoveryCandidates}
+        onResumeChat={resumeLimitPausedChat}
+        onUpdateChatSnooze={updateLimitChatSnooze}
+      />
       <div className="pointer-events-none fixed right-4 top-14 z-[250] flex max-h-[calc(100dvh-4.5rem)] w-[360px] max-w-[calc(100vw-2rem)] flex-col gap-2.5">
         <SubscriptionLimitAlert visible={!isSettingsOpen && !isUsageOpen}
           onManage={provider => openSettingsWindow('subscription', provider)} />
@@ -18266,6 +18317,7 @@ function DeepWorkUI() {
                        }}
                        showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
                        onScrollToBottom={() => chatFeedRef.current?.scrollToLatest()}
+                       topBanner={<ChatLimitRecoveryBannerSlot onManageSubscription={provider => openSettingsWindow('subscription', provider)} />}
                       autoFocusRequest={composerFocusRequest}
                       autoFocusEnabled={readChatComposerAutoFocusEnabled({
                         startupReady,

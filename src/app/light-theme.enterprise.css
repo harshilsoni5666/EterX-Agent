@@ -572,6 +572,21 @@
   color: #FFFFFF !important;
 }
 
+:root[data-theme="light"] .eterx-limit-recovery-banner {
+  border-color: rgba(31, 31, 29, 0.14) !important;
+}
+:root[data-theme="light"] .eterx-limit-recovery-banner button:not([class*="text-black"]),
+:root[data-theme="light"] .eterx-limit-recovery-banner a {
+  border-color: rgba(31, 31, 29, 0.14) !important;
+  color: #2B2A27 !important;
+}
+:root[data-theme="light"] .eterx-limit-recovery-banner .text-\[\#78d2b5\] {
+  color: #166552 !important;
+}
+:root[data-theme="light"] .eterx-limit-recovery-banner .text-\[\#e5b77b\] {
+  color: #8A5316 !important;
+}
+
 /* Icon / SVG styles inside composer popouts in light theme */
 :root[data-theme="light"] .eterx-composer-popout svg {
   color: #1F1F1D !important;

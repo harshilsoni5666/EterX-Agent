@@ -359,6 +359,7 @@ export interface ChatInputProps {
   onScrollToBottom?: () => void;
   autoFocusRequest?: number;
   autoFocusEnabled?: boolean;
+  topBanner?: React.ReactNode;
 }
 
 type ComposerTextareaProps = Omit<
@@ -918,6 +919,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onScrollToBottom = () => { },
   autoFocusRequest = 0,
   autoFocusEnabled = true,
+  topBanner,
 }) => {
   const workspaceVisible = useWorkspacePaneVisible();
   const reduceMotion = useReducedMotion();
@@ -2819,6 +2821,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
          data-typing={hasPromptText ? 'true' : undefined}
          onDragStart={handleComposerDragStart}
       >
+        {topBanner}
         {activeChatId && approvalRunActive && <ComposerToolApprovals key={activeChatId} chatId={activeChatId} />}
 
         <AnimatePresence>
