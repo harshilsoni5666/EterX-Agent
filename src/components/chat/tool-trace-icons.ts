@@ -275,6 +275,7 @@ function iconKey(value: unknown): string {
 
 /** Resolve activity glyphs from tool identity and recorded presentation metadata. */
 export function resolveToolTraceIcon(log?: ToolTrace | null): LucideIcon | undefined {
+  if (log?.type === 'thought_stream' || log?.type === 'thought') return Brain;
   const qualifiedTool = iconKey(log?.toolName) || iconKey(log?.tool) || iconKey(log?.name);
   const tool = qualifiedTool.replace(/^(?:functions\.|mcp__eterx__)/, '');
   if (log?.type === 'task_plan') return Lightbulb;

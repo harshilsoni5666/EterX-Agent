@@ -23,7 +23,7 @@ import {
   ChevronRight, ChevronDown, Monitor, ShieldHalf, Copy, CheckCircle, Maximize2, CornerDownLeft,
   RefreshCw, ExternalLink, Check, Globe, Smartphone, Tablet, Terminal, ArrowRight,
   Search, FileText, Hash, FolderOpen, Folder, AlertTriangle, MessageSquare,
-  AppWindow, FileMinus, FilePenLine, FilePlus, ListTree, MessageSquareMore, SquareTerminal, Timer,
+  AppWindow, Brain, FileMinus, FilePenLine, FilePlus, ListTree, MessageSquareMore, SquareTerminal, Timer,
 } from 'lucide-react';
 // @ts-ignore
 import ReactMarkdown from 'react-markdown';
@@ -365,15 +365,28 @@ const LiveMarkdown = React.memo(({ text, streaming, components, reply = false }:
 });
 LiveMarkdown.displayName = 'LiveMarkdown';
 
-// Use only explicit provider headings, never turn a reasoning paragraph or
-// code sample into a status. Incomplete streamed headings keep the prior one.
-const getThoughtHeading = (text: unknown, isStreaming = true): string => {
-  if (typeof text !== 'string') return '';
+const THOUGHT_PROSE_HEADING_MAX = 160;
+const THOUGHT_PROSE_MIN_CHARS = 12;
+
+const cleanThoughtLineText = (line: string): string =>
+  line
+    .replace(/^>\s*/, '')
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
+    .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*|`([^`\n]+)`/g, '$1$2')
+    .replace(/(?:^|(?<=\s))(?:__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_)(?=\s|[.,!?;:)]|$)/g, '$1$2$3')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const extractThoughtHeadings = (text: unknown, isStreaming = true): { explicit: string; prose: string } => {
+  if (typeof text !== 'string') return { explicit: '', prose: '' };
   const lines = text.replace(/<\/?(?:thought|work_note)>/gi, '').split(/\r?\n/);
   let fence = '';
-  let heading = '';
+  let explicit = '';
+  let prose = '';
   for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index].trim();
+    const rawLine = lines[index];
+    const line = rawLine.trim();
     const marker = line.match(/^(`{3,}|~{3,})/);
     if (marker) {
       if (!fence) fence = marker[1];
@@ -393,12 +406,32 @@ const getThoughtHeading = (text: unknown, isStreaming = true): string => {
     const candidate = String(bold?.[1] || bold?.[2] || atx?.[1] || setext)
       .replace(/\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`/g, '$1$2$3')
       .replace(/[:：]\s*$/, '').trim();
-    if (candidate && candidate.length <= 120) heading = candidate;
+    if (candidate && candidate.length <= 120) {
+      explicit = candidate;
+      continue;
+    }
+
+    // For models (such as Gemini / Antigravity) that stream unformatted
+    // reasoning paragraphs without Markdown headings, surface the latest real
+    // prose line cleanly so the header still reflects active thinking.
+    if (!line || /^(?:={3,}|-{3,}|\*{3,}|_{3,}|`{1,2})$/.test(line)) continue;
+    if (/^(?:\t| {4})\S/.test(rawLine)) continue;
+    if (/^#{1,6}(?:\s|$)/.test(line) && isStreaming && index === lines.length - 1) continue;
+
+    const plain = cleanThoughtLineText(line);
+    if (!plain || /^(?:thinking|thought|working)\.?$/i.test(plain)) continue;
+    const isLastLine = index === lines.length - 1;
+    const hasSubstance = plain.length >= THOUGHT_PROSE_MIN_CHARS || (plain.split(/\s+/).length >= 2 && plain.length >= 8);
+    if (hasSubstance || (!isStreaming && !prose && plain.length >= 4) || (!isLastLine && plain.length >= 8)) {
+      prose = plain.length > THOUGHT_PROSE_HEADING_MAX
+        ? plain.slice(0, THOUGHT_PROSE_HEADING_MAX).trimEnd()
+        : plain;
+    }
   }
-  return heading;
+  return { explicit, prose };
 };
 
-const getRecentThoughtHeading = (logs: any[]): string => {
+export const getRecentThoughtHeading = (logs: any[]): string => {
   const tools = new Set<string>();
   let heading = '';
   let headingKey = '';
@@ -422,12 +455,13 @@ const getRecentThoughtHeading = (logs: any[]): string => {
   return tools.size <= 3 ? heading : '';
 };
 
-const getThoughtEventHeading = (log: any): string => {
-  // Prefer the latest heading in the stream over an initial provider title.
-  const streamedHeading = getThoughtHeading(log?.text, isThoughtStreamOpen(log));
-  if (streamedHeading) return streamedHeading;
-  return [log?.thinkingTitle, log?.reasoningTitle, log?.heading, log?.title, log?.currentAction, log?.statusText, log?.label]
-    .find(value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !value.includes('\n') && !/^(?:thinking|thought|working)$/i.test(value.trim()))?.trim() || '';
+export const getThoughtEventHeading = (log: any): string => {
+  // Prefer explicit Markdown titles, then provider metadata, then plain-text prose.
+  const { explicit, prose } = extractThoughtHeadings(log?.text, isThoughtStreamOpen(log));
+  if (explicit) return explicit;
+  const metadataHeading = [log?.thinkingTitle, log?.reasoningTitle, log?.heading, log?.title, log?.currentAction, log?.statusText, log?.label]
+    .find(value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !value.includes('\n') && !/^(?:thinking|thought|working)$/i.test(value.trim()))?.trim();
+  return metadataHeading || prose;
 };
 
 export const ProfessionalThought = React.memo((props: { text: string, playbackId?: string, isLatest: boolean, isThinking: boolean, variant?: 'thought' | 'answer' | 'note', suffix?: React.ReactNode, startedAt?: number, updatedAt?: number, thoughtLogs?: any[], reveal?: boolean }) => {
@@ -615,9 +649,16 @@ const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false }: {
   const live = isActive && isThoughtStreamOpen(tail);
   if (!showThinkingInContainer) {
     if (!isActive || !showLiveHeading) return null;
-    const heading = getRecentThoughtHeading(logs) || (live ? 'Thinking' : 'Working');
+    const thoughtHeading = getRecentThoughtHeading(logs);
+    const heading = thoughtHeading || (live ? 'Thinking' : 'Working');
+    const showBrainIcon = live || Boolean(thoughtHeading);
     return (
-      <span className="eterx-live-working-indicator eterx-thought-state-label w-fit max-w-full" role="status" aria-atomic="true">
+      <span className="eterx-live-working-indicator eterx-thought-state-label w-fit max-w-full gap-2" role="status" aria-atomic="true">
+        {showBrainIcon && (
+          <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center text-[var(--activity-live-ink,var(--eterx-ui-working-text))]" aria-hidden="true">
+            <Brain size={15} strokeWidth={1.8} />
+          </span>
+        )}
         <ActivityShimmer className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]">
           {heading}
         </ActivityShimmer>
@@ -4092,7 +4133,9 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   }).join(' · ');
   const currentAction = useMemo(() => isActive ? logs.findLast((log, index) => {
     if (!isLiveActionEvent(log)) return false;
-    if (log.type === 'thought_stream') return index === logs.length - 1;
+    if (log.type === 'thought_stream') {
+      return !logs.slice(index + 1).some(later => later?.type !== 'thought_stream');
+    }
     if (getWebActivity(log)) return isWebActionOpen(log, allLogs);
     // The result can settle before its parent action's next poll. The heading
     // must follow that same completion boundary as the detailed tool row.
@@ -4126,7 +4169,10 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
   const liveFileLabel = liveFileTargets.length
     ? liveFileTargets.slice(0, 2).map(target => target.filename).join(', ') + (liveFileTargets.length > 2 ? ` +${liveFileTargets.length - 2} more` : '')
     : '';
-  const thoughtHeading = useMemo(() => thinking ? getRecentThoughtHeading(allLogs) : '', [thinking, allLogs]);
+  const thoughtHeading = useMemo(
+    () => (thinking ? getThoughtEventHeading(currentAction) || getRecentThoughtHeading(allLogs) : ''),
+    [thinking, currentAction, allLogs],
+  );
   const liveSummary = currentAction && !thinking && !runningCommand ? getActionSummary(currentAction) : null;
   const skillName = liveSummary?.key === 'skill'
     ? String(currentAction?.toolArgs?.skill_name || currentAction?.args?.skill_name || currentAction?.secondary || '').trim()
@@ -4146,9 +4192,13 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     : label || 'Thought';
   // Command names and paths are case-sensitive; do not title-case them.
   const heading = commandHeading ? rawHeading : rawHeading.charAt(0).toUpperCase() + rawHeading.slice(1);
-  const iconLog = currentAction || logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream');
-  const SummaryIcon = creationOnly && iconLog?.type === 'file_edit' ? FilePlus : resolveToolTraceIcon(iconLog) ?? ListTree;
-  const connectorId = isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null;
+  const iconLog = currentAction || logs.find(log => log.type === 'file_edit') || logs.find(log => log.type !== 'thought_stream') || logs[0];
+  const SummaryIcon = thinking
+    ? Brain
+    : creationOnly && iconLog?.type === 'file_edit'
+      ? FilePlus
+      : resolveToolTraceIcon(iconLog) ?? ListTree;
+  const connectorId = thinking ? null : (isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null);
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-feed-arrival-group={hasGroup || undefined} data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>
       <button
