@@ -152,6 +152,11 @@ function makeSampleLink(root = 'C:\\repos\\app', id = '42'): DevelopmentLink {
   assert.ok(cssContent.includes('@keyframes devSkeletonSweep'), 'CSS must define shimmer animation');
   assert.ok(cssContent.includes('prefers-reduced-motion: reduce'), 'CSS must respect reduced motion');
   assert.ok(cssContent.includes('.eterx-dev-project-quick'), 'CSS must style quick project/team chips for Issues');
+  assert.equal(/outline:\s*1px solid currentColor/.test(cssContent), false, 'Development CSS should avoid harsh solid currentColor focus boxes');
+
+  const pageModuleCss = fs.readFileSync(path.join(devDir, 'development-page.module.css'), 'utf8');
+  assert.ok(pageModuleCss.includes('small.eterx-dev-state'), 'Badge pill styling must target small.eterx-dev-state without squishing SVG ItemIcons');
+  assert.equal(/\.refresh\s*\{[^}]*margin-left:\s*auto/.test(pageModuleCss), false, 'Top refresh button must stay grouped on the right instead of floating in the middle');
 }
 
 console.log('development-ui-state integration checks passed.');

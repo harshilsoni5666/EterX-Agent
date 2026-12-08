@@ -68,7 +68,7 @@
 .eterx-git-commit-form > div > span { font-size:10px; color:var(--ws-muted); }
 .eterx-git .eterx-git-primary { border:1px solid var(--ws-border); background:var(--ws-text); color:var(--ws-bg); padding:7px 11px; font-weight:600; font-size:11px; }
 .eterx-git .eterx-git-primary:hover:not(:disabled) { background:color-mix(in srgb,var(--ws-text) 85%,var(--ws-bg) 15%); }
-.eterx-git .eterx-git-button { padding:8px 11px; border:1px solid var(--ws-border); background:var(--ws-surface); font-weight:500; }
+.eterx-git .eterx-git-button { padding:7px 11px; border:1px solid var(--ws-control-border, var(--ws-border)); border-radius:9px; background:var(--ws-surface); font-weight:520; }
 .eterx-git-placeholder { display:flex; flex:1 1 auto; min-height:120px; align-items:center; justify-content:center; flex-direction:column; gap:10px; text-align:center; padding:25px 20px; color:var(--ws-muted); }
 .eterx-git-placeholder h3 { color:var(--ws-text); font-size:13px; font-weight:550; }
 .eterx-git-placeholder p { max-width:330px; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }

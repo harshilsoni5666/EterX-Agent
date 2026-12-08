@@ -178,23 +178,25 @@ export function DevelopmentPage({
           />
         )}
         {repository?.branch && <span className={styles.branch} title={repository.branch}>
-          <GitBranch size={15} aria-hidden="true" /><span>{repository.branch}</span>
+          <GitBranch size={14} aria-hidden="true" /><span>{repository.branch}</span>
         </span>}
-        {folder && gitEnabled && (
-          <button type="button" className={`eterx-git-icon-button ${styles.refresh}${repositoryLoading ? ' is-spinning' : ''}`} title="Refresh repository"
-            aria-label="Refresh repository" disabled={repositoryLoading} onClick={refreshRepository}>
-            <RefreshCw size={15} aria-hidden="true" />
-          </button>
-        )}
-        <div className="eterx-dev-segmented" role="group" aria-label="Development views">
-          <button type="button" className={`eterx-dev-segmented-btn${view === 'pull-requests' ? ' is-active' : ''}`}
-            aria-pressed={view === 'pull-requests'} onClick={() => onNavigate('pull-requests')}>
-            <GitPullRequest size={14} aria-hidden="true" />Pull requests
-          </button>
-          <button type="button" className={`eterx-dev-segmented-btn${view === 'issues' ? ' is-active' : ''}`}
-            aria-pressed={view === 'issues'} onClick={() => onNavigate('issues')}>
-            <CircleAlert size={14} aria-hidden="true" />Issues
-          </button>
+        <div className={styles.toolbarEnd}>
+          <div className="eterx-dev-segmented" role="group" aria-label="Development views">
+            <button type="button" className={`eterx-dev-segmented-btn${view === 'pull-requests' ? ' is-active' : ''}`}
+              aria-pressed={view === 'pull-requests'} onClick={() => onNavigate('pull-requests')}>
+              <GitPullRequest size={14} aria-hidden="true" />Pull requests
+            </button>
+            <button type="button" className={`eterx-dev-segmented-btn${view === 'issues' ? ' is-active' : ''}`}
+              aria-pressed={view === 'issues'} onClick={() => onNavigate('issues')}>
+              <CircleAlert size={14} aria-hidden="true" />Issues
+            </button>
+          </div>
+          {folder && gitEnabled && (
+            <button type="button" className={`eterx-git-icon-button ${styles.refresh}${repositoryLoading ? ' is-spinning' : ''}`} title="Refresh repository"
+              aria-label="Refresh repository" disabled={repositoryLoading} onClick={refreshRepository}>
+              <RefreshCw size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
       {pickerError && <ReadError>{pickerError}</ReadError>}
