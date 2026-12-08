@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'fs-extra';
@@ -17,7 +18,8 @@ async function withTemporaryRoot(run: (root: string) => Promise<void>): Promise<
   try {
     await run(root);
   } finally {
-    await fs.remove(root);
+    // Allow debounced snapshot checkpoints or Windows file handles to settle during cleanup.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
