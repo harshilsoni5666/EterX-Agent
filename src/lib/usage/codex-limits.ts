@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import {
+  CHATGPT_USAGE_URL,
   clampPercent,
   sortProviderWindows,
   type ProviderResetCredits,
@@ -11,7 +12,7 @@ import {
   type ProviderUsageWindowKind,
 } from './provider-limits';
 
-export const CHATGPT_USAGE_URL = 'https://chatgpt.com/settings/usage';
+export { CHATGPT_USAGE_URL };
 const WHAM_BASE_URL = 'https://chatgpt.com/backend-api/wham';
 const SESSION_MINS = 5 * 60;
 const WEEK_MINS = 7 * 24 * 60;

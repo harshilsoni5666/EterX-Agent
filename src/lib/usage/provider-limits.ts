@@ -1,3 +1,5 @@
+export const CHATGPT_USAGE_URL = 'https://chatgpt.com/settings/usage';
+
 export type ProviderUsageWindowKind = 'session' | 'weekly' | 'monthly' | 'unknown';
 
 export interface ProviderUsageWindow {
