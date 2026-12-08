@@ -43,6 +43,7 @@ import {
   normalizeModelThinkingCapabilities,
   normalizeMainAgentThinkingLevel,
   normalizeThinkingLevelForModel,
+  resolveModelThinkingCapabilities,
   type MainAgentProvider,
   type MainAgentMode,
   type MainAgentThinkingLevel,
@@ -2335,9 +2336,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       ? thinkingLevel
       : undefined;
     const storedLevel = modelThinkingLevels[option.optionKey];
+    const resolvedCapabilities = resolveModelThinkingCapabilities(target.provider, target.modelName, target.capabilities);
     const requestedLevel = composerOwnedLevel
       || storedLevel
-      || target.capabilities?.defaultLevel
+      || resolvedCapabilities?.defaultLevel
       || options.find(item => item.id === 'medium')?.id
       || options.find(item => item.id === 'low')?.id
       || options.find(item => item.id !== 'off')?.id
@@ -2542,7 +2544,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       onThinkingLevelChange(nextThinkingLevel);
     }
     if (modelSelectionScope === 'surface') {
-      setShowModelMenu(false);
       return;
     }
     const nextOverrides = { ...storedModelSettings.modelOverrides, [option.provider]: option.modelId || option.modelName };
@@ -2564,7 +2565,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
     syncRuntimeModelOverrides(nextOverrides);
     onModeChange(option.id);
-    setShowModelMenu(false);
   }, [getEffectiveThinkingLevel, onThinkingLevelChange, modelSelectionScope, onModeChange, storedModelSettings.modelOverrides, onModelSelectionChange]);
   const controlPopoutVerticalClass = 'bottom-[calc(100%+8px)]';
   const pillPopoutVerticalClass = isEmptyHome ? 'bottom-full mb-2' : 'bottom-[calc(100%+72px)] mb-0';

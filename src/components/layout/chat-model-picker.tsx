@@ -356,7 +356,6 @@ export function ChatModelPicker<Model extends PickerModel>({
       if (target) {
         event.preventDefault();
         event.stopPropagation();
-        focusTrigger();
         if (query) {
           scrollPositions.current.delete(target.provider);
           scrollPositions.current.delete(`providers:${source}`);
@@ -398,7 +397,6 @@ export function ChatModelPicker<Model extends PickerModel>({
           <button type="button" className="eterx-model-picker-model" aria-pressed={isSelected} aria-labelledby={labelId}
             data-model-choice data-reveal-choice disabled={unavailable} onKeyDown={onModelKeyDown}
             title={unavailable ? `${model.modelName} · Provider temporarily unavailable` : model.modelName} onClick={() => {
-              focusTrigger();
               if (query) {
                 scrollPositions.current.delete(model.provider);
                 scrollPositions.current.delete(`providers:${source}`);
@@ -519,7 +517,7 @@ export function ChatModelPicker<Model extends PickerModel>({
             <span className="sr-only" role="status">
               {hasChoices ? query ? `${matchCount} ${matchCount === 1 ? 'match' : 'matches'}` : '' : emptyMessage}
             </span>
-            <PickerScrollPane key={query ? `results:${source}` : scrollKey} resetKey={`${query}\n${selectedModel?.optionKey ?? ''}`} revealSelection={!query}
+            <PickerScrollPane key={query ? `results:${source}` : scrollKey} resetKey={query} revealSelection={!query}
               scrollPositions={scrollPositions} scrollKey={scrollKey}>
               {query ? matchingGroups.map(({ provider, models: matches }) => (
                 <div key={provider} className="eterx-model-picker-result-group" role="group" aria-label={providerLabels[provider]}>

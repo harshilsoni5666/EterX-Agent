@@ -134,4 +134,33 @@ assert.ok(
   'layout effect must react when permission toggle frees or uses rail space',
 );
 
+const selectModelMatch = chatInputSource.match(
+  /const selectChatModelOption = useCallback\(([\s\S]*?)\n\s*\}, \[getEffectiveThinkingLevel/,
+);
+assert.ok(selectModelMatch?.[1], 'selectChatModelOption handler must be present in chat-input.tsx');
+assert.equal(
+  selectModelMatch[1].includes('setShowModelMenu(false)'),
+  false,
+  'selecting a model must keep the model picker open so thinking effort can be adjusted immediately',
+);
+assert.ok(
+  chatInputSource.includes('const resolvedCapabilities = resolveModelThinkingCapabilities(target.provider, target.modelName, target.capabilities);')
+    && chatInputSource.includes('resolvedCapabilities?.defaultLevel'),
+  'model selection must fall back to documented default thinking level when live capabilities omit one',
+);
+
+const pickerSource = fs.readFileSync(path.join(root, 'src/components/layout/chat-model-picker.tsx'), 'utf8');
+assert.ok(
+  pickerSource.includes('resetKey={query}'),
+  'model picker scroll pane must not reset scroll when switching selected models in search results',
+);
+const quickJumpBlock = pickerSource.match(/if \(jumpModifier && !event\.altKey[\s\S]*?return;\s*\}/);
+const modelClickBlock = pickerSource.match(/data-model-choice[\s\S]*?onSelectModel\(model\);\s*\}\}>/);
+assert.ok(quickJumpBlock?.[0] && modelClickBlock?.[0], 'model picker selection handlers must be present');
+assert.equal(
+  quickJumpBlock[0].includes('focusTrigger()') || modelClickBlock[0].includes('focusTrigger()'),
+  false,
+  'model selection and quick-jump must keep focus inside the open picker dialog',
+);
+
 console.log('Composer model rail adaptive sizing checks passed.');
