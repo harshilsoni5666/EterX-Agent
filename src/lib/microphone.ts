@@ -19,11 +19,27 @@ export function microphoneConstraints(deviceId?: string, extra: MediaTrackConstr
 
 export async function captureMicrophone(deviceId?: string, extra: MediaTrackConstraints = {}): Promise<MediaStream> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is unavailable in this app session.');
+  const open = async () => {
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(deviceId, extra) });
+    } catch (error) {
+      if (deviceId && deviceId !== 'default' && error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)) {
+        throw new Error('The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → Voice.');
+      }
+      throw error;
+    }
+  };
   try {
-    return await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(deviceId, extra) });
+    return await open();
   } catch (error) {
-    if (deviceId && deviceId !== 'default' && error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)) {
-      throw new Error('The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → Voice.');
+    const api = (window as Window & { electronAPI?: { platform?: string; restartVoiceAudioService?: () => Promise<boolean> } }).electronAPI;
+    if (
+      error instanceof DOMException
+      && ['NotFoundError', 'NotReadableError'].includes(error.name)
+      && api?.platform === 'linux'
+      && await api.restartVoiceAudioService?.().catch(() => false)
+    ) {
+      return open();
     }
     throw error;
   }

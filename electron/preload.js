@@ -73,8 +73,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readClipboardImage: () => ipcRenderer.invoke('clipboard-read-image'),
   requestLiveMediaPermissions: () => ipcRenderer.invoke('live-media-permissions'),
   showMicrophonePermissionHelp: () => ipcRenderer.invoke('microphone-permission-help'),
+  getVoiceBluetoothState: () => ipcRenderer.invoke('voice-bluetooth-state'),
+  subscribeVoiceBluetooth: () => ipcRenderer.invoke('voice-bluetooth-subscribe'),
+  unsubscribeVoiceBluetooth: () => ipcRenderer.invoke('voice-bluetooth-unsubscribe'),
+  onVoiceBluetoothState: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('voice-bluetooth-state', listener);
+    return () => ipcRenderer.removeListener('voice-bluetooth-state', listener);
+  },
+  setVoiceBluetoothPower: enabled => ipcRenderer.invoke('voice-bluetooth-power', enabled === true),
+  startVoiceBluetoothScan: () => ipcRenderer.invoke('voice-bluetooth-scan-start'),
+  stopVoiceBluetoothScan: () => ipcRenderer.invoke('voice-bluetooth-scan-stop'),
+  pairVoiceBluetoothDevice: id => ipcRenderer.invoke('voice-bluetooth-pair', id),
+  respondVoiceBluetoothPairing: payload => ipcRenderer.invoke('voice-bluetooth-pairing-respond', payload),
   getVoiceBluetoothDevices: (scan = false) => ipcRenderer.invoke('voice-bluetooth-devices', scan === true),
   connectVoiceBluetoothDevice: id => ipcRenderer.invoke('voice-bluetooth-connect', id),
+  disconnectVoiceBluetoothDevice: id => ipcRenderer.invoke('voice-bluetooth-disconnect', id),
+  unpairVoiceBluetoothDevice: id => ipcRenderer.invoke('voice-bluetooth-unpair', id),
+  restartVoiceAudioService: () => ipcRenderer.invoke('voice-audio-service-restart'),
   openVoiceBluetoothSettings: () => ipcRenderer.invoke('voice-bluetooth-settings'),
   startSpeechDictation: (language, sessionId, modelId) => ipcRenderer.invoke('speech-dictation-start', String(language || 'auto'), sessionId, modelId),
   getSpeechModelCatalog: () => ipcRenderer.invoke('speech-model-catalog'),

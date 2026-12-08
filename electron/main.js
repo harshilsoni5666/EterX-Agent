@@ -46,7 +46,12 @@ setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
 const { SpeechDictation } = require('./speech-dictation');
-const { listBluetoothDevices, connectBluetoothDevice, openBluetoothSettings } = require('./bluetooth-audio');
+const {
+  defaultManager: bluetoothManager,
+  listBluetoothDevices,
+  openBluetoothSettings,
+} = require('./bluetooth-audio');
+const { restartAudioService } = require('./audio-service');
 const {
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
@@ -4730,23 +4735,84 @@ ipcMain.on('speech-dictation-reset', (event, sessionId, revision) => {
   desktopSpeechDictation.reset(event.sender, sessionId, revision);
 });
 
+function isTrustedBluetoothEvent(event) {
+  return isTrustedRenderer(event.sender) && isTrustedAppUrl(event.senderFrame?.url);
+}
+
+ipcMain.handle('voice-bluetooth-state', async event => {
+  if (!isTrustedBluetoothEvent(event)) return bluetoothManager.getSnapshot();
+  return bluetoothManager.refresh(false);
+});
+
+ipcMain.handle('voice-bluetooth-subscribe', async event => {
+  if (!isTrustedBluetoothEvent(event)) return bluetoothManager.getSnapshot();
+  return bluetoothManager.subscribe(event.sender);
+});
+
+ipcMain.handle('voice-bluetooth-unsubscribe', event => {
+  if (!isTrustedBluetoothEvent(event)) return false;
+  return bluetoothManager.unsubscribe(event.sender);
+});
+
+ipcMain.handle('voice-bluetooth-power', async (event, enabled) => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  return bluetoothManager.setPower(enabled === true);
+});
+
+ipcMain.handle('voice-bluetooth-scan-start', async event => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  return bluetoothManager.startScan();
+});
+
+ipcMain.handle('voice-bluetooth-scan-stop', async event => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  return bluetoothManager.stopScan();
+});
+
+ipcMain.handle('voice-bluetooth-pair', async (event, id) => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  return bluetoothManager.pair(id);
+});
+
+ipcMain.handle('voice-bluetooth-pairing-respond', async (event, payload) => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  return bluetoothManager.respondPairing(payload);
+});
+
 ipcMain.handle('voice-bluetooth-devices', async (event, scan) => {
-  if (!isTrustedAppUrl(event.senderFrame?.url)) return { devices: [] };
+  if (!isTrustedBluetoothEvent(event)) return { devices: [] };
   try {
     return { devices: await listBluetoothDevices(scan === true) };
   } catch {
-    return { devices: [], error: 'Bluetooth devices could not be listed. Check Bluetooth in system settings.' };
+    return { devices: [], error: 'Bluetooth devices could not be listed.' };
   }
 });
 
 ipcMain.handle('voice-bluetooth-connect', async (event, id) => {
-  if (!isTrustedAppUrl(event.senderFrame?.url)) return false;
-  try { return await connectBluetoothDevice(id); }
-  catch { return false; }
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  try { return await bluetoothManager.connect(id); }
+  catch { return { ok: false, error: 'Could not connect the device.' }; }
+});
+
+ipcMain.handle('voice-bluetooth-disconnect', async (event, id) => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  try { return await bluetoothManager.disconnect(id); }
+  catch { return { ok: false, error: 'Could not disconnect the device.' }; }
+});
+
+ipcMain.handle('voice-bluetooth-unpair', async (event, id) => {
+  if (!isTrustedBluetoothEvent(event)) return { ok: false };
+  try { return await bluetoothManager.unpair(id); }
+  catch { return { ok: false, error: 'Could not remove the device.' }; }
+});
+
+ipcMain.handle('voice-audio-service-restart', async event => {
+  if (!isTrustedBluetoothEvent(event)) return false;
+  return restartAudioService({ app });
 });
 
 ipcMain.handle('voice-bluetooth-settings', async event => {
-  if (!isTrustedAppUrl(event.senderFrame?.url)) return false;
+  if (!isTrustedBluetoothEvent(event)) return false;
   try { return await openBluetoothSettings(shell); }
   catch { return false; }
 });
@@ -4909,6 +4975,7 @@ app.on('before-quit', (event) => {
   bootInProgress = false;
   mainWindowWantsVisible = false;
   desktopSpeechDictation.shutdown();
+  bluetoothManager.shutdown();
   stopAutomaticDesktopUpdateChecks();
   if (!isQuitting) {
     event.preventDefault();

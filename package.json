@@ -341,6 +341,7 @@
       "gatekeeperAssess": false,
       "entitlements": "setup/entitlements.mac.plist",
       "extendInfo": {
+        "NSBluetoothAlwaysUsageDescription": "EterX uses Bluetooth to connect headphones, headsets, and speakers for voice input and audio playback.",
         "NSMicrophoneUsageDescription": "EterX uses the microphone only while you enable local voice dictation or Live Agent.",
         "NSCameraUsageDescription": "EterX uses the camera only when you enable camera sharing in Live Agent.",
         "NSScreenCaptureUsageDescription": "EterX captures the screen only while you explicitly enable screen sharing in Live Agent."
