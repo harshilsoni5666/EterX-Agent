@@ -17940,6 +17940,7 @@ function DeepWorkUI() {
                       liveState={isLiveSessionActive ? liveState : 'idle'}
                       isConversationLoading={isConversationLoading}
                       conversationLoadingLabel={conversationLoadingLabel}
+                      modelSelection={activeSubAgentTab ? effectiveSubAgentModelSelection : effectiveMainModelSelection}
                     />
 
                     <ChatInput

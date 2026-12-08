@@ -15,6 +15,7 @@ import { extractWebSources, getToolMedia, getWebActivity, hasDesignedToolPreview
 import { WebSourceActivity, WebSourceChips } from './web-source-activity';
 import { getTextPlaybackId, usePacedText } from './use-paced-text';
 import { LivePendingIndicator, WorkNotePendingIndicator } from './live-pending-indicator';
+import type { SubscriptionProvider } from '../../lib/native-provider-contract';
 import { createPortal } from 'react-dom';
 import { InlineRunNotice } from './inline-run-notice';
 import { useFilePanelActions } from '../../contexts/FilePanelContext';
@@ -4617,7 +4618,7 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 };
 
 
-export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, showInitialPendingIndicator = false, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
+export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, showInitialPendingIndicator = false, subscriptionProvider, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, subscriptionProvider?: SubscriptionProvider, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
   const isFlowLog = (l: any) => {
     if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !mediaGenerationKind(l)) return false;
     if (l?.type === 'progress' && String(l?.text || '').startsWith('This chat history differs from its saved working context.')) return false;
@@ -4972,7 +4973,7 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
         return <JoinedActionGroup key={groupKey} logs={seg.logs} isActiveGroup={isThinking && isLast && i === displaySegs.length - 1} keepOpenWhileRunning={isThinking && isLast} allLogs={timelineLogs} />;
       })}
       {showLiveIndicator && showInitialPendingIndicator && isThinking && isLast && displaySegs.length === 0 && timelineLogs.length === 0 && (
-        <LivePendingIndicator key="task-pending" />
+        <LivePendingIndicator key="task-pending" subscriptionProvider={subscriptionProvider} />
       )}
     </div>
   );

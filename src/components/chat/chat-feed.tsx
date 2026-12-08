@@ -51,6 +51,8 @@ import { useBottomFollow } from './use-bottom-follow';
 import { useLiveFeedFlow } from './use-live-feed-flow';
 import { formatModelName } from '../../lib/agent/model-presentation';
 import { subscriptionModelLabel } from '../../lib/subscription-models-client';
+import type { SubscriptionProvider } from '../../lib/native-provider-contract';
+import { resolveStartupPromptGroupIndex, resolveTurnSubscriptionProvider } from '../../lib/subscription-pending';
 
 export interface FocusedQuestion extends FocusQuestionTarget {
   ledger: LiveChatLedger;
@@ -89,6 +91,7 @@ interface ChatFeedProps {
   liveState?: string;
   isConversationLoading?: boolean;
   conversationLoadingLabel?: string;
+  modelSelection?: string;
 }
 
 import { safeCopyTextToClipboard } from '../ui/copy-button';
@@ -1839,8 +1842,8 @@ const renderFeedContextCompaction = (log: any) => <ContextCompactionNotice log={
 const EMPTY_LIVE_SEQUENCE_LOGS: any[] = [];
 
 const ThoughtSequence = ({
-  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, showInitialPendingIndicator, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
-}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
+  logs, liveLogs = EMPTY_LIVE_SEQUENCE_LOGS, isThinking, isLast, hasSettledAnswer, showLiveIndicator = false, showInitialPendingIndicator, subscriptionProvider, stepCount, turnStartedAt, turnEndedAt, onOpenAgentTeam, isSubAgentTab = false, isAgentBuilder = false, onEditUserMessage, subAgentAssetIndexes, isTurnNavigationWorkNote = false
+}: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, hasSettledAnswer: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, subscriptionProvider?: SubscriptionProvider, stepCount: number, turnStartedAt?: number | null, turnEndedAt?: number | null, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, subAgentAssetIndexes?: Record<string, number>, isTurnNavigationWorkNote?: boolean }) => {
   const showThinkingInContainer = React.useContext(ShowThinkingInContainerContext);
   // The trace stream is more precise than the briefly stale global running
   // flag. Scan the whole turn: terminal events are often followed by late
@@ -1944,6 +1947,7 @@ const ThoughtSequence = ({
             isLast={isLast}
             showLiveIndicator={showLiveIndicator}
             showInitialPendingIndicator={showInitialPendingIndicator}
+            subscriptionProvider={subscriptionProvider}
             onOpenAgentTeam={onOpenAgentTeam}
             assetIndexes={subAgentAssetIndexes}
             isSubAgentTab={isSubAgentTab}
@@ -1983,6 +1987,7 @@ const RENDER_RELEVANT_LOG_FIELDS = [
   'broadcast', 'broadcastRecipientRuns', 'unreadCount', '_teamPollSignature',
   'icon', 'iconCategory', 'size', '_autonomyProxy', '_streamingCancelled', '_cancelTraceIdx', '_cancelledAt',
   '_autonomyCheckpoint', '_autonomyBoundaryFollowUp', '_connection', 'model', 'modelName',
+  'modelSelection', 'selectedModelProvider', 'requestedModelSelection', 'requestedModelProvider',
   'phase', 'compactionId', 'beforeTokens', 'beforeTokensEstimated', 'afterTokens', 'contextWindow', 'modelProvider',
   'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary', 'auxiliaryRuntime',
   'provider', 'source', 'promptTokens', 'inputTokens', 'completionTokens', 'outputTokens',
@@ -2071,6 +2076,7 @@ const ChatFeedMessageGroup = React.memo(({
   groupIdx,
   arrivingFromComposer,
   showInitialPendingIndicator,
+  subscriptionProvider,
   dateLabel,
   turnStartedAt,
   isThinkingTurn,
@@ -2091,6 +2097,7 @@ const ChatFeedMessageGroup = React.memo(({
   groupIdx: number;
   arrivingFromComposer?: boolean;
   showInitialPendingIndicator?: boolean;
+  subscriptionProvider?: SubscriptionProvider;
   dateLabel?: string;
   turnStartedAt?: number | null;
   isThinkingTurn: boolean;
@@ -2566,6 +2573,7 @@ const ChatFeedMessageGroup = React.memo(({
             hasSettledAnswer={hasSettledAnswer}
             showLiveIndicator={!displayFinalAnswer && segIdx === segments.length - 1}
             showInitialPendingIndicator={segIdx === 0 && showInitialPendingIndicator}
+            subscriptionProvider={segIdx === 0 ? subscriptionProvider : undefined}
             stepCount={stepCount}
             turnStartedAt={seg.phaseKey === 'root' ? turnStartedAt : undefined}
             turnEndedAt={terminalTurnEndedAt}
@@ -2664,6 +2672,7 @@ const ChatFeedMessageGroup = React.memo(({
   if (previous.groupIdx !== next.groupIdx) return false;
   if (previous.arrivingFromComposer !== next.arrivingFromComposer) return false;
   if (previous.showInitialPendingIndicator !== next.showInitialPendingIndicator) return false;
+  if (previous.subscriptionProvider !== next.subscriptionProvider) return false;
   if (previous.dateLabel !== next.dateLabel) return false;
   if (previous.turnStartedAt !== next.turnStartedAt) return false;
   if (previous.isThinkingTurn !== next.isThinkingTurn) return false;
@@ -2761,7 +2770,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   focusedQuestion,
   arrivingComposerRunId,
   arrivingFollowUpId,
-  ref, traceLogs: incomingTraceLogs, chatId, isThinking, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, isConversationLoading = false, conversationLoadingLabel, workspacePath, media
+  ref, traceLogs: incomingTraceLogs, chatId, isThinking, setSidebarOpen, sidebarOpen, onScrollPositionChange, getInitialScrollPosition, isCompressed = false, onOpenAgentTeam, subAgentAssetIndexes, isFeedActivityPaused = false, onAnswerAskUser, onEditUserMessage, isSubAgentTab = false, liveState, isConversationLoading = false, conversationLoadingLabel, workspacePath, media, modelSelection
 }) => {
   const isAgentBuilderFeed = String(chatId || '').startsWith('agent_builder_');
   const questionSource = useLiveChat(focusedQuestion?.ledger, focusedQuestion?.chatId || '');
@@ -3371,6 +3380,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   // late-arriving turns, and silently windowing the head of the feed makes
   // users believe history was lost behind a "previous messages" affordance.
   const visibleGroups = groups;
+  const startupIndicatorGroupIndex = resolveStartupPromptGroupIndex(visibleGroups);
   const handoffsBeforeGroup = useMemo(
     () => projectChatModelHandoffs(visibleGroups, chatId, isSubAgentTab),
     [chatId, isSubAgentTab, visibleGroups],
@@ -3651,6 +3661,15 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 
                   const previousBoundary = prevGroup?.[0];
                   const showInitialPendingIndicator = isFeedTurnBoundary(previousBoundary) && !isHiddenRecoveredUserBoundary(previousBoundary);
+                  const subscriptionProvider = showInitialPendingIndicator && isThinkingTurn
+                    ? resolveTurnSubscriptionProvider({
+                        isStartupGroup: groupIdx === startupIndicatorGroupIndex,
+                        boundary: previousBoundary,
+                        group,
+                        orderedTraceLogs,
+                        fallbackModelSelection: modelSelection,
+                      })
+                    : undefined;
 
                   return (
                     <React.Fragment key={groupKey}>
@@ -3661,6 +3680,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         groupIdx={groupIdx}
                         arrivingFromComposer={Boolean(arrivingComposerRunId && group[0]?.admissionId === arrivingComposerRunId)}
                         showInitialPendingIndicator={showInitialPendingIndicator}
+                        subscriptionProvider={subscriptionProvider}
                         turnStartedAt={turnStartedAt}
                         isThinkingTurn={isThinkingTurn}
                         isLiveSessionActive={isLiveSessionActive}

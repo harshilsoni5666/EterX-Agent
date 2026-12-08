@@ -560,6 +560,16 @@
   padding: 1px 2px !important;
 }
 
+.eterx-live-working-icon {
+  color: var(--foreground);
+  --provider-icon-neutral: currentColor;
+}
+
+:is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-live-working-icon > .eterx-model-provider-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
 /* Thought disclosures keep the same full-row hit target and hover surface as commands. */
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-thought-toggle {
   width: 100% !important;
