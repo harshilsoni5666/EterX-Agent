@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   AlarmClockCheck, AlarmClockOff, Archive, ArchiveRestore, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck,
-  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, Layers, LayoutList, ListFilter, MessageCircleQuestionMark,
+  Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, LayoutList, ListFilter, MessageCircleQuestionMark, MessagesSquare,
   MoreHorizontal, PencilLine, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Settings, SquareCheck,
   SquarePen, Trash2, X,
 } from 'lucide-react';
@@ -2342,7 +2342,7 @@ export const Sidebar = React.memo<SidebarProps>(
     [projectOptions, selectedProjectPath],
   );
   const scopeLabel = selectedImportFolder || activeProject?.label || 'All chats';
-  const ScopeIcon = chatScope.kind === 'recents' ? Layers : FolderClosed;
+  const ScopeIcon = chatScope.kind === 'recents' ? MessagesSquare : FolderClosed;
   const ScopeChevron = scopeMenuOpen ? ChevronUp : ChevronDown;
   const focusChats = React.useMemo(() => desktopFocus ? chats.filter(chat =>
     !navigationPreferences.archivedChats.has(chat.id) && chatMatchesScope(chat, chatScope)) : chats,
@@ -3387,7 +3387,7 @@ export const Sidebar = React.memo<SidebarProps>(
           <div ref={scopeMenuListRef} className={pickerStyles.list}>
             <SidebarScopeMenuItem
               label="All chats"
-              icon={<Layers className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
+              icon={<MessagesSquare className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
               selected={(!focusMode || desktopFocus) && chatScope.kind === 'recents'}
               onSelect={() => handleScopeSelect(RECENTS_CHAT_SCOPE)}
             />
