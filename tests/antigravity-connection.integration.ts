@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -683,6 +684,96 @@ async function main() {
           () => renameAntigravityBinaryWithRetry(srcBin, symlinkPath, AbortSignal.timeout(2_000)),
           /symlinked Antigravity binary path/i,
         );
+      }
+
+      // Download progress streaming, trusted CDN redirects, stale temp cleanup, and displaced binary replacement.
+      const { downloadCliRelease } = await import('../src/lib/agent/cli-download');
+      const { antigravityBinaryName } = await import('../src/lib/agent/antigravity/installation');
+      const payload = Buffer.from('mock-antigravity-executable-v1.5.25', 'utf8');
+      const sha512 = createHash('sha512').update(payload).digest('hex');
+      const originalFetch = globalThis.fetch;
+      try {
+        globalThis.fetch = (async (input: string | URL | Request) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+          if (url === 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-1/windows-x64/cli_windows_x64.exe') {
+            return new Response(null, { status: 302, headers: { location: 'https://edge.storage.googleapis.com/cli.exe' } });
+          }
+          if (url === 'https://edge.storage.googleapis.com/cli.exe') {
+            const half = Math.floor(payload.length / 2);
+            const stream = new ReadableStream({
+              start(controller) {
+                controller.enqueue(payload.subarray(0, half));
+                controller.enqueue(payload.subarray(half));
+                controller.close();
+              },
+            });
+            return new Response(stream, { status: 200, headers: { 'content-length': String(payload.length) } });
+          }
+          if (url === 'https://storage.googleapis.com/bad-redirect') {
+            return new Response(null, { status: 302, headers: { location: 'https://untrusted.example.com/cli.exe' } });
+          }
+          throw new Error(`Unexpected test URL: ${url}`);
+        }) as typeof fetch;
+
+        const dlTarget = path.join(renameDir, 'streamed.bin');
+        const dlEvents: Array<{ downloadedBytes: number; totalBytes: number | null; percent: number | null }> = [];
+        await downloadCliRelease(
+          {
+            version: '1.5.25',
+            url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-1/windows-x64/cli_windows_x64.exe',
+            checksum: { algorithm: 'sha512', hex: sha512 },
+          },
+          dlTarget,
+          AbortSignal.timeout(5_000),
+          {
+            allowedRedirectHosts: ['.googleapis.com'],
+            onProgress: event => dlEvents.push(event),
+          },
+        );
+        assert.equal(dlEvents[0]?.percent, 0);
+        assert.equal(dlEvents.at(-1)?.percent, 100);
+        assert.equal(dlEvents.at(-1)?.downloadedBytes, payload.length);
+        assert.equal(await readFile(dlTarget, 'utf8'), payload.toString('utf8'));
+
+        await assert.rejects(
+          () => downloadCliRelease(
+            { version: '1.5.25', url: 'https://storage.googleapis.com/bad-redirect' },
+            path.join(renameDir, 'should-not-write.bin'),
+            AbortSignal.timeout(5_000),
+            { allowedRedirectHosts: ['.googleapis.com'] },
+          ),
+          /untrusted host/i,
+        );
+
+        if (process.platform === 'win32') {
+          const installBinDir = path.join(dataDir, 'install-runtime');
+          await mkdir(path.join(installBinDir, '.download-stale'), { recursive: true });
+          await writeFile(path.join(installBinDir, '.displaced-stale'), 'old-temp', 'utf8');
+          const liveBin = path.join(installBinDir, antigravityBinaryName);
+          await writeFile(liveBin, 'previous-agy', 'utf8');
+
+          const installPhases: string[] = [];
+          await installAntigravity(
+            installBinDir,
+            {
+              version: '1.5.25',
+              url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.25-1/windows-x64/cli_windows_x64.exe',
+              checksum: { algorithm: 'sha512', hex: sha512 },
+            },
+            AbortSignal.timeout(5_000),
+            {
+              verify: async () => ({ version: '1.5.25' }),
+              onProgress: progress => installPhases.push(progress.phase),
+            },
+          );
+          assert.equal(existsSync(path.join(installBinDir, '.download-stale')), false);
+          assert.equal(existsSync(path.join(installBinDir, '.displaced-stale')), false);
+          assert.ok(installPhases.includes('downloading'));
+          assert.ok(installPhases.includes('verifying'));
+          assert.equal(await readFile(liveBin, 'utf8'), payload.toString('utf8'));
+        }
+      } finally {
+        globalThis.fetch = originalFetch;
       }
 
       const loopbackScript = path.join(dataDir, 'mock-acp-loopback.mjs');

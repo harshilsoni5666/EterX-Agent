@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import type { AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
+import type { AntigravityDownloadProgress, AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
 import { readModelUsage } from '../../model-usage';
 import { observeSubscriptionConnections } from '../../telemetry/runtime';
 import { availableCliUpdate, isNewerCliVersion } from '../cli-download';
@@ -43,6 +43,7 @@ type Operation = {
   activity: NonNullable<AntigravityState['activity']>;
   accountId: string | null;
   controller: AbortController;
+  download?: AntigravityDownloadProgress;
   login?: { child: ChildProcessWithoutNullStreams; state: string; url: string; submitted: boolean };
 };
 type AccountRuntime = {
@@ -105,6 +106,7 @@ function publicState(store: Runtime): AntigravityState {
     models: active?.models.map(model => ({ ...model, capabilities: active.capabilities })) ?? [],
     capabilities: active?.capabilities ?? NO_MEDIA,
     activity: operation?.activity ?? null, activityAccountId: operation?.accountId ?? null,
+    download: operation?.download ?? null,
     authorizationUrl: operation?.login && !operation.login.submitted ? operation.login.url : null,
     error: store.error,
     accounts: saved.accounts.map(({ id, label, connected }) => {
@@ -207,6 +209,9 @@ const authRequired = (error: unknown) => error instanceof AntigravityRpcError &&
 );
 
 function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return 'The Antigravity operation timed out. Check your connection and try again.';
+  }
   return error instanceof Error && error.message
     ? error.message.replace(/https:\/\/accounts\.google\.com\/\S+/gi, '[Google sign-in link]').slice(0, 450)
     : fallback;
@@ -446,7 +451,14 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
     throw new Error('Wait for this account’s Antigravity turns to finish before signing out or removing it.');
   }
 
-  const operation: Operation = { activity: operationLabels[action], accountId: target?.id ?? null, controller: new AbortController() };
+  const operation: Operation = {
+    activity: operationLabels[action],
+    accountId: target?.id ?? null,
+    controller: new AbortController(),
+    ...(action === 'install'
+      ? { download: { phase: 'checking', downloadedBytes: 0, totalBytes: null, percent: null } }
+      : {}),
+  };
   const { signal } = operation.controller;
   const previous = store.saved;
   store.operation = operation;
@@ -455,11 +467,24 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
   void (async () => {
     try {
       if (action === 'install') {
-        const release = await readAntigravityCliRelease(AbortSignal.any([signal, AbortSignal.timeout(15_000)]));
+        const release = await readAntigravityCliRelease(AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
         if (previous.version && previous.version !== release.version && !isNewerCliVersion(release.version, previous.version)) {
           throw new Error('The installed Antigravity CLI is newer than the published release.');
         }
-        await installAntigravity(binDir(), release, AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]));
+        operation.download = {
+          phase: 'downloading',
+          downloadedBytes: 0,
+          totalBytes: release.size ?? null,
+          percent: release.size ? 0 : null,
+        };
+        publish(store);
+        await installAntigravity(binDir(), release, AbortSignal.any([signal, AbortSignal.timeout(25 * 60_000)]), {
+          onProgress(progress) {
+            if (signal.aborted || store.operation !== operation) return;
+            operation.download = progress;
+            publish(store);
+          },
+        });
         await save(store, saved => ({ ...saved, version: release.version, binaryPath: undefined }));
         store.cliChecked = true;
         (store.cliRelease ??= {}).latest = release.version;

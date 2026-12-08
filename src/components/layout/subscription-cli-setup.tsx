@@ -2,6 +2,7 @@
 
 import { useId, useState, type ReactNode } from 'react';
 import { FolderOpen, LoaderCircle, Search, Terminal } from 'lucide-react';
+import type { AntigravityDownloadProgress } from '../../lib/antigravity-contract';
 import styles from './subscription-providers.module.css';
 
 type Props = {
@@ -12,14 +13,36 @@ type Props = {
   checked: boolean;
   checking: boolean;
   installing?: boolean;
+  download?: AntigravityDownloadProgress | null;
   disabled: boolean;
   onFind: () => void;
   onUsePath: (path: string) => void;
   installAction?: ReactNode;
 };
 
+function formatDownloadPhase(phase?: AntigravityDownloadProgress['phase']): string {
+  switch (phase) {
+    case 'checking': return 'Checking latest release…';
+    case 'extracting': return 'Extracting runtime…';
+    case 'verifying': return 'Verifying runtime…';
+    default: return 'Downloading update…';
+  }
+}
+
+function formatDownloadBytes(progress?: AntigravityDownloadProgress | null): string | null {
+  if (!progress) return null;
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  if (progress.totalBytes != null && progress.totalBytes > 0) {
+    return `${mb(progress.downloadedBytes)} / ${mb(progress.totalBytes)} MB`;
+  }
+  if (progress.downloadedBytes > 0) {
+    return `${mb(progress.downloadedBytes)} MB`;
+  }
+  return null;
+}
+
 export function SubscriptionCliSetup({
-  name, version, updateVersion, executable, checked, checking, installing, disabled, onFind, onUsePath, installAction,
+  name, version, updateVersion, executable, checked, checking, installing, download, disabled, onFind, onUsePath, installAction,
 }: Props) {
   const inputId = useId();
   const [draft, setDraft] = useState<string>();
@@ -30,7 +53,10 @@ export function SubscriptionCliSetup({
     electronAPI?: { selectSubscriptionCli?: () => Promise<string | null> };
   })?.electronAPI?.selectSubscriptionCli;
   const scanning = checking || (!checked && !version);
-  const detail = installing ? 'Downloading the CLI…' : scanning ? 'Checking installed locations…'
+  const phaseDetail = formatDownloadPhase(download?.phase);
+  const bytesDetail = formatDownloadBytes(download);
+  const percent = download?.percent != null ? Math.max(0, Math.min(100, download.percent)) : null;
+  const detail = installing ? phaseDetail : scanning ? 'Checking installed locations…'
     : version ? 'Version ' + version + (updateVersion ? ' · ' + updateVersion + ' available' : '')
     : 'CLI not found. Install it or choose the executable.';
 
@@ -67,6 +93,25 @@ export function SubscriptionCliSetup({
         {installAction}
       </div>
     </div>
+    {installing && <div className={styles.cliProgress}>
+      <div className={styles.cliProgressMeta}>
+        <span className={styles.cliProgressBytes}>{bytesDetail ?? phaseDetail}</span>
+        <span className={styles.cliProgressPercent}>{percent !== null ? `${percent}%` : '…'}</span>
+      </div>
+      <div
+        className={styles.progressTrack}
+        role="progressbar"
+        aria-label={`Downloading ${name} CLI`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent ?? undefined}
+      >
+        <div
+          className={percent === null ? `${styles.progressFill} ${styles.progressIndeterminate}` : styles.progressFill}
+          style={percent !== null ? { width: `${percent}%` } : undefined}
+        />
+      </div>
+    </div>}
     <details className={styles.cliDetails}>
       <summary>Executable path</summary>
       <form className={styles.cliForm} onSubmit={event => {

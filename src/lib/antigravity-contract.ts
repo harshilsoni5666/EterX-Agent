@@ -22,6 +22,15 @@ export type AntigravityAccount = {
   lastTurn: AntigravityTurnUsage | null;
 };
 
+export type AntigravityDownloadPhase = 'checking' | 'downloading' | 'extracting' | 'verifying';
+
+export type AntigravityDownloadProgress = {
+  phase: AntigravityDownloadPhase;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  percent: number | null;
+};
+
 export type AntigravityState = {
   revision: string;
   usageRevision: string;
@@ -38,6 +47,7 @@ export type AntigravityState = {
   capabilities: { image: boolean; audio: boolean; embeddedContext: boolean };
   activity: 'checking-cli' | 'installing' | 'signing-in' | 'refreshing' | 'signing-out' | 'switching' | 'removing' | null;
   activityAccountId: string | null;
+  download: AntigravityDownloadProgress | null;
   authorizationUrl: string | null;
   error: string | null;
 };

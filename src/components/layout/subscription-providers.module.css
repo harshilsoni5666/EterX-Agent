@@ -202,6 +202,60 @@
   gap: 6px;
 }
 
+.cliProgress {
+  display: grid;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.cliProgressMeta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.cliProgressBytes {
+  min-width: 0;
+  color: var(--settings-muted, var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+}
+
+.cliProgressPercent {
+  flex: none;
+  color: #2563eb;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.progressTrack {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--settings-track, color-mix(in srgb, var(--settings-text, #888) 14%, transparent));
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+  transition: width 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.progressIndeterminate {
+  width: 38%;
+  animation: eterx-cli-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes eterx-cli-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(280%); }
+}
+
 .cliDetails {
   margin: 8px 0 0;
   color: var(--settings-muted);
@@ -347,5 +401,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.provider, .button, .primary) { transition: none; }
+  :is(.provider, .button, .primary, .progressFill) { transition: none; }
+  .progressIndeterminate { animation: none; }
 }

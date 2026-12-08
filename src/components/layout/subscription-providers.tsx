@@ -101,7 +101,7 @@ function AntigravitySettings() {
         : !state.supported ? <p className={`${styles.sectionBody} ${body}`}>Antigravity is unavailable on this platform.</p>
         : <>
           <SubscriptionCliSetup name="Antigravity" version={state.version} updateVersion={state.cliUpdateVersion} executable={state.binaryPath}
-            checked={checked} checking={state.activity === 'checking-cli'} installing={installing} disabled={busy || Boolean(inUse)}
+            checked={checked} checking={state.activity === 'checking-cli'} installing={installing} download={state.download} disabled={busy || Boolean(inUse)}
             onFind={() => void perform('detect')} onUsePath={binaryPath => void perform('binary', { binaryPath })}
             installAction={installing
               ? <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel download</button>
@@ -194,9 +194,14 @@ export function SubscriptionProviders({ provider, onSelect }: { provider: Subscr
   const providers = [
     { id: 'codex', name: SUBSCRIPTION_PROVIDER_NAMES.codex, connected: codex?.status === 'connected', status: codex?.status === 'connected' ? 'ChatGPT connected' : 'Connect ChatGPT' },
     { id: 'antigravity', name: SUBSCRIPTION_PROVIDER_NAMES.antigravity, connected: connectedAccounts > 0,
-      status: antigravity?.activity === 'checking-cli' ? 'Checking CLI…' : antigravity?.activity === 'installing' ? 'Downloading…'
-        : antigravity?.cliUpdateVersion ? 'Update available' : connectedAccounts ? `${connectedAccounts} connected` : antigravity?.version ? 'Ready to connect'
-          : antigravity?.cliChecked ? 'CLI required' : 'Set up' },
+      status: antigravity?.activity === 'checking-cli' ? 'Checking CLI…'
+        : antigravity?.activity === 'installing'
+          ? (antigravity.download?.phase === 'verifying' ? 'Verifying…'
+            : antigravity.download?.phase === 'extracting' ? 'Extracting…'
+              : antigravity.download?.percent != null ? `Downloading ${antigravity.download.percent}%`
+                : 'Downloading…')
+          : antigravity?.cliUpdateVersion ? 'Update available' : connectedAccounts ? `${connectedAccounts} connected` : antigravity?.version ? 'Ready to connect'
+            : antigravity?.cliChecked ? 'CLI required' : 'Set up' },
     ...NATIVE_PROVIDERS.map(id => {
       const status = native?.providers[id];
       const connected = status?.accounts.filter(account => account.connected).length ?? 0;
