@@ -1,24 +1,72 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { Bluetooth, Check, ExternalLink, Headphones, LoaderCircle, Mic, Play, RefreshCw, Square, Volume2 } from 'lucide-react';
+import {
+  Battery,
+  Bluetooth,
+  BluetoothOff,
+  Check,
+  ExternalLink,
+  Gamepad2,
+  Headphones,
+  Headset,
+  Keyboard,
+  Laptop,
+  LoaderCircle,
+  Mic,
+  Mouse,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Speaker,
+  Square,
+  Trash2,
+  Volume2,
+  Watch,
+  X,
+} from 'lucide-react';
 import { createPlaybackContext } from '../../lib/audio-output';
+import {
+  formatBatteryLabel,
+  formatDeviceSubtitle,
+  formatPairingPin,
+  matchingAudioEndpoint,
+  partitionBluetoothDevices,
+  type AudioOption,
+  type BluetoothActionResult,
+  type BluetoothCategory,
+  type BluetoothDevice,
+  type BluetoothSnapshot,
+} from '../../lib/bluetooth-settings';
 import { captureMicrophone } from '../../lib/microphone';
 import styles from './voice-audio-settings.module.css';
 
-type Option = { value: string; label: string };
-type BluetoothDevice = { id?: string; name: string; audio: boolean; paired: boolean; connected: boolean };
 type VoiceBridge = {
+  platform?: string;
   requestLiveMediaPermissions?: () => Promise<{ microphone?: string }>;
+  getVoiceBluetoothState?: () => Promise<BluetoothSnapshot>;
+  subscribeVoiceBluetooth?: () => Promise<BluetoothSnapshot>;
+  unsubscribeVoiceBluetooth?: () => Promise<boolean>;
+  onVoiceBluetoothState?: (callback: (snapshot: BluetoothSnapshot) => void) => () => void;
+  setVoiceBluetoothPower?: (enabled: boolean) => Promise<BluetoothActionResult>;
+  startVoiceBluetoothScan?: () => Promise<BluetoothActionResult>;
+  stopVoiceBluetoothScan?: () => Promise<BluetoothActionResult>;
+  pairVoiceBluetoothDevice?: (id: string) => Promise<BluetoothActionResult>;
+  respondVoiceBluetoothPairing?: (payload: { sessionId: string; accept: boolean; pin?: string }) => Promise<BluetoothActionResult>;
   getVoiceBluetoothDevices?: (scan: boolean) => Promise<{ devices: BluetoothDevice[]; error?: string }>;
+  connectVoiceBluetoothDevice?: (id: string) => Promise<BluetoothActionResult | boolean>;
+  disconnectVoiceBluetoothDevice?: (id: string) => Promise<BluetoothActionResult>;
+  unpairVoiceBluetoothDevice?: (id: string) => Promise<BluetoothActionResult>;
   openVoiceBluetoothSettings?: () => Promise<boolean>;
-  connectVoiceBluetoothDevice?: (id: string) => Promise<boolean>;
 };
+
 type PreviewKind = 'microphone' | 'speakers';
 type AudioPreview = { kind: PreviewKind; context: AudioContext; stream?: MediaStream; timer?: number; frame?: number };
+type ActionState = { id: string; kind: 'connecting' | 'disconnecting' | 'pairing' | 'removing' } | null;
 
 const bridge = () => (window as Window & { electronAPI?: VoiceBridge }).electronAPI;
-const nameKey = (name: string) => name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 function isNamedDevice(device: MediaDeviceInfo) {
   return device.deviceId && !['default', 'communications'].includes(device.deviceId);
@@ -26,7 +74,8 @@ function isNamedDevice(device: MediaDeviceInfo) {
 
 function deviceOptions(devices: MediaDeviceInfo[], kind: 'audioinput' | 'audiooutput', selectedId: string) {
   const fallbackName = kind === 'audioinput' ? 'Microphone' : 'Speakers';
-  const options = devices.filter(device => device.kind === kind && isNamedDevice(device))
+  const options: AudioOption[] = devices
+    .filter(device => device.kind === kind && isNamedDevice(device))
     .map((device, index) => ({ value: device.deviceId, label: device.label || `${fallbackName} ${index + 1}` }));
   const defaultLabel = devices.find(device => device.kind === kind && device.deviceId === 'default')?.label;
   return {
@@ -35,15 +84,38 @@ function deviceOptions(devices: MediaDeviceInfo[], kind: 'audioinput' | 'audioou
       { value: 'default', label: defaultLabel || 'System default' },
       ...options,
       ...(selectedId !== 'default' && !options.some(device => device.value === selectedId)
-        ? [{ value: selectedId, label: `Saved ${fallbackName.toLowerCase()} (unavailable)` }] : []),
+        ? [{ value: selectedId, label: `Saved ${fallbackName.toLowerCase()} (unavailable)` }]
+        : []),
     ],
   };
 }
 
-function matchingDevice(name: string, choices: Option[]) {
-  const key = nameKey(name);
-  if (key.length < 3) return choices.find(choice => nameKey(choice.label) === key);
-  return choices.find(choice => nameKey(choice.label) === key) || choices.find(choice => ` ${nameKey(choice.label)} `.includes(` ${key} `));
+function CategoryIcon({ category }: { category?: BluetoothCategory }) {
+  switch (category) {
+    case 'headset':
+    case 'earbuds':
+      return <Headset size={16} aria-hidden="true" />;
+    case 'headphones':
+      return <Headphones size={16} aria-hidden="true" />;
+    case 'speaker':
+      return <Speaker size={16} aria-hidden="true" />;
+    case 'microphone':
+      return <Mic size={16} aria-hidden="true" />;
+    case 'keyboard':
+      return <Keyboard size={16} aria-hidden="true" />;
+    case 'mouse':
+      return <Mouse size={16} aria-hidden="true" />;
+    case 'gamepad':
+      return <Gamepad2 size={16} aria-hidden="true" />;
+    case 'phone':
+      return <Smartphone size={16} aria-hidden="true" />;
+    case 'computer':
+      return <Laptop size={16} aria-hidden="true" />;
+    case 'wearable':
+      return <Watch size={16} aria-hidden="true" />;
+    default:
+      return <Bluetooth size={16} aria-hidden="true" />;
+  }
 }
 
 export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange, onOutputChange, Select, children }: {
@@ -51,20 +123,26 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
   outputId: string;
   onMicrophoneChange: (value: string) => void;
   onOutputChange: (value: string) => void;
-  Select: ComponentType<{ value: string; options: Option[]; onChange: (value: string) => void; className?: string; ariaLabel?: string }>;
+  Select: ComponentType<{ value: string; options: AudioOption[]; onChange: (value: string) => void; className?: string; ariaLabel?: string }>;
   children?: ReactNode;
 }) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceError, setDeviceError] = useState('');
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [activePreview, setActivePreview] = useState<PreviewKind | null>(null);
-  const [bluetooth, setBluetooth] = useState<BluetoothDevice[]>([]);
+  const [snapshot, setSnapshot] = useState<BluetoothSnapshot | null>(null);
   const [bluetoothLoading, setBluetoothLoading] = useState(true);
   const [bluetoothError, setBluetoothError] = useState('');
-  const [connecting, setConnecting] = useState('');
+  const [permissionHelp, setPermissionHelp] = useState(false);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [actionState, setActionState] = useState<ActionState>(null);
+  const [confirmForgetId, setConfirmForgetId] = useState('');
+  const [pinDraft, setPinDraft] = useState('');
+  const [showAllDevices, setShowAllDevices] = useState(false);
   const mounted = useRef(false);
   const requests = useRef({ media: 0, bluetooth: 0 });
-  const scanInProgress = useRef(false);
+  const prevConnectedKeys = useRef('');
+  const audioRefreshTimer = useRef<number | undefined>(undefined);
   const preview = useRef<AudioPreview | null>(null);
   const level = useRef<HTMLMeterElement>(null);
 
@@ -82,25 +160,68 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
     }
   }, []);
 
+  const applyBluetoothSnapshot = useCallback((next: BluetoothSnapshot | null) => {
+    if (!mounted.current || !next) return;
+    setSnapshot(next);
+    setBluetoothLoading(false);
+    setBluetoothError(next.error || '');
+    setPermissionHelp(Boolean(next.permissionHelp));
+
+    const connectedKey = next.devices
+      .filter(device => device.connected)
+      .map(device => device.id)
+      .sort()
+      .join('|');
+    if (prevConnectedKeys.current && connectedKey !== prevConnectedKeys.current) {
+      void refreshDevices();
+      window.clearTimeout(audioRefreshTimer.current);
+      audioRefreshTimer.current = window.setTimeout(() => {
+        if (mounted.current) void refreshDevices();
+      }, 750);
+    }
+    prevConnectedKeys.current = connectedKey;
+  }, [refreshDevices]);
+
   const refreshBluetooth = useCallback(async (scan = false) => {
-    if (scanInProgress.current) return;
+    const api = bridge();
     const request = ++requests.current.bluetooth;
-    if (scan) {
-      scanInProgress.current = true;
-      setBluetoothLoading(true);
+    if (!api?.subscribeVoiceBluetooth && !api?.getVoiceBluetoothDevices) {
+      if (mounted.current) setBluetoothLoading(false);
+      return;
     }
     try {
-      const result = await bridge()?.getVoiceBluetoothDevices?.(scan);
-      if (!mounted.current || requests.current.bluetooth !== request) return;
-      setBluetooth(result?.devices || []);
-      setBluetoothError(result?.error || '');
+      if (scan && api.startVoiceBluetoothScan) {
+        setBluetoothError('');
+        const res = await api.startVoiceBluetoothScan();
+        if (!mounted.current || requests.current.bluetooth !== request) return;
+        if (res.state) applyBluetoothSnapshot(res.state);
+        if (!res.ok && res.error) setBluetoothError(res.error);
+        setPermissionHelp(Boolean(res.permissionHelp));
+        return;
+      }
+      if (api.getVoiceBluetoothState) {
+        const next = await api.getVoiceBluetoothState();
+        if (mounted.current && requests.current.bluetooth === request) applyBluetoothSnapshot(next);
+        return;
+      }
+      if (api.getVoiceBluetoothDevices) {
+        const result = await api.getVoiceBluetoothDevices(scan);
+        if (!mounted.current || requests.current.bluetooth !== request) return;
+        applyBluetoothSnapshot({
+          platform: 'unknown',
+          adapter: { available: true, powered: true, canTogglePower: false, scanning: false },
+          devices: result?.devices || [],
+          pairingRequest: null,
+          error: result?.error,
+        });
+      }
     } catch {
-      if (mounted.current && requests.current.bluetooth === request) setBluetoothError('Bluetooth devices could not be listed.');
-    } finally {
-      if (scan) scanInProgress.current = false;
-      if (mounted.current && requests.current.bluetooth === request) setBluetoothLoading(false);
+      if (mounted.current && requests.current.bluetooth === request) {
+        setBluetoothLoading(false);
+        setBluetoothError('Bluetooth status could not be updated.');
+      }
     }
-  }, []);
+  }, [applyBluetoothSnapshot]);
 
   const stopPreview = useCallback(() => {
     const current = preview.current;
@@ -116,24 +237,54 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
 
   useEffect(() => {
     const generations = requests.current;
+    const api = bridge();
     mounted.current = true;
     void refreshDevices();
-    void refreshBluetooth();
+
+    const unsubscribePush = api?.onVoiceBluetoothState?.(next => {
+      applyBluetoothSnapshot(next);
+    });
+
+    if (api?.subscribeVoiceBluetooth) {
+      setBluetoothLoading(true);
+      void api.subscribeVoiceBluetooth()
+        .then(initial => applyBluetoothSnapshot(initial))
+        .catch(() => {
+          if (mounted.current) {
+            setBluetoothLoading(false);
+            setBluetoothError('Could not connect to system Bluetooth.');
+          }
+        });
+    } else {
+      void refreshBluetooth(false);
+    }
+
     const onDeviceChange = () => { void refreshDevices(); };
-    const onFocus = () => { void refreshDevices(); void refreshBluetooth(); };
+    const onFocus = () => {
+      void refreshDevices();
+      void refreshBluetooth(false);
+    };
     navigator.mediaDevices?.addEventListener('devicechange', onDeviceChange);
     window.addEventListener('focus', onFocus);
+
     return () => {
       mounted.current = false;
       generations.media++;
       generations.bluetooth++;
+      window.clearTimeout(audioRefreshTimer.current);
       navigator.mediaDevices?.removeEventListener('devicechange', onDeviceChange);
       window.removeEventListener('focus', onFocus);
+      unsubscribePush?.();
+      void api?.unsubscribeVoiceBluetooth?.();
       stopPreview();
     };
-  }, [refreshDevices, refreshBluetooth, stopPreview]);
+  }, [applyBluetoothSnapshot, refreshBluetooth, refreshDevices, stopPreview]);
 
   useEffect(() => { stopPreview(); }, [microphoneId, outputId, stopPreview]);
+
+  useEffect(() => {
+    if (!snapshot?.pairingRequest) setPinDraft('');
+  }, [snapshot?.pairingRequest]);
 
   async function requestMicrophone(deviceId?: string) {
     const permission = await bridge()?.requestLiveMediaPermissions?.();
@@ -219,44 +370,281 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
     }
   }
 
+  async function toggleBluetoothPower() {
+    const api = bridge();
+    if (!api?.setVoiceBluetoothPower || !snapshot) return;
+    const nextPowered = !snapshot.adapter.powered;
+    setPowerBusy(true);
+    setBluetoothError('');
+    setPermissionHelp(false);
+    try {
+      const res = await api.setVoiceBluetoothPower(nextPowered);
+      if (!mounted.current) return;
+      if (res.state) applyBluetoothSnapshot(res.state);
+      if (!res.ok && res.error) setBluetoothError(res.error);
+      setPermissionHelp(Boolean(res.permissionHelp));
+      if (res.ok && nextPowered) {
+        void refreshDevices();
+      }
+    } catch {
+      if (mounted.current) setBluetoothError('Could not change Bluetooth power state.');
+    } finally {
+      if (mounted.current) setPowerBusy(false);
+    }
+  }
+
+  async function toggleScan() {
+    const api = bridge();
+    if (!api) return;
+    if (snapshot?.adapter.scanning && api.stopVoiceBluetoothScan) {
+      const res = await api.stopVoiceBluetoothScan().catch(() => null);
+      if (mounted.current && res?.state) applyBluetoothSnapshot(res.state);
+      return;
+    }
+    await refreshBluetooth(true);
+  }
+
+  async function runDeviceAction(
+    id: string,
+    kind: NonNullable<ActionState>['kind'],
+    invoke: (api: VoiceBridge) => Promise<BluetoothActionResult | boolean> | undefined,
+  ) {
+    const api = bridge();
+    if (!api) return;
+    setConfirmForgetId('');
+    setActionState({ id, kind });
+    setBluetoothError('');
+    setPermissionHelp(false);
+    try {
+      const raw = await invoke(api);
+      if (!mounted.current) return;
+      const result: BluetoothActionResult = typeof raw === 'boolean'
+        ? { ok: raw }
+        : (raw || { ok: false });
+      if (result.state) applyBluetoothSnapshot(result.state);
+      if (!result.ok) {
+        setBluetoothError(result.error || `Could not ${kind === 'removing' ? 'remove' : kind.replace(/ing$/, '')} the device.`);
+        setPermissionHelp(Boolean(result.permissionHelp));
+      } else {
+        await refreshDevices();
+        window.setTimeout(() => { if (mounted.current) void refreshDevices(); }, 650);
+      }
+    } catch {
+      if (mounted.current) setBluetoothError('Bluetooth action failed. Check that the device is powered on and nearby.');
+    } finally {
+      if (mounted.current) setActionState(null);
+    }
+  }
+
+  async function respondPairing(accept: boolean) {
+    const req = snapshot?.pairingRequest;
+    const api = bridge();
+    if (!req || !api?.respondVoiceBluetoothPairing) return;
+    try {
+      const res = await api.respondVoiceBluetoothPairing({
+        sessionId: req.sessionId,
+        accept,
+        pin: pinDraft.trim(),
+      });
+      if (mounted.current && res?.state) applyBluetoothSnapshot(res.state);
+    } catch {
+      if (mounted.current) setBluetoothError('Could not respond to pairing prompt.');
+    }
+  }
+
   async function openBluetooth() {
     try {
       if (await bridge()?.openVoiceBluetoothSettings?.()) return;
-    } catch { /* The desktop may have closed before the IPC reply. */ }
-    if (mounted.current) setBluetoothError('Open Bluetooth settings on your device to pair or reconnect audio hardware.');
-  }
-
-  async function connect(id: string) {
-    setConnecting(id);
-    setBluetoothError('');
-    try {
-      const connected = await bridge()?.connectVoiceBluetoothDevice?.(id);
-      if (!mounted.current) return;
-      await Promise.all([refreshDevices(), refreshBluetooth()]);
-      if (mounted.current && !connected) setBluetoothError('Could not connect the device. Check that it is on and within range.');
-    } catch {
-      if (mounted.current) setBluetoothError('Could not connect the device. Try Bluetooth settings.');
-    } finally {
-      if (mounted.current) setConnecting('');
-    }
+    } catch { /* Window may close before IPC reply. */ }
+    if (mounted.current) setBluetoothError('Open Bluetooth settings on your device to adjust OS permissions.');
   }
 
   const inputs = deviceOptions(devices, 'audioinput', microphoneId);
   const outputs = deviceOptions(devices, 'audiooutput', outputId);
   const needsPermission = devices.some(device => device.kind === 'audioinput' && !device.label);
-  const bluetoothRows = bluetooth.flatMap(device => {
-    const input = matchingDevice(device.name, inputs.available);
-    const output = matchingDevice(device.name, outputs.available);
-    return device.audio || input || output ? [{ ...device, input, output }] : [];
-  });
+
+  const api = typeof window !== 'undefined' ? bridge() : undefined;
+  const hasDesktopBluetooth = Boolean(api?.subscribeVoiceBluetooth || api?.getVoiceBluetoothDevices);
+  const adapter = snapshot?.adapter || {
+    available: hasDesktopBluetooth,
+    powered: false,
+    canTogglePower: false,
+    scanning: false,
+  };
+  const bluetoothDevices = [...(snapshot?.devices || [])];
+
+  // Include any Bluetooth audio endpoints exposed by the browser that aren't already listed by the OS backend.
   for (const option of [...inputs.available, ...outputs.available]) {
-    if (!/\bbluetooth\b/i.test(option.label) || bluetoothRows.some(row => row.input?.value === option.value || row.output?.value === option.value)) continue;
-    bluetoothRows.push({
-      name: option.label, audio: true, connected: true, paired: true,
-      input: inputs.available.find(device => device.label === option.label),
-      output: outputs.available.find(device => device.label === option.label),
+    if (!/\bbluetooth\b/i.test(option.label)) continue;
+    const alreadyMapped = bluetoothDevices.some(
+      device =>
+        matchingAudioEndpoint(device.name, [option], 'audioinput')
+        || matchingAudioEndpoint(device.name, [option], 'audiooutput'),
+    );
+    if (alreadyMapped) continue;
+    bluetoothDevices.push({
+      id: `media:${option.value}`,
+      name: option.label,
+      category: 'headset',
+      audio: true,
+      connected: true,
+      paired: true,
     });
   }
+
+  const { myDevices, nearbyDevices, hiddenNonAudioCount } = partitionBluetoothDevices(bluetoothDevices, showAllDevices);
+  const connectedCount = myDevices.filter(device => device.connected).length;
+  const busyId = actionState?.id || snapshot?.busyDeviceId || '';
+  const pairingRequest = snapshot?.pairingRequest || null;
+
+  const statusText = !hasDesktopBluetooth
+    ? 'Desktop only'
+    : bluetoothLoading && !snapshot
+      ? 'Checking…'
+      : !adapter.available
+        ? 'Unavailable'
+        : !adapter.powered
+          ? 'Off'
+          : adapter.scanning
+            ? 'Scanning…'
+            : connectedCount > 0
+              ? `${connectedCount} connected`
+              : 'On';
+
+  const renderDeviceRow = (device: BluetoothDevice) => {
+    const input = device.connected ? matchingAudioEndpoint(device.name, inputs.available, 'audioinput') : undefined;
+    const output = device.connected ? matchingAudioEndpoint(device.name, outputs.available, 'audiooutput') : undefined;
+    const isBusy = busyId === device.id;
+    const currentAction = actionState?.id === device.id ? actionState.kind : null;
+    const batteryLabel = formatBatteryLabel(device);
+    const subtitle = formatDeviceSubtitle(device, {
+      hasAudioEndpoint: Boolean(input || output),
+      busyAction: currentAction,
+      adapterPowered: adapter.powered,
+    });
+    const confirmingForget = confirmForgetId === device.id;
+
+    return (
+      <div
+        key={device.id}
+        className={`eterx-settings-stack-row ${device.paired && !adapter.powered ? styles.deviceDimmed : ''}`}
+      >
+        <div className={styles.row}>
+          <div className={styles.label}>
+            <span className={styles.deviceIcon} data-connected={device.connected && adapter.powered ? 'true' : undefined}>
+              <CategoryIcon category={device.category} />
+            </span>
+            <div className="min-w-0">
+              <div className={styles.deviceTitleRow}>
+                <h4>{device.name}</h4>
+                {batteryLabel && (
+                  <span className={styles.batteryBadge} title="Reported battery level">
+                    <Battery size={12} aria-hidden="true" />
+                    {batteryLabel}
+                  </span>
+                )}
+              </div>
+              <p>{subtitle}</p>
+            </div>
+          </div>
+          <div className={styles.actions}>
+            {confirmingForget ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.dangerButton}
+                  disabled={Boolean(busyId)}
+                  onClick={() => void runDeviceAction(device.id, 'removing', b => b.unpairVoiceBluetoothDevice?.(device.id))}
+                >
+                  {isBusy && <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden="true" />}
+                  Remove
+                </button>
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  aria-label={`Cancel removing ${device.name}`}
+                  onClick={() => setConfirmForgetId('')}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </>
+            ) : device.paired ? (
+              <>
+                {adapter.powered && device.connected && input && (
+                  <button
+                    type="button"
+                    className={styles.button}
+                    aria-label={`Use ${device.name} as microphone`}
+                    aria-pressed={microphoneId === input.value}
+                    onClick={() => onMicrophoneChange(input.value)}
+                  >
+                    {microphoneId === input.value ? <Check size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
+                    {microphoneId === input.value ? 'Mic active' : 'Microphone'}
+                  </button>
+                )}
+                {adapter.powered && device.connected && output && (
+                  <button
+                    type="button"
+                    className={styles.button}
+                    aria-label={`Use ${device.name} as speakers`}
+                    aria-pressed={outputId === output.value}
+                    onClick={() => onOutputChange(output.value)}
+                  >
+                    {outputId === output.value ? <Check size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
+                    {outputId === output.value ? 'Speakers active' : 'Speakers'}
+                  </button>
+                )}
+                {adapter.powered && !device.connected && !device.id.startsWith('media:') && (
+                  <button
+                    type="button"
+                    className={device.audio ? styles.primaryButton : styles.button}
+                    disabled={Boolean(busyId) || powerBusy}
+                    onClick={() => void runDeviceAction(device.id, 'connecting', b => b.connectVoiceBluetoothDevice?.(device.id))}
+                  >
+                    {isBusy && <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden="true" />}
+                    {isBusy ? 'Connecting…' : 'Connect'}
+                  </button>
+                )}
+                {adapter.powered && device.connected && !device.id.startsWith('media:') && api?.disconnectVoiceBluetoothDevice && (
+                  <button
+                    type="button"
+                    className={styles.button}
+                    disabled={Boolean(busyId) || powerBusy}
+                    onClick={() => void runDeviceAction(device.id, 'disconnecting', b => b.disconnectVoiceBluetoothDevice?.(device.id))}
+                  >
+                    {isBusy && <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden="true" />}
+                    {isBusy ? 'Disconnecting…' : 'Disconnect'}
+                  </button>
+                )}
+                {!device.id.startsWith('media:') && api?.unpairVoiceBluetoothDevice && (
+                  <button
+                    type="button"
+                    className={styles.iconButton}
+                    aria-label={`Forget ${device.name}`}
+                    title="Forget device"
+                    disabled={Boolean(busyId) || powerBusy}
+                    onClick={() => setConfirmForgetId(device.id)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className={styles.primaryButton}
+                disabled={Boolean(busyId) || powerBusy || !adapter.powered}
+                onClick={() => void runDeviceAction(device.id, 'pairing', b => b.pairVoiceBluetoothDevice?.(device.id))}
+              >
+                {isBusy ? <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+                {isBusy ? 'Pairing…' : 'Pair'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className={styles.sections}>
@@ -299,38 +687,255 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
         {deviceError && <p role="alert" className={styles.error}>{deviceError}</p>}
       </section>
 
-      <section aria-label="Bluetooth audio" data-settings-search-target="bluetooth-audio" tabIndex={-1}>
+      <section aria-label="Bluetooth" data-settings-search-target="bluetooth-audio" tabIndex={-1}>
         <div className={styles.heading}>
-          <h3><Bluetooth size={16} aria-hidden="true" /> Bluetooth audio</h3>
-          <button type="button" className={styles.button} onClick={() => void refreshBluetooth(true).then(refreshDevices)} disabled={bluetoothLoading || Boolean(connecting)}>
-            {bluetoothLoading ? <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" /> : <RefreshCw size={14} aria-hidden="true" />}
-            {bluetoothLoading ? 'Scanning…' : 'Scan devices'}
-          </button>
+          <div className={styles.headingTitle}>
+            <h3>
+              {adapter.powered ? <Bluetooth size={16} aria-hidden="true" /> : <BluetoothOff size={16} aria-hidden="true" />}
+              Bluetooth
+            </h3>
+            <span className={styles.statusPill} data-active={adapter.powered ? 'true' : undefined}>
+              <span aria-hidden="true" className={styles.statusDot} />
+              {statusText}
+            </span>
+            {hasDesktopBluetooth && (hiddenNonAudioCount > 0 || showAllDevices) && bluetoothDevices.length > 0 && (
+              <button
+                type="button"
+                className={styles.filterChip}
+                aria-pressed={showAllDevices}
+                onClick={() => setShowAllDevices(value => !value)}
+              >
+                {showAllDevices ? 'Showing all devices' : `All devices (${bluetoothDevices.length})`}
+              </button>
+            )}
+          </div>
+          {hasDesktopBluetooth && adapter.available && (
+            <div className={styles.headingControls}>
+              {adapter.powered && (
+                <button
+                  type="button"
+                  className={styles.button}
+                  onClick={() => void toggleScan()}
+                  disabled={powerBusy || Boolean(busyId)}
+                  aria-pressed={adapter.scanning}
+                >
+                  {adapter.scanning
+                    ? <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />
+                    : <RefreshCw size={14} aria-hidden="true" />}
+                  {adapter.scanning ? 'Stop scan' : 'Scan'}
+                </button>
+              )}
+              {adapter.canTogglePower && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={adapter.powered}
+                  aria-label="Bluetooth power"
+                  disabled={powerBusy || Boolean(busyId)}
+                  onClick={() => void toggleBluetoothPower()}
+                  className={styles.toggle}
+                >
+                  <span aria-hidden="true" className={styles.toggleThumb} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
+
         <div className="eterx-settings-stack">
-          {bluetoothRows.map(device => (
-            <div key={device.id || device.name} className="eterx-settings-stack-row">
-              <div className={styles.row}>
+          {pairingRequest && (
+            <div className={`eterx-settings-stack-row ${styles.pairingCard}`} role="region" aria-label="Bluetooth pairing request">
+              <div className={styles.pairingHeader}>
                 <div className={styles.label}>
-                  <Headphones size={17} aria-hidden="true" />
-                  <div><h4>{device.name}</h4><p>{device.input || device.output ? 'Ready for audio' : device.connected ? 'Connected' : device.paired ? 'Paired' : 'Available to pair'}</p></div>
+                  <span className={styles.deviceIcon} data-connected="true">
+                    <ShieldCheck size={16} aria-hidden="true" />
+                  </span>
+                  <div>
+                    <h4>
+                      {pairingRequest.kind === 'display-pin'
+                        ? `Enter this PIN on ${pairingRequest.deviceName}`
+                        : pairingRequest.kind === 'provide-pin'
+                          ? `Enter pairing PIN for ${pairingRequest.deviceName}`
+                          : `Pair with ${pairingRequest.deviceName}?`}
+                    </h4>
+                    <p>
+                      {pairingRequest.kind === 'confirm-pin'
+                        ? 'Make sure the code below matches what is shown on your device.'
+                        : pairingRequest.kind === 'display-pin'
+                          ? 'Type this code on your device and press Enter.'
+                          : pairingRequest.kind === 'provide-pin'
+                            ? 'Enter the PIN shown on your device or in its manual.'
+                            : 'Approve pairing to connect this device.'}
+                    </p>
+                  </div>
                 </div>
                 <div className={styles.actions}>
-                  {device.input && <button type="button" className={styles.button} aria-label={`Use ${device.name} as microphone`} aria-pressed={microphoneId === device.input.value} onClick={() => onMicrophoneChange(device.input!.value)}>{microphoneId === device.input.value ? <Check size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />} Microphone</button>}
-                  {device.output && <button type="button" className={styles.button} aria-label={`Use ${device.name} as speakers`} aria-pressed={outputId === device.output.value} onClick={() => onOutputChange(device.output!.value)}>{outputId === device.output.value ? <Check size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />} Speakers</button>}
-                  {device.id && device.paired && !device.connected && !device.input && !device.output && <button type="button" className={styles.button} onClick={() => void connect(device.id!)} disabled={bluetoothLoading || Boolean(connecting)}>{connecting === device.id && <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />} {connecting === device.id ? 'Connecting…' : 'Connect'}</button>}
+                  {pairingRequest.pin && (
+                    <span className={styles.pinBadge} aria-label={`Pairing code ${pairingRequest.pin}`}>
+                      {formatPairingPin(pairingRequest.pin)}
+                    </span>
+                  )}
+                  {pairingRequest.kind === 'provide-pin' && (
+                    <input
+                      type="text"
+                      value={pinDraft}
+                      onChange={event => setPinDraft(event.target.value)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' && pinDraft.trim()) void respondPairing(true);
+                      }}
+                      placeholder="PIN code"
+                      aria-label="Bluetooth pairing PIN"
+                      className={styles.pinInput}
+                    />
+                  )}
+                  {pairingRequest.kind !== 'display-pin' && (
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      disabled={pairingRequest.kind === 'provide-pin' && !pinDraft.trim()}
+                      onClick={() => void respondPairing(true)}
+                    >
+                      Pair
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={styles.button}
+                    onClick={() => void respondPairing(false)}
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
             </div>
-          ))}
-          <div className="eterx-settings-stack-row">
-            <div className={styles.row}>
-              <p className={styles.hint} role="status">{bluetoothLoading && bluetoothRows.length === 0 ? 'Looking for Bluetooth audio devices…' : bluetoothRows.length ? 'Pair new devices in system Bluetooth settings.' : 'Pair or connect headphones, a headset, or a speaker in system Bluetooth settings, then scan here.'}</p>
-              <button type="button" className={styles.button} onClick={() => void openBluetooth()}><ExternalLink size={14} aria-hidden="true" /> Bluetooth settings</button>
+          )}
+
+          {!hasDesktopBluetooth ? (
+            <>
+              {myDevices.map(renderDeviceRow)}
+              <div className="eterx-settings-stack-row">
+                <p className={styles.hint} role="status">
+                  Real-time Bluetooth power, pairing, and device controls are available in the EterX desktop app.
+                </p>
+              </div>
+            </>
+          ) : bluetoothLoading && !snapshot ? (
+            <div className="eterx-settings-stack-row">
+              <div className={styles.row}>
+                <div className={styles.label}>
+                  <LoaderCircle size={16} className="motion-safe:animate-spin" aria-hidden="true" />
+                  <div>
+                    <h4>Checking Bluetooth…</h4>
+                    <p>Reading adapter status and paired audio hardware.</p>
+                  </div>
+                </div>
+              </div>
             </div>
-          </div>
+          ) : !adapter.available ? (
+            <div className="eterx-settings-stack-row">
+              <div className={styles.row}>
+                <div className={styles.label}>
+                  <span className={styles.deviceIcon}><BluetoothOff size={16} aria-hidden="true" /></span>
+                  <div>
+                    <h4>Bluetooth is unavailable</h4>
+                    <p>No active Bluetooth adapter was found on this device.</p>
+                  </div>
+                </div>
+                <div className={styles.actions}>
+                  <button type="button" className={styles.button} onClick={() => void refreshBluetooth(false)}>
+                    <RefreshCw size={14} aria-hidden="true" /> Retry
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {!adapter.powered && (
+                <div className="eterx-settings-stack-row">
+                  <div className={styles.row}>
+                    <div className={styles.label}>
+                      <span className={styles.deviceIcon}><BluetoothOff size={16} aria-hidden="true" /></span>
+                      <div>
+                        <h4>Bluetooth is turned off</h4>
+                        <p>Turn on Bluetooth to connect headphones or speakers, or pair nearby devices.</p>
+                      </div>
+                    </div>
+                    {adapter.canTogglePower && (
+                      <div className={styles.actions}>
+                        <button
+                          type="button"
+                          className={styles.primaryButton}
+                          disabled={powerBusy}
+                          onClick={() => void toggleBluetoothPower()}
+                        >
+                          {powerBusy && <LoaderCircle size={13} className="motion-safe:animate-spin" aria-hidden="true" />}
+                          {powerBusy ? 'Turning on…' : 'Turn on Bluetooth'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {myDevices.length > 0 && (
+                <>
+                  {(adapter.scanning || nearbyDevices.length > 0) && (
+                    <div className={styles.groupLabel}><span>My devices</span></div>
+                  )}
+                  {myDevices.map(renderDeviceRow)}
+                </>
+              )}
+
+              {adapter.powered && (adapter.scanning || nearbyDevices.length > 0) && (
+                <>
+                  <div className={styles.groupLabel}>
+                    <span>Available to pair</span>
+                    {adapter.scanning && <span>Searching…</span>}
+                  </div>
+                  {nearbyDevices.length > 0
+                    ? nearbyDevices.map(renderDeviceRow)
+                    : (
+                      <div className="eterx-settings-stack-row">
+                        <p className={styles.hint} role="status">
+                          Listening for nearby Bluetooth devices… Make sure your headphones or speaker are in pairing mode.
+                        </p>
+                      </div>
+                    )}
+                </>
+              )}
+
+              {adapter.powered && !adapter.scanning && myDevices.length === 0 && nearbyDevices.length === 0 && (
+                <div className="eterx-settings-stack-row">
+                  <div className={styles.row}>
+                    <div className={styles.label}>
+                      <span className={styles.deviceIcon}><Bluetooth size={16} aria-hidden="true" /></span>
+                      <div>
+                        <h4>No Bluetooth devices</h4>
+                        <p>Put your headphones, headset, or speaker in pairing mode and scan for devices.</p>
+                      </div>
+                    </div>
+                    <div className={styles.actions}>
+                      <button type="button" className={styles.primaryButton} onClick={() => void toggleScan()}>
+                        <RefreshCw size={14} aria-hidden="true" /> Scan for devices
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
-        {bluetoothError && <p role="status" className={styles.error}>{bluetoothError}</p>}
+
+        {(bluetoothError || permissionHelp) && (
+          <div className={styles.errorRow}>
+            {bluetoothError && <p role="alert" className={styles.error}>{bluetoothError}</p>}
+            {permissionHelp && (
+              <button type="button" className={styles.button} onClick={() => void openBluetooth()}>
+                <ExternalLink size={14} aria-hidden="true" /> System Bluetooth settings
+              </button>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

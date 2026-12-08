@@ -41,7 +41,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Live microphone', section: 'Audio devices', keywords: 'mic input capture mute live audio modalities', target: 'mic-input' },
     { title: 'Live speakers', section: 'Audio devices', keywords: 'speaker output playback mute live audio', target: 'speaker-output' },
     { title: 'Live sound cues', section: 'Audio devices', keywords: 'sensory audio effects sounds connection tool notification live', target: 'voice-sound-cues' },
-    { title: 'Bluetooth audio', keywords: 'wireless headphones headset earbuds microphone speaker pair connect scan refresh airpods', target: 'bluetooth-audio' },
+    { title: 'Bluetooth', keywords: 'bluetooth audio wireless headphones headset earbuds microphone speaker pair unpair forget disconnect connect scan power toggle battery airpods', target: 'bluetooth-audio' },
     { title: 'Dictation language', section: 'Speech recognition', keywords: 'language spoken speech voice typing transcription auto detect', target: 'dictation-language' },
     { title: 'Speech model', section: 'Speech recognition', keywords: 'local whisper parakeet dictation speech to text transcription download manage models stt', target: 'speech-model' },
   ],

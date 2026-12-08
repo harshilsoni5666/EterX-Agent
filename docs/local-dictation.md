@@ -6,7 +6,7 @@ For a selected non-English language, EterX uses the bundled **Whisper Large v3
 (Q5)** by default. Irish uses Fun-ASR Nano Multilingual. Saved model choices
 take precedence, and **Use app default** restores automatic selection.
 
-Settings → Voice contains audio devices, Bluetooth audio, and the local speech
+Settings → Voice contains audio devices, real-time Bluetooth controls, and the local speech
 model manager. System default and Auto-detect are the initial device and
 dictation language choices. The microphone selection applies to dictation and
 Live. The speaker selection applies to native Live providers. System voices
@@ -16,11 +16,11 @@ Use **Check mic** to see the input level and **Play sound** to check the selecte
 speakers. The microphone check ends after ten seconds. **Allow access** reveals
 device names when the operating system requires microphone permission.
 
-The Bluetooth section shows audio devices reported by the operating system on
-Windows, macOS, and Linux. Use **Scan devices** after connecting or pairing a
-device. When its audio endpoints are available, select its microphone or speakers
-from its row. BlueZ can reconnect a compatible paired device from the list.
-Use **Bluetooth settings** to pair devices or manage connections through the OS.
+The Bluetooth section provides live device control across Windows, macOS, and
+Linux. Toggle Bluetooth power on or off, scan for nearby devices, pair with
+inline PIN or passkey confirmation, connect or disconnect paired hardware, forget
+devices, and monitor live battery status. When a connected device exposes audio
+endpoints, select its microphone or speakers directly from its row.
 
 The searchable catalog includes 33 Whisper variants and 43 GGUF models, including
 Parakeet, Qwen3-ASR, Nemotron, Canary, Cohere, Fun-ASR, Granite Speech, MedASR,
