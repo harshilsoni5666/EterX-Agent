@@ -974,13 +974,21 @@ export function FocusRowContent({
     </button>
   );
 
+  const branchBadge = (branch || worktree) ? (
+    <span className="eterx-focus-branch-chip" title={branchDescription ?? 'Git worktree'}>
+      <GitBranch size={12} aria-hidden="true" />
+      <span>{branch || 'Worktree'}</span>
+      {worktree && branch && <span className="sr-only"> (worktree)</span>}
+    </span>
+  ) : null;
+
   if (!layout) return (
     <span className="eterx-sidebar-focus-card">
       <span className="eterx-sidebar-focus-row-header">{draftIndicator}<FocusWorkspaceLabel workspace={workspace} />{pinIndicator}{statusEnd}</span>
       <span className="eterx-sidebar-focus-title-line">{title}</span>
       <span className="eterx-sidebar-focus-row-footer">
         {device}
-        {(commitBadge || provider) && <span className="eterx-focus-footer-end">{commitBadge}{provider}</span>}
+        {(branchBadge || commitBadge || provider) && <span className="eterx-focus-footer-end">{commitBadge}{branchBadge}{provider}</span>}
       </span>
     </span>
   );
@@ -990,13 +998,7 @@ export function FocusRowContent({
     projectName: <FocusWorkspaceLabel workspace={workspace} showIcon={false} />,
     title,
     device,
-    branch: (branch || worktree) ? (
-      <span className="eterx-focus-branch-chip" title={branchDescription ?? 'Git worktree'}>
-        <GitBranch size={12} aria-hidden="true" />
-        <span>{branch || 'Worktree'}</span>
-        {worktree && branch && <span className="sr-only"> (worktree)</span>}
-      </span>
-    ) : null,
+    branch: branchBadge,
     subagents: runningSubagents > 0 && (
           <span className="eterx-focus-meta-chip" title={`${runningSubagents} running subagent${runningSubagents === 1 ? '' : 's'}`}>
             <Bot size={13} aria-hidden="true" />
@@ -1054,14 +1056,17 @@ export function FocusRowContent({
     provider,
     time: layout.rowPlacement.time !== 'top' && age ? <span className="eterx-sidebar-focus-age" title={date}>{age}</span> : null,
   };
+  const TRAILING_FOOTER_ORDER: readonly SidebarRowTokenId[] = ['commits', 'branch', 'provider', 'time'];
   const renderTokens = (line: SidebarRowPlacement, filter?: (token: SidebarRowTokenId) => boolean) => (Object.keys(tokens) as SidebarRowTokenId[])
     .filter(token => tokens[token] && layout.rowPlacement[token] === line && (!filter || filter(token)))
     .map(token => <React.Fragment key={token}>{tokens[token]}</React.Fragment>);
-  const isTrailingFooterToken = (token: SidebarRowTokenId) => token === 'commits' || token === 'time' || token === 'provider';
+  const isTrailingFooterToken = (token: SidebarRowTokenId) => TRAILING_FOOTER_ORDER.includes(token);
   const top = renderTokens('top');
   const middle = renderTokens('middle');
   const bottomLead = renderTokens('bottom', token => !isTrailingFooterToken(token));
-  const bottomTrail = renderTokens('bottom', isTrailingFooterToken);
+  const bottomTrail = TRAILING_FOOTER_ORDER
+    .filter(token => tokens[token] && layout.rowPlacement[token] === 'bottom')
+    .map(token => <React.Fragment key={token}>{tokens[token]}</React.Fragment>);
 
   return (
     <span className="eterx-sidebar-focus-card" data-compact={layout.compactRows || undefined} data-recede={recede || undefined}>

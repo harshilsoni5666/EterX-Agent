@@ -1004,14 +1004,18 @@ const lightweightSidebarCss = `
   }
 
   .eterx-focus-branch-chip {
-    flex: 100 1 0%;
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: max-content;
   }
 
   .eterx-focus-footer-end {
     margin-inline-start: auto;
     display: inline-flex;
-    flex-shrink: 0;
+    flex: 100 1 0%;
+    min-width: 0;
+    max-width: max-content;
+    justify-content: flex-end;
     align-items: center;
     gap: 6px;
   }
