@@ -1,30 +1,22 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.58",
-  "summary": "Added desktop Focus triage, full-width Pull requests and Issues workspaces, Voice audio settings with local Parakeet speech models, and in-app CLI management while refining frosted glass surfaces, startup speed, and over 110 resolved issues.",
+  "version": "0.1.59",
+  "summary": "Added real-time cross-platform Bluetooth audio management in Voice settings, request-driven composer auto-focus, live Antigravity CLI download progress, and subscription starting indicators while refining sidebar layout, Pull requests and Issues styling, model thinking discovery, and 25+ resolved issues.",
   "sections": [
     {
       "kind": "new",
       "items": [
         {
-          "title": "Desktop Focus triage, drag reordering, and snooze controls",
-          "description": "Added the desktop Focus list workflow with Pinned, Attention, Working, Settled, and Snoozed shelves, working-exit grace, and persistent shelf states. Added multi-select triage, drag reordering across chats, shelves, and project folders, external file drops onto chat rows, inline and custom date or duration snooze controls, five-second undo banners with offline replay, keyboard quick-jump hints, F2 rename, local machine device labels, hover preview cards, and auto-settle controls in Appearance settings."
+          "title": "Real-time Bluetooth audio and device management",
+          "description": "Replaced the external system-settings shortcut in Settings -> Voice with an inline real-time Bluetooth section featuring adapter power controls, live connection status, active nearby device scanning, and an Audio or All devices filter. Added persistent backends across Windows, macOS, and Linux with paired and nearby device lists, live battery badges, signal labels, inline PIN and passkey pairing confirmation prompts, connect and disconnect controls, two-step unpairing, automatic microphone and speaker selector sync, and Linux audio capture recovery when switching headsets."
         },
         {
-          "title": "Full-width Pull requests, Issues, and workspace navigation",
-          "description": "Added dedicated full-width workspace tabs for Pull requests and Issues alongside a right-side workspace navigation rail connecting Home, Tasks, Agents, Channels, Usage, and Subscription settings. Added a shared searchable project folder picker across Pull requests, Issues, Git panels, the composer, and Settings, together with modern custom dropdowns, searchable changed-file menus with diff counts, quick Jira and Linear connection controls, and a view switcher between Pull requests and Issues."
+          "title": "Smart composer auto-focus and subscription starting indicator",
+          "description": "Added coordinated composer auto-focus when startup completes, conversations load, new chats open, agent builder launches, or side chats are selected, placing the cursor at the end of restored drafts while leaving active modals, search bars, terminals, code editors, Focus triage, and live voice undisturbed. Added a live subscription icon and Starting status label on the first prompt of a chat across main, side, and sub-agent feeds until real-time output begins."
         },
         {
-          "title": "Voice settings and local Parakeet speech models",
-          "description": "Added a dedicated Voice tab in Settings with microphone and speaker selectors, live audio input metering, playback tests, and operating-system Bluetooth audio selection and reconnection. Expanded local speech support with 43 speech models alongside Whisper variants using checksum-verified, resumable downloads and a packaged local inference runtime with automatic CPU fallback. Made Parakeet Unified English the default for English and Auto-detect dictation with live preparation progress in the composer."
-        },
-        {
-          "title": "In-app provider CLI downloads and Subscription vs. API views",
-          "description": "Added in-app downloads, update notices, executable discovery, and compatibility checks for Claude Code, Grok Build, and Antigravity CLIs in Subscription settings while preserving saved accounts across runtime switches. Split the model picker into separate Subscription and API views with direct account setup links and a top-bar Subscription shortcut."
-        },
-        {
-          "title": "Project creation, Steer markers, and onboarding polish",
-          "description": "Added inline sidebar project creation from new workspace folders or existing directories, custom chat sections with saved expansion state, Steer badges on queued steering follow-ups, executed model handoff dividers in the chat feed, and a one-time GitHub and feedback card after a user’s first completed task."
+          "title": "Live Antigravity CLI download progress",
+          "description": "Added a responsive progress bar in Subscription settings showing real-time Antigravity update phases, completion percentages, and megabyte transfer counters alongside left-rail progress indicators, free disk-space checks, verified download redirects, and more resilient Windows binary replacement."
         }
       ]
     },
@@ -32,20 +24,12 @@
       "kind": "improved",
       "items": [
         {
-          "title": "Smoked glass design language and rebuilt model picker",
-          "description": "Unified the floating chat composer, model selector, permission selector, slash menu, Work Panel, Context strip, scroll-to-latest button, and context meter dialog with consistent frosted glass surfaces, hairline borders, and light-theme and reduced-transparency fallbacks. Redesigned the three-column model picker with a sliding provider indicator, favorites rail, inline search, reasoning options, Standard and Fast speed toggles, and adaptive compact sizing in narrow windows."
+          "title": "Sidebar density, chevrons, and Pull requests and Issues layout",
+          "description": "Refined the default sidebar width to 276px, kept normal sidebar section expand and collapse chevrons visible at rest, updated the All chats icon, tightened project chat row alignment and Show more controls, and retired the redundant chat favorites menu action. Grouped the Pull requests and Issues switcher with the repository refresh button on the right, preserved crisp row status icons, and softened active borders, badges, focus rings, and composer boundaries across dark and light themes."
         },
         {
-          "title": "Sidebar layout, skeleton shimmers, and workspace transitions",
-          "description": "Updated EterX branding and app icons across platforms, standardized workspace navigation icons, removed animated sidebar backgrounds, smoothed side-workspace open and close transitions with a 65% default split, and added layout-matched skeleton loading shimmers for opening chats, Pull requests, Issues, and Git views. Kept Recents titles at full row width with trailing edge fades, refined working spinners and inline Needs input actions, and added an auto-hiding overlay scrollbar in Focus mode."
-        },
-        {
-          "title": "Composer dictation, chat activity, and Sub-Agents feed",
-          "description": "Added a live recording timer, audio level meter, and separate cancel and finish controls to chat dictation across main, side, and Proxy composers. Tightened consecutive message spacing, work timer display, live activity entrance transitions, and preview expansion within compact activity groups. Refined Sub-Agents live activity labels to clear stale tool names when idle and focused Workbench navigation on Services and Runs."
-        },
-        {
-          "title": "Startup speed, memory efficiency, and telemetry durability",
-          "description": "Accelerated startup chat restore and Usage or Context settings tabs by loading lightweight conversation summaries on demand while safeguarding complete histories on disk. Reduced memory retention and event-loop pauses during long runs, terminal log rotation, trace trimming, concurrent checkpoints, and batched history saves. Added five-minute telemetry summary rollups, startup release and rollback tracking, and lock-safe batch delivery."
+          "title": "Antigravity workspace access and tool coverage",
+          "description": "Pinned Antigravity turns to the active EterX project folder with permission-checked workspace and attachment reading, waited for tool discovery readiness before the first prompt, expanded tool parameter coverage, and matched tool availability and plan-mode rules across all agent profiles."
         }
       ]
     },
@@ -53,20 +37,12 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Antigravity startup, tool compatibility, and session recovery",
-          "description": "Fixed Antigravity startup probe timeouts, minimum supported CLI version checks, and staged executable verification on install and updates. Improved turn failure diagnostics with quota reset details, account verification links, and automatic continuation recovery after mid-turn disconnects. Improved tool discovery, schema compatibility, thinking-level fallbacks, attachment decoding, and clean worker process shutdown on Windows."
+          "title": "Model picker selection and live thinking effort support",
+          "description": "Kept the model picker open after selecting a model so users can adjust thinking effort, speed, or permissions immediately while preserving keyboard focus and search scroll position. Fixed live capability detection and thinking-level wording normalization across Anthropic, Gemini, ChatGPT subscription, Cursor, Claude Code, and Grok Build models, and preserved documented default effort levels across the picker and scheduled-task menus."
         },
         {
-          "title": "Pull requests, Issues, and workspace isolation",
-          "description": "Prevented stale thread, worktree, and repository selections from carrying across chat switches or worktrees, eliminated forced tab resets during review and merge actions, anchored inline errors beside the submitted controls, and suppressed premature empty-remote notices before Git initialization completes."
-        },
-        {
-          "title": "Chat surface recovery, activity visibility, and image viewer",
-          "description": "Kept loading, pending-window, and unavailable conversations anchored in the open chat view instead of returning to the New Chat home screen, prevented failed runs from appearing as final answers, kept unanswered turn activity expanded, removed spurious model-picker handoffs, and fixed clipboard image pixel copy, format-aware downloads, and viewer focus containment."
-        },
-        {
-          "title": "Terminal output and 110+ additional fixes",
-          "description": "Silenced Windows PowerShell progress noise and filtered stray progress output so clean terminal commands preserve empty error streams and accurate completion messages. Resolved over 110 additional reliability, layout, hover, tooltip, scrolling, tab clipping, and subscription CLI discovery issues across more than 160 updates in this release."
+          "title": "Antigravity turn reliability and 25+ additional fixes",
+          "description": "Stopped spurious continuation loops after denied tool permissions or completed file reads, ensured non-interactive turns report empty results cleanly, and prevented blank focus rings or duplicate shadows on the chat composer. Resolved over 25 targeted stability, layout, capability-routing, Bluetooth audio, and test-cleanup reliability issues across 18 updates in this release."
         }
       ]
     }
