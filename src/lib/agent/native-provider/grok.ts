@@ -249,7 +249,12 @@ export const grokBuildAdapter: NativeAdapter = {
         if (reason === 'cancelled') throw new Error('CANCELLED_BY_USER');
         if (reason === 'rate_limit' || reason === 'usage_limit') {
           turn.onLimit?.({ kind: reason === 'usage_limit' ? 'plan' : 'request' });
-          throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.');
+          throw new NativeProviderTurnFailure('Grok Build reported a usage limit. See Usage → Limits for this account.', {
+            class: reason === 'usage_limit' ? 'usage_limit' : 'rate_limit',
+            code: reason,
+            provider: 'grok-build',
+            accountId: profile.id,
+          });
         }
         const stoppedEarly = reason === 'max_tokens' || reason === 'max_turn_requests';
         if (result.error != null || (!stoppedEarly && reason !== 'end_turn')) {

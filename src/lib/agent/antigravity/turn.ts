@@ -8,7 +8,7 @@ import { normalizeAttachmentMime } from '../attachment-pipeline';
 import type { MainAgentThinkingLevel } from '../model-routing';
 import { waitForNative } from '../native-provider/shared';
 import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provider/tools';
-import { NativeProviderTurnFailure } from '../native-provider/types';
+import { NativeProviderTurnFailure, type NativeTurnFailureLimit } from '../native-provider/types';
 import { allowsPlanningTool, planModeForContext } from '../plan-mode';
 import type { ProjectContext } from '../schemas';
 import { schemaUsageDescription } from '../tools/registry';
@@ -18,7 +18,7 @@ import {
   readAntigravityClientTextFile,
   readAntigravityToolSchema,
 } from './client-files';
-import { recordAntigravityUsage, withAntigravitySession } from './provider';
+import { recordAntigravityLimit, recordAntigravityUsage, withAntigravitySession } from './provider';
 import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace, waitForAntigravityMcpReady } from './profiles';
 import { modelThinking, selectSessionModel, selectSessionThinking, setSessionMode } from './session-config';
 import {
@@ -217,6 +217,62 @@ export function createAntigravityResponseTracker(options: {
       return answerText.trim();
     },
   };
+}
+
+export function parseAntigravityResetTimestamp(
+  details: AntigravityParsedDiagnostic | undefined,
+  nowMs = Date.now(),
+): number | undefined {
+  if (!details) return undefined;
+  if (details.resetAt) {
+    const parsed = Date.parse(details.resetAt);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  if (details.resetDelay) {
+    let totalMs = 0;
+    let matched = false;
+    for (const part of details.resetDelay.matchAll(/(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+      const value = Number(part[1]);
+      if (!Number.isFinite(value) || value < 0) continue;
+      matched = true;
+      const unit = part[2]!.toLowerCase();
+      if (unit.startsWith('d')) totalMs += value * 86_400_000;
+      else if (unit.startsWith('h')) totalMs += value * 3_600_000;
+      else if (unit.startsWith('m')) totalMs += value * 60_000;
+      else if (unit.startsWith('s')) totalMs += value * 1_000;
+    }
+    if (matched && totalMs > 0) return Math.round(nowMs + totalMs);
+  }
+  return undefined;
+}
+
+export function antigravityLimitFailureDetails(
+  accountId: string,
+  stopReason: unknown,
+  diagnostic: string | undefined,
+  parsed?: AntigravityParsedDiagnostic,
+): NativeTurnFailureLimit | undefined {
+  const details = parsed ?? (diagnostic ? parseAntigravityDiagnostic(diagnostic) : undefined);
+  const resetAt = parseAntigravityResetTimestamp(details);
+  if (stopReason === 'refusal' || /\bQUOTA_EXHAUSTED\b/.test(diagnostic ?? '')) {
+    return {
+      class: 'usage_limit',
+      code: 'QUOTA_EXHAUSTED',
+      provider: 'antigravity',
+      accountId,
+      ...(resetAt !== undefined ? { resetAt } : {}),
+    };
+  }
+  if (/\bRESOURCE_EXHAUSTED\b/.test(diagnostic ?? '')) {
+    return {
+      class: 'rate_limit',
+      code: 'RESOURCE_EXHAUSTED',
+      provider: 'antigravity',
+      accountId,
+      ...(resetAt !== undefined ? { resetAt } : {}),
+    };
+  }
+  return undefined;
 }
 
 export function antigravityTurnFailure(
@@ -711,7 +767,16 @@ export async function runAntigravityTurn(turn: Turn) {
           }
           const failure = antigravityTurnFailure(result.stopReason, effectiveDiagnostic, parsedDiagnostic);
           if (failure || result.error != null) {
-            throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.');
+            const limitDetails = antigravityLimitFailureDetails(accountId, result.stopReason, effectiveDiagnostic, parsedDiagnostic);
+            if (limitDetails) {
+              recordAntigravityLimit(accountId, {
+                kind: limitDetails.class === 'usage_limit' ? 'plan' : 'request',
+                code: limitDetails.code,
+                retryAt: limitDetails.resetAt ?? undefined,
+                message: failure,
+              });
+            }
+            throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.', limitDetails);
           }
           usage = antigravityMeasuredUsage(result) ?? usage;
 
@@ -739,7 +804,18 @@ export async function runAntigravityTurn(turn: Turn) {
         signal.throwIfAborted();
         const postOutcome = file ? readAntigravityTurnOutcome(file, previousStep) : undefined;
         const failure = antigravityTurnFailure(undefined, postOutcome?.errorPayload, postOutcome);
-        if (failure) throw new AntigravityTurnFailure(failure);
+        if (failure) {
+          const limitDetails = antigravityLimitFailureDetails(accountId, undefined, postOutcome?.errorPayload, postOutcome);
+          if (limitDetails) {
+            recordAntigravityLimit(accountId, {
+              kind: limitDetails.class === 'usage_limit' ? 'plan' : 'request',
+              code: limitDetails.code,
+              retryAt: limitDetails.resetAt ?? undefined,
+              message: failure,
+            });
+          }
+          throw new AntigravityTurnFailure(failure, limitDetails);
+        }
         return (usageFile ? readAntigravityTurnUsage(usageFile) : undefined) ?? usage;
       }, usage => ({ usage }), signal);
       observeSubscriptionAccountUse('antigravity', accountId);

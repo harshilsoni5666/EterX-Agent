@@ -1,4 +1,5 @@
 import type { ModelThinkingCapabilities } from './agent/model-routing';
+import type { ProviderLimitObservation, ProviderUsageLimitsSnapshot } from './usage/provider-limits';
 
 export type AntigravityModel = {
   id: string;
@@ -20,6 +21,8 @@ export type AntigravityAccount = {
   connected: boolean;
   runningTurns: number;
   lastTurn: AntigravityTurnUsage | null;
+  limits?: ProviderUsageLimitsSnapshot | null;
+  limit?: ProviderLimitObservation | null;
 };
 
 export type AntigravityDownloadPhase = 'checking' | 'downloading' | 'extracting' | 'verifying';
@@ -53,7 +56,7 @@ export type AntigravityState = {
 };
 
 export const ANTIGRAVITY_ACTIONS = [
-  'state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove',
+  'state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'refresh-usage', 'sign-out', 'disconnect-all', 'switch', 'remove',
 ] as const;
 
 export type AntigravityAction = typeof ANTIGRAVITY_ACTIONS[number];

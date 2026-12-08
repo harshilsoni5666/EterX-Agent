@@ -57,6 +57,21 @@ export type NativeAdapter = {
   limitFromError?(error: unknown): NativeLimitSignal | undefined;
 };
 
+export type NativeTurnFailureLimit = {
+  class: 'usage_limit' | 'rate_limit';
+  code?: string;
+  provider?: string;
+  accountId?: string;
+  resetAt?: number | null;
+};
+
 export class NativeProviderSetupError extends Error {}
 export class NativeProviderAuthError extends NativeProviderSetupError {}
-export class NativeProviderTurnFailure extends Error {}
+export class NativeProviderTurnFailure extends Error {
+  limitDetails?: NativeTurnFailureLimit;
+
+  constructor(message: string, limitDetails?: NativeTurnFailureLimit) {
+    super(message);
+    if (limitDetails) this.limitDetails = limitDetails;
+  }
+}

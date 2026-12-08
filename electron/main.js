@@ -4183,7 +4183,7 @@ registerChatGptSubscriptionHandler('disconnect', (subscription, id) =>
 registerChatGptSubscriptionHandler('disconnect-all', subscription => subscription.disconnectAll());
 registerChatGptSubscriptionHandler('dismiss-plan-welcome', subscription => subscription.dismissPlanWelcome());
 
-const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'sign-out', 'disconnect-all', 'switch', 'remove']);
+const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'refresh-usage', 'sign-out', 'disconnect-all', 'switch', 'remove']);
 ipcMain.handle('antigravity-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
   const { action, accountId, label, code, binaryPath, revision } = input || {};

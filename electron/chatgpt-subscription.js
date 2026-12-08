@@ -6,7 +6,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { createChatGptCallbackPage } = require('./chatgpt-subscription-page');
-const { observeChatGptUsage } = require('./chatgpt-subscription-usage');
+const { observeChatGptUsage, usageWindowsFromHeaders } = require('./chatgpt-subscription-usage');
 
 // Sign in with ChatGPT for open-source local applications. The OAuth grant and
 // model catalog follow the same direct token sharing flow.
@@ -263,7 +263,14 @@ function createChatGptSubscription({
 
   function publicUsage(profile) {
     const usage = profileStatus(profile) === 'connected' ? observedUsage.get(profile.id) : null;
-    return usage ? { status: usage.status, observedAt: usage.observedAt, retryAt: usage.pausedUntil || undefined } : null;
+    return usage ? {
+      status: usage.status,
+      observedAt: usage.observedAt,
+      retryAt: usage.pausedUntil || undefined,
+      ...(usage.pauseCode ? { pauseCode: usage.pauseCode } : {}),
+      ...(usage.planLabel ? { planLabel: usage.planLabel } : {}),
+      ...(usage.windows?.length ? { windows: usage.windows } : {}),
+    } : null;
   }
 
   function state() {
@@ -965,16 +972,25 @@ function createChatGptSubscription({
     if (!bridgeReady || lease !== connection || lease.controller.signal.aborted || isDisconnecting(profileId)) return;
     const now = Date.now();
     const previous = observedUsage.get(profileId);
+    const headerUsage = usageWindowsFromHeaders(upstream?.headers, now);
+    const windows = headerUsage?.windows?.length ? headerUsage.windows : previous?.windows;
+    const planLabel = headerUsage?.planLabel ?? previous?.planLabel;
     const limited = status === 'plan-limit' || status === 'rate-limited';
     // A concurrent success cannot clear an already reported limit.
-    if (status === 'completed' && previous?.pausedUntil > now) return;
+    if (status === 'completed' && previous?.pausedUntil > now) {
+      if (headerUsage?.windows?.length || (planLabel && planLabel !== previous?.planLabel)) {
+        observedUsage.set(profileId, { ...previous, windows, planLabel });
+        publish();
+      }
+      return;
+    }
     const pausedUntil = limited
       ? Math.max(previous?.pausedUntil || 0, retryAfterTime(upstream.headers, now))
       : previous?.pausedUntil || 0;
     let pauseCode = previous?.pauseCode;
     if (status === 'plan-limit') pauseCode = PLAN_LIMIT_CODE;
     else if (status === 'rate-limited' && !(previous?.pausedUntil > now)) pauseCode = 'rate_limit_exceeded';
-    observedUsage.set(profileId, { status, observedAt: now, pausedUntil, pauseCode });
+    observedUsage.set(profileId, { status, observedAt: now, pausedUntil, pauseCode, planLabel, windows });
     publish();
   }
 

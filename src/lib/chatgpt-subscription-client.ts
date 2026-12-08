@@ -23,10 +23,15 @@ export type ChatGptAccount = {
   usage?: ChatGptObservedUsage | null;
 };
 
+import type { ProviderUsageWindow } from './usage/provider-limits';
+
 export type ChatGptObservedUsage = {
   status: 'completed' | 'plan-limit' | 'rate-limited' | 'unavailable' | 'ineligible';
   observedAt: number;
   retryAt?: number;
+  pauseCode?: string;
+  planLabel?: string;
+  windows?: ProviderUsageWindow[];
 };
 export type ChatGptSwitchMode = 'idle' | 'stop' | 'resume';
 

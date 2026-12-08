@@ -7,14 +7,20 @@ import { createInterface } from 'node:readline';
 import type { AntigravityDownloadProgress, AntigravityRequest, AntigravityState, AntigravityTurnUsage } from '../../antigravity-contract';
 import { readModelUsage } from '../../model-usage';
 import { observeSubscriptionConnections } from '../../telemetry/runtime';
+import {
+  remainingPercent,
+  type ProviderLimitObservation,
+  type ProviderUsageLimitsSnapshot,
+} from '../../usage/provider-limits';
 import { availableCliUpdate, isNewerCliVersion } from '../cli-download';
 import { pollCliRelease, type CliReleasePoll } from '../cli-release-poll';
 import { initializeCodexBridge } from '../codex-subscription-runtime';
 import { cleanCliPath, findProviderCli, isLocalCliExecutable } from '../native-provider/cli';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpHttpMcpServer, type AcpReadTextFile } from './acp';
 import { installAntigravity, readAntigravityCliRelease, supportsAntigravity } from './installation';
+import { probeAntigravityUsageLimits } from './limits';
 import {
-  antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
+  antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileData, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
   type SavedAccount, type SavedAntigravity,
 } from './profiles';
@@ -50,6 +56,10 @@ type AccountRuntime = {
   turns: number;
   leases: number;
   lastTurn?: AntigravityTurnUsage;
+  limits?: ProviderUsageLimitsSnapshot | null;
+  limit?: ProviderLimitObservation | null;
+  limitsProbeAt?: number;
+  limitsInFlight?: Promise<ProviderUsageLimitsSnapshot | null>;
 };
 type Runtime = {
   saved: SavedAntigravity;
@@ -113,6 +123,8 @@ function publicState(store: Runtime): AntigravityState {
       const live = store.accounts.get(id);
       return {
         id, label, connected, runningTurns: runningTurns(live), lastTurn: live?.lastTurn ?? null,
+        limits: live?.limits ?? null,
+        limit: live?.limit ?? null,
       };
     }),
   };
@@ -269,6 +281,67 @@ async function openClient(client: AntigravityAcpClient, id: string, turn: TurnSe
 
 export { openClient as openAntigravityClient };
 
+async function probeAccountUsage(
+  store: Runtime,
+  id: string,
+  options?: { force?: boolean; signal?: AbortSignal },
+): Promise<ProviderUsageLimitsSnapshot | null> {
+  const savedAccount = store.saved.accounts.find(account => account.id === id);
+  if (!savedAccount?.connected || !store.saved.version || !hasProfileSignIn(id)) return null;
+  const live = accountRuntime(store, id);
+  const now = Date.now();
+  if (!options?.force && live.limits && now - (live.limitsProbeAt ?? 0) < 30_000) {
+    return live.limits;
+  }
+  if (live.limitsInFlight) return live.limitsInFlight;
+
+  let task: Promise<ProviderUsageLimitsSnapshot | null> | undefined;
+  task = (async () => {
+    try {
+      const limits = await probeAntigravityUsageLimits({
+        binaryPath: binary(store.saved.binaryPath),
+        cliVersion: store.saved.version,
+        profileDir: nativeProfileHome(id),
+        appDataDir: nativeProfileData(id),
+        signal: options?.signal,
+      });
+      if (!store.saved.accounts.some(account => account.id === id && account.connected)) return null;
+      live.limits = limits;
+      live.limitsProbeAt = Date.now();
+      if (
+        limits.status === 'ready' &&
+        limits.windows.some(window => remainingPercent(window.usedPercent) > 0) &&
+        (!live.limit?.retryAt || live.limit.retryAt <= live.limitsProbeAt)
+      ) {
+        live.limit = undefined;
+      }
+      store.usageRevision++;
+      publish(store);
+      return limits;
+    } catch {
+      return null;
+    } finally {
+      if (live.limitsInFlight === task) live.limitsInFlight = undefined;
+    }
+  })();
+
+  live.limitsInFlight = task;
+  return task;
+}
+
+export async function probeConnectedAntigravityUsage(
+  force = false,
+  accountId?: string,
+  signal?: AbortSignal,
+) {
+  const store = runtime();
+  const targets = store.saved.accounts.filter(
+    account => account.connected && (!accountId || account.id === accountId),
+  );
+  await Promise.all(targets.map(account => probeAccountUsage(store, account.id, { force, signal })));
+  return publicState(store);
+}
+
 async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
   const signal = AbortSignal.any([cancellation, AbortSignal.timeout(120_000)]);
   await prepareAntigravityProfile(id);
@@ -298,6 +371,7 @@ async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
     await saveAccount(store, id, { connected: true, models, capabilities: {
       image: media?.image === true, audio: media?.audio === true, embeddedContext: media?.embeddedContext === true,
     } }, signal);
+    void probeAccountUsage(store, id, { force: true });
   } finally {
     await client.dispose();
   }
@@ -382,6 +456,9 @@ function submitCode(store: Runtime, raw: unknown) {
 async function markDisconnected(store: Runtime, id: string) {
   const live = accountRuntime(store, id);
   live.lastTurn = undefined;
+  live.limits = undefined;
+  live.limit = undefined;
+  live.limitsProbeAt = undefined;
   await save(store, saved => {
     const accounts = saved.accounts.map(account => account.id !== id ? account : {
       ...account, connected: false, models: [], capabilities: NO_MEDIA,
@@ -405,7 +482,7 @@ async function logout(store: Runtime, id: string, signal: AbortSignal) {
 
 const operationLabels = {
   detect: 'checking-cli', binary: 'checking-cli', install: 'installing',
-  'sign-in': 'signing-in', refresh: 'refreshing', 'sign-out': 'signing-out', switch: 'switching', remove: 'removing',
+  'sign-in': 'signing-in', refresh: 'refreshing', 'refresh-usage': 'refreshing', 'sign-out': 'signing-out', switch: 'switching', remove: 'removing',
   'disconnect-all': 'signing-out',
 } as const;
 
@@ -414,8 +491,20 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
   const { action, accountId, label, code } = request;
   if (action === 'state' || action === 'watch') {
     checkAntigravityCliRelease(store);
+    if (store.saved.version) {
+      for (const account of store.saved.accounts) {
+        if (account.connected && !store.accounts.get(account.id)?.limitsProbeAt) {
+          void probeAccountUsage(store, account.id);
+        }
+      }
+    }
     if (action === 'watch') await waitForChange(store, request.revision, requestSignal);
     return publicState(store);
+  }
+  if (action === 'refresh-usage') {
+    if (!supportsAntigravity) throw new Error('Antigravity is unavailable on this desktop platform.');
+    if (!store.saved.version) return publicState(store);
+    return probeConnectedAntigravityUsage(true, accountId, requestSignal);
   }
   if (action === 'cancel') {
     if (store.operation?.activity === 'signing-in' || store.operation?.activity === 'installing') store.operation.controller.abort();
@@ -487,6 +576,11 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
         });
         await save(store, saved => ({ ...saved, version: release.version, binaryPath: undefined }));
         store.cliChecked = true;
+        if (release.version) {
+          for (const item of store.saved.accounts) {
+            if (item.connected) void probeAccountUsage(store, item.id, { force: true });
+          }
+        }
         (store.cliRelease ??= {}).latest = release.version;
       } else if (action === 'detect' || action === 'binary') {
         const checking = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
@@ -519,6 +613,11 @@ export async function antigravityAction(request: AntigravityRequest, requestSign
           return version === saved.version && binaryPath === saved.binaryPath ? saved : { ...saved, version, binaryPath };
         });
         store.cliChecked = true;
+        if (cli?.version) {
+          for (const item of store.saved.accounts) {
+            if (item.connected) void probeAccountUsage(store, item.id, { force: true });
+          }
+        }
       } else if (reset) {
         let failure: unknown;
         for (const { id } of accounts) {
@@ -584,6 +683,19 @@ export function recordAntigravityUsage(accountId: string, model: string, usage: 
   }
   store.usageRevision++;
   publish(store);
+  if (primary) void probeAccountUsage(store, accountId);
+}
+
+export function recordAntigravityLimit(
+  accountId: string,
+  limit: Omit<ProviderLimitObservation, 'observedAt'>,
+) {
+  const store = runtime();
+  const live = accountRuntime(store, accountId);
+  live.limit = { ...limit, observedAt: Date.now() };
+  store.usageRevision++;
+  publish(store);
+  void probeAccountUsage(store, accountId, { force: true });
 }
 
 /** Keep the same profile across a turn's compaction, provider calls, and retries. */

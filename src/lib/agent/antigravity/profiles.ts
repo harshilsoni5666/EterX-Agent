@@ -20,6 +20,7 @@ const profile = (id: string) => id === LEGACY_PROFILE ? path.join(root(), 'profi
 const profileData = (id: string) => path.join(profile(id), APP_DATA);
 export const nativeProfileArgs = (id: string) => ['--gemini-dir', profile(id), '--app-data-dir', APP_DATA];
 export const nativeProfileHome = profile;
+export const nativeProfileData = profileData;
 export const NO_MEDIA: AntigravityState['capabilities'] = { image: false, audio: false, embeddedContext: false };
 
 export type SavedAccount = Pick<AntigravityAccount, 'id' | 'label' | 'connected'> &

@@ -190,7 +190,13 @@ export const cursorAdapter: NativeAdapter = {
           const limit = cursorLimit(result.error);
           if (limit) {
             turn.onLimit?.(limit);
-            throw new NativeProviderTurnFailure('Cursor limited this request. See Usage → Limits for this account.');
+            throw new NativeProviderTurnFailure('Cursor limited this request. See Usage → Limits for this account.', {
+              class: limit.kind === 'plan' ? 'usage_limit' : 'rate_limit',
+              code: limit.code ?? (limit.kind === 'plan' ? 'usage_limit' : 'rate_limit'),
+              provider: 'cursor',
+              accountId: profile.id,
+              resetAt: limit.retryAt ?? null,
+            });
           }
           if (isAuthError(result.error)) {
             throw new NativeProviderSetupError('Sign in to Cursor again in Settings → Subscription.');

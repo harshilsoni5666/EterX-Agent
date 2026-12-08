@@ -1,4 +1,5 @@
 import type { ModelInfo, Options, Query, SDKAssistantMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { normalizeClaudeRateWindows, probeClaudeOAuthUsageLimits } from '../../usage/claude-limits';
 import { providerEnvironment, requireProviderCli, runProviderCli } from './cli';
 import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, resolveNativeThinkingValue, sanitizedCounts, waitForNative } from './shared';
 import { NativeProviderAuthError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
@@ -32,10 +33,19 @@ function claudeModel(model: ModelInfo) {
 }
 
 function rateWindows(windows: Record<string, any>): NativeUsageWindow[] {
+  const normalized = normalizeClaudeRateWindows(windows);
+  if (normalized.length > 0) return normalized;
   return Object.entries(windows).flatMap(([key, row]) => {
     if (typeof row?.utilization !== 'number' || !Number.isFinite(row.utilization) || !Object.hasOwn(LABELS, key)) return [];
     const reset = typeof row.resets_at === 'string' ? Date.parse(row.resets_at) : NaN;
-    return [{ label: LABELS[key], usedPercent: Math.max(0, Math.min(100, row.utilization)), resetsAt: Number.isFinite(reset) ? reset : null }];
+    return [{
+      id: key,
+      kind: key === 'five_hour' ? 'session' as const : key.startsWith('seven_day') ? 'weekly' as const : 'monthly' as const,
+      label: LABELS[key],
+      usedPercent: Math.max(0, Math.min(100, row.utilization)),
+      resetsAt: Number.isFinite(reset) ? reset : null,
+      windowDurationMins: key === 'five_hour' ? 5 * 60 : key.startsWith('seven_day') ? 7 * 24 * 60 : null,
+    }];
   });
 }
 
@@ -71,6 +81,10 @@ async function inspect(profile: NativeProfile, signal: AbortSignal) {
           new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 3500); })]);
         if (result?.rate_limits_available && result.rate_limits) limits = rateWindows(result.rate_limits);
       } finally { clearTimeout(timer); }
+    }
+    if (!limits?.length) {
+      const configDir = profile.claudeConfigDir === undefined ? profile.directory : profile.claudeConfigDir;
+      limits = await probeClaudeOAuthUsageLimits(configDir, signal);
     }
     return { models, limits };
   } finally {
@@ -183,6 +197,7 @@ export const claudeCodeAdapter: NativeAdapter = {
         }
       }
       sendPrompt(blocks);
+      let lastRejectedLimit: { rateLimitType: string; resetAt?: number } | undefined;
       for await (const event of query) {
         turn.signal.throwIfAborted();
         if (event.type === 'system' && event.subtype === 'init' && mcp) {
@@ -222,11 +237,18 @@ export const claudeCodeAdapter: NativeAdapter = {
           const resetAt = typeof rate.resetsAt === 'number' && Number.isFinite(rate.resetsAt) && rate.resetsAt > 0
             ? (rate.resetsAt < 1e12 ? rate.resetsAt * 1000 : rate.resetsAt) : undefined;
           if (rate.status === 'rejected' && rate.rateLimitType && Object.hasOwn(LABELS, rate.rateLimitType)) {
-            turn.onLimit?.({ kind: 'plan', retryAt: resetAt });
+            lastRejectedLimit = { rateLimitType: rate.rateLimitType, resetAt };
+            turn.onLimit?.({ kind: 'plan', code: rate.rateLimitType, retryAt: resetAt });
           }
           if (rate.rateLimitType && Object.hasOwn(LABELS, rate.rateLimitType) && typeof rate.utilization === 'number' && Number.isFinite(rate.utilization)) {
-            limits.set(rate.rateLimitType, { label: LABELS[rate.rateLimitType], usedPercent: Math.min(100, Math.max(0, rate.utilization * 100)),
-              resetsAt: resetAt ?? null });
+            limits.set(rate.rateLimitType, {
+              id: rate.rateLimitType,
+              kind: rate.rateLimitType === 'five_hour' ? 'session' : rate.rateLimitType.startsWith('seven_day') ? 'weekly' : 'monthly',
+              label: LABELS[rate.rateLimitType],
+              usedPercent: Math.min(100, Math.max(0, rate.utilization * 100)),
+              resetsAt: resetAt ?? null,
+              windowDurationMins: rate.rateLimitType === 'five_hour' ? 5 * 60 : rate.rateLimitType.startsWith('seven_day') ? 7 * 24 * 60 : null,
+            });
           }
         } else if (event.type === 'result') {
           if (assistantError === 'authentication_failed' || ('api_error_status' in event && event.api_error_status === 401)) {
@@ -236,6 +258,18 @@ export const claudeCodeAdapter: NativeAdapter = {
             (event.stop_reason === 'max_tokens' && (!event.is_error || assistantError === 'max_output_tokens')) ||
             (event.subtype === 'success' && !event.is_error && event.stop_reason === 'tool_use');
           if (!stoppedEarly && (event.is_error || event.subtype !== 'success' || event.stop_reason === 'refusal')) {
+            if (lastRejectedLimit) {
+              throw new NativeProviderTurnFailure(
+                'Claude Code could not complete the turn. Check the account or its plan limits and try again.',
+                {
+                  class: 'usage_limit',
+                  code: lastRejectedLimit.rateLimitType,
+                  provider: 'claude-code',
+                  accountId: profile.id,
+                  resetAt: lastRejectedLimit.resetAt ?? null,
+                },
+              );
+            }
             throw new NativeProviderTurnFailure('Claude Code could not complete the turn. Check the account or its plan limits and try again.');
           }
           acceptPrompt();

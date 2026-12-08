@@ -115,12 +115,39 @@ function responsesRequest(params: Record<string, any>, provider: MainAgentProvid
   return body;
 }
 
+function parseRetryResetAt(error: any, nowMs = Date.now()): number | undefined {
+  const bodyResetAt = error?.error?.resets_at ?? error?.resets_at ?? error?.response?.error?.resets_at;
+  if (typeof bodyResetAt === 'number' && Number.isFinite(bodyResetAt) && bodyResetAt > 0) {
+    return bodyResetAt < 1e12 ? Math.round(bodyResetAt * 1000) : Math.round(bodyResetAt);
+  }
+  const bodyResetSeconds = error?.error?.resets_in_seconds ?? error?.resets_in_seconds ?? error?.response?.error?.resets_in_seconds;
+  if (typeof bodyResetSeconds === 'number' && Number.isFinite(bodyResetSeconds) && bodyResetSeconds > 0) {
+    return nowMs + Math.round(bodyResetSeconds * 1000);
+  }
+  const headers = error?.headers;
+  const retryMsRaw = typeof headers?.get === 'function' ? headers.get('retry-after-ms') : headers?.['retry-after-ms'];
+  if (retryMsRaw != null) {
+    const ms = Number(retryMsRaw);
+    if (Number.isFinite(ms) && ms > 0) return nowMs + Math.round(ms);
+  }
+  const retryAfterRaw = typeof headers?.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
+  if (retryAfterRaw != null) {
+    const secs = Number(retryAfterRaw);
+    if (Number.isFinite(secs) && secs > 0) return nowMs + Math.round(secs * 1000);
+    const dateMs = Date.parse(String(retryAfterRaw));
+    if (Number.isFinite(dateMs) && dateMs > nowMs) return dateMs;
+  }
+  return undefined;
+}
+
 function codexResponsesError(error: unknown): unknown {
   const failure = error as { code?: string; status?: number; param?: string; requestID?: string; request_id?: string; cause?: { code?: string } } | null;
   const code = failure?.code || failure?.cause?.code;
   let message: string;
+  let limitClass: 'usage_limit' | 'rate_limit' | undefined;
   if (code === 'subscription_sharing_usage_limit_exceeded' || failure?.status === 429) {
     message = 'ChatGPT limited this request. Review your plan or EterX’s app limit in ChatGPT settings (https://chatgpt.com/settings/usage).';
+    limitClass = code === 'subscription_sharing_usage_limit_exceeded' ? 'usage_limit' : 'rate_limit';
   } else if (code === 'subscription_sharing_user_not_eligible') {
     message = 'ChatGPT plan usage is unavailable for this account or workspace.';
   } else if (code === 'subscription_sharing_usage_unavailable' || code === 'subscription_sharing_user_unavailable') {
@@ -133,8 +160,21 @@ function codexResponsesError(error: unknown): unknown {
     return error;
   }
   const requestId = failure?.requestID || failure?.request_id;
+  const resetAt = limitClass ? parseRetryResetAt(error) : undefined;
   return Object.assign(new Error(requestId ? `${message} Request ID: ${requestId}` : message, { cause: error }), {
-    code, status: failure?.status, request_id: requestId,
+    code,
+    status: failure?.status,
+    request_id: requestId,
+    ...(limitClass
+      ? {
+          limitDetails: {
+            class: limitClass,
+            code: code || (failure?.status === 429 ? 'rate_limit_exceeded' : 'usage_limit'),
+            provider: 'codex',
+            ...(resetAt !== undefined ? { resetAt } : {}),
+          },
+        }
+      : {}),
   });
 }
 

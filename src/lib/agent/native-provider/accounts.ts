@@ -18,6 +18,7 @@ import { cleanCliPath, findProviderCli, isLocalCliExecutable } from './cli';
 import { cursorAdapter } from './cursor';
 import { grokBuildAdapter } from './grok';
 import { claudeCodeAdapter } from './claude';
+import { probeClaudeOAuthUsageLimits } from '../../usage/claude-limits';
 import { installNativeCli, managedNativeCli, nativeCliNames, readNativeCliRelease, supportsNativeCliDownload } from './installation';
 import { NativeProviderSetupError, type NativeAdapter, type NativeInspection, type NativeProfile } from './types';
 
@@ -480,8 +481,30 @@ export function recordNativeLimit(provider: NativeProvider, id: string, limit: N
   // A burst throttle does not replace a still active plan limit.
   if (limit.kind === 'request' && current.limit?.kind === 'plan' &&
     (current.limit.retryAt ?? current.limit.observedAt + 15 * 60_000) > observedAt) return;
-  current.limit = { kind: limit.kind, retryAt, observedAt };
+  current.limit = { kind: limit.kind, ...(limit.code ? { code: limit.code } : {}), retryAt, observedAt };
   publish(runtime);
+}
+
+export async function refreshNativeUsageLimits(signal?: AbortSignal) {
+  const runtime = state();
+  const claudeStore = entry(runtime, 'claude-code');
+  const connected = claudeStore.saved.accounts.filter(account => account.connected);
+  await Promise.all(
+    connected.map(async account => {
+      const configDir =
+        account.claudeConfigDir === undefined
+          ? profileDirectory('claude-code', account.id)
+          : account.claudeConfigDir;
+      const limits = await probeClaudeOAuthUsageLimits(configDir, signal);
+      if (!limits?.length) return;
+      const current = live(claudeStore, account.id);
+      current.limits = limits;
+      current.limitsUpdatedAt = Date.now();
+      runtime.usageRevision++;
+      publish(runtime);
+    }),
+  );
+  return buildSnapshot(runtime);
 }
 
 export function recordNativeUsage(provider: NativeProvider, id: string, model: string, usage: unknown, limits?: NativeUsageWindow[], primary = true) {

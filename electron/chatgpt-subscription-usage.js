@@ -4,6 +4,81 @@ const { StringDecoder } = require('node:string_decoder');
 const MAX_EVENT_LENGTH = 1024 * 1024;
 const MAX_ERROR_LENGTH = 64 * 1024;
 
+function parseNumberHeader(headers, name) {
+  const raw = headers?.get?.(name);
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function parseResetMs(value, nowMs = Date.now()) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value < 1e12 ? Math.round(value * 1000) : Math.round(value);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 1e12 ? Math.round(numeric * 1000) : Math.round(numeric);
+    }
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+function formatPlanLabel(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return undefined;
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+function usageWindowsFromHeaders(headers, nowMs = Date.now()) {
+  if (!headers || typeof headers.get !== 'function') return null;
+  const windows = [];
+  const planType = headers.get('x-codex-plan-type');
+  const extract = (id, prefix, fallbackKind, fallbackLabel, fallbackMins) => {
+    const used = parseNumberHeader(headers, `${prefix}-used-percent`);
+    if (used === undefined) return;
+    const windowMins = parseNumberHeader(headers, `${prefix}-window-minutes`) ?? fallbackMins;
+    const resetAtHeader = parseResetMs(headers.get(`${prefix}-reset-at`), nowMs);
+    const resetAfterSecs = parseNumberHeader(headers, `${prefix}-reset-after-seconds`);
+    const resetsAt = resetAtHeader
+      ?? (resetAfterSecs !== undefined && resetAfterSecs > 0 ? nowMs + Math.round(resetAfterSecs * 1000) : undefined);
+    const kind = windowMins >= 30 * 24 * 60 ? 'monthly' : windowMins >= 7 * 24 * 60 ? 'weekly' : fallbackKind;
+    const label = kind === 'monthly' ? 'Monthly' : kind === 'weekly' ? 'Weekly' : fallbackLabel;
+    windows.push({
+      id,
+      kind,
+      label,
+      usedPercent: Math.round(Math.min(100, Math.max(0, used)) * 10) / 10,
+      windowDurationMins: windowMins,
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+    });
+  };
+  const isMonthly = typeof planType === 'string' && ['free', 'go'].includes(planType.trim().toLowerCase());
+  extract('primary', 'x-codex-primary', isMonthly ? 'monthly' : 'session', isMonthly ? 'Monthly' : 'Session', isMonthly ? 30 * 24 * 60 : 5 * 60);
+  extract('secondary', 'x-codex-secondary', 'weekly', 'Weekly', 7 * 24 * 60);
+
+  if (windows.length === 0) {
+    const remReq = parseNumberHeader(headers, 'x-ratelimit-remaining-requests');
+    const limReq = parseNumberHeader(headers, 'x-ratelimit-limit-requests');
+    if (remReq !== undefined && limReq !== undefined && limReq > 0) {
+      const used = Math.min(100, Math.max(0, ((limReq - remReq) / limReq) * 100));
+      windows.push({
+        id: 'requests',
+        kind: 'session',
+        label: 'Request quota',
+        usedPercent: Math.round(used * 10) / 10,
+      });
+    }
+  }
+
+  const planLabel = formatPlanLabel(planType);
+  if (windows.length === 0 && !planLabel) return null;
+  return { windows, planLabel };
+}
+
 function usageFromError(payload) {
   const code = payload?.response?.error?.code
     ?? payload?.error?.code ?? payload?.detail?.code ?? payload?.code
@@ -98,4 +173,4 @@ function observeChatGptUsage(response, report) {
   return null;
 }
 
-module.exports = { observeChatGptUsage };
+module.exports = { observeChatGptUsage, usageWindowsFromHeaders };

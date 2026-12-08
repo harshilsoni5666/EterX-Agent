@@ -1,4 +1,5 @@
 import type { ModelThinkingCapabilities, ModelThinkingParameter } from './agent/model-routing';
+import type { ProviderUsageWindowKind } from './usage/provider-limits';
 
 export const NATIVE_PROVIDERS = ['cursor', 'grok-build', 'claude-code'] as const;
 export type NativeProvider = typeof NATIVE_PROVIDERS[number];
@@ -52,8 +53,16 @@ export type NativeProviderModel = {
   capabilities?: string[];
 };
 
-export type NativeUsageWindow = { label: string; usedPercent: number; resetsAt: number | null };
-export type NativeLimitSignal = { kind: 'plan' | 'request'; retryAt?: number };
+export type NativeUsageWindow = {
+  id?: string;
+  kind?: ProviderUsageWindowKind;
+  label: string;
+  usedPercent: number;
+  resetsAt: number | null;
+  windowDurationMins?: number | null;
+  modelFamily?: string;
+};
+export type NativeLimitSignal = { kind: 'plan' | 'request'; code?: string; retryAt?: number };
 export type NativeLimitObservation = NativeLimitSignal & { observedAt: number };
 export type NativeProviderAccount = {
   id: string;
