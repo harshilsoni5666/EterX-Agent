@@ -73,6 +73,17 @@ export const ANTIGRAVITY_CORE_TOOLS = [
   'workspace_run_command',
   'spawn_sub_agent',
   'ask_user',
+  'web_search',
+  'task_decomposer',
+  'task_checkpoint',
+  'context_memory',
+  'agent_builder_get_profile',
+  'agent_builder_list_capabilities',
+  'agent_builder_save_profile',
+  'agent_builder_attach_main_tool',
+  'agent_builder_remove_tool',
+  'agent_builder_run_quality_check',
+  'agent_builder_finalize',
 ] as const;
 
 function buildAntigravityGuidance(input: {
@@ -85,9 +96,8 @@ function buildAntigravityGuidance(input: {
   if (!input.tools.size) {
     return 'Answer from the conversation and supplied attachments. This request has no EterX tools.';
   }
-  const exposedSet = new Set(input.exposedToolNames);
-  const directTools = ANTIGRAVITY_CORE_TOOLS.filter(name => exposedSet.has(name));
-  const hasDeferred = exposedSet.has('tool_search') && exposedSet.has('tool_call');
+  const hasDeferred = input.exposedToolNames.includes('tool_search') && input.exposedToolNames.includes('tool_call');
+  const directTools = input.exposedToolNames.filter(name => name !== 'tool_search' && name !== 'tool_call');
   const directSet = new Set<string>(directTools);
   const deferredNames = [...input.tools.keys()].filter(name => !directSet.has(name));
 
@@ -99,7 +109,8 @@ function buildAntigravityGuidance(input: {
     'Never fabricate file contents, tool outputs, command results, or test outcomes; report exact errors or denials directly.',
   ];
   if (directTools.length) {
-    lines.push(`Core EterX tools attached directly on the \`${ANTIGRAVITY_AGENT}\` MCP server (${directTools.length}): ${directTools.join(', ')}. Call them directly with their exact schemas.`);
+    const prefix = hasDeferred ? 'Core EterX tools' : 'EterX tools';
+    lines.push(`${prefix} attached directly on the \`${ANTIGRAVITY_AGENT}\` MCP server (${directTools.length}): ${directTools.join(', ')}. Call them directly with their exact schemas.`);
   }
   if (hasDeferred && deferredNames.length) {
     lines.push(
@@ -111,15 +122,20 @@ function buildAntigravityGuidance(input: {
   return lines.join('\n\n');
 }
 
+const UPPERCASE_SCHEMA_TYPES = new Set(['OBJECT', 'STRING', 'NUMBER', 'INTEGER', 'BOOLEAN', 'ARRAY', 'NULL']);
+
 export function antigravityInputSchema(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(antigravityInputSchema);
   if (!value || typeof value !== 'object') return value;
   const schema: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (key === '$schema' || key === '$id' || key === 'definitions' || key === '$defs' || key === 'dependentRequired') {
+    if (key === '$schema' || key === '$id' || key === 'definitions' || key === '$defs' || key === 'dependentRequired' || key === 'propertyNames') {
       continue;
     }
     schema[key] = entry;
+  }
+  if (typeof schema.type === 'string' && UPPERCASE_SCHEMA_TYPES.has(schema.type)) {
+    schema.type = schema.type.toLowerCase();
   }
   // Draft-4 boolean exclusive bounds violate Draft 2020-12 metaschema expected by Go jsonschema.
   if (typeof schema.exclusiveMinimum === 'boolean') {
@@ -144,7 +160,7 @@ export function antigravityInputSchema(value: unknown): unknown {
       schema[key] = Object.fromEntries(Object.entries(fields).map(([name, child]) => [name, antigravityInputSchema(child)]));
     }
   }
-  for (const key of ['items', 'prefixItems', 'contains', 'additionalProperties', 'unevaluatedProperties', 'propertyNames', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else']) {
+  for (const key of ['items', 'prefixItems', 'contains', 'additionalProperties', 'unevaluatedProperties', 'allOf', 'anyOf', 'oneOf', 'not', 'if', 'then', 'else']) {
     if (Object.hasOwn(schema, key) && schema[key] !== null && typeof schema[key] === 'object') {
       schema[key] = antigravityInputSchema(schema[key]);
     }
@@ -419,20 +435,29 @@ export async function runAntigravityTurn(turn: Turn) {
     const extraDirectories: string[] = [];
     if (context) {
       const workspace = getRuntimeWorkspaceRoot(context);
-      const selection = context as ProjectContext & { workspacePath?: string; workspaceRoot?: string; paths?: unknown[] };
+      const selection = context as ProjectContext & {
+        workspacePath?: string;
+        workspaceRoot?: string;
+        scratchRoot?: string;
+        paths?: unknown[];
+        allowedPaths?: unknown[];
+      };
       if (selection.workspacePath || selection.workspaceRoot || selection.paths?.length) {
         if (!(await stat(workspace).catch(() => null))?.isDirectory()) throw new Error(`The selected EterX workspace is unavailable: ${workspace}`);
       } else await mkdir(workspace, { recursive: true, mode: 0o700 });
       if (hasRuntimeWorkspaceContext(context)) selectedWorkspace = workspace;
-      if (Array.isArray(selection.paths)) {
-        const workspaceLower = path.resolve(workspace).toLowerCase();
-        for (const candidate of selection.paths) {
-          if (typeof candidate !== 'string' || !candidate.trim()) continue;
-          const resolved = path.resolve(candidate);
-          if ((process.platform === 'win32' ? resolved.toLowerCase() === workspaceLower : resolved === path.resolve(workspace))) continue;
-          const info = await stat(resolved).catch(() => null);
-          if (info?.isDirectory() && !extraDirectories.includes(resolved)) extraDirectories.push(resolved);
-        }
+      const candidateDirectories = [
+        ...(Array.isArray(selection.paths) ? selection.paths : []),
+        ...(Array.isArray(selection.allowedPaths) ? selection.allowedPaths : []),
+        ...(typeof selection.scratchRoot === 'string' && selection.scratchRoot.trim() ? [selection.scratchRoot] : []),
+      ];
+      const workspaceKey = process.platform === 'win32' ? path.resolve(workspace).toLowerCase() : path.resolve(workspace);
+      for (const candidate of candidateDirectories) {
+        if (typeof candidate !== 'string' || !candidate.trim()) continue;
+        const resolved = path.resolve(candidate);
+        if ((process.platform === 'win32' ? resolved.toLowerCase() === workspaceKey : resolved === workspaceKey)) continue;
+        const info = await stat(resolved).catch(() => null);
+        if (info?.isDirectory() && !extraDirectories.includes(resolved)) extraDirectories.push(resolved);
       }
     }
     let text = '';
@@ -453,28 +478,41 @@ export async function runAntigravityTurn(turn: Turn) {
       turn.onPromptAccepted?.();
     };
     const hasPendingInput = () => Boolean(context?.askUserInbox?.hasWork || turn.agent?.hasPendingInput?.());
-    const definitions = (turn.agent?.tools?.(signal) ?? []).map(tool => ({
-      ...tool,
-      inputSchema: antigravityInputSchema(tool.inputSchema) as NativeMcpTool['inputSchema'],
-      async execute(args: unknown) {
-        acceptPrompt();
-        const pending = tool.execute(args);
-        pendingTools.add(pending);
-        try {
-          const result = await pending;
-          if (typeof result === 'string' || !result.isError) {
-            const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(args) ?? '').digest('hex');
-            completedTools.add(key);
-          } else {
-            failedToolCalls++;
+    const definitions = (turn.agent?.tools?.(signal) ?? []).map(tool => {
+      const sanitizedSchema = antigravityInputSchema(tool.inputSchema ?? { type: 'object', properties: {} }) as NativeMcpTool['inputSchema'];
+      const rawSchema = sanitizedSchema && typeof sanitizedSchema === 'object' ? sanitizedSchema : { type: 'object', properties: {} };
+      return {
+        ...tool,
+        inputSchema: rawSchema,
+        async execute(args: unknown) {
+          acceptPrompt();
+          let cleanArgs = args;
+          if (cleanArgs && typeof cleanArgs === 'object' && !Array.isArray(cleanArgs)) {
+            const record = cleanArgs as Record<string, unknown>;
+            const declaredProps = rawSchema?.properties;
+            if (Object.hasOwn(record, 'toolSummary') && (!declaredProps || !Object.hasOwn(declaredProps, 'toolSummary'))) {
+              const { toolSummary: _ignored, ...rest } = record;
+              cleanArgs = rest;
+            }
           }
-          return result;
-        } finally {
-          toolActivity++;
-          pendingTools.delete(pending);
-        }
-      },
-    }));
+          const pending = tool.execute(cleanArgs);
+          pendingTools.add(pending);
+          try {
+            const result = await pending;
+            if (typeof result === 'string' || !result.isError) {
+              const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(cleanArgs) ?? '').digest('hex');
+              completedTools.add(key);
+            } else {
+              failedToolCalls++;
+            }
+            return result;
+          } finally {
+            toolActivity++;
+            pendingTools.delete(pending);
+          }
+        },
+      };
+    });
     const tools = new Map(definitions.map(tool => [tool.name, tool]));
     runtimeWorkspace = await prepareAntigravityTurnWorkspace(selectedWorkspace);
     const allowedAttachmentFiles = (turn.attachments || [])
@@ -489,7 +527,9 @@ export async function runAntigravityTurn(turn: Turn) {
     };
     const bridge = await openNativeMcp(definitions, signal, {
       exposure: 'deferred-proxy',
+      maxProxySchemaBytes: 24_000,
       directToolNames: ANTIGRAVITY_CORE_TOOLS,
+      autoDirectLimit: 10,
     });
     const guidance = buildAntigravityGuidance({
       tools,

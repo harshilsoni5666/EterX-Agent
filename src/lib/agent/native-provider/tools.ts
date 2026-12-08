@@ -25,9 +25,10 @@ export type NativeMcpOptions = {
   exposure?: 'direct' | 'deferred-proxy';
   maxProxySchemaBytes?: number;
   directToolNames?: readonly string[];
+  autoDirectLimit?: number;
 };
 
-const DEFAULT_MAX_PROXY_SCHEMA_BYTES = 8_000;
+const DEFAULT_MAX_PROXY_SCHEMA_BYTES = 24_000;
 const TOOL_SEARCH_SCHEMA = {
   type: 'object',
   properties: {
@@ -106,12 +107,28 @@ export function searchNativeMcpTools(
   };
 }
 
+function sanitizeToolArguments(tool: NativeMcpTool, rawArgs: unknown): unknown {
+  if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) return rawArgs ?? {};
+  const record = rawArgs as Record<string, unknown>;
+  if (!Object.hasOwn(record, 'toolSummary')) return record;
+  const declaredProps = tool.inputSchema?.properties;
+  if (declaredProps && typeof declaredProps === 'object' && Object.hasOwn(declaredProps, 'toolSummary')) {
+    return record;
+  }
+  const { toolSummary: _ignored, ...rest } = record;
+  return rest;
+}
+
 function buildDeferredProxyTools(
   tools: readonly NativeMcpTool[],
   execute: (tool: NativeMcpTool, args: unknown) => Promise<string | NativeMcpResult>,
   maxProxySchemaBytes: number,
   directToolNames?: readonly string[],
+  autoDirectLimit?: number,
 ): NativeMcpTool[] {
+  if (autoDirectLimit && tools.length > 0 && tools.length <= autoDirectLimit) {
+    return [...tools];
+  }
   const directSet = new Set(directToolNames ?? []);
   const directTools = directSet.size > 0 ? tools.filter(tool => directSet.has(tool.name)) : [];
   if (directTools.length === tools.length && directTools.length > 0) {
@@ -166,7 +183,7 @@ function buildDeferredProxyTools(
             content: [{ type: 'text', text: `The arguments field for ${JSON.stringify(name)} must be a JSON object.` }],
           };
         }
-        return execute(target, forwarded);
+        return execute(target, sanitizeToolArguments(target, forwarded));
       },
     },
   ];
@@ -190,6 +207,7 @@ export async function openNativeMcp(
         execute,
         options.maxProxySchemaBytes ?? DEFAULT_MAX_PROXY_SCHEMA_BYTES,
         options.directToolNames,
+        options.autoDirectLimit,
       )
     : tools;
   const index = new Map(exposedTools.map(tool => [tool.name, tool]));
@@ -242,10 +260,11 @@ export async function openNativeMcp(
         if (!tool) { reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Unknown EterX tool.' } }); return; }
         try {
           signal.throwIfAborted();
-          const result = await execute(tool, rpc.params?.arguments ?? {});
+          const result = await execute(tool, sanitizeToolArguments(tool, rpc.params?.arguments ?? {}));
           respond(typeof result === 'string' ? { content: [{ type: 'text', text: result }] } : result);
-        } catch {
-          respond({ isError: true, content: [{ type: 'text', text: 'The EterX tool could not complete.' }] });
+        } catch (error) {
+          const message = error instanceof Error && error.message ? error.message.slice(0, 400) : 'The EterX tool could not complete.';
+          respond({ isError: true, content: [{ type: 'text', text: message }] });
         }
       } else reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not available.' } });
     } catch { reply(400); }

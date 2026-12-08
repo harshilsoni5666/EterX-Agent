@@ -18,7 +18,7 @@ import {
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
   type SavedAccount, type SavedAntigravity,
 } from './profiles';
-import { modelThinking, selectSessionModel, sessionModels, thinkingOption } from './session-config';
+import { modelThinking, resolveOfferedAntigravityModel, selectSessionModel, sessionModels, thinkingOption } from './session-config';
 
 const CALLBACK = 'https://antigravity.google/oauth-callback';
 export const MINIMUM_ANTIGRAVITY_VERSION = '1.5.1';
@@ -589,7 +589,7 @@ export function recordAntigravityUsage(accountId: string, model: string, usage: 
 /** Keep the same profile across a turn's compaction, provider calls, and retries. */
 export function antigravityOffersModel(model: string) {
   const store = runtime();
-  return Boolean(store.saved.version && turnAccount(store)?.models.some(item => item.id === model));
+  return Boolean(store.saved.version && resolveOfferedAntigravityModel(turnAccount(store)?.models ?? [], model));
 }
 
 export function antigravityModelList() {
@@ -609,7 +609,7 @@ export async function runWithAntigravityAccount<T>(run: () => Promise<T>, model?
   if (!store.saved.version || !account || signingOut(store.operation, account.id)) {
     throw new Error('Select a connected Antigravity account in Settings → Subscription.');
   }
-  if (model && !account.models.some(item => item.id === model)) {
+  if (model && !resolveOfferedAntigravityModel(account.models, model)) {
     throw new Error('This model is unavailable on the active Antigravity account. Select an available model or switch accounts in Settings → Subscription.');
   }
   if (store.scope.getStore()) return run();

@@ -82,11 +82,16 @@ export function modelThinking(result: any, modelId: string) {
   });
 }
 
+export function resolveOfferedAntigravityModel(models: readonly { id: string }[], model: string): string | null {
+  if (!model) return null;
+  if (models.some(option => option.id === model)) return model;
+  const legacyMatch = LEGACY_SUFFIX_PATTERN.exec(model);
+  return legacyMatch && models.some(option => option.id === legacyMatch[1]) ? legacyMatch[1] : null;
+}
+
 export async function selectSessionModel(client: AntigravityAcpClient, session: any, model: string, skipIfCurrent = true) {
   const available = sessionModels(session);
-  const direct = available.some(option => option.id === model);
-  const legacyMatch = !direct ? LEGACY_SUFFIX_PATTERN.exec(model) : null;
-  const resolvedModel = direct ? model : legacyMatch && available.some(option => option.id === legacyMatch[1]) ? legacyMatch[1] : null;
+  const resolvedModel = resolveOfferedAntigravityModel(available, model);
   if (!resolvedModel) {
     throw new Error('This model is unavailable for the connected Google account. Refresh Antigravity models in Subscription settings and select an available model.');
   }

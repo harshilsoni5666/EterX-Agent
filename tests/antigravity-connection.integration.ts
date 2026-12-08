@@ -21,9 +21,10 @@ function collectInvalidSchemaKeys(value: unknown, trail = '$'): string[] {
   if (!value || typeof value !== 'object') return [];
   const obj = value as Record<string, unknown>;
   const issues: string[] = [];
-  for (const forbidden of ['$schema', '$id', '$defs', 'definitions', 'dependentRequired']) {
+  for (const forbidden of ['$schema', '$id', '$defs', 'definitions', 'dependentRequired', 'propertyNames']) {
     if (Object.hasOwn(obj, forbidden)) issues.push(`${trail}.${forbidden}`);
   }
+  if (typeof obj.type === 'string' && obj.type !== obj.type.toLowerCase()) issues.push(`${trail}.type(${obj.type})`);
   if (typeof obj.exclusiveMinimum === 'boolean') issues.push(`${trail}.exclusiveMinimum(boolean)`);
   if (typeof obj.exclusiveMaximum === 'boolean') issues.push(`${trail}.exclusiveMaximum(boolean)`);
   if (typeof obj.pattern === 'string') issues.push(`${trail}.pattern(string)`);
@@ -51,11 +52,12 @@ async function main() {
     } = await import('../src/lib/agent/antigravity/installation');
     const { ANTIGRAVITY_AGENT, prepareAntigravityTurnWorkspace } = await import('../src/lib/agent/antigravity/profiles');
     const {
+      resolveOfferedAntigravityModel,
       resolveAntigravityWireThinking,
       selectSessionModel,
       selectSessionThinking,
+      setSessionMode,
     } = await import('../src/lib/agent/antigravity/session-config');
-    const { setSessionMode } = await import('../src/lib/agent/antigravity/session-config');
     const {
       antigravityInputSchema,
       antigravityMeasuredUsage,
@@ -280,16 +282,21 @@ async function main() {
         $defs: { unused: { type: 'string' } },
         definitions: { legacy: { type: 'string' } },
         dependentRequired: { a: ['b'] },
-        type: 'object',
+        type: 'OBJECT',
+        propertyNames: { type: 'STRING' },
         properties: {
           count: { type: 'number', minimum: 1, exclusiveMinimum: true, maximum: 9, exclusiveMaximum: true },
           pattern: { type: 'string', pattern: '^[^\\u0000-\\u001f\\u007f]+$' },
+          meta: { type: 'OBJECT', propertyNames: { type: 'STRING' }, additionalProperties: { type: 'STRING' } },
         },
         patternProperties: { '^x-': { type: 'string', pattern: '^[a-z]+$' } },
         dependentSchemas: { count: { properties: { label: { type: 'string', pattern: '\\w+' } } } },
         unevaluatedProperties: { type: 'string', pattern: '^[0-9]+$' },
       }) as Record<string, any>;
       assert.deepEqual(collectInvalidSchemaKeys(weirdSchema), []);
+      assert.equal(weirdSchema.type, 'object');
+      assert.equal(weirdSchema.properties.meta.type, 'object');
+      assert.equal(weirdSchema.properties.meta.propertyNames, undefined);
       assert.equal(weirdSchema.properties.count.exclusiveMinimum, 1);
       assert.equal(weirdSchema.properties.count.minimum, undefined);
       assert.equal(weirdSchema.properties.count.exclusiveMaximum, 9);
@@ -324,6 +331,33 @@ async function main() {
       assert.equal(compact.matches[0].name, 'giant_xyzzy_probe');
       assert.ok(Array.isArray(compact.matches[0].parameterNames), 'oversized schema should downgrade to parameterNames');
       assert.ok((compact.matches[0].parameterNames as string[]).includes('field_0'));
+
+      // All heavy core tools (browser_control, spawn_sub_agent, screen_agent) keep full inputSchema under default budget.
+      for (const heavyTool of ['browser_control', 'spawn_sub_agent', 'screen_agent']) {
+        const res = searchNativeMcpTools(coreMcpTools, { query: heavyTool, limit: 1 });
+        assert.equal(res.matches[0]?.name, heavyTool);
+        assert.ok(res.matches[0]?.inputSchema, `${heavyTool} should include full inputSchema without downgrading`);
+      }
+
+      // Small/focused profiles (Coding Lite, focused custom agents) expose tools directly via autoDirectLimit.
+      const smallAbort = new AbortController();
+      const smallMcp = await openNativeMcp(coreMcpTools.slice(0, 3), smallAbort.signal, {
+        exposure: 'deferred-proxy',
+        autoDirectLimit: 10,
+      });
+      assert.ok(smallMcp);
+      try {
+        assert.equal(smallMcp.toolNames.length, 3);
+        assert.equal(smallMcp.toolNames.includes('tool_search'), false);
+        const calledDirect = await postMcp(smallMcp.url, smallMcp.authorization, {
+          jsonrpc: '2.0', id: 1, method: 'tools/call',
+          params: { name: smallMcp.toolNames[0], arguments: { action: 'ping', toolSummary: 'Synthetic summary' } },
+        });
+        assert.equal(JSON.parse(calledDirect.json.result.content[0].text).args.toolSummary, undefined);
+      } finally {
+        smallMcp.dispose();
+        smallAbort.abort();
+      }
 
       const mcpController = new AbortController();
       const mcp = await openNativeMcp(coreMcpTools, mcpController.signal, {
@@ -562,6 +596,7 @@ async function main() {
           { id: 'reasoning_effort', currentValue: 'medium', options: [{ value: 'low' }, { value: 'high' }, { value: 'xhigh' }] },
         ],
       };
+      assert.equal(resolveOfferedAntigravityModel([{ id: 'gemini-3-pro' }], 'gemini-3-pro-high'), 'gemini-3-pro');
       const updatedSession = await selectSessionModel(mockConfigClient, initialSession, 'gemini-3-pro-high');
       assert.equal(resolveAntigravityWireThinking(updatedSession, 'gemini-3-pro', 'max')?.value, 'xhigh');
       await selectSessionThinking(mockConfigClient, updatedSession, 'gemini-3-pro-high', undefined);
