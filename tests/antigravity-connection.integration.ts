@@ -54,12 +54,15 @@ async function main() {
       selectSessionModel,
       selectSessionThinking,
     } = await import('../src/lib/agent/antigravity/session-config');
+    const { setSessionMode } = await import('../src/lib/agent/antigravity/session-config');
     const {
       antigravityInputSchema,
       antigravityMeasuredUsage,
       antigravityPermission,
       antigravityTurnFailure,
       canReadAntigravityClientFile,
+      evaluateAntigravityPromptContinuation,
+      isAntigravityPermissionRejected,
       readAntigravityClientTextFile,
       readAntigravityToolSchema,
     } = await import('../src/lib/agent/antigravity/turn');
@@ -443,6 +446,96 @@ async function main() {
       assert.equal(
         await readAntigravityClientTextFile({ ...scope, schemaDirectory: schemaDir, request: { path: path.join(wsDir, '..', 'outside-secret', 'secret.txt') }, tools: toolMap }),
         undefined,
+      );
+
+      // Plan mode permission gating & ACP mode selection.
+      const planTools = new Map([
+        ['workspace_edit_file', { name: 'workspace_edit_file', description: 'Edit', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+        ['workspace_run_command', { name: 'workspace_run_command', description: 'Run', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+      ]);
+      const planScope = { ...scope, planMode: true };
+      const deniedDirectEdit = antigravityPermission(
+        { options, toolCall: { rawInput: { ServerName: ANTIGRAVITY_AGENT, ToolName: 'workspace_edit_file' } } },
+        schemaDir, planTools, AbortSignal.timeout(1000), planScope,
+      );
+      assert.equal(isAntigravityPermissionRejected({ options }, deniedDirectEdit), true);
+      const deniedProxiedEdit = antigravityPermission(
+        { options, toolCall: { rawInput: { ServerName: ANTIGRAVITY_AGENT, ToolName: 'tool_call', Arguments: { name: 'workspace_edit_file', arguments: {} } } } },
+        schemaDir, planTools, AbortSignal.timeout(1000), planScope,
+      );
+      assert.equal(isAntigravityPermissionRejected({ options }, deniedProxiedEdit), true);
+      const allowedPlanInspect = antigravityPermission(
+        { options, toolCall: { rawInput: { ServerName: ANTIGRAVITY_AGENT, ToolName: 'workspace_run_command', mode: 'inspect' } } },
+        schemaDir, planTools, AbortSignal.timeout(1000), planScope,
+      );
+      assert.equal(isAntigravityPermissionRejected({ options }, allowedPlanInspect), false);
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { path: 'package.json' } } }, schemaDir, planTools, AbortSignal.timeout(1000), planScope),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+
+      const modeUpdates: string[] = [];
+      await setSessionMode({
+        sessionId: 'sess-mode',
+        async request(method: string, params: any) {
+          if (method === 'session/set_mode') modeUpdates.push(params.modeId);
+          return {};
+        },
+      } as any, { modes: { currentModeId: 'default', availableModes: [{ id: 'default' }, { id: 'plan' }] } }, 'plan');
+      assert.deepEqual(modeUpdates, ['plan']);
+
+      // Continuation loop refuses spurious CONTINUE after permission denial or tool failure without progress.
+      assert.deepEqual(
+        evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: true,
+          toolActivityChangedSinceLastText: true,
+          progressed: false,
+          hadRejection: true,
+          hadFailedTool: false,
+          continuedWithoutProgress: false,
+        }),
+        { action: 'break', nextContinuedWithoutProgress: false },
+      );
+      assert.throws(
+        () => evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: false,
+          toolActivityChangedSinceLastText: true,
+          progressed: false,
+          hadRejection: true,
+          hadFailedTool: false,
+          continuedWithoutProgress: false,
+        }),
+        /permission was denied/i,
+      );
+      assert.throws(
+        () => evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: false,
+          toolActivityChangedSinceLastText: true,
+          progressed: false,
+          hadRejection: false,
+          hadFailedTool: true,
+          continuedWithoutProgress: false,
+        }),
+        /tool execution failure/i,
+      );
+      assert.deepEqual(
+        evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: false,
+          toolActivityChangedSinceLastText: true,
+          progressed: true,
+          hadRejection: false,
+          hadFailedTool: false,
+          continuedWithoutProgress: true,
+        }),
+        { action: 'continue', nextContinuedWithoutProgress: false },
       );
 
       const configUpdates: Array<{ configId: string; value: string }> = [];

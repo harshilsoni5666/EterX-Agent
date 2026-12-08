@@ -9,6 +9,7 @@ import type { MainAgentThinkingLevel } from '../model-routing';
 import { waitForNative } from '../native-provider/shared';
 import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provider/tools';
 import { NativeProviderTurnFailure } from '../native-provider/types';
+import { allowsPlanningTool, planModeForContext } from '../plan-mode';
 import type { ProjectContext } from '../schemas';
 import { schemaUsageDescription } from '../tools/registry';
 import { getRuntimeWorkspaceRoot, hasRuntimeWorkspaceContext } from '../workspace/path_resolver';
@@ -282,7 +283,77 @@ export type AntigravityPermissionScope = {
   cwd?: string | null;
   allowedRoots?: readonly string[];
   allowedFiles?: readonly string[];
+  planMode?: boolean;
 };
+
+function unwrapMcpTarget(name: string, raw: any): { targetName: string; targetArgs?: Record<string, unknown> } {
+  if (name !== 'tool_call' || !raw || typeof raw !== 'object') {
+    return { targetName: name, targetArgs: raw && typeof raw === 'object' ? raw : undefined };
+  }
+  const nested = raw.Arguments && typeof raw.Arguments === 'object' ? raw.Arguments
+    : raw.arguments && typeof raw.arguments === 'object' ? raw.arguments
+      : raw;
+  const targetName = typeof nested?.name === 'string' ? nested.name.trim() : name;
+  let targetArgs = nested?.arguments;
+  if (typeof targetArgs === 'string') {
+    try { targetArgs = JSON.parse(targetArgs); } catch { targetArgs = undefined; }
+  }
+  return {
+    targetName,
+    targetArgs: targetArgs && typeof targetArgs === 'object' && !Array.isArray(targetArgs) ? targetArgs : undefined,
+  };
+}
+
+export function isAntigravityPermissionRejected(params: any, decision: any): boolean {
+  if (decision?.outcome?.outcome === 'cancelled') return true;
+  if (decision?.outcome?.outcome !== 'selected' || !Array.isArray(params?.options)) return false;
+  const chosen = params.options.find((entry: any) => entry?.optionId === decision.outcome.optionId);
+  return typeof chosen?.kind === 'string' && chosen.kind.startsWith('reject');
+}
+
+function normalizeReadKey(targetPath: string, cwd?: string | null): string {
+  const resolved = path.isAbsolute(targetPath) ? path.resolve(targetPath)
+    : cwd ? path.resolve(cwd, targetPath) : path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function evaluateAntigravityPromptContinuation(input: {
+  stopReason: unknown;
+  hasPendingInput: boolean;
+  promptTextAdded: boolean;
+  toolActivityChangedSinceLastText: boolean;
+  progressed: boolean;
+  hadRejection: boolean;
+  hadFailedTool: boolean;
+  continuedWithoutProgress: boolean;
+}): { action: 'break' | 'continue'; nextContinuedWithoutProgress: boolean } {
+  const reachedLimit = input.stopReason === 'max_turn_requests' || input.stopReason === 'max_tokens';
+  if (!reachedLimit && input.stopReason !== 'end_turn') {
+    throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
+  }
+  if (input.hasPendingInput) {
+    return { action: 'break', nextContinuedWithoutProgress: input.continuedWithoutProgress };
+  }
+  if (!reachedLimit && !input.toolActivityChangedSinceLastText && input.promptTextAdded) {
+    return { action: 'break', nextContinuedWithoutProgress: input.continuedWithoutProgress };
+  }
+  // Never fire a synthetic continuation immediately after a permission denial or
+  // failed tool call when no productive work completed during the prompt.
+  if (!reachedLimit && !input.progressed && (input.hadRejection || input.hadFailedTool)) {
+    if (input.promptTextAdded) {
+      return { action: 'break', nextContinuedWithoutProgress: input.continuedWithoutProgress };
+    }
+    throw new AntigravityTurnFailure(
+      input.hadRejection
+        ? 'Antigravity stopped because a requested tool permission was denied.'
+        : 'Antigravity stopped after a tool execution failure.',
+    );
+  }
+  if (!input.progressed && input.continuedWithoutProgress) {
+    throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
+  }
+  return { action: 'continue', nextContinuedWithoutProgress: !input.progressed };
+}
 
 export function antigravityPermission(
   params: any,
@@ -310,7 +381,13 @@ export function antigravityPermission(
     tools,
   });
   // The MCP server enforces live EterX controls for every invocation.
-  const allowedMcpTool = typeof name === 'string' && (tools.has(name) || ((name === 'tool_search' || name === 'tool_call') && tools.size > 0));
+  let allowedMcpTool = typeof name === 'string' && (tools.has(name) || ((name === 'tool_search' || name === 'tool_call') && tools.size > 0));
+  if (allowedMcpTool && scope?.planMode && typeof name === 'string' && name !== 'tool_search') {
+    const { targetName, targetArgs } = unwrapMcpTarget(name, raw);
+    if (targetName === 'tool_call' || targetName === 'tool_search' || !tools.has(targetName) || !allowsPlanningTool(targetName, targetArgs)) {
+      allowedMcpTool = false;
+    }
+  }
   const kind = allowedRead || allowedMcpTool ? 'allow_once' : 'reject_once';
   const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string');
   return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
@@ -363,6 +440,11 @@ export async function runAntigravityTurn(turn: Turn) {
     let promptAccepted = false;
     let toolActivity = 0;
     let toolActivityAtLastText = 0;
+    let completedClientReads = 0;
+    let rejectedPermissions = 0;
+    let failedToolCalls = 0;
+    const planMode = context ? planModeForContext(context) : false;
+    const servedClientReadPaths = new Set<string>();
     const completedTools = new Set<string>();
     const pendingTools = new Set<ReturnType<NativeMcpTool['execute']>>();
     const acceptPrompt = () => {
@@ -383,6 +465,8 @@ export async function runAntigravityTurn(turn: Turn) {
           if (typeof result === 'string' || !result.isError) {
             const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(args) ?? '').digest('hex');
             completedTools.add(key);
+          } else {
+            failedToolCalls++;
           }
           return result;
         } finally {
@@ -401,6 +485,7 @@ export async function runAntigravityTurn(turn: Turn) {
       cwd: runtimeWorkspace.cwd,
       allowedRoots,
       allowedFiles: allowedAttachmentFiles,
+      planMode,
     };
     const bridge = await openNativeMcp(definitions, signal, {
       exposure: 'deferred-proxy',
@@ -420,15 +505,35 @@ export async function runAntigravityTurn(turn: Turn) {
         systemPromptAppend: fullInstruction || undefined,
         mcpServers: bridge ? [acpNativeMcp(bridge)] : [],
         additionalDirectories: extraDirectories,
-        readToolSchema: (directory, request) => readAntigravityClientTextFile({
-          cwd: runtimeWorkspace!.cwd,
-          allowedRoots,
-          allowedFiles: allowedAttachmentFiles,
-          schemaDirectory: directory,
-          request,
-          tools,
-        }),
-        onPermission: (params, directory) => antigravityPermission(params, directory, tools, signal, permissionScope),
+        readToolSchema: async (directory, request) => {
+          const result = await readAntigravityClientTextFile({
+            cwd: runtimeWorkspace!.cwd,
+            allowedRoots,
+            allowedFiles: allowedAttachmentFiles,
+            schemaDirectory: directory,
+            request,
+            tools,
+          });
+          if (result !== undefined && !signal.aborted) {
+            if (typeof request.path === 'string' && request.path.trim()) {
+              servedClientReadPaths.add(normalizeReadKey(request.path, runtimeWorkspace!.cwd));
+            }
+            if (promptStarted) {
+              acceptPrompt();
+              completedClientReads++;
+              toolActivity++;
+            }
+          }
+          return result;
+        },
+        onPermission: (params, directory) => {
+          const decision = antigravityPermission(params, directory, tools, signal, permissionScope);
+          if (promptStarted && !signal.aborted && isAntigravityPermissionRejected(params, decision)) {
+            rejectedPermissions++;
+            toolActivity++;
+          }
+          return decision;
+        },
       },
       onUpdate(update) {
         if (!promptStarted || signal.aborted) return;
@@ -447,6 +552,20 @@ export async function runAntigravityTurn(turn: Turn) {
             acceptPrompt();
             toolActivity++;
             break;
+          case 'tool_call_update': {
+            acceptPrompt();
+            if (update.status === 'failed' || update.status === 'cancelled') {
+              const title = typeof update.title === 'string' ? update.title : '';
+              const target = update.locations?.[0]?.path ?? update.rawInput?.absolute_path ?? update.rawInput?.AbsolutePath ?? update.rawInput?.path;
+              const repairedRead = /client_view_file/i.test(title) && typeof target === 'string'
+                && servedClientReadPaths.has(normalizeReadKey(target, runtimeWorkspace!.cwd));
+              if (!repairedRead) {
+                failedToolCalls++;
+                toolActivity++;
+              }
+            }
+            break;
+          }
           case 'usage_update': {
             const { used, size } = update;
             if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size > 0) {
@@ -458,7 +577,7 @@ export async function runAntigravityTurn(turn: Turn) {
         }
       },
     }, async (client, { accountId, info, session, appended, spawnedAt }) => {
-      await setSessionMode(client, session, 'default');
+      await setSessionMode(client, session, planMode ? 'plan' : 'default');
       const current = await selectSessionModel(client, session, turn.model);
       await selectSessionThinking(client, current, turn.model, turn.thinking);
       if (bridge) {
@@ -486,6 +605,9 @@ export async function runAntigravityTurn(turn: Turn) {
           signal.throwIfAborted();
           previousStep = file ? antigravityStepIndex(file) : -1;
           const workBeforePrompt = completedTools.size;
+          const readsBeforePrompt = completedClientReads;
+          const rejectionsBeforePrompt = rejectedPermissions;
+          const failuresBeforePrompt = failedToolCalls;
           const textBeforePrompt = text.length;
           const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
           if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
@@ -510,20 +632,18 @@ export async function runAntigravityTurn(turn: Turn) {
           }
           usage = antigravityMeasuredUsage(result) ?? usage;
 
-          const reachedLimit = result.stopReason === 'max_turn_requests' || result.stopReason === 'max_tokens';
-          if (!reachedLimit && result.stopReason !== 'end_turn') {
-            throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
-          }
-          if (hasPendingInput()) break;
-          if (!reachedLimit && toolActivity === toolActivityAtLastText && text.slice(textBeforePrompt).trim()) break;
-
-          // The live session already contains completed tool results. Only send
-          // another prompt while work advances or once to recover an idle turn.
-          const progressed = completedTools.size > workBeforePrompt;
-          if (!progressed && continuedWithoutProgress) {
-            throw new AntigravityTurnFailure('Antigravity stopped before completing the response.');
-          }
-          continuedWithoutProgress = !progressed;
+          const decision = evaluateAntigravityPromptContinuation({
+            stopReason: result.stopReason,
+            hasPendingInput: hasPendingInput(),
+            promptTextAdded: text.slice(textBeforePrompt).trim().length > 0,
+            toolActivityChangedSinceLastText: toolActivity !== toolActivityAtLastText,
+            progressed: completedTools.size > workBeforePrompt || completedClientReads > readsBeforePrompt,
+            hadRejection: rejectedPermissions > rejectionsBeforePrompt,
+            hadFailedTool: failedToolCalls > failuresBeforePrompt,
+            continuedWithoutProgress,
+          });
+          continuedWithoutProgress = decision.nextContinuedWithoutProgress;
+          if (decision.action === 'break') break;
           continued = true;
           nextPrompt = [{ type: 'text', text: CONTINUE }];
         }
@@ -541,7 +661,11 @@ export async function runAntigravityTurn(turn: Turn) {
       }, usage => ({ usage }), signal);
       observeSubscriptionAccountUse('antigravity', accountId);
       recordAntigravityUsage(accountId, turn.model, usage, !turn.auxiliary);
-      return { text: text.trim(), usage: usage ? { ...usage, eterxUsageId: usageId } : undefined };
+      const finalText = text.trim();
+      if (!finalText && !hasPendingInput()) {
+        throw new AntigravityTurnFailure('Antigravity completed the turn without a text response.');
+      }
+      return { text: finalText, usage: usage ? { ...usage, eterxUsageId: usageId } : undefined };
     });
   } finally {
     controller.abort();
