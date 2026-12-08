@@ -33,14 +33,18 @@ function readPreferences(): Set<string> {
   }
 }
 
-export function getModelFastMode(selection: string): boolean | null {
+export function getModelFastMode(selection: string, fastOverride?: boolean): boolean | null {
   const preference = preferenceFor(selection);
-  return preference ? readPreferences().has(preference) : null;
+  if (!preference) return null;
+  if (typeof fastOverride === 'boolean') return fastOverride;
+  return readPreferences().has(preference);
 }
 
-export function readModelFastRequest(selection: string): string | null {
+export function readModelFastRequest(selection: string, fastOverride?: boolean): string | null {
   const preference = preferenceFor(selection);
-  return preference && readPreferences().has(preference) ? preference : null;
+  if (!preference) return null;
+  if (typeof fastOverride === 'boolean') return fastOverride ? preference : null;
+  return readPreferences().has(preference) ? preference : null;
 }
 
 export function setModelFastMode(selection: string, enabled: boolean): boolean {

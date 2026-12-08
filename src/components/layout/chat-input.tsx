@@ -248,7 +248,7 @@ export interface ChatInputProps {
   agentMode?: MainAgentMode;
   onModeChange?: (mode: MainAgentMode) => void;
   thinkingLevel?: MainAgentThinkingLevel;
-  onThinkingLevelChange?: (level: MainAgentThinkingLevel) => void;
+  onThinkingLevelChange?: (level: MainAgentThinkingLevel, userInitiated?: boolean) => void;
   pinnedItems?: any[];
   setPinnedItems?: React.Dispatch<React.SetStateAction<any[]>>;
   // ═══ Gemini Live Session ═══
@@ -300,6 +300,8 @@ export interface ChatInputProps {
   prepareManagedWorkspace?: boolean;
   chatModelSelection?: string;
   onModelSelectionChange?: (selection: string) => void;
+  fastMode?: boolean;
+  onFastModeChange?: (enabled: boolean | undefined) => void;
   onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription', provider?: SubscriptionProvider) => void;
   chatTitle?: string;
   chatUsage?: ReturnType<typeof summarizeChatUsage>;
@@ -896,6 +898,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   prepareManagedWorkspace = false,
   chatModelSelection: propChatModelSelection,
   onModelSelectionChange,
+  fastMode: propFastMode,
+  onFastModeChange,
   onOpenSettingsTab,
   chatTitle = 'New chat',
   chatUsage,
@@ -2396,7 +2400,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       : undefined;
   }, [activeThinkingOptions, normalizedActiveThinkingLevel]);
   const modelDisplayLabel = selectedModel?.label ?? 'Select a model';
-  const modelFastEnabled = selectedModel ? getModelFastMode(selectedModel.optionKey) === true : false;
+  const getEffectiveFastMode = useCallback((option: ChatModelOption | null) => {
+    if (!option) return null;
+    const supported = getModelFastMode(option.optionKey);
+    if (supported === null) return null;
+    if (option.optionKey === selectedModel?.optionKey && propFastMode !== undefined) {
+      return propFastMode;
+    }
+    return supported;
+  }, [propFastMode, selectedModel?.optionKey, storedModelSettings]);
+  const modelFastEnabled = getEffectiveFastMode(selectedModel) === true;
 
   // Normalize this composer's active level without rewriting model defaults.
   // Only an explicit thinking-level edit should persist a new default; a
@@ -2404,7 +2417,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   useEffect(() => {
     if (!selectedModel || !normalizedActiveThinkingLevel) return;
     if (normalizedActiveThinkingLevel !== normalizeMainAgentThinkingLevel(thinkingLevel)) {
-      onThinkingLevelChange(normalizedActiveThinkingLevel);
+      onThinkingLevelChange(normalizedActiveThinkingLevel, false);
     }
   }, [normalizedActiveThinkingLevel, onThinkingLevelChange, selectedModel, thinkingLevel]);
 
@@ -2423,7 +2436,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     setModelThinkingLevels(next);
     persistModelThinkingLevels(next);
     if (option.optionKey === selectedModel?.optionKey) {
-      onThinkingLevelChange(normalizedLevel);
+      onThinkingLevelChange(normalizedLevel, true);
     }
     emitModelSettingsUpdate({
       type: 'model-thinking-level-updated',
@@ -2434,9 +2447,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const handleModelFastChange = useCallback((option: ChatModelOption, enabled: boolean) => {
     if (!setModelFastMode(option.optionKey, enabled)) return;
+    if (option.optionKey === selectedModel?.optionKey) {
+      onFastModeChange?.(enabled);
+    }
     setStoredModelSettings(readStoredModelSettings());
     emitModelSettingsUpdate({ type: 'model-fast-mode-updated', modelKey: option.optionKey });
-  }, []);
+  }, [onFastModeChange, selectedModel?.optionKey]);
 
   useEffect(() => {
     const el = composerShellRef.current;
@@ -2576,8 +2592,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     if (onModelSelectionChange) {
       onModelSelectionChange(option.optionKey);
     }
+    onFastModeChange?.(undefined);
     if (nextThinkingLevel) {
-      onThinkingLevelChange(nextThinkingLevel);
+      onThinkingLevelChange(nextThinkingLevel, true);
     }
     if (modelSelectionScope === 'surface') {
       return;
@@ -2601,7 +2618,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     });
     syncRuntimeModelOverrides(nextOverrides);
     onModeChange(option.id);
-  }, [getEffectiveThinkingLevel, onThinkingLevelChange, modelSelectionScope, onModeChange, storedModelSettings.modelOverrides, onModelSelectionChange]);
+  }, [getEffectiveThinkingLevel, onFastModeChange, onThinkingLevelChange, modelSelectionScope, onModeChange, storedModelSettings.modelOverrides, onModelSelectionChange]);
   const controlPopoutVerticalClass = 'bottom-[calc(100%+8px)]';
   const pillPopoutVerticalClass = isEmptyHome ? 'bottom-full mb-2' : 'bottom-[calc(100%+72px)] mb-0';
   const contextUsageBreakdown = (contextUsage?.breakdownSource === 'serialized_payload' || contextUsage?.breakdown) && contextUsage?.breakdown
@@ -4083,7 +4100,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       providerLabels={MODEL_PROVIDER_LABEL}
                       getThinkingOptions={getThinkingLevelOptions}
                       getThinkingLevel={getEffectiveThinkingLevel}
-                      getFastMode={model => getModelFastMode(model.optionKey)}
+                      getFastMode={getEffectiveFastMode}
                       onSelectModel={selectChatModelOption}
                       onSelectThinking={handleModelThinkingChange}
                       onChangeFastMode={handleModelFastChange}

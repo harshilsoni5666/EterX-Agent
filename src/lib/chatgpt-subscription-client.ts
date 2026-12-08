@@ -141,9 +141,14 @@ export function codexModelFastAccount(modelId: string): string | null {
   return currentModels().some(model => model.id === modelId && model.fast) ? snapshot?.activeAccountId ?? null : null;
 }
 
-export function codexModelThinking(modelId: string): ModelThinkingCapabilities | null {
-  const model = currentModels().find(candidate => candidate.id === modelId);
-  if (!model) return null;
+export type CodexSubscriptionModelResolution = {
+  status: 'pending' | 'inactive' | 'available' | 'unavailable';
+  modelId?: string;
+  thinking?: ModelThinkingCapabilities | null;
+  fastSupported?: boolean;
+};
+
+function buildCodexModelThinking(model: ChatGptModel): ModelThinkingCapabilities {
   const wireValues: ModelThinkingCapabilities['wireValues'] = {};
   for (const effort of model.efforts) {
     const level = normalizeAdvertisedThinkingLevel(effort);
@@ -151,11 +156,48 @@ export function codexModelThinking(modelId: string): ModelThinkingCapabilities |
   }
   const defaultLevel = normalizeAdvertisedThinkingLevel(model.defaultEffort) ?? undefined;
   return {
-    provider: 'codex', modelId, source: 'provider', kind: 'effort',
+    provider: 'codex', modelId: model.id, source: 'provider', kind: 'effort',
     parameter: 'reasoning_effort', wireValues,
     levels: Object.keys(wireValues) as MainAgentThinkingLevel[],
     ...(defaultLevel ? { defaultLevel } : {}),
   };
+}
+
+export function resolveCodexSubscriptionModel(
+  requestedModel: string,
+  stateSnapshot: ChatGptSubscriptionState | null = snapshot,
+  hasBridge = Boolean(getDesktopSubscription()),
+): CodexSubscriptionModelResolution {
+  const target = String(requestedModel || '').trim();
+  if (!target || !hasBridge) return { status: 'inactive' };
+  if (!stateSnapshot) return { status: 'pending' };
+  if (!stateSnapshot.available || stateSnapshot.status !== 'connected') {
+    return { status: 'inactive' };
+  }
+  const models = stateSnapshot.models;
+  if (!models.length) {
+    if ((!stateSnapshot.catalogReady || stateSnapshot.refreshing) && !stateSnapshot.catalogError) {
+      return { status: 'pending' };
+    }
+    return { status: 'unavailable' };
+  }
+  const matched = models.find(model => model.id === target)
+    ?? models.find(model => model.id.toLowerCase() === target.toLowerCase());
+  if (matched) {
+    return {
+      status: 'available',
+      modelId: matched.id,
+      thinking: buildCodexModelThinking(matched),
+      fastSupported: matched.fast,
+    };
+  }
+  if (stateSnapshot.refreshing) return { status: 'pending' };
+  return { status: 'unavailable' };
+}
+
+export function codexModelThinking(modelId: string): ModelThinkingCapabilities | null {
+  const model = currentModels().find(candidate => candidate.id === modelId);
+  return model ? buildCodexModelThinking(model) : null;
 }
 
 export function codexThinkingCatalog(): Record<string, ModelThinkingCapabilities> {
