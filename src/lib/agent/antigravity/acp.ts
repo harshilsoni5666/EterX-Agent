@@ -38,7 +38,7 @@ type ClientOptions = {
   onUpdate?: (update: any, meta?: any) => void;
   onPromptComplete?: (method: string, params: any) => AcpPromptResult | undefined;
   onPermission?: (params: any) => Promise<unknown>;
-  onReadTextFile?: (params: AcpReadTextFile) => { content: string } | undefined;
+  onReadTextFile?: (params: AcpReadTextFile) => Promise<{ content: string } | undefined> | { content: string } | undefined;
 };
 
 const CANCELLED = { outcome: { outcome: 'cancelled' } };
@@ -176,9 +176,14 @@ export class AntigravityAcpClient {
             () => this.write({ id, result: CANCELLED }),
           );
         } else if (message.method === 'fs/read_text_file' && forSession && this.options.onReadTextFile) {
-          const result = this.options.onReadTextFile(params);
-          if (result) this.write({ id, result });
-          else this.write({ id, error: { code: -32602, message: 'Use the EterX workspace tools to read files.' } });
+          const readFile = this.options.onReadTextFile;
+          void Promise.resolve().then(() => readFile(params)).then(
+            result => {
+              if (result) this.write({ id, result });
+              else this.write({ id, error: { code: -32602, message: 'Path is outside the workspace or unreadable as UTF-8 text.' } });
+            },
+            () => this.write({ id, error: { code: -32602, message: 'Could not read requested workspace file.' } }),
+          );
         } else {
           this.write({ id, error: { code: -32601, message: 'This ACP client does not provide that capability.' } });
         }
@@ -322,12 +327,15 @@ export class AntigravityAcpClient {
     return { ...raw, agentInfo, agentCapabilities };
   }
 
-  async newSession({ mcpServers = [], meta }: {
+  async newSession({ mcpServers = [], additionalDirectories, meta }: {
     mcpServers?: AcpHttpMcpServer[];
+    additionalDirectories?: string[];
     meta?: Record<string, unknown>;
   } = {}) {
     const session = await this.request('session/new', {
-      cwd: this.options.cwd, mcpServers,
+      cwd: this.options.cwd,
+      mcpServers,
+      ...(additionalDirectories?.length ? { additionalDirectories } : {}),
       ...(meta && { _meta: meta }),
     });
     if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error(this.name + ' did not open a session.');

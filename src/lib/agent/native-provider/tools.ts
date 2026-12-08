@@ -13,11 +13,18 @@ export type NativeMcpTool = {
   inputSchema: Record<string, any>;
   execute(args: unknown): Promise<string | NativeMcpResult>;
 };
-export type NativeMcp = { url: string; authorization: string; toolNames: string[]; dispose(): void };
+export type NativeMcp = {
+  url: string;
+  authorization: string;
+  toolNames: string[];
+  waitForToolsList(timeoutMs?: number): Promise<boolean>;
+  dispose(): void;
+};
 
 export type NativeMcpOptions = {
   exposure?: 'direct' | 'deferred-proxy';
   maxProxySchemaBytes?: number;
+  directToolNames?: readonly string[];
 };
 
 const DEFAULT_MAX_PROXY_SCHEMA_BYTES = 8_000;
@@ -103,9 +110,16 @@ function buildDeferredProxyTools(
   tools: readonly NativeMcpTool[],
   execute: (tool: NativeMcpTool, args: unknown) => Promise<string | NativeMcpResult>,
   maxProxySchemaBytes: number,
+  directToolNames?: readonly string[],
 ): NativeMcpTool[] {
+  const directSet = new Set(directToolNames ?? []);
+  const directTools = directSet.size > 0 ? tools.filter(tool => directSet.has(tool.name)) : [];
+  if (directTools.length === tools.length && directTools.length > 0) {
+    return directTools;
+  }
   const targetIndex = new Map(tools.map(tool => [tool.name, tool]));
   return [
+    ...directTools,
     {
       name: 'tool_search',
       description: 'Search available EterX tools by name or keyword to inspect their parameter schemas before calling tool_call.',
@@ -122,6 +136,12 @@ function buildDeferredProxyTools(
       async execute(rawArgs: unknown) {
         const args = rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : {};
         const name = typeof args.name === 'string' ? args.name.trim() : '';
+        if (name === 'tool_search' || name === 'tool_call') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Cannot invoke ${JSON.stringify(name)} via tool_call.` }],
+          };
+        }
         const target = name ? targetIndex.get(name) : undefined;
         if (!target) {
           return {
@@ -165,14 +185,31 @@ export async function openNativeMcp(
   // The incoming HTTP request does not own the chat's approval scope.
   const execute = AsyncResource.bind((tool: NativeMcpTool, args: unknown) => tool.execute(args));
   const exposedTools = options?.exposure === 'deferred-proxy'
-    ? buildDeferredProxyTools(tools, execute, options.maxProxySchemaBytes ?? DEFAULT_MAX_PROXY_SCHEMA_BYTES)
+    ? buildDeferredProxyTools(
+        tools,
+        execute,
+        options.maxProxySchemaBytes ?? DEFAULT_MAX_PROXY_SCHEMA_BYTES,
+        options.directToolNames,
+      )
     : tools;
   const index = new Map(exposedTools.map(tool => [tool.name, tool]));
+  let toolsListed = false;
+  let resolveToolsList: (() => void) | undefined;
+  const toolsListPromise = new Promise<void>(resolve => { resolveToolsList = resolve; });
+  const markToolsListed = () => {
+    if (toolsListed) return;
+    toolsListed = true;
+    resolveToolsList?.();
+  };
   const server = createServer(async (request, response) => {
     function reply(status: number, body?: unknown) {
       if (response.destroyed) return;
       response.writeHead(status, { 'Cache-Control': 'no-store', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) });
       response.end(body === undefined ? undefined : JSON.stringify(body));
+    }
+    if (!signal.aborted && request.method === 'GET' && request.url?.startsWith('/.well-known/')) {
+      reply(404);
+      return;
     }
     if (signal.aborted || request.url !== '/mcp' || request.headers.authorization !== authorization || request.headers.origin) {
       reply(403);
@@ -197,8 +234,10 @@ export async function openNativeMcp(
           ? rpc.params.protocolVersion : '2025-11-25';
         respond({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: 'eterx', version: '1.0.0' } });
       } else if (rpc.method === 'ping') respond({});
-      else if (rpc.method === 'tools/list') respond({ tools: exposedTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
-      else if (rpc.method === 'tools/call') {
+      else if (rpc.method === 'tools/list') {
+        respond({ tools: exposedTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+        markToolsListed();
+      } else if (rpc.method === 'tools/call') {
         const tool = index.get(rpc.params?.name);
         if (!tool) { reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Unknown EterX tool.' } }); return; }
         try {
@@ -227,7 +266,23 @@ export async function openNativeMcp(
   signal.addEventListener('abort', dispose, { once: true });
   const port = (server.address() as AddressInfo).port;
   if (signal.aborted) { dispose(); signal.throwIfAborted(); }
-  return { url: 'http://127.0.0.1:' + port + '/mcp', authorization, toolNames: [...index.keys()], dispose };
+  const waitForToolsList = (timeoutMs = 5_000) => {
+    if (toolsListed) return Promise.resolve(true);
+    if (signal.aborted || closed) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => {
+      const done = (ready: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        resolve(ready);
+      };
+      const onAbort = () => done(false);
+      const timer = setTimeout(() => done(toolsListed), timeoutMs);
+      timer.unref();
+      signal.addEventListener('abort', onAbort, { once: true });
+      void toolsListPromise.then(() => done(true));
+    });
+  };
+  return { url: 'http://127.0.0.1:' + port + '/mcp', authorization, toolNames: [...index.keys()], waitForToolsList, dispose };
 }
 
 export const acpNativeMcp = (bridge: NativeMcp) =>

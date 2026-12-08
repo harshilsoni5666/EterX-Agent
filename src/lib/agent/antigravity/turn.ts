@@ -11,10 +11,14 @@ import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provi
 import { NativeProviderTurnFailure } from '../native-provider/types';
 import type { ProjectContext } from '../schemas';
 import { schemaUsageDescription } from '../tools/registry';
-import { getRuntimeWorkspaceRoot } from '../workspace/path_resolver';
-import type { AcpReadTextFile } from './acp';
+import { getRuntimeWorkspaceRoot, hasRuntimeWorkspaceContext } from '../workspace/path_resolver';
+import {
+  canReadAntigravityClientFile,
+  readAntigravityClientTextFile,
+  readAntigravityToolSchema,
+} from './client-files';
 import { recordAntigravityUsage, withAntigravitySession } from './provider';
-import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace } from './profiles';
+import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace, waitForAntigravityMcpReady } from './profiles';
 import { modelThinking, selectSessionModel, selectSessionThinking, setSessionMode } from './session-config';
 import {
   antigravityStepIndex,
@@ -60,11 +64,51 @@ const TEXT_EXT = /\.(?:md|txt|jsonl|toml|csv|tsv|tsx?|jsx?|mjs|cjs|html|css|py|g
 
 export class AntigravityTurnFailure extends NativeProviderTurnFailure {}
 
-const DEFERRED_PROXY_GUIDANCE = [
-  'EterX tools are exposed behind `tool_search` and `tool_call` on the `eterx` MCP server.',
-  'Always call `tool_search` first to discover exact tool names and parameter schemas before calling `tool_call({ name, arguments })`.',
-  'Treat the provider working directory as internal runtime storage; EterX tools already operate on the selected workspace.',
-].join(' ');
+export { canReadAntigravityClientFile, readAntigravityClientTextFile, readAntigravityToolSchema };
+
+export const ANTIGRAVITY_CORE_TOOLS = [
+  'workspace_workbench',
+  'workspace_edit_file',
+  'workspace_run_command',
+  'spawn_sub_agent',
+  'ask_user',
+] as const;
+
+function buildAntigravityGuidance(input: {
+  tools: ReadonlyMap<string, NativeMcpTool>;
+  exposedToolNames: readonly string[];
+  workspaceCwd: string;
+  isolatedWorkspace: boolean;
+  additionalDirectories: readonly string[];
+}): string {
+  if (!input.tools.size) {
+    return 'Answer from the conversation and supplied attachments. This request has no EterX tools.';
+  }
+  const exposedSet = new Set(input.exposedToolNames);
+  const directTools = ANTIGRAVITY_CORE_TOOLS.filter(name => exposedSet.has(name));
+  const hasDeferred = exposedSet.has('tool_search') && exposedSet.has('tool_call');
+  const directSet = new Set<string>(directTools);
+  const deferredNames = [...input.tools.keys()].filter(name => !directSet.has(name));
+
+  const lines = [
+    input.isolatedWorkspace
+      ? `You are running inside an isolated scratch working directory (${input.workspaceCwd}) because no workspace folder is selected.`
+      : `Your active EterX workspace root is ${input.workspaceCwd}.${input.additionalDirectories.length ? ` Additional workspace roots: ${input.additionalDirectories.join(', ')}.` : ''}`,
+    'Inspect workspace files with `client_view_file` or EterX workspace tools rooted at that workspace.',
+    'Never fabricate file contents, tool outputs, command results, or test outcomes; report exact errors or denials directly.',
+  ];
+  if (directTools.length) {
+    lines.push(`Core EterX tools attached directly on the \`${ANTIGRAVITY_AGENT}\` MCP server (${directTools.length}): ${directTools.join(', ')}. Call them directly with their exact schemas.`);
+  }
+  if (hasDeferred && deferredNames.length) {
+    lines.push(
+      `Remaining EterX tools (${deferredNames.length}) are exposed on the \`${ANTIGRAVITY_AGENT}\` MCP server via \`tool_search\` and \`tool_call\`.`,
+      'Call `tool_search` first to inspect exact tool names and parameter schemas, then invoke them via `tool_call({ name, arguments })`.',
+      `Additional EterX tools discoverable via \`tool_search\`: ${deferredNames.join(', ')}.`,
+    );
+  }
+  return lines.join('\n\n');
+}
 
 export function antigravityInputSchema(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(antigravityInputSchema);
@@ -234,43 +278,42 @@ export function antigravityMeasuredUsage(response: any) {
   return Object.keys(usage).length ? usage : undefined;
 }
 
-export function antigravityPermission(params: any, schemaDirectory: string, tools: ReadonlyMap<string, NativeMcpTool>, signal: AbortSignal) {
+export type AntigravityPermissionScope = {
+  cwd?: string | null;
+  allowedRoots?: readonly string[];
+  allowedFiles?: readonly string[];
+};
+
+export function antigravityPermission(
+  params: any,
+  schemaDirectory: string,
+  tools: ReadonlyMap<string, NativeMcpTool>,
+  signal: AbortSignal,
+  scope?: AntigravityPermissionScope,
+) {
   if (signal.aborted) return CANCELLED;
   const call = params?.toolCall;
   const raw = call?.rawInput;
-  const title = typeof call?.title === 'string' ? call.title : '';
+  const title = typeof call?.title === 'string' ? call.title.trim() : '';
   const name = raw?.ServerName === ANTIGRAVITY_AGENT ? raw.ToolName
     : raw?.server === ANTIGRAVITY_AGENT ? (raw.tool ?? raw.ToolName)
-      : /^(?:Run(?:ning)?|MCP Tool(?::|\s)+)\s*mcp_eterx_([a-zA-Z0-9_.-]+)\??$/.exec(title)?.[1]
+      : /^(?:Run(?:ning)?|MCP Tool(?::|\s)+)\s*mcp_eterx_([a-zA-Z0-9_.-]+)\??$/i.exec(title)?.[1]
         ?? (title.startsWith('MCP Tool') && (raw?.ServerName === ANTIGRAVITY_AGENT || raw?.server === ANTIGRAVITY_AGENT) ? (raw?.ToolName ?? raw?.tool) : undefined);
-  const requestedPath = call?.locations?.[0]?.path ?? raw?.absolute_path ?? raw?.AbsolutePath ?? raw?.path;
-  const schemaRead = /^Run(?:ning)? client_view_file\??$/.test(title) &&
-    readAntigravityToolSchema(schemaDirectory, { path: requestedPath }, tools);
+  const requestedPath = call?.locations?.[0]?.path ?? raw?.absolute_path ?? raw?.AbsolutePath ?? raw?.path ?? raw?.file_path;
+  const isReadRequest = /^Run(?:ning)?\s+client_view_file\??$/i.test(title) || (call?.kind === 'read' && !name);
+  const allowedRead = isReadRequest && canReadAntigravityClientFile({
+    cwd: scope?.cwd,
+    allowedRoots: scope?.allowedRoots ?? [],
+    allowedFiles: scope?.allowedFiles,
+    schemaDirectory,
+    requestPath: requestedPath,
+    tools,
+  });
   // The MCP server enforces live EterX controls for every invocation.
   const allowedMcpTool = typeof name === 'string' && (tools.has(name) || ((name === 'tool_search' || name === 'tool_call') && tools.size > 0));
-  const kind = schemaRead || allowedMcpTool ? 'allow_once' : 'reject_once';
+  const kind = allowedRead || allowedMcpTool ? 'allow_once' : 'reject_once';
   const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string');
   return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
-}
-
-export function readAntigravityToolSchema(directory: string, request: AcpReadTextFile, tools: ReadonlyMap<string, NativeMcpTool>) {
-  if (typeof request.path !== 'string' || !path.isAbsolute(request.path)) return;
-  const resolvedDir = path.resolve(directory);
-  const resolvedReq = path.resolve(request.path);
-  const filename = path.relative(
-    process.platform === 'win32' ? resolvedDir.toLowerCase() : resolvedDir,
-    process.platform === 'win32' ? resolvedReq.toLowerCase() : resolvedReq,
-  );
-  if (!filename || filename.startsWith('..') || path.isAbsolute(filename) || filename.includes(path.sep) || !filename.endsWith('.json')) return;
-  const baseName = path.basename(resolvedReq, '.json');
-  const tool = tools.get(baseName);
-  if (!tool) return;
-  const text = JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema }, null, 2);
-  const { line, limit } = request;
-  if (line == null && limit == null) return { content: text };
-  if ((line != null && (!Number.isSafeInteger(line) || line < 1)) || (limit != null && (!Number.isSafeInteger(limit) || limit < 1))) return;
-  const start = (line ?? 1) - 1;
-  return { content: text.split('\n').slice(start, limit == null ? undefined : start + limit).join('\n') };
 }
 
 function extractSessionUpdateText(update: any): string {
@@ -295,12 +338,25 @@ export async function runAntigravityTurn(turn: Turn) {
   let runtimeWorkspace: Awaited<ReturnType<typeof prepareAntigravityTurnWorkspace>> | undefined;
   try {
     signal.throwIfAborted();
+    let selectedWorkspace: string | undefined;
+    const extraDirectories: string[] = [];
     if (context) {
       const workspace = getRuntimeWorkspaceRoot(context);
       const selection = context as ProjectContext & { workspacePath?: string; workspaceRoot?: string; paths?: unknown[] };
       if (selection.workspacePath || selection.workspaceRoot || selection.paths?.length) {
         if (!(await stat(workspace).catch(() => null))?.isDirectory()) throw new Error(`The selected EterX workspace is unavailable: ${workspace}`);
       } else await mkdir(workspace, { recursive: true, mode: 0o700 });
+      if (hasRuntimeWorkspaceContext(context)) selectedWorkspace = workspace;
+      if (Array.isArray(selection.paths)) {
+        const workspaceLower = path.resolve(workspace).toLowerCase();
+        for (const candidate of selection.paths) {
+          if (typeof candidate !== 'string' || !candidate.trim()) continue;
+          const resolved = path.resolve(candidate);
+          if ((process.platform === 'win32' ? resolved.toLowerCase() === workspaceLower : resolved === path.resolve(workspace))) continue;
+          const info = await stat(resolved).catch(() => null);
+          if (info?.isDirectory() && !extraDirectories.includes(resolved)) extraDirectories.push(resolved);
+        }
+      }
     }
     let text = '';
     let promptStarted = false;
@@ -336,18 +392,43 @@ export async function runAntigravityTurn(turn: Turn) {
       },
     }));
     const tools = new Map(definitions.map(tool => [tool.name, tool]));
-    const instruction = [turn.instruction, tools.size
-      ? `${DEFERRED_PROXY_GUIDANCE}\n\nAvailable EterX tools (${tools.size}): ${[...tools.keys()].join(', ')}.`
-      : 'Answer from the conversation and supplied attachments. This request has no EterX tools.'].join('\n\n');
-    runtimeWorkspace = await prepareAntigravityTurnWorkspace(instruction);
-    const bridge = await openNativeMcp(definitions, signal, { exposure: 'deferred-proxy' });
+    runtimeWorkspace = await prepareAntigravityTurnWorkspace(selectedWorkspace);
+    const allowedAttachmentFiles = (turn.attachments || [])
+      .map(file => (file.path && path.isAbsolute(file.path) ? path.resolve(file.path) : ''))
+      .filter(Boolean);
+    const allowedRoots = Array.from(new Set([runtimeWorkspace.cwd, ...extraDirectories].map(dir => path.resolve(dir))));
+    const permissionScope: AntigravityPermissionScope = {
+      cwd: runtimeWorkspace.cwd,
+      allowedRoots,
+      allowedFiles: allowedAttachmentFiles,
+    };
+    const bridge = await openNativeMcp(definitions, signal, {
+      exposure: 'deferred-proxy',
+      directToolNames: ANTIGRAVITY_CORE_TOOLS,
+    });
+    const guidance = buildAntigravityGuidance({
+      tools,
+      exposedToolNames: bridge?.toolNames ?? [],
+      workspaceCwd: runtimeWorkspace.cwd,
+      isolatedWorkspace: runtimeWorkspace.isolated,
+      additionalDirectories: extraDirectories,
+    });
+    const fullInstruction = [turn.instruction, guidance].filter(Boolean).join('\n\n');
     return await withAntigravitySession({
       cwd: runtimeWorkspace.cwd, signal,
       turn: {
-        systemPromptAppend: bridge ? DEFERRED_PROXY_GUIDANCE : undefined,
+        systemPromptAppend: fullInstruction || undefined,
         mcpServers: bridge ? [acpNativeMcp(bridge)] : [],
-        readToolSchema: (directory, request) => readAntigravityToolSchema(directory, request, tools),
-        onPermission: (params, directory) => antigravityPermission(params, directory, tools, signal),
+        additionalDirectories: extraDirectories,
+        readToolSchema: (directory, request) => readAntigravityClientTextFile({
+          cwd: runtimeWorkspace!.cwd,
+          allowedRoots,
+          allowedFiles: allowedAttachmentFiles,
+          schemaDirectory: directory,
+          request,
+          tools,
+        }),
+        onPermission: (params, directory) => antigravityPermission(params, directory, tools, signal, permissionScope),
       },
       onUpdate(update) {
         if (!promptStarted || signal.aborted) return;
@@ -376,13 +457,19 @@ export async function runAntigravityTurn(turn: Turn) {
           }
         }
       },
-    }, async (client, { accountId, info, session, appended }) => {
+    }, async (client, { accountId, info, session, appended, spawnedAt }) => {
       await setSessionMode(client, session, 'default');
       const current = await selectSessionModel(client, session, turn.model);
       await selectSessionThinking(client, current, turn.model, turn.thinking);
+      if (bridge) {
+        await Promise.allSettled([
+          bridge.waitForToolsList(5_000),
+          waitForAntigravityMcpReady(accountId, spawnedAt, signal, 1_500),
+        ]);
+      }
       const history = turn.history?.length ? `Earlier messages for context\n${JSON.stringify(turn.history)}\n\n` : '';
       const runtime = turn.runtimeContext ? `[RUNTIME CONTEXT UPDATE: run-context - REFERENCE DATA]\n${turn.runtimeContext}\n[END RUNTIME CONTEXT UPDATE: run-context]\n\n` : '';
-      const promptFallback = !appended ? `${instruction}\n\n` : '';
+      const promptFallback = !appended && fullInstruction ? `${fullInstruction}\n\n` : '';
       const prompt: Content[] = [{ type: 'text', text: `${promptFallback}${history}${runtime}Current request\n${turn.prompt}` }];
       prompt.push(...await attachmentBlocks(turn.attachments || [], info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
       const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {

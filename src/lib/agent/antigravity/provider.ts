@@ -14,7 +14,7 @@ import { cleanCliPath, findProviderCli, isLocalCliExecutable } from '../native-p
 import { AntigravityAcpClient, AntigravityRpcError, type AcpHttpMcpServer, type AcpReadTextFile } from './acp';
 import { installAntigravity, readAntigravityCliRelease, supportsAntigravity } from './installation';
 import {
-  ANTIGRAVITY_AGENT, antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
+  antigravityMcpSchemas, binDir, binary, hasProfileSignIn, nativeProfileArgs, nativeProfileHome, newAntigravityAccount, NO_MEDIA,
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
   type SavedAccount, type SavedAntigravity,
 } from './profiles';
@@ -191,7 +191,7 @@ function env(id: string): NodeJS.ProcessEnv {
     GEMINI_HOME: nativeProfileHome(id),
     AGY_ACP_FORCE_FILE_STORAGE: '1',
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1',
-    AGY_CLI_DISABLE_AUTO_UPDATE: '1',
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
     PYTHONUNBUFFERED: '1',
     // Older CLI releases use SSH detection to select profile-local storage.
     SSH_CONNECTION: '127.0.0.1 0 127.0.0.1 0',
@@ -215,7 +215,8 @@ function errorMessage(error: unknown, fallback: string): string {
 type TurnSetup = {
   systemPromptAppend?: string;
   mcpServers: AcpHttpMcpServer[];
-  readToolSchema: (directory: string, request: AcpReadTextFile) => { content: string } | undefined;
+  additionalDirectories?: string[];
+  readToolSchema: (directory: string, request: AcpReadTextFile) => Promise<{ content: string } | undefined> | { content: string } | undefined;
   onPermission: (params: any, schemaDirectory: string) => unknown;
 };
 type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0], 'cwd' | 'signal' | 'onUpdate'>;
@@ -223,10 +224,11 @@ type SessionOptions = Pick<ConstructorParameters<typeof AntigravityAcpClient>[0]
 function createClient(store: Runtime, id: string, { turn, ...options }: SessionOptions & { turn?: TurnSetup }) {
   // Each EterX session owns one dedicated ACP client process; omitting `--process-per-session`
   // avoids spawning a router + duplicate 1 GB PyInstaller worker for authenticate/session.
+  // Avoid passing a custom `--agent` profile here so agy 1.5+ attaches EterX's MCP server tools.
   return new AntigravityAcpClient({ ...options, command: binary(store.saved.binaryPath),
-    args: ['acp', ...nativeProfileArgs(id), ...(turn ? ['--agent', ANTIGRAVITY_AGENT] : [])],
+    args: ['acp', ...nativeProfileArgs(id)],
     env: env(id),
-    onReadTextFile: turn && ((request: AcpReadTextFile) => turn.readToolSchema(antigravityMcpSchemas(id), request)),
+    onReadTextFile: turn && (async (request: AcpReadTextFile) => turn.readToolSchema(antigravityMcpSchemas(id), request)),
     onPermission: turn && (async params => turn.onPermission(params, antigravityMcpSchemas(id))),
   });
 }
@@ -247,14 +249,17 @@ async function openClient(client: AntigravityAcpClient, id: string, turn: TurnSe
     throw new Error('Update the Antigravity runtime in Settings → Subscription to use EterX tools.');
   }
   const appended = info.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+  const supportsAdditionalDirectories = info.agentCapabilities?.sessionCapabilities?.additionalDirectories != null;
+  const spawnedAt = Date.now();
   // Antigravity 1.5.22+ omits `mcpCapabilities` in `initialize` yet accepts HTTP MCP servers in `session/new`.
   const session = await client.newSession({
     mcpServers: turn.mcpServers,
+    additionalDirectories: supportsAdditionalDirectories ? turn.additionalDirectories : undefined,
     meta: appended && turn.systemPromptAppend
       ? { antigravity: { systemPrompt: { append: turn.systemPromptAppend } } }
       : undefined,
   });
-  return { accountId: id, info, session, appended };
+  return { accountId: id, info, session, appended, spawnedAt };
 }
 
 export { openClient as openAntigravityClient };

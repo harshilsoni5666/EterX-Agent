@@ -59,6 +59,8 @@ async function main() {
       antigravityMeasuredUsage,
       antigravityPermission,
       antigravityTurnFailure,
+      canReadAntigravityClientFile,
+      readAntigravityClientTextFile,
       readAntigravityToolSchema,
     } = await import('../src/lib/agent/antigravity/turn');
     const {
@@ -70,23 +72,29 @@ async function main() {
     const { globalToolRegistry } = await import('../src/lib/agent/tools/registry');
     await import('../src/lib/agent/tools');
 
-    // 1. Workspace prep avoids nonexistent call_mcp_tool and prunes stale turn-* workspaces.
+    // 1. Workspace prep avoids custom agent.md lockout, reuses selected workspace, and prunes stale turn-* folders.
     {
-      const first = await prepareAntigravityTurnWorkspace('Follow EterX instructions.');
-      const agentFile = await readFile(path.join(first.cwd, '.agents', 'agents', ANTIGRAVITY_AGENT, 'agent.md'), 'utf8');
-      assert.ok(agentFile.includes('tools: [view_file]'), 'agent.md should only enable valid built-in view_file');
-      assert.equal(agentFile.includes('call_mcp_tool'), false, 'must not reference unknown call_mcp_tool component');
-      assert.ok(agentFile.includes('Follow EterX instructions.'));
+      const first = await prepareAntigravityTurnWorkspace();
+      assert.equal(first.isolated, true);
+      assert.equal(existsSync(path.join(first.cwd, '.agents', 'agents', ANTIGRAVITY_AGENT, 'agent.md')), false, 'must not generate custom agent.md that hides MCP tools');
 
       const stale = path.join(path.dirname(first.cwd), 'turn-stale-cleanup');
       await mkdir(stale, { recursive: true });
       const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60_000);
       await utimes(stale, twoDaysAgo, twoDaysAgo);
 
-      const second = await prepareAntigravityTurnWorkspace('Next turn.');
+      const second = await prepareAntigravityTurnWorkspace();
       await new Promise(resolve => setTimeout(resolve, 150));
       assert.equal(existsSync(stale), false, 'stale turn-* workspaces older than 24h should be pruned');
       assert.equal(existsSync(first.cwd), true, 'fresh turn workspaces should remain untouched');
+
+      const pinnedDir = path.join(dataDir, 'pinned-workspace');
+      await mkdir(pinnedDir, { recursive: true });
+      const pinned = await prepareAntigravityTurnWorkspace(pinnedDir);
+      assert.equal(pinned.isolated, false);
+      assert.equal(pinned.cwd, path.resolve(pinnedDir));
+      await pinned.dispose();
+      assert.equal(existsSync(pinnedDir), true, 'disposing non-isolated workspace must never remove user workspace');
 
       await first.dispose();
       await second.dispose();
@@ -314,16 +322,28 @@ async function main() {
       assert.ok((compact.matches[0].parameterNames as string[]).includes('field_0'));
 
       const mcpController = new AbortController();
-      const mcp = await openNativeMcp(coreMcpTools, mcpController.signal, { exposure: 'deferred-proxy' });
+      const mcp = await openNativeMcp(coreMcpTools, mcpController.signal, {
+        exposure: 'deferred-proxy',
+        directToolNames: ['workspace_workbench', 'workspace_edit_file'],
+      });
       assert.ok(mcp);
       try {
-        assert.deepEqual(mcp.toolNames, ['tool_search', 'tool_call']);
+        assert.deepEqual(mcp.toolNames, ['workspace_edit_file', 'workspace_workbench', 'tool_search', 'tool_call']);
         const unauthorized = await fetch(mcp.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         assert.equal(unauthorized.status, 403);
+        const wellKnown = await fetch(mcp.url.replace('/mcp', '/.well-known/oauth-authorization-server'));
+        assert.equal(wellKnown.status, 404);
 
         const listed = await postMcp(mcp.url, mcp.authorization, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
         assert.equal(listed.status, 200);
-        assert.deepEqual(listed.json.result.tools.map((t: any) => t.name), ['tool_search', 'tool_call']);
+        assert.deepEqual(listed.json.result.tools.map((t: any) => t.name), ['workspace_edit_file', 'workspace_workbench', 'tool_search', 'tool_call']);
+        assert.equal(await mcp.waitForToolsList(1_000), true);
+
+        const recursiveProxy = await postMcp(mcp.url, mcp.authorization, {
+          jsonrpc: '2.0', id: 10, method: 'tools/call',
+          params: { name: 'tool_call', arguments: { name: 'tool_search', arguments: {} } },
+        });
+        assert.equal(recursiveProxy.json.result.isError, true);
 
         const searched = await postMcp(mcp.url, mcp.authorization, {
           jsonrpc: '2.0', id: 2, method: 'tools/call',
@@ -388,6 +408,42 @@ async function main() {
         { outcome: { outcome: 'selected', optionId: 'deny' } },
       );
       assert.equal(readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'sub', 'workspace_workbench.json') }, toolMap), undefined);
+
+      // Workspace-scoped client file reads, BOM handling, line slicing, attachment whitelist, and traversal guards.
+      const wsDir = path.join(dataDir, 'ws-files');
+      const outsideDir = path.join(dataDir, 'outside-secret');
+      await mkdir(path.join(wsDir, 'sub'), { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      await writeFile(path.join(wsDir, 'package.json'), '\ufeffline1\nline2\nline3\n', 'utf8');
+      await writeFile(path.join(outsideDir, 'secret.txt'), 'nope', 'utf8');
+      const attachedFile = path.join(outsideDir, 'attached.txt');
+      await writeFile(attachedFile, 'allowed-attachment', 'utf8');
+      await writeFile(path.join(wsDir, 'binary.bin'), Buffer.from([0x61, 0x00, 0x62]));
+
+      const scope = { cwd: wsDir, allowedRoots: [wsDir], allowedFiles: [attachedFile] };
+      assert.deepEqual(
+        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { path: 'package.json' } } }, schemaDir, toolMap, AbortSignal.timeout(1000), scope),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.equal(canReadAntigravityClientFile({ ...scope, schemaDirectory: schemaDir, requestPath: attachedFile, tools: toolMap }), true);
+      assert.equal(canReadAntigravityClientFile({ ...scope, schemaDirectory: schemaDir, requestPath: path.join(outsideDir, 'secret.txt'), tools: toolMap }), false);
+
+      assert.deepEqual(
+        await readAntigravityClientTextFile({ ...scope, schemaDirectory: schemaDir, request: { path: 'package.json', line: 2, limit: 1 }, tools: toolMap }),
+        { content: 'line2' },
+      );
+      assert.deepEqual(
+        await readAntigravityClientTextFile({ ...scope, schemaDirectory: schemaDir, request: { path: attachedFile }, tools: toolMap }),
+        { content: 'allowed-attachment' },
+      );
+      assert.equal(
+        await readAntigravityClientTextFile({ ...scope, schemaDirectory: schemaDir, request: { path: 'binary.bin' }, tools: toolMap }),
+        undefined,
+      );
+      assert.equal(
+        await readAntigravityClientTextFile({ ...scope, schemaDirectory: schemaDir, request: { path: path.join(wsDir, '..', 'outside-secret', 'secret.txt') }, tools: toolMap }),
+        undefined,
+      );
 
       const configUpdates: Array<{ configId: string; value: string }> = [];
       const mockConfigClient = {

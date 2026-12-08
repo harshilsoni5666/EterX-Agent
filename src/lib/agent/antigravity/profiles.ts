@@ -99,18 +99,52 @@ export async function prepareAntigravityProfile(id: string) {
   await Promise.all([mkdir(directory, { recursive: true, mode: 0o700 }), mkdir(setupWorkspace(), { recursive: true, mode: 0o700 })]);
   const filename = path.join(directory, 'settings.json');
   const previous = await readManagedFile(filename);
-  let saved: unknown;
-  try { saved = previous && JSON.parse(previous); } catch { /* Recover the app-managed settings. */ }
-  const schemaDirectory = antigravityMcpSchemas(id).replaceAll('\\', '/');
-  const contents = JSON.stringify({
-    ...(saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}),
-    auth: { type: 'oauth-personal' }, agentMode: '', toolPermission: 'request-review', allowNonWorkspaceAccess: false,
-    permissions: {
-      deny: ['command(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)'],
-      allow: [`read_file(${schemaDirectory})`, `mcp(${ANTIGRAVITY_AGENT}/*)`],
-    },
-  });
+  let saved: Record<string, unknown> = {};
+  try {
+    const parsed = previous ? JSON.parse(previous) : null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rest = { ...parsed } as Record<string, unknown>;
+      // Remove legacy EterX permission/agent overrides that blocked workspace reads and MCP tools.
+      delete rest.agentMode;
+      delete rest.toolPermission;
+      delete rest.allowNonWorkspaceAccess;
+      delete rest.permissions;
+      saved = rest;
+    }
+  } catch { /* Recover the app-managed settings. */ }
+  const contents = JSON.stringify({ ...saved, auth: { type: 'oauth-personal' } });
   if (contents !== previous) await replaceFile(filename, contents);
+}
+
+/**
+ * agy preloads session MCP servers asynchronously after `session/new`, writing schema
+ * files under `antigravity-acp/mcp/<server>/`. Wait briefly before the first prompt.
+ */
+export async function waitForAntigravityMcpReady(
+  id: string,
+  spawnedAt: number,
+  signal: AbortSignal,
+  timeoutMs = 5_000,
+): Promise<boolean> {
+  const mcpDir = antigravityMcpSchemas(id);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (signal.aborted) return false;
+    const info = await stat(mcpDir).catch(() => null);
+    if (info && info.mtimeMs >= spawnedAt - 50) return true;
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, 100);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+  return false;
 }
 
 const STALE_SESSION_MS = 24 * 60 * 60_000;
@@ -126,36 +160,27 @@ async function pruneStaleTurnWorkspaces(sessionsDir: string) {
   }));
 }
 
-export async function prepareAntigravityTurnWorkspace(instruction: string) {
-  // Workspace tools get their real working directory from EterX. Keeping ACP
-  // here also prevents it from discovering a project's hooks and MCP servers.
+export async function prepareAntigravityTurnWorkspace(preferredWorkspace?: string) {
   const sessions = path.join(root(), 'sessions');
   await mkdir(sessions, { recursive: true, mode: 0o700 });
   void pruneStaleTurnWorkspaces(sessions);
+
+  if (preferredWorkspace && path.isAbsolute(preferredWorkspace)) {
+    const info = await stat(preferredWorkspace).catch(() => null);
+    if (info?.isDirectory()) {
+      return {
+        cwd: path.resolve(preferredWorkspace),
+        isolated: false,
+        dispose: async () => undefined,
+      };
+    }
+  }
+
+  // Fallback isolated directory for non-workspace auxiliary prompts; do not write a custom
+  // `.agents/agents/eterx/agent.md` restricting `tools`, which strips MCP tools on agy 1.5+.
   const cwd = await mkdtemp(path.join(sessions, 'turn-'));
   const dispose = () => rm(cwd, { recursive: true, force: true, maxRetries: 2 }).catch(() => undefined);
-  const directory = path.join(cwd, '.agents', 'agents', ANTIGRAVITY_AGENT);
-  const contents = [
-    '---',
-    `name: ${ANTIGRAVITY_AGENT}`,
-    'description: EterX conversation runtime',
-    'mainAgent: true',
-    'subagent: false',
-    'commandExecutionPolicy: off',
-    // Restrict built-ins to schema/file viewing; `call_mcp_tool` does not exist in agy's registry.
-    'tools: [view_file]',
-    '---',
-    instruction,
-    '',
-  ].join('\n');
-  try {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    await writeFile(path.join(directory, 'agent.md'), contents, { flag: 'wx', mode: 0o600 });
-    return { cwd, dispose };
-  } catch (error) {
-    await dispose();
-    throw error;
-  }
+  return { cwd, isolated: true, dispose };
 }
 
 export function antigravityUsageFile(id: string, sessionId: string) {
