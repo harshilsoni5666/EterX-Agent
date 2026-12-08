@@ -30,6 +30,13 @@ export const SUBSCRIPTION_PROVIDER_NAMES: Record<SubscriptionProvider, string> =
 };
 export const isNativeSessionProvider = (value: unknown): value is NativeSessionProvider =>
   value === 'antigravity' || isNativeProvider(value);
+export const isSubscriptionProvider = (value: unknown): value is SubscriptionProvider =>
+  value === 'codex' || isNativeSessionProvider(value);
+export function normalizeSubscriptionProvider(value: unknown): SubscriptionProvider | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.trim().toLowerCase();
+  return isSubscriptionProvider(clean) ? clean : null;
+}
 
 export const NATIVE_PROVIDER_THINKING_PARAMETER: Record<NativeProvider, ModelThinkingParameter> = {
   cursor: 'reasoning_effort',

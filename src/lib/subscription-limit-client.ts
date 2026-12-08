@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useAntigravity } from './antigravity-client';
 import { useChatGptSubscription } from './chatgpt-subscription-client';
 import { appStorage, subscribeAppStorageKeys } from './client-storage';
 import { useNativeProviders } from './native-provider-client';
 import { NATIVE_PROVIDERS, type SubscriptionProvider } from './native-provider-contract';
+import { remainingPercent } from './usage/provider-limits';
 
 const ALERTS_KEY = 'eterx_subscription_limit_alerts';
 const UNKNOWN_RESET_TTL_MS = 15 * 60_000;
@@ -45,6 +47,7 @@ function activeNotice(
 
 export function useSubscriptionLimitNotices(enabled: boolean) {
   const codex = useChatGptSubscription();
+  const antigravity = useAntigravity();
   const native = useNativeProviders();
   const [clock, setClock] = useState(0);
   const notices = useMemo(() => {
@@ -57,6 +60,26 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
       activeNotice(notices, now, account.id, {
         provider: 'codex', accountLabel: account.label, kind: usage.status === 'plan-limit' ? 'plan' : 'request', observedAt: usage.observedAt,
       }, usage.retryAt);
+    }
+    for (const account of antigravity?.accounts ?? []) {
+      if (!account.connected) continue;
+      const previousLength = notices.length;
+      if (account.limit) {
+        activeNotice(notices, now, account.id, {
+          provider: 'antigravity', accountLabel: account.label, kind: account.limit.kind, observedAt: account.limit.observedAt,
+        }, account.limit.retryAt);
+      }
+      if (notices.length > previousLength || account.limits?.status !== 'ready') continue;
+      for (const window of account.limits.windows) {
+        if (remainingPercent(window.usedPercent) > 0) continue;
+        activeNotice(notices, now, account.id, {
+          provider: 'antigravity',
+          accountLabel: account.label,
+          kind: 'included',
+          window: window.modelFamily ? `${window.modelFamily} · ${window.label}` : window.label,
+          observedAt: account.limits.checkedAt,
+        }, window.resetsAt);
+      }
     }
     for (const provider of NATIVE_PROVIDERS) {
       for (const account of native?.providers[provider].accounts ?? []) {
@@ -76,7 +99,7 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
     }
     return [...new Map(notices.map(notice => [notice.id, notice])).values()].sort((a, b) => b.observedAt - a.observedAt);
   // The clock revision expires notices even when the provider remains idle.
-  }, [enabled, codex, native, clock]);
+  }, [enabled, codex, antigravity, native, clock]);
 
   useEffect(() => {
     if (!notices.length) return;

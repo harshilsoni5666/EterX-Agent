@@ -221,7 +221,11 @@ export async function POST(req: NextRequest) {
                   },
                 });
               }
-              send({ type: 'error', error: formatUnknownError(error, 'Direct chat failed.') });
+              send({
+                type: 'error',
+                error: formatUnknownError(error, 'Direct chat failed.'),
+                ...(error?.limitDetails && typeof error.limitDetails === 'object' ? { limitDetails: error.limitDetails } : {}),
+              });
             }
             close();
           })

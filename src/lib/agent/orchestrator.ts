@@ -711,6 +711,7 @@ export class AgentOrchestrator {
 
     let finalAnswer = "";
     let effectiveApiKey = leasedApiKey || '';
+    let limitDetails: Record<string, unknown> | undefined;
 
     try {
       // ═══════════════════════════════════════════════════════
@@ -1101,6 +1102,9 @@ export class AgentOrchestrator {
         console.log(`[Orchestrator] 🛑 Agent cancelled by user for ${ projectId.substring(0, 8) }...`);
       } else {
         finalAnswer = `Agent Execution Failed: ${ errMsg }`;
+        if (error?.limitDetails && typeof error.limitDetails === 'object') {
+          limitDetails = error.limitDetails as Record<string, unknown>;
+        }
         console.error(`[Orchestrator] 💥 Fatal error:`, errMsg);
         if (shouldPersistLongTermMemory) {
           globalMemoryManager.logError('orchestrator', errMsg, `Task: ${ userRequest }`);
@@ -1135,6 +1139,7 @@ export class AgentOrchestrator {
       responseComplete: true,
       mainTurnTerminal: true,
       status: finalAnswer === 'Stopped by user.' ? 'stopped' : success ? 'completed' : 'failed',
+      ...(limitDetails ? { limitDetails } : {}),
       data: { finalAnswer, success },
       timestamp: Date.now(),
     });
@@ -1259,6 +1264,7 @@ export class AgentOrchestrator {
       complexity,
       modelMode: effectiveMode,
       effectiveApiKey,
+      ...(limitDetails ? { limitDetails } : {}),
       ...(persistenceWarnings.length ? { warnings: [...new Set(persistenceWarnings)] } : {}),
     } as AgentResponse;
   }

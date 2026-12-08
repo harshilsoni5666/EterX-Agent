@@ -515,7 +515,10 @@ function NativeProviderLimits({
 }) {
   const state = useNativeProviders()?.providers[provider];
   const meta = NATIVE_PROVIDER_INFO[provider];
-  const accounts = state?.accounts.filter(account => account.connected) ?? [];
+  const accounts = useMemo(
+    () => state?.accounts.filter(account => account.connected) ?? [],
+    [state?.accounts],
+  );
   const [error, setError] = useState('');
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
