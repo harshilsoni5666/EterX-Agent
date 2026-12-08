@@ -3964,7 +3964,7 @@ const ControlActivityGroup = ({
         </span>
         <ActivityShimmer
           active={isActive}
-          className="min-w-0 flex-1 truncate text-[12.75px] font-medium tracking-[-0.01em] text-[#D5CFC7]"
+          className="min-w-0 mr-auto truncate text-[12.75px] font-medium tracking-[-0.01em] text-[#D5CFC7]"
         >
           {label}
         </ActivityShimmer>

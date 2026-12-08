@@ -148,6 +148,7 @@
 
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-sequence-heading {
   flex: 1 1 0;
+  container-type: inline-size;
   min-width: 0;
   max-width: none;
   height: auto;
@@ -160,12 +161,16 @@
 }
 
 :root[data-theme] .eterx-activity-panel .eterx-browser-activity-header > .eterx-activity-shimmer {
-  flex: 1 1 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-inline-end: auto;
   font: inherit !important;
 }
 
 .eterx-activity-shimmer {
-  --activity-shimmer-band: 4.5rem;
+  --activity-shimmer-width: 140px;
+  --activity-shimmer-band: clamp(18px, calc(var(--activity-shimmer-width) * 0.45), 80px);
+  --activity-shimmer-duration: 1.5s;
   position: relative;
   display: inline-block;
   overflow: hidden;
@@ -173,14 +178,19 @@
   color: var(--activity-live-ink, var(--eterx-ui-working-text));
 }
 
-/* Use the clipped heading width when the full command exceeds the row. */
+/* Measure against the visible heading box when a long command overflows. */
 .eterx-sequence-heading {
   position: relative;
 }
 
 .eterx-sequence-heading .eterx-activity-shimmer {
-  position: static;
+  position: relative;
   display: block;
+}
+
+.eterx-sequence-heading .eterx-activity-shimmer-overlay {
+  inset: 0 auto 0 0;
+  width: min(100%, 100cqi);
 }
 
 .eterx-activity-shimmer[data-shimmer-visible="true"] {
@@ -200,17 +210,19 @@
 .eterx-activity-shimmer-mask {
   --activity-shimmer-gradient: linear-gradient(
     to right,
-    transparent,
-    rgb(0 0 0 / 12%) 15%,
-    rgb(0 0 0 / 55%) 35%,
+    transparent 0%,
+    rgb(0 0 0 / 8%) 12%,
+    rgb(0 0 0 / 32%) 26%,
+    rgb(0 0 0 / 72%) 39%,
     black 50%,
-    rgb(0 0 0 / 55%) 65%,
-    rgb(0 0 0 / 12%) 85%,
-    transparent
+    rgb(0 0 0 / 72%) 61%,
+    rgb(0 0 0 / 32%) 74%,
+    rgb(0 0 0 / 8%) 88%,
+    transparent 100%
   );
   position: absolute;
   inset: 0 auto 0 calc(-1 * var(--activity-shimmer-band));
-  width: calc(100% + 2 * var(--activity-shimmer-band));
+  width: calc(100% + var(--activity-shimmer-band));
   -webkit-mask: var(--activity-shimmer-gradient) left / var(--activity-shimmer-band) 100% no-repeat;
   mask: var(--activity-shimmer-gradient) left / var(--activity-shimmer-band) 100% no-repeat;
   animation-name: eterx-activity-shimmer-sweep;
@@ -223,8 +235,8 @@
 
 .eterx-activity-shimmer-mask,
 .eterx-activity-shimmer-counter {
-  animation-duration: 2.2s;
-  animation-timing-function: steps(30);
+  animation-duration: var(--activity-shimmer-duration, 1.5s);
+  animation-timing-function: linear;
   animation-iteration-count: infinite;
   animation-play-state: var(--activity-shimmer-state, paused);
   will-change: var(--activity-shimmer-will-change, auto);
@@ -233,7 +245,7 @@
 
 .eterx-activity-shimmer-copy {
   display: block;
-  margin-inline: var(--activity-shimmer-band);
+  margin-left: var(--activity-shimmer-band);
   overflow: hidden;
   text-overflow: inherit;
   color: var(--activity-live-highlight, var(--eterx-ui-working-highlight));
@@ -431,7 +443,7 @@
   color: var(--foreground);
 }
 
-:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel :is(.eterx-action-sequence-header, .eterx-browser-activity-header) :is(.eterx-activity-shimmer, svg) {
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel :is(.eterx-action-sequence-header, .eterx-browser-activity-header) svg {
   color: inherit !important;
 }
 
@@ -442,6 +454,10 @@
   font-weight: 400 !important;
   line-height: 22px !important;
   letter-spacing: normal !important;
+}
+
+:root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel) .eterx-activity-shimmer:not(.eterx-thinking-shimmer) {
+  color: var(--activity-live-ink, var(--eterx-ui-working-text)) !important;
 }
 
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) :is(.eterx-thinking-process-stack, .eterx-activity-panel) .eterx-trace-command,

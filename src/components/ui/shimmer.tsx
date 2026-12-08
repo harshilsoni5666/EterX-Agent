@@ -4,10 +4,84 @@ import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
 // Share observation across active labels. Nothing runs per frame in React,
 // and completed labels do not keep observers or compositor hints alive.
-const shimmerLabels = new Map<HTMLElement, { visible: boolean; cycleMs?: number }>();
+type ShimmerEntry = {
+  visible: boolean;
+  cycleMs?: number;
+  width?: number;
+  isActivity?: boolean;
+};
+
+const shimmerLabels = new Map<HTMLElement, ShimmerEntry>();
+const measuredOwners = new WeakMap<HTMLElement, HTMLElement>();
 let shimmerVisibility: IntersectionObserver | null = null;
 let shimmerSizes: ResizeObserver | null = null;
 let stopAppVisibility: (() => void) | null = null;
+
+const ACTIVITY_DEFAULT_DURATION_MS = 1500;
+
+export function computeActivityShimmerMetrics(width: number): { bandPx: number; durationMs: number } {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 140;
+  // Scale the highlight width to short labels so the glint glides letter by
+  // letter instead of flashing the entire word, while capping wide headings.
+  const bandPx = Math.round(Math.min(80, Math.max(18, safeWidth * 0.45)) * 100) / 100;
+  const durationMs = Math.round(Math.min(2200, Math.max(1250, 1120 + safeWidth * 2.2)));
+  return { bandPx, durationMs };
+}
+
+function getSubtreeAnimations(element: HTMLElement): Animation[] {
+  return typeof element.getAnimations === 'function' ? element.getAnimations({ subtree: true }) : [];
+}
+
+function isActivityAnimationName(name: string | undefined) {
+  return name === 'eterx-activity-shimmer-sweep' || name === 'eterx-activity-shimmer-counter';
+}
+
+function isTrackedShimmerAnimationName(name: string | undefined) {
+  return (
+    name === 'tw-shimmer' ||
+    name === 'eterx-shimmer-band' ||
+    name === 'eterx-shimmer-copy' ||
+    isActivityAnimationName(name)
+  );
+}
+
+function applyActivityShimmerWidth(element: HTMLElement, width: number) {
+  if (!Number.isFinite(width) || width <= 0) return;
+  const state = shimmerLabels.get(element);
+  if (!state) return;
+  if (state.width !== undefined && Math.abs(width - state.width) < 0.5) return;
+
+  const prevCycleMs = state.cycleMs;
+  const { bandPx, durationMs } = computeActivityShimmerMetrics(width);
+
+  let progress: number | null = null;
+  if (prevCycleMs && prevCycleMs > 0 && prevCycleMs !== durationMs) {
+    for (const animation of getSubtreeAnimations(element)) {
+      const name = (animation as CSSAnimation).animationName;
+      if (!isActivityAnimationName(name)) continue;
+      const currentTime = typeof animation.currentTime === 'number' ? animation.currentTime : null;
+      if (currentTime !== null && Number.isFinite(currentTime)) {
+        progress = (((currentTime % prevCycleMs) + prevCycleMs) % prevCycleMs) / prevCycleMs;
+        break;
+      }
+    }
+  }
+
+  state.width = width;
+  state.cycleMs = durationMs;
+  element.style.setProperty('--activity-shimmer-width', `${Math.round(width * 100) / 100}px`);
+  element.style.setProperty('--activity-shimmer-band', `${bandPx}px`);
+  element.style.setProperty('--activity-shimmer-duration', `${durationMs}ms`);
+
+  if (progress !== null) {
+    // Keep mask and counter layers aligned at the same progress when duration scales.
+    const nextTime = progress * durationMs;
+    for (const animation of getSubtreeAnimations(element)) {
+      const name = (animation as CSSAnimation).animationName;
+      if (isActivityAnimationName(name)) animation.currentTime = nextTime;
+    }
+  }
+}
 
 function updateShimmerVisibility(element: HTMLElement) {
   const state = shimmerLabels.get(element);
@@ -17,16 +91,16 @@ function updateShimmerVisibility(element: HTMLElement) {
   if (visible && state.cycleMs !== undefined) {
     // Resuming a label follows the current live cycle instead of replaying it.
     const phase = performance.now() % state.cycleMs;
-    for (const animation of element.getAnimations({ subtree: true })) {
+    for (const animation of getSubtreeAnimations(element)) {
       const name = (animation as CSSAnimation).animationName;
-      if (name === 'tw-shimmer' || name === 'eterx-shimmer-band' || name === 'eterx-shimmer-copy') animation.currentTime = phase;
+      if (isTrackedShimmerAnimationName(name)) animation.currentTime = phase;
     }
   }
 }
 
 function resumeShimmers() { shimmerLabels.forEach((_, element) => updateShimmerVisibility(element)); }
 
-function observeShimmer(element: HTMLElement, defaultCycleMs?: number) {
+function observeShimmer(element: HTMLElement, defaultCycleMs?: number, isActivity = false) {
   if (!shimmerLabels.size) {
     shimmerVisibility = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
       for (const entry of entries) {
@@ -40,8 +114,16 @@ function observeShimmer(element: HTMLElement, defaultCycleMs?: number) {
     shimmerSizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(entries => {
       for (const entry of entries) {
         const observed = entry.target as HTMLElement;
-        const target = shimmerLabels.has(observed) ? observed : observed.closest<HTMLElement>('.shimmer');
-        if (!target || !shimmerLabels.has(target) || entry.contentRect.width <= 0) continue;
+        if (entry.contentRect.width <= 0) continue;
+        const target = shimmerLabels.has(observed)
+          ? observed
+          : measuredOwners.get(observed) ?? observed.closest<HTMLElement>('.eterx-activity-shimmer, .shimmer');
+        const state = target ? shimmerLabels.get(target) : undefined;
+        if (!target || !state) continue;
+        if (state.isActivity) {
+          applyActivityShimmerWidth(target, entry.contentRect.width);
+          continue;
+        }
         target.style.setProperty('--shimmer-width', `${entry.contentRect.width}px`);
         target.dataset.shimmerReady = 'true';
       }
@@ -49,25 +131,44 @@ function observeShimmer(element: HTMLElement, defaultCycleMs?: number) {
     stopAppVisibility = subscribeAppVisibility(resumeShimmers);
   }
   let cycleMs = defaultCycleMs;
-  if (defaultCycleMs !== undefined) {
+  if (!isActivity && defaultCycleMs !== undefined) {
     // Follow the rendered duration, including scoped heading styles, on resume.
     const cssDuration = getComputedStyle(element).getPropertyValue('--shimmer-duration').trim();
     const cssDurationMs = Number.parseFloat(cssDuration) * (cssDuration.endsWith('ms') ? 1 : 1000);
     if (Number.isFinite(cssDurationMs) && cssDurationMs > 0) cycleMs = cssDurationMs;
   }
-  shimmerLabels.set(element, { visible: !shimmerVisibility, cycleMs });
+  shimmerLabels.set(element, { visible: !shimmerVisibility, cycleMs, isActivity });
+
+  let measuredTarget: HTMLElement | null = null;
+  if (isActivity) {
+    measuredTarget = element.querySelector<HTMLElement>('.eterx-activity-shimmer-overlay') ?? element;
+    measuredOwners.set(measuredTarget, element);
+    const initialWidth = typeof measuredTarget.getBoundingClientRect === 'function'
+      ? measuredTarget.getBoundingClientRect().width
+      : 0;
+    if (initialWidth > 0) applyActivityShimmerWidth(element, initialWidth);
+  } else if (element.classList.contains('eterx-shimmer-composite')) {
+    measuredTarget = element.querySelector<HTMLElement>('.eterx-shimmer-base') ?? element;
+    measuredOwners.set(measuredTarget, element);
+  }
+
   updateShimmerVisibility(element);
   shimmerVisibility?.observe(element);
-  const measuredText = element.classList.contains('eterx-shimmer-composite')
-    ? element.querySelector<HTMLElement>('.eterx-shimmer-base') ?? element
-    : null;
-  if (measuredText) shimmerSizes?.observe(measuredText);
+  if (measuredTarget) shimmerSizes?.observe(measuredTarget);
   return () => {
     shimmerVisibility?.unobserve(element);
-    if (measuredText) shimmerSizes?.unobserve(measuredText);
+    if (measuredTarget) {
+      shimmerSizes?.unobserve(measuredTarget);
+      measuredOwners.delete(measuredTarget);
+    }
     shimmerLabels.delete(element);
     element.removeAttribute('data-shimmer-visible');
     element.removeAttribute('data-shimmer-ready');
+    if (isActivity) {
+      element.style.removeProperty('--activity-shimmer-width');
+      element.style.removeProperty('--activity-shimmer-band');
+      element.style.removeProperty('--activity-shimmer-duration');
+    }
     if (!shimmerLabels.size) {
       shimmerVisibility?.disconnect(); shimmerVisibility = null;
       shimmerSizes?.disconnect(); shimmerSizes = null;
@@ -76,8 +177,8 @@ function observeShimmer(element: HTMLElement, defaultCycleMs?: number) {
   };
 }
 
-function observeActivityShimmer(element: HTMLSpanElement | null) {
-  if (element) return observeShimmer(element);
+export function observeActivityShimmer(element: HTMLSpanElement | null) {
+  if (element) return observeShimmer(element, ACTIVITY_DEFAULT_DURATION_MS, true);
 }
 
 export function ActivityShimmer({ children, className = '', active = true }: {
