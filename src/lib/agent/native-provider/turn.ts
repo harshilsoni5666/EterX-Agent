@@ -14,6 +14,7 @@ import type { ProjectContext } from '../schemas';
 import { getEterxDataDir } from '../storage-paths';
 import { getRuntimeScratchRoot } from '../workspace/path_resolver';
 import { recordNativeLimit, recordNativeUsage, runWithNativeAccount, withNativeProfile } from './accounts';
+import { formatVisibleWorkNote } from '../work-note';
 import { waitForNative } from './shared';
 import { openNativeMcp, type NativeMcpTool } from './tools';
 import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAttachment } from './types';
@@ -82,6 +83,7 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
       let lastTextActivity: number | undefined;
       let previousToolCount = 0;
       let continuedWithoutProgress = false;
+      let finalSegmentText = '';
       const completedTools = new Set<string>();
       const pendingTools = new Set<ReturnType<NativeMcpTool['execute']>>();
       const hasPendingInput = () => Boolean(context?.askUserInbox?.hasWork || turn.agent?.hasPendingInput?.());
@@ -90,7 +92,9 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
         async execute(args: unknown) {
           signal.throwIfAborted();
           acceptPrompt();
+          finalSegmentText = '';
           toolActivity++;
+          turn.onToolActivity?.();
           const key = createHash('sha256').update(tool.name).update('\0').update(JSON.stringify(args) ?? '').digest('hex');
           const pending = execute(args);
           pendingTools.add(pending);
@@ -130,10 +134,15 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
           lastTextActivity = undefined;
           return true;
         },
-        onToolActivity() { toolActivity++; },
+        onToolActivity() {
+          finalSegmentText = '';
+          toolActivity++;
+          turn.onToolActivity?.();
+        },
         onText(text) {
           if (!text || signal.aborted) return;
           acceptPrompt();
+          finalSegmentText += text;
           if (text.trim()) lastTextActivity = toolActivity;
           turn.onText?.(text);
         },
@@ -152,7 +161,7 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
       if (account.method === 'browser') observeSubscriptionAccountUse(provider, account.id);
       signal.throwIfAborted();
       recordNativeUsage(provider, account.id, model.id, response.usage, response.limits, !turn.auxiliary);
-      const text = response.text.trim();
+      const text = (toolActivity > 0 ? finalSegmentText : (response.text || finalSegmentText)).trim();
       if (!text && !hasPendingInput()) {
         throw new NativeProviderTurnFailure('The provider completed the turn without a text response.');
       }
@@ -166,6 +175,208 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
   });
 }
 
+const WORK_BOUNDARY_TRACE_TYPES = new Set([
+  'tool_call',
+  'command',
+  'exploration',
+  'file_edit',
+  'browser',
+  'communication',
+  'task_plan',
+  'ask_user',
+  'context_compaction',
+  'sub_agent_spawn',
+  'progress',
+]);
+
+const TERMINAL_TRACE_STATUSES = new Set([
+  'completed',
+  'complete',
+  'done',
+  'success',
+  'failed',
+  'error',
+  'stopped',
+  'cancelled',
+  'canceled',
+]);
+
+function shouldPromoteProvisionalAnswerForTraceEvent(event: Record<string, unknown>): boolean {
+  const type = typeof event.type === 'string' ? event.type.trim().toLowerCase() : '';
+  if (!WORK_BOUNDARY_TRACE_TYPES.has(type)) return false;
+  if (type !== 'sub_agent_spawn' && (event.subAgent || event.subAgentId || event.subAgentChatId)) {
+    return false;
+  }
+  const status = typeof event.status === 'string' ? event.status.trim().toLowerCase() : '';
+  return !status || !TERMINAL_TRACE_STATUSES.has(status);
+}
+
+/**
+ * Tracks provisional narration across provider tool phases so pre-tool commentary
+ * transitions into work notes while only the post-tool answer remains final.
+ */
+export function createNativeTraceSession(baseId: string, emit: Trace) {
+  let id = baseId;
+  let thought = '';
+  let partial = '';
+  let thoughtStart = 0;
+  let answerStart = 0;
+  let sequence = 0;
+  let answerSegment = 0;
+  let noteSequence = 0;
+
+  const currentAnswerId = () => (answerSegment ? `${id}:s${answerSegment}` : id);
+
+  const closeThought = (closed: boolean) => {
+    if (!thought) return;
+    const now = Date.now();
+    emit({
+      type: 'thought_stream',
+      thoughtId: `${id}:thought:${sequence}`,
+      text: thought,
+      uiOnly: true,
+      isDelta: false,
+      streamState: closed ? 'closed' : 'open',
+      isStreaming: !closed,
+      isLiveTyping: !closed,
+      startTime: thoughtStart,
+      timestamp: now,
+      ...(closed && { final: true, endTime: now }),
+    });
+    if (closed) {
+      thought = '';
+      thoughtStart = 0;
+      sequence++;
+    }
+  };
+
+  const promoteAnswerToWorkNote = () => {
+    closeThought(true);
+    if (!answerStart && !partial) return;
+    const now = Date.now();
+    const activeAnswerId = currentAnswerId();
+    const noteText = partial ? formatVisibleWorkNote(partial) : '';
+    if (noteText) {
+      const noteId = `${baseId}:work:${noteSequence++}`;
+      emit({
+        type: 'answer_cancel',
+        answerId: activeAnswerId,
+        replacementNoteId: noteId,
+        replacementText: noteText,
+        timestamp: now,
+      });
+      emit({
+        type: 'work_note',
+        noteId,
+        text: noteText,
+        isDelta: false,
+        isStreaming: false,
+        isLiveTyping: false,
+        streamState: 'closed',
+        status: 'completed',
+        startTime: answerStart || now,
+        endTime: now,
+        timestamp: now,
+      });
+    } else {
+      emit({ type: 'answer_cancel', answerId: activeAnswerId, timestamp: now });
+    }
+    partial = '';
+    answerStart = 0;
+    answerSegment++;
+  };
+
+  const cancelActiveAnswer = () => {
+    closeThought(true);
+    if (!answerStart && !partial) return;
+    emit({ type: 'answer_cancel', answerId: currentAnswerId(), timestamp: Date.now() });
+    partial = '';
+    answerStart = 0;
+    answerSegment++;
+  };
+
+  return {
+    beginPass(pass: number) {
+      id = pass ? `${baseId}:${pass}` : baseId;
+      answerSegment = 0;
+      partial = '';
+      answerStart = 0;
+      thought = '';
+      thoughtStart = 0;
+      sequence = 0;
+    },
+    onText(delta: string) {
+      closeThought(true);
+      if (!answerStart) answerStart = Date.now();
+      partial += delta;
+      emit({
+        type: 'answer',
+        answerId: currentAnswerId(),
+        text: delta,
+        isDelta: true,
+        isStreaming: true,
+        isLiveTyping: true,
+        streamState: 'open',
+        startTime: answerStart,
+        timestamp: Date.now(),
+      });
+    },
+    onThought(delta: string) {
+      if (!thoughtStart) thoughtStart = Date.now();
+      thought += delta;
+      closeThought(false);
+    },
+    onToolActivity: promoteAnswerToWorkNote,
+    promoteAnswerToWorkNote,
+    cancelActiveAnswer,
+    traceEvent(event: Record<string, unknown>) {
+      closeThought(true);
+      if (shouldPromoteProvisionalAnswerForTraceEvent(event)) {
+        promoteAnswerToWorkNote();
+      }
+      emit(event);
+    },
+    flushThought() {
+      closeThought(true);
+    },
+    finalizeAnswer(finalText: string) {
+      closeThought(true);
+      const now = Date.now();
+      const text = partial ? (finalText || partial.trim()) : finalText;
+      emit({
+        type: 'answer',
+        answerId: currentAnswerId(),
+        text,
+        isDelta: false,
+        isStreaming: false,
+        streamState: 'closed',
+        final: true,
+        startTime: answerStart || now,
+        endTime: now,
+      });
+      return text;
+    },
+    handleFailure(error: unknown) {
+      closeThought(true);
+      if ((error instanceof NativeProviderTurnFailure || error instanceof NativeProviderSetupError) && (answerStart || partial)) {
+        emit({ type: 'answer_cancel', answerId: currentAnswerId(), timestamp: Date.now() });
+      } else if (partial) {
+        const now = Date.now();
+        emit({
+          type: 'answer',
+          answerId: currentAnswerId(),
+          text: partial,
+          isDelta: false,
+          isStreaming: false,
+          streamState: 'closed',
+          startTime: answerStart || now,
+          endTime: now,
+        });
+      }
+    },
+  };
+}
+
 export async function runNativeProviderAgent(
   provider: NativeSessionProvider,
   context: ProjectContext & { abortSignal?: AbortSignal; selectedThinkingLevel?: MainAgentThinkingLevel },
@@ -175,28 +386,19 @@ export async function runNativeProviderAgent(
   const trace: Record<string, unknown>[] = [];
   const emit: Trace = event => { trace.push(event); onTrace?.(event); };
   const baseId = [provider, context.subAgentTurnId || context.turnId || context.projectId, Date.now()].join(':');
-  let id = baseId;
   const messages = history.flatMap(message => {
     const text = typeof message?.content === 'string' ? message.content
       : (Array.isArray(message?.parts) ? message.parts : []).map((part: any) => part?.text || '').join('\n');
     return text ? [{ role: message.role === 'user' ? 'user' : 'assistant', text }] : [];
   });
-  let thought = '', partial = '';
-  let thoughtStart = 0, answerStart = 0, sequence = 0;
-  const thoughtEvent = (closed: boolean) => {
-    if (!thought) return;
-    emit({ type: 'thought_stream', thoughtId: id + ':thought:' + sequence, text: thought, uiOnly: true, isDelta: false,
-      streamState: closed ? 'closed' : 'open', isStreaming: !closed, isLiveTyping: !closed,
-      startTime: thoughtStart, timestamp: Date.now(), ...(closed && { final: true, endTime: Date.now() }) });
-    if (closed) { thought = ''; thoughtStart = 0; sequence++; }
-  };
+  const session = createNativeTraceSession(baseId, emit);
   try {
     const runtime = context as typeof context & { _onTrace?: Trace };
     const agentContext = { ...runtime, _onTrace: runtime._onTrace ?? emit };
     let request: AgentContinuation = { prompt, attachments: files };
     for (let pass = 0; ; pass++) {
-      id = pass ? baseId + ':' + pass : baseId;
-      const agentTrace: Trace = event => { thoughtEvent(true); emit(event); };
+      session.beginPass(pass);
+      const agentTrace: Trace = event => session.traceEvent(event);
       const prepared = hooks.prepareTurn(agentContext, agentTrace);
       const result = await runSubscriptionTurn(provider, {
         chatId: context.ownerChatId || context.projectId, model, prompt: request.prompt,
@@ -211,53 +413,33 @@ export async function runNativeProviderAgent(
           ...sample, instructionTokens: prepared.pinnedInstructions.tokens,
           instructionRevision: prepared.pinnedInstructions.revision,
         }),
-        onText(delta) {
-          thoughtEvent(true);
-          if (!answerStart) answerStart = Date.now();
-          partial += delta;
-          emit({ type: 'answer', answerId: id, text: delta, isDelta: true, isStreaming: true, isLiveTyping: true,
-            streamState: 'open', startTime: answerStart, timestamp: Date.now() });
-        },
-        onThought(delta) {
-          if (!thoughtStart) thoughtStart = Date.now();
-          thought += delta;
-          thoughtEvent(false);
-        },
+        onToolActivity: session.onToolActivity,
+        onText: session.onText,
+        onThought: session.onThought,
       });
-      thoughtEvent(true);
+      session.flushThought();
       if (result.usage) emit({ type: 'model_usage', usageId: result.usage.eterxUsageId, source: 'provider', provider,
         model, usageScope: 'turn', ...normalizeProviderCacheUsage(provider, result.usage), timestamp: Date.now() });
       let next: AgentContinuation | undefined;
       if (context.askUserInbox?.hasWork) {
-        if (answerStart) {
-          emit({ type: 'answer_cancel', answerId: id });
-          partial = '';
-          answerStart = 0;
-        }
+        session.promoteAnswerToWorkNote();
         const replies = await context.askUserInbox.waitForReply();
         context.abortSignal?.throwIfAborted();
         if (replies) next = { prompt: replies };
       }
       next ??= await hooks.nextTurn(agentContext, agentTrace, pass);
       if (next) {
-        if (answerStart) emit({ type: 'answer_cancel', answerId: id });
-        partial = '';
-        answerStart = 0;
+        session.cancelActiveAnswer();
         messages.push({ role: 'user', text: request.prompt });
         if (result.text) messages.push({ role: 'assistant', text: result.text });
         request = { ...next, attachments: next.attachments?.length ? next.attachments : request.attachments };
         continue;
       }
-      emit({ type: 'answer', answerId: id, text: result.text, isDelta: false, isStreaming: false,
-        streamState: 'closed', final: true, startTime: answerStart || Date.now(), endTime: Date.now() });
-      return { text: result.text, trace };
+      const finalizedText = session.finalizeAnswer(result.text);
+      return { text: finalizedText, trace };
     }
   } catch (error) {
-    thoughtEvent(true);
-    if ((error instanceof NativeProviderTurnFailure || error instanceof NativeProviderSetupError) && answerStart) {
-      emit({ type: 'answer_cancel', answerId: id });
-    } else if (partial) emit({ type: 'answer', answerId: id, text: partial, isDelta: false, isStreaming: false,
-      streamState: 'closed', startTime: answerStart, endTime: Date.now() });
+    session.handleFailure(error);
     if (context.abortSignal?.aborted) throw new Error('CANCELLED_BY_USER');
     throw error;
   }

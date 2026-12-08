@@ -120,8 +120,16 @@ export const cursorAdapter: NativeAdapter = {
     await writeFile(path.join(rules, 'eterx.mdc'), '---\nalwaysApply: true\n---\n\n' + turn.systemPrompt,
       { flag: 'wx', mode: 0o600 });
     // SDK callbacks keep the EterX approval and account scope that created them.
+    let answer = '';
     const customTools: Record<string, SDKCustomTool> = Object.fromEntries(turn.tools.map(({ name, execute, ...tool }) => [
-      name, { ...tool, execute: AsyncResource.bind(execute) },
+      name,
+      {
+        ...tool,
+        execute: AsyncResource.bind(async (...args: Parameters<typeof execute>) => {
+          answer = '';
+          return execute(...args);
+        }),
+      },
     ]));
     turn.signal.throwIfAborted();
     const agent = await waitForNative(Agent.create({
@@ -138,7 +146,6 @@ export const cursorAdapter: NativeAdapter = {
     const abort = () => { void run?.cancel().catch(() => undefined); };
     turn.signal.addEventListener('abort', abort, { once: true });
     try {
-      let answer = '';
       let usage: ReturnType<typeof tokens>;
       let message: string | { text: string; images: SDKImage[] } = { text: texts.join('\n\n'), images };
       const appendText = (text: string) => {
@@ -159,6 +166,7 @@ export const cursorAdapter: NativeAdapter = {
               sawThoughtDelta = true;
               turn.onThought?.(update.text);
             } else if (update.type === 'tool-call-started') {
+              answer = '';
               turn.onToolActivity();
             }
           },

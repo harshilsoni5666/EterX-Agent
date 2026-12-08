@@ -173,16 +173,19 @@ export const grokBuildAdapter: NativeAdapter = {
   async run(profile, turn) {
     let activePromptId: string | undefined;
     let answer = '';
+    let totalTextChars = 0;
     let contextSize = 0;
     const { client, info, session } = await openGrok(profile, turn.signal, turn, {
       onUpdate(update, meta) {
         if (!activePromptId || turn.signal.aborted || (typeof meta?.promptId === 'string' && meta.promptId !== activePromptId)) return;
         if (update.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
+          totalTextChars += update.content.text.length;
           answer += update.content.text;
           turn.onText(update.content.text);
         } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string') {
           turn.onThought?.(update.content.text);
         } else if (update.sessionUpdate === 'tool_call') {
+          answer = '';
           turn.onToolActivity();
         } else if (update.sessionUpdate === 'usage_update') {
           turn.onContext?.(update.used, update.size);
@@ -228,7 +231,7 @@ export const grokBuildAdapter: NativeAdapter = {
       for (;;) {
         turn.signal.throwIfAborted();
         const promptId = randomUUID();
-        const textBeforePrompt = answer.length;
+        const textBeforePrompt = totalTextChars;
         activePromptId = promptId;
         let result: AcpPromptResult;
         try {
@@ -253,7 +256,8 @@ export const grokBuildAdapter: NativeAdapter = {
           throw new NativeProviderTurnFailure('Grok Build could not complete the turn. Check your Grok usage and try again.');
         }
         const finalText = result._meta?.agentResult;
-        if (!stoppedEarly && answer.length === textBeforePrompt && typeof finalText === 'string' && finalText.trim()) {
+        if (!stoppedEarly && totalTextChars === textBeforePrompt && typeof finalText === 'string' && finalText.trim()) {
+          totalTextChars += finalText.length;
           answer += finalText;
           turn.onText(finalText);
         }

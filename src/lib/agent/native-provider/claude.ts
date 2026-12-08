@@ -122,6 +122,7 @@ export const claudeCodeAdapter: NativeAdapter = {
     let onPromptAccepted = turn.onPromptAccepted;
     const acceptPrompt = () => { onPromptAccepted?.(); onPromptAccepted = undefined; };
     let answer = '';
+    let totalTextChars = 0;
     let hasDeltas = false;
     let latestContext = 0;
     let assistantError: SDKAssistantMessage['error'];
@@ -133,10 +134,11 @@ export const claudeCodeAdapter: NativeAdapter = {
     const waitForInput = () => new Promise<SDKUserMessage | undefined>(resolve => { deliver = resolve; });
     let input = waitForInput();
     const sendPrompt = (content: UserMessage['content']) => {
-      textBeforePrompt = answer.length;
+      textBeforePrompt = totalTextChars;
       deliver({ type: 'user', session_id: sessionId, parent_tool_use_id: null, message: { role: 'user', content } });
     };
     const appendText = (text: string) => {
+      totalTextChars += text.length;
       answer += text;
       turn.onText(text);
     };
@@ -207,7 +209,10 @@ export const claudeCodeAdapter: NativeAdapter = {
               (usage.cache_read_input_tokens ?? 0) + usage.output_tokens) || latestContext;
           }
           for (const block of event.message.content) {
-            if (block.type === 'tool_use') turn.onToolActivity();
+            if (block.type === 'tool_use') {
+              answer = '';
+              turn.onToolActivity();
+            }
             if (block.type !== 'text') continue;
             if (!hasDeltas) appendText(block.text);
             hasDeltas = false;
@@ -234,7 +239,7 @@ export const claudeCodeAdapter: NativeAdapter = {
             throw new NativeProviderTurnFailure('Claude Code could not complete the turn. Check the account or its plan limits and try again.');
           }
           acceptPrompt();
-          if (!stoppedEarly && event.subtype === 'success' && answer.length === textBeforePrompt && event.result) {
+          if (!stoppedEarly && event.subtype === 'success' && totalTextChars === textBeforePrompt && event.result) {
             appendText(event.result);
           }
           const modelUsage = event.modelUsage ?? {};

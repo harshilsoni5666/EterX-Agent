@@ -1171,6 +1171,25 @@ const feedTraceOwnershipMatches = (left: any, right: any): boolean => {
   return true;
 };
 
+const actionIdentity = (log: any): string =>
+  String(log?.toolCallId || log?.id || log?.commandId || '').trim();
+
+const isStaleActionCompletionAfterIndex = (
+  later: any,
+  laterType: string,
+  priorIndex: number,
+  source: any[],
+): boolean => {
+  if (laterType === 'work_note') return false;
+  const status = String(later?.status || '').trim().toLowerCase();
+  if (!TERMINAL_WORK_STATUSES.has(status)) return false;
+  const id = actionIdentity(later);
+  if (!id) return false;
+  return source.slice(0, priorIndex).some(prior =>
+    prior && normalizedTimelineType(prior) === laterType && actionIdentity(prior) === id,
+  );
+};
+
 /**
  * Some providers publish an answer-shaped text event immediately before
  * revealing that the turn will continue with a tool. Treat that text as
@@ -1193,7 +1212,10 @@ export const isConclusiveSettledAnswerTrace = (
       laterType === 'answer_cancel' &&
       (!answerId || String(later?.answerId || '').trim() === answerId)
     ) return false;
-    if (PROVISIONAL_ANSWER_CONTINUATION_TYPES.has(laterType)) return false;
+    if (
+      PROVISIONAL_ANSWER_CONTINUATION_TYPES.has(laterType) &&
+      !isStaleActionCompletionAfterIndex(later, laterType, index, logs)
+    ) return false;
   }
   return true;
 };
@@ -1269,7 +1291,11 @@ const reconcileProvisionalAnswerTransitions = (logs: any[]): any[] => {
         else superseded.add(index);
         break;
       }
-      if (answerWasOpen && PROVISIONAL_ANSWER_CONTINUATION_TYPES.has(laterType)) {
+      if (
+        answerWasOpen &&
+        PROVISIONAL_ANSWER_CONTINUATION_TYPES.has(laterType) &&
+        !isStaleActionCompletionAfterIndex(later, laterType, index, source)
+      ) {
         // The provider may omit answer_cancel but the ordered ledger still
         // proves this open answer became narration for continued work. Keep
         // the already-visible row, using the following note's explicit ID

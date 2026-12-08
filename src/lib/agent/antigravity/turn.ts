@@ -43,6 +43,7 @@ type Turn = {
   thinking?: MainAgentThinkingLevel;
   signal?: AbortSignal;
   onPromptAccepted?: () => void;
+  onToolActivity?: () => void;
   onText?: (text: string) => void;
   onThought?: (text: string) => void;
   onContextUsage?: Trace;
@@ -172,6 +173,50 @@ export function antigravityInputSchema(value: unknown): unknown {
     delete schema.pattern;
   }
   return schema;
+}
+
+export function createAntigravityResponseTracker(options: {
+  onText?: (delta: string) => void;
+  onToolActivity?: () => void;
+}) {
+  let answerText = '';
+  let promptSegmentAdded = false;
+  let toolActivity = 0;
+  let toolActivityAtLastText = 0;
+
+  return {
+    beginPrompt() {
+      promptSegmentAdded = false;
+    },
+    beginToolActivity() {
+      toolActivity++;
+      answerText = '';
+      promptSegmentAdded = false;
+      options.onToolActivity?.();
+    },
+    noteToolActivity() {
+      toolActivity++;
+    },
+    recordText(delta: string) {
+      if (delta.trim()) {
+        toolActivityAtLastText = toolActivity;
+        promptSegmentAdded = true;
+      }
+      if (delta) {
+        answerText += delta;
+        options.onText?.(delta);
+      }
+    },
+    promptTextAdded() {
+      return promptSegmentAdded;
+    },
+    toolActivityChangedSinceLastText() {
+      return toolActivity !== toolActivityAtLastText;
+    },
+    finalText() {
+      return answerText.trim();
+    },
+  };
 }
 
 export function antigravityTurnFailure(
@@ -460,11 +505,12 @@ export async function runAntigravityTurn(turn: Turn) {
         if (info?.isDirectory() && !extraDirectories.includes(resolved)) extraDirectories.push(resolved);
       }
     }
-    let text = '';
+    const tracker = createAntigravityResponseTracker({
+      onText: turn.onText,
+      onToolActivity: turn.onToolActivity,
+    });
     let promptStarted = false;
     let promptAccepted = false;
-    let toolActivity = 0;
-    let toolActivityAtLastText = 0;
     let completedClientReads = 0;
     let rejectedPermissions = 0;
     let failedToolCalls = 0;
@@ -486,6 +532,7 @@ export async function runAntigravityTurn(turn: Turn) {
         inputSchema: rawSchema,
         async execute(args: unknown) {
           acceptPrompt();
+          tracker.beginToolActivity();
           let cleanArgs = args;
           if (cleanArgs && typeof cleanArgs === 'object' && !Array.isArray(cleanArgs)) {
             const record = cleanArgs as Record<string, unknown>;
@@ -507,7 +554,7 @@ export async function runAntigravityTurn(turn: Turn) {
             }
             return result;
           } finally {
-            toolActivity++;
+            tracker.noteToolActivity();
             pendingTools.delete(pending);
           }
         },
@@ -561,7 +608,7 @@ export async function runAntigravityTurn(turn: Turn) {
             if (promptStarted) {
               acceptPrompt();
               completedClientReads++;
-              toolActivity++;
+              tracker.beginToolActivity();
             }
           }
           return result;
@@ -570,7 +617,7 @@ export async function runAntigravityTurn(turn: Turn) {
           const decision = antigravityPermission(params, directory, tools, signal, permissionScope);
           if (promptStarted && !signal.aborted && isAntigravityPermissionRejected(params, decision)) {
             rejectedPermissions++;
-            toolActivity++;
+            tracker.beginToolActivity();
           }
           return decision;
         },
@@ -581,16 +628,12 @@ export async function runAntigravityTurn(turn: Turn) {
         switch (update.sessionUpdate) {
           case 'agent_message_chunk':
             acceptPrompt();
-            if (delta.trim()) toolActivityAtLastText = toolActivity;
-            if (delta) {
-              text += delta;
-              turn.onText?.(delta);
-            }
+            tracker.recordText(delta);
             break;
           case 'agent_thought_chunk': acceptPrompt(); if (delta) turn.onThought?.(delta); break;
           case 'tool_call':
             acceptPrompt();
-            toolActivity++;
+            tracker.beginToolActivity();
             break;
           case 'tool_call_update': {
             acceptPrompt();
@@ -601,7 +644,7 @@ export async function runAntigravityTurn(turn: Turn) {
                 && servedClientReadPaths.has(normalizeReadKey(target, runtimeWorkspace!.cwd));
               if (!repairedRead) {
                 failedToolCalls++;
-                toolActivity++;
+                tracker.noteToolActivity();
               }
             }
             break;
@@ -648,7 +691,7 @@ export async function runAntigravityTurn(turn: Turn) {
           const readsBeforePrompt = completedClientReads;
           const rejectionsBeforePrompt = rejectedPermissions;
           const failuresBeforePrompt = failedToolCalls;
-          const textBeforePrompt = text.length;
+          tracker.beginPrompt();
           const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
           if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
           signal.throwIfAborted();
@@ -675,8 +718,8 @@ export async function runAntigravityTurn(turn: Turn) {
           const decision = evaluateAntigravityPromptContinuation({
             stopReason: result.stopReason,
             hasPendingInput: hasPendingInput(),
-            promptTextAdded: text.slice(textBeforePrompt).trim().length > 0,
-            toolActivityChangedSinceLastText: toolActivity !== toolActivityAtLastText,
+            promptTextAdded: tracker.promptTextAdded(),
+            toolActivityChangedSinceLastText: tracker.toolActivityChangedSinceLastText(),
             progressed: completedTools.size > workBeforePrompt || completedClientReads > readsBeforePrompt,
             hadRejection: rejectedPermissions > rejectionsBeforePrompt,
             hadFailedTool: failedToolCalls > failuresBeforePrompt,
@@ -701,7 +744,7 @@ export async function runAntigravityTurn(turn: Turn) {
       }, usage => ({ usage }), signal);
       observeSubscriptionAccountUse('antigravity', accountId);
       recordAntigravityUsage(accountId, turn.model, usage, !turn.auxiliary);
-      const finalText = text.trim();
+      const finalText = tracker.finalText();
       if (!finalText && !hasPendingInput()) {
         throw new AntigravityTurnFailure('Antigravity completed the turn without a text response.');
       }

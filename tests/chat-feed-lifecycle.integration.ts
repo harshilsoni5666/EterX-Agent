@@ -15,6 +15,7 @@ import {
 } from '../src/lib/chat-feed-lifecycle';
 import { isSteeredUserMessage, projectSteeringDelivery } from '../src/lib/steering-delivery';
 import { projectChatModelHandoffs } from '../src/lib/chat-model-handoff';
+import { createNativeTraceSession } from '../src/lib/agent/native-provider/turn';
 
 assert.equal(
   agentIdentitiesOverlap(
@@ -479,6 +480,120 @@ assert.equal(isSteeredUserMessage({ type: 'user_action', runId: 'normal' }), fal
     [liveThought]];
   assert.deepEqual(project(workerTurns, true), [[2, { fromModel: firstModel, toModel: nextModel }]],
     'a live worker uses the applied model for its own turn and skips the unexecuted selection');
+}
+
+{
+  const chatId = 'native-segmentation-chat';
+  const rawTraces: any[] = [];
+  let now = 1_700_000_100_000;
+  const pushTrace = (event: Record<string, unknown>) => {
+    now += 10;
+    rawTraces.push({ ownerChatId: chatId, runId: 'run-seg', timestamp: now, ...event });
+  };
+  const session = createNativeTraceSession('antigravity:native-seg', pushTrace);
+  session.beginPass(0);
+
+  session.onThought('Planning multi-phase codebase scan');
+  session.onText('I will start by inspecting frontend and runtime files.');
+  session.onToolActivity();
+  session.traceEvent({ type: 'command', id: 'phase1-cmd', command: 'rg -n "Agent" src/lib', status: 'running', startTime: now + 5 });
+  session.traceEvent({ type: 'command', id: 'phase1-cmd', command: 'rg -n "Agent" src/lib', status: 'completed', endTime: now + 15 });
+
+  session.onThought('Switching to direct checks');
+  session.onText('Continuing directly without extra subagents.');
+  session.traceEvent({ type: 'exploration', id: 'phase2-exp', title: 'Inspect store', status: 'running', startTime: now + 20 });
+
+  session.onText('Here is the final architectural review.');
+  // Late completed update from an earlier step must not convert the active final answer.
+  session.traceEvent({ type: 'exploration', id: 'phase2-exp', title: 'Inspect store', status: 'completed', endTime: now + 25 });
+  session.finalizeAnswer('Here is the final architectural review.');
+
+  const settledRaw = orderFeedTimelineLogs(
+    settleFeedTraceLifecycles(rawTraces.map((entry, idx) => ({ ...entry, _traceIdx: idx }))),
+  );
+  const rawWorkNotes = settledRaw.filter(item => item.type === 'work_note');
+  assert.deepEqual(
+    rawWorkNotes.map(item => item.text),
+    [
+      'I will start by inspecting frontend and runtime files.',
+      'Continuing directly without extra subagents.',
+    ],
+    'late completed updates from earlier actions must not turn the final answer into a duplicate work note',
+  );
+
+  // Merge repeated live snapshots by id/answerId (matching TaskStore/feed reduction)
+  // and verify clean phase-by-phase segmentation without mixed command blocks.
+  const reduced = rawTraces.reduce<any[]>((acc, item, idx) => {
+    const entry = { ...item, _traceIdx: idx };
+    if (entry.type === 'answer_cancel') {
+      const targetIdx = acc.findIndex(row => row.type === 'answer' && row.answerId === entry.answerId);
+      if (targetIdx >= 0 && entry.replacementNoteId) {
+        acc[targetIdx] = {
+          ...acc[targetIdx],
+          type: 'work_note',
+          noteId: entry.replacementNoteId,
+          text: entry.replacementText,
+          isStreaming: false,
+          isLiveTyping: false,
+          streamState: 'closed',
+          status: 'completed',
+        };
+      }
+      return acc;
+    }
+    if (entry.type === 'work_note' && entry.noteId) {
+      const existing = acc.findIndex(row => row.type === 'work_note' && row.noteId === entry.noteId);
+      if (existing >= 0) {
+        acc[existing] = { ...acc[existing], ...entry, _traceIdx: acc[existing]._traceIdx };
+        return acc;
+      }
+    }
+    if (entry.id && ['command', 'exploration'].includes(entry.type)) {
+      const existing = acc.findIndex(row => row.type === entry.type && row.id === entry.id);
+      if (existing >= 0) {
+        acc[existing] = { ...acc[existing], ...entry, _traceIdx: acc[existing]._traceIdx };
+        return acc;
+      }
+    }
+    if (entry.type === 'answer' && entry.answerId) {
+      const existing = acc.findIndex(row => row.type === 'answer' && row.answerId === entry.answerId);
+      if (existing >= 0) {
+        acc[existing] = { ...acc[existing], ...entry, _traceIdx: acc[existing]._traceIdx };
+        return acc;
+      }
+    }
+    acc.push(entry);
+    return acc;
+  }, []);
+
+  const settled = orderFeedTimelineLogs(settleFeedTraceLifecycles(reduced));
+  const visibleSequence = settled
+    .filter(item => item.type !== 'thought_stream')
+    .map(item => ({ type: item.type, id: item.id, text: item.text }));
+
+  assert.deepEqual(visibleSequence, [
+    { type: 'work_note', id: undefined, text: 'I will start by inspecting frontend and runtime files.' },
+    { type: 'command', id: 'phase1-cmd', text: undefined },
+    { type: 'work_note', id: undefined, text: 'Continuing directly without extra subagents.' },
+    { type: 'exploration', id: 'phase2-exp', text: undefined },
+    { type: 'answer', id: undefined, text: 'Here is the final architectural review.' },
+  ]);
+  const answers = settled.filter(item => item.type === 'answer');
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].final, true);
+  assert.equal(settled.some(item => item.type === 'thought_stream' && item.streamState !== 'closed'), false);
+
+  const staleCompletionOut = settleFeedTraceLifecycles([
+    { type: 'exploration', id: 'exp-1', status: 'running', ownerChatId: chatId, _traceIdx: 0 },
+    { type: 'answer', answerId: 'ans-1', text: 'Final answer body.', isStreaming: true, streamState: 'open', ownerChatId: chatId, _traceIdx: 1 },
+    { type: 'exploration', id: 'exp-1', status: 'completed', ownerChatId: chatId, _traceIdx: 2 },
+    { type: 'answer', answerId: 'ans-1', text: 'Final answer body.', isStreaming: false, streamState: 'closed', final: true, ownerChatId: chatId, _traceIdx: 3 },
+  ]);
+  assert.equal(
+    staleCompletionOut.some(row => row.type === 'work_note'),
+    false,
+    'a completed action started before an answer must not turn the streaming final answer into a work note',
+  );
 }
 
 console.log('Chat feed lifecycle integration checks passed.');

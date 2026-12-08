@@ -66,11 +66,15 @@ async function main() {
       antigravityPermission,
       antigravityTurnFailure,
       canReadAntigravityClientFile,
+      createAntigravityResponseTracker,
       evaluateAntigravityPromptContinuation,
       isAntigravityPermissionRejected,
       readAntigravityClientTextFile,
       readAntigravityToolSchema,
     } = await import('../src/lib/agent/antigravity/turn');
+    const {
+      createNativeTraceSession,
+    } = await import('../src/lib/agent/native-provider/turn');
     const {
       parseAntigravityDiagnostic,
       readAntigravityTurnError,
@@ -973,6 +977,80 @@ async function main() {
       assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'off')?.value, 'disabled');
       assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'minimal')?.value, 'tier_low');
       assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'low')?.value, 'tier_low');
+    }
+
+    // 10. Multi-phase ACP text segmentation isolates pre-tool narration as work notes
+    //     and keeps only the post-tool response as the final answer.
+    {
+      const emitted: Record<string, unknown>[] = [];
+      const traceSession = createNativeTraceSession('antigravity:seg-test', event => emitted.push(event));
+      traceSession.beginPass(0);
+      const tracker = createAntigravityResponseTracker({
+        onText: traceSession.onText,
+        onToolActivity: traceSession.onToolActivity,
+      });
+
+      tracker.beginPrompt();
+      traceSession.onThought('Checking UI layer first.');
+      tracker.recordText('I will inspect the UI and agent runtime in parallel.');
+      tracker.beginToolActivity();
+      traceSession.traceEvent({ type: 'command', id: 'cmd-1', command: 'rg UI src/', status: 'running', startTime: Date.now() });
+      tracker.noteToolActivity();
+      traceSession.traceEvent({ type: 'command', id: 'cmd-1', command: 'rg UI src/', status: 'completed', endTime: Date.now() });
+
+      tracker.beginPrompt();
+      traceSession.onThought('Now checking provider connections.');
+      tracker.recordText('I will continue directly without spawning more subagents.');
+      tracker.beginToolActivity();
+      traceSession.traceEvent({ type: 'command', id: 'cmd-2', command: 'rg provider src/', status: 'running', startTime: Date.now() });
+      tracker.noteToolActivity();
+      traceSession.traceEvent({ type: 'command', id: 'cmd-2', command: 'rg provider src/', status: 'completed', endTime: Date.now() });
+
+      tracker.beginPrompt();
+      tracker.recordText('I reviewed the codebase read-only and found two scale bottlenecks.');
+      assert.equal(tracker.promptTextAdded(), true);
+      assert.equal(tracker.toolActivityChangedSinceLastText(), false);
+      const finalOutput = traceSession.finalizeAnswer(tracker.finalText());
+      assert.equal(finalOutput, 'I reviewed the codebase read-only and found two scale bottlenecks.');
+
+      const workNotes = emitted.filter(item => item.type === 'work_note');
+      const cancels = emitted.filter(item => item.type === 'answer_cancel');
+      const finalAnswers = emitted.filter(item => item.type === 'answer' && item.final === true);
+      assert.equal(workNotes.length, 2);
+      assert.equal(cancels.length, 2);
+      assert.equal(cancels[0]?.replacementNoteId, workNotes[0]?.noteId);
+      assert.equal(cancels[1]?.replacementNoteId, workNotes[1]?.noteId);
+      assert.equal(workNotes[0]?.text, 'I will inspect the UI and agent runtime in parallel.');
+      assert.equal(workNotes[1]?.text, 'I will continue directly without spawning more subagents.');
+      assert.equal(finalAnswers.length, 1);
+      assert.equal(finalAnswers[0]?.text, 'I reviewed the codebase read-only and found two scale bottlenecks.');
+      assert.ok(
+        emitted.indexOf(workNotes[0]!) < emitted.findIndex(item => item.id === 'cmd-1')
+          && emitted.findIndex(item => item.id === 'cmd-1') < emitted.indexOf(workNotes[1]!)
+          && emitted.indexOf(workNotes[1]!) < emitted.findIndex(item => item.id === 'cmd-2'),
+        'work notes must sit strictly before the tool commands they introduce',
+      );
+
+      // Permission denial right after pre-tool prose clears the provisional segment so
+      // continuation requires either a post-denial explanation or surfaces the denial failure.
+      tracker.beginPrompt();
+      tracker.recordText('Let me read package.json.');
+      tracker.beginToolActivity();
+      assert.equal(tracker.promptTextAdded(), false);
+      assert.equal(tracker.finalText(), '');
+      assert.throws(
+        () => evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: tracker.promptTextAdded(),
+          toolActivityChangedSinceLastText: tracker.toolActivityChangedSinceLastText(),
+          progressed: false,
+          hadRejection: true,
+          hadFailedTool: false,
+          continuedWithoutProgress: false,
+        }),
+        /permission was denied/i,
+      );
     }
 
     console.log('antigravity connection integration tests passed');
