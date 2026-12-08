@@ -5,6 +5,8 @@ let pendingRestart = null;
 /**
  * Restarts Chromium's Linux audio utility process so PulseAudio/PipeWire
  * reconnects newly attached Bluetooth audio sources and sinks.
+ *
+ * @param {{ app?: any; kill?: (pid: number, signal?: string | number) => unknown; platform?: NodeJS.Platform }} [options]
  */
 async function restartAudioService({ app, kill = process.kill, platform = process.platform } = {}) {
   if (platform !== 'linux' || !app || typeof app.getAppMetrics !== 'function') return false;
