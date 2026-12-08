@@ -1,27 +1,45 @@
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
-import { normalizeModelThinkingCapabilities, type MainAgentThinkingLevel } from '../model-routing';
-import type { NativeProvider } from '../../native-provider-contract';
+import { normalizeAdvertisedThinkingLevel, normalizeModelThinkingCapabilities, normalizeThinkingLevelForModel, type MainAgentThinkingLevel, type ModelThinkingParameter } from '../model-routing';
+import { NATIVE_PROVIDER_THINKING_PARAMETER, type NativeProvider, type NativeProviderModel } from '../../native-provider-contract';
 import type { NativeAttachment } from './types';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const CONTINUE_NATIVE_TASK = 'Continue the current request using the conversation and EterX tool results already available. Finish any remaining work, then answer. Avoid repeating completed actions.';
-const levelNames: Partial<Record<string, MainAgentThinkingLevel>> = {
-  off: 'off', none: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high',
-  xhigh: 'xhigh', 'extra-high': 'xhigh', max: 'max',
-};
 
-export function effortOptions(provider: NativeProvider, modelId: string, values: string[], fallback?: string) {
+export type RawEffortValue = string | { value: string; label?: string };
+
+export function effortOptions(
+  provider: NativeProvider,
+  modelId: string,
+  values: RawEffortValue[],
+  fallback?: string,
+  parameter: ModelThinkingParameter = NATIVE_PROVIDER_THINKING_PARAMETER[provider],
+) {
   const wireValues: Partial<Record<MainAgentThinkingLevel, string>> = {};
-  for (const value of values) {
-    const level = Object.hasOwn(levelNames, value) ? levelNames[value] : undefined;
-    if (level) wireValues[level] = value;
+  for (const entry of values) {
+    const raw = typeof entry === 'string' ? entry : entry.value;
+    const label = typeof entry === 'string' ? undefined : entry.label;
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const level = normalizeAdvertisedThinkingLevel(raw) ?? normalizeAdvertisedThinkingLevel(label);
+    if (level) wireValues[level] = raw;
   }
+  const defaultLevel = fallback ? (normalizeAdvertisedThinkingLevel(fallback) ?? undefined) : undefined;
   return normalizeModelThinkingCapabilities({
-    provider, modelId, source: 'provider', kind: 'effort',
-    levels: Object.keys(wireValues), wireValues, defaultLevel: fallback && levelNames[fallback],
+    provider, modelId, source: 'provider', kind: 'effort', parameter,
+    levels: Object.keys(wireValues), wireValues, defaultLevel,
   }) ?? undefined;
+}
+
+export function resolveNativeThinkingValue(
+  provider: NativeProvider,
+  model: NativeProviderModel,
+  requested?: string,
+): string | undefined {
+  if (!requested || !model.thinking) return undefined;
+  const level = normalizeThinkingLevelForModel(requested, provider, model.id, model.thinking);
+  return model.thinking.wireValues?.[level];
 }
 
 export async function readNativeAttachment(file: NativeAttachment) {

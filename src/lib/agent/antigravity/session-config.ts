@@ -1,5 +1,5 @@
 import type { AntigravityModel } from '../../antigravity-contract';
-import { normalizeModelThinkingCapabilities, type MainAgentThinkingLevel } from '../model-routing';
+import { normalizeAdvertisedThinkingLevel, normalizeModelThinkingCapabilities, type MainAgentThinkingLevel } from '../model-routing';
 import { isConcreteModelId } from '../model-selector-store';
 import type { AntigravityAcpClient } from './acp';
 
@@ -7,14 +7,17 @@ export function configOptions(result: any): any[] {
   return Array.isArray(result?.configOptions) ? result.configOptions : [];
 }
 
-const selectOptions = (option: any): Array<{ value: string; name?: string }> =>
+export const selectOptions = (option: any): Array<{ value: string; name?: string }> =>
   (Array.isArray(option?.options) ? option.options : [])
     .flatMap((entry: any) => Array.isArray(entry?.options) ? entry.options : [entry])
     .filter((entry: any) => typeof entry?.value === 'string');
 
 export const modelOption = (result: any) => configOptions(result).find(option => option?.category === 'model' || option?.id === 'model');
+const THINKING_OPTION_PATTERN = /^(?:thought|thinking|reasoning)[_-]?(?:level|effort)$|^effort$/i;
+
 export const thinkingOption = (result: any) => configOptions(result).find(option =>
-  option?.category === 'thought_level' || option?.id === 'thought_level' || option?.id === 'reasoning_effort');
+  THINKING_OPTION_PATTERN.test(String(option?.category ?? '').trim())
+  || THINKING_OPTION_PATTERN.test(String(option?.id ?? '').trim()));
 
 export function sessionModels(result: any): AntigravityModel[] {
   const config = modelOption(result);
@@ -28,26 +31,18 @@ export function sessionModels(result: any): AntigravityModel[] {
   return [...models.values()];
 }
 
-function thinkingLevel(value: string): MainAgentThinkingLevel | undefined {
-  switch (value.trim().toLowerCase().replace(/_/g, '-')) {
-    case 'off': case 'none': return 'off';
-    case 'minimal': case 'extra-low': return 'minimal';
-    case 'low': return 'low';
-    case 'medium': return 'medium';
-    case 'high': return 'high';
-    case 'extra-high': case 'xhigh': return 'xhigh';
-    case 'max': case 'maximum': return 'max';
-  }
+function thinkingLevel(value: string, label?: string): MainAgentThinkingLevel | undefined {
+  return normalizeAdvertisedThinkingLevel(value) ?? normalizeAdvertisedThinkingLevel(label) ?? undefined;
 }
 
 const THINKING_FALLBACKS: Record<MainAgentThinkingLevel, readonly MainAgentThinkingLevel[]> = {
   off: ['off', 'minimal', 'low'],
-  minimal: ['minimal', 'low', 'off'],
-  low: ['low', 'minimal', 'medium'],
-  medium: ['medium', 'high', 'low'],
-  high: ['high', 'xhigh', 'medium'],
-  xhigh: ['xhigh', 'max', 'high', 'medium'],
-  max: ['max', 'xhigh', 'high', 'medium'],
+  minimal: ['minimal', 'low', 'off', 'medium', 'high'],
+  low: ['low', 'minimal', 'medium', 'high'],
+  medium: ['medium', 'high', 'low', 'minimal'],
+  high: ['high', 'xhigh', 'max', 'medium', 'low'],
+  xhigh: ['xhigh', 'max', 'high', 'medium', 'low'],
+  max: ['max', 'xhigh', 'high', 'medium', 'low'],
 };
 
 const LEGACY_SUFFIX_PATTERN = /^(.+?)-(off|minimal|low|medium|high|xhigh|max)$/i;
@@ -72,8 +67,8 @@ export function modelThinking(result: any, modelId: string) {
   const config = thinkingOption(result);
   if (!config) return null;
   const wireValues: Partial<Record<MainAgentThinkingLevel, string>> = {};
-  for (const { value } of selectOptions(config)) {
-    const level = thinkingLevel(value);
+  for (const { value, name } of selectOptions(config)) {
+    const level = thinkingLevel(value, name);
     if (level) wireValues[level] = value;
   }
   return normalizeModelThinkingCapabilities({

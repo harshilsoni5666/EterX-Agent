@@ -1,6 +1,6 @@
 import type { ModelInfo, Options, Query, SDKAssistantMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { providerEnvironment, requireProviderCli, runProviderCli } from './cli';
-import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, waitForNative } from './shared';
+import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, resolveNativeThinkingValue, sanitizedCounts, waitForNative } from './shared';
 import { NativeProviderAuthError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
 import type { NativeUsageWindow } from '../../native-provider-contract';
 
@@ -115,7 +115,7 @@ export const claudeCodeAdapter: NativeAdapter = {
     const abort = () => controller.abort(turn.signal.reason);
     const mcp = turn.mcp;
     const allowedTools = mcp?.toolNames.map(name => 'mcp__eterx__' + name) ?? [];
-    const effort = turn.thinking && turn.model.thinking?.wireValues?.[turn.thinking];
+    const effort = resolveNativeThinkingValue('claude-code', turn.model, turn.thinking);
     turn.signal.addEventListener('abort', abort, { once: true });
     if (turn.signal.aborted) abort();
     const limits = new Map<string, NativeUsageWindow>();

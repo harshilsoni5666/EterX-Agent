@@ -300,15 +300,15 @@ export const MAIN_AGENT_THINKING_LEVEL_OPTIONS: ModelThinkingOption[] = [
   { id: 'max', label: 'Max' },
 ];
 
-const normalizeAdvertisedThinkingLevel = (value: unknown): MainAgentThinkingLevel | null => {
+export const normalizeAdvertisedThinkingLevel = (value: unknown): MainAgentThinkingLevel | null => {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, '-');
   if (['off', 'none', 'disabled', 'no-thinking'].includes(normalized)) return 'off';
-  if (normalized === 'minimal' || normalized === 'min') return 'minimal';
+  if (['minimal', 'min', 'extra-low', 'x-low', 'xlow'].includes(normalized)) return 'minimal';
   if (normalized === 'low') return 'low';
   if (normalized === 'medium' || normalized === 'med') return 'medium';
   if (['high', 'on', 'enabled', 'adaptive'].includes(normalized)) return 'high';
-  if (normalized === 'xhigh' || normalized === 'extra-high') return 'xhigh';
+  if (normalized === 'xhigh' || normalized === 'x-high' || normalized === 'extra-high') return 'xhigh';
   if (normalized === 'max' || normalized === 'maximum') return 'max';
   return null;
 };
@@ -508,11 +508,11 @@ export function getMainAgentModelConfig(mode: unknown, runtimeSettings?: ScopedR
 }
 
 export function normalizeMainAgentThinkingLevel(value: unknown): MainAgentThinkingLevel {
-  if (value === 'off' || value === 'none' || value === 'disabled') return 'off';
-  if (value === 'minimal') return 'minimal';
-  if (value === 'high' || value === 'enterprise' || value === 'extended') return 'high';
-  if (value === 'xhigh' || value === 'extra-high' || value === 'extra_high') return 'xhigh';
-  if (value === 'max' || value === 'full') return 'max';
-  if (value === 'low') return 'low';
+  if (typeof value !== 'string') return 'medium';
+  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, '-');
+  const mapped = normalizeAdvertisedThinkingLevel(normalized);
+  if (mapped) return mapped;
+  if (normalized === 'enterprise' || normalized === 'extended') return 'high';
+  if (normalized === 'full') return 'max';
   return 'medium';
 }

@@ -1157,7 +1157,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = React.memo(({
                                                 onClick={(e) => e.stopPropagation()}
                                               >
                                                 {activeThinkingOptions.map((level) => {
-                                                  const isLevelSelected = level.id === thinkingLevel;
+                                                  const isLevelSelected = level.id === safeThinkingLevel;
                                                   return (
                                                     <button
                                                       type="button"

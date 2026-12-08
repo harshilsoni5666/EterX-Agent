@@ -7,6 +7,7 @@ import { observeSubscriptionConnections, withProviderConnection } from '../../te
 import {
   NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO, type NativeCliProvider, type NativeProvider, type NativeProviderModel, type NativeProviderRequest,
   type NativeLimitSignal, type NativeLimitObservation, type NativeProviderSnapshot, type NativeProviderStatus, type NativeUsageWindow,
+  withNativeThinkingParameter,
 } from '../../native-provider-contract';
 import { availableCliUpdate, isNewerCliVersion } from '../cli-download';
 import { pollCliRelease, type CliReleasePoll } from '../cli-release-poll';
@@ -74,13 +75,19 @@ function read(provider: NativeProvider): Saved {
   const defaults: Saved = { binaryPath: '', activeAccountId: null, accounts: [] };
   try {
     const value: Partial<Saved> = JSON.parse(readFileSync(path.join(directory(provider), 'accounts.json'), 'utf8'));
-    const accounts = Array.isArray(value.accounts) ? value.accounts.filter(account => {
+    const rawAccounts = Array.isArray(value.accounts) ? value.accounts.filter(account => {
       if (!isNativeProviderAccountId(account?.id) || typeof account.label !== 'string' || !Array.isArray(account.models)) return false;
       if (account.method !== 'browser' && !(provider === 'cursor' && account.method === 'api-key')) return false;
       const configDir = account.claudeConfigDir;
       return configDir === undefined || (provider === 'claude-code' &&
         (configDir === null || (typeof configDir === 'string' && path.isAbsolute(configDir))));
     }) : [];
+    const accounts = rawAccounts.map(account => ({
+      ...account,
+      models: account.models.map(model =>
+        model?.thinking ? { ...model, thinking: withNativeThinkingParameter(provider, model.thinking) } : model,
+      ),
+    }));
     return {
       binaryPath: typeof value.binaryPath === 'string' && path.isAbsolute(value.binaryPath) ? value.binaryPath : '',
       activeAccountId: activeAccountId(provider, accounts, value.activeAccountId),

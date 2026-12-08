@@ -89,6 +89,7 @@ import {
   MAIN_AGENT_MODEL_OPTIONS,
   MAIN_AGENT_THINKING_LEVEL_STORAGE_KEY,
   getModelThinkingOptions,
+  normalizeAdvertisedThinkingLevel,
   normalizeModelThinkingCapabilities,
   normalizeMainAgentThinkingLevel,
   normalizeThinkingLevelForModel,
@@ -1037,7 +1038,8 @@ const readRuntimeThinkingOptions = (selection: string) => {
 const runtimeThinkingSelectionError = (selection: string, value: unknown): string | null => {
   if (value === undefined) return null;
   const options = readRuntimeThinkingOptions(selection);
-  if (options.some(option => option.id === value)) return null;
+  const normalized = normalizeAdvertisedThinkingLevel(value);
+  if (normalized && options.some(option => option.id === normalized)) return null;
   return options.length
     ? `This model supports these thinking options: ${options.map(option => option.id).join(', ')}.`
     : 'This model uses provider defaults and does not expose an adjustable thinking option.';
@@ -5804,10 +5806,11 @@ function DeepWorkUI() {
                 return { error: 'That provider mode is unavailable. Use list_available_models and select_model to choose an exact configured worker.' };
               }
               if (requestedAction === 'set_thinking_level') {
-                if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(args.thinkingLevel))) {
+                const normalizedLevel = normalizeAdvertisedThinkingLevel(args.thinkingLevel);
+                if (!normalizedLevel) {
                   return { error: 'Choose a thinking level supported by the selected model.' };
                 }
-                const thinkingError = runtimeThinkingSelectionError(composerRuntimeSelectionRef.current.modelSelection, args.thinkingLevel);
+                const thinkingError = runtimeThinkingSelectionError(composerRuntimeSelectionRef.current.modelSelection, normalizedLevel);
                 if (thinkingError) return { error: thinkingError };
               }
               if (requestedView) setActiveView(requestedView as ActiveView);
@@ -5818,7 +5821,7 @@ function DeepWorkUI() {
               } else if (requestedAction === 'set_mode') {
                 handleAgentModeChange(args.mode as MainAgentMode);
               } else if (requestedAction === 'set_thinking_level') {
-                setThinkingLevel(args.thinkingLevel as MainAgentThinkingLevel);
+                setThinkingLevel(normalizeAdvertisedThinkingLevel(args.thinkingLevel) as MainAgentThinkingLevel);
               }
               return { success: true, view: requestedView || undefined, action: requestedAction || undefined, message: 'The requested app controls were applied.' };
             }
@@ -15681,9 +15684,7 @@ function DeepWorkUI() {
   const subAgentSurfaceThinkingLevel = activeChatId && activeSubAgentTab
     ? composerStatesRef.current[composerStateKey(activeChatId, activeSubAgentTab)]?.thinkingLevel
     : undefined;
-  const activeSubAgentThinkingLevel = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(subAgentSurfaceThinkingLevel || activeSubAgentRuntime?.thinkingLevel || '').toLowerCase())
-    ? String(subAgentSurfaceThinkingLevel || activeSubAgentRuntime?.thinkingLevel).toLowerCase() as MainAgentThinkingLevel
-    : thinkingLevel;
+  const activeSubAgentThinkingLevel = normalizeAdvertisedThinkingLevel(subAgentSurfaceThinkingLevel || activeSubAgentRuntime?.thinkingLevel) ?? thinkingLevel;
   const handleSubAgentThinkingLevelChange = useCallback((level: MainAgentThinkingLevel) => {
     if (!activeChatId || !activeSubAgentTab) {
       setThinkingLevel(level);

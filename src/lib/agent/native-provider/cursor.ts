@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import type { SDKCustomTool, SDKImage, ModelListItem, TokenUsage, Run } from '@cursor/sdk';
 import { isConcreteModelId } from '../model-selector-store';
 import type { NativeLimitSignal, NativeProviderModel } from '../../native-provider-contract';
-import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl, waitForNative } from './shared';
+import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, resolveNativeThinkingValue, sanitizedCounts, trustedLoginUrl, waitForNative } from './shared';
 import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile } from './types';
 
 function sdk() {
@@ -24,10 +24,20 @@ const WEBSITE = 'https://cursor.com';
 const credentialStore = (profile: NativeProfile) => new (sdk().FileCredentialStore)(path.join(profile.directory, 'authorization.json'));
 
 function cursorModel(model: ModelListItem): NativeProviderModel {
-  const effort = model.parameters?.find(parameter => /^(?:reasoning|thinking|effort|reasoning[_-]?effort)$/i.test(parameter.id));
+  const effort = model.parameters?.find(parameter =>
+    /^(?:reasoning|thinking|thought)[_-]?(?:effort|level)?$|^effort$/i.test(parameter.id));
+  const defaultValue = effort && model.variants?.find(variant => variant.isDefault)?.params?.find(param => param.id === effort.id)?.value;
   return {
     id: model.id, label: model.displayName || model.id,
-    ...(effort && { effortId: effort.id, thinking: effortOptions('cursor', model.id, effort.values.map(option => option.value)) }),
+    ...(effort && {
+      effortId: effort.id,
+      thinking: effortOptions(
+        'cursor',
+        model.id,
+        effort.values.map(option => ({ value: option.value, label: option.displayName })),
+        defaultValue,
+      ),
+    }),
     capabilities: ['image-input:true'],
   };
 }
@@ -102,7 +112,7 @@ export const cursorAdapter: NativeAdapter = {
       else if (turn.context && file.path) texts.push('Attached file: ' + JSON.stringify(file.path));
       else throw new Error('Cursor cannot open ' + name + ' in this chat.');
     }
-    const effort = turn.thinking && turn.model.thinking?.wireValues?.[turn.thinking];
+    const effort = resolveNativeThinkingValue('cursor', turn.model, turn.thinking);
     // Cursor gates systemPrompt by account. Load EterX's instructions as an
     // always applied rule in the isolated turn directory.
     const rules = path.join(turn.cwd, '.cursor', 'rules');

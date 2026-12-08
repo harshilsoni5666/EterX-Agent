@@ -52,11 +52,13 @@ async function main() {
     } = await import('../src/lib/agent/antigravity/installation');
     const { ANTIGRAVITY_AGENT, prepareAntigravityTurnWorkspace } = await import('../src/lib/agent/antigravity/profiles');
     const {
+      modelThinking,
       resolveOfferedAntigravityModel,
       resolveAntigravityWireThinking,
       selectSessionModel,
       selectSessionThinking,
       setSessionMode,
+      thinkingOption,
     } = await import('../src/lib/agent/antigravity/session-config');
     const {
       antigravityInputSchema,
@@ -945,6 +947,32 @@ async function main() {
       } finally {
         await client.dispose();
       }
+    }
+
+    {
+      const altSession = {
+        configOptions: [
+          {
+            id: 'thinkingLevel',
+            category: 'thinking_level',
+            currentValue: 'extra_high',
+            options: [
+              { value: 'disabled', name: 'Disabled' },
+              { value: 'tier_low', name: 'Minimal' },
+              { value: 'extra_high', name: 'Extra High' },
+            ],
+          },
+        ],
+      };
+      assert.equal(thinkingOption(altSession)?.id, 'thinkingLevel');
+      const altThinking = modelThinking(altSession, 'custom-model');
+      assert.ok(altThinking);
+      assert.deepEqual(altThinking.levels, ['off', 'minimal', 'xhigh']);
+      assert.equal(altThinking.defaultLevel, 'xhigh');
+      assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'xhigh')?.value, 'extra_high');
+      assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'off')?.value, 'disabled');
+      assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'minimal')?.value, 'tier_low');
+      assert.equal(resolveAntigravityWireThinking(altSession, 'custom-model', 'low')?.value, 'tier_low');
     }
 
     console.log('antigravity connection integration tests passed');

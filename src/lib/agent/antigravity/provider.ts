@@ -18,7 +18,7 @@ import {
   prepareAntigravityProfile, readAntigravityProfiles, setupWorkspace, writeAntigravityProfiles,
   type SavedAccount, type SavedAntigravity,
 } from './profiles';
-import { modelThinking, resolveOfferedAntigravityModel, selectSessionModel, sessionModels, thinkingOption } from './session-config';
+import { modelOption, modelThinking, resolveOfferedAntigravityModel, selectSessionModel, sessionModels, thinkingOption } from './session-config';
 
 const CALLBACK = 'https://antigravity.google/oauth-callback';
 export const MINIMUM_ANTIGRAVITY_VERSION = '1.5.1';
@@ -281,7 +281,7 @@ async function probe(store: Runtime, id: string, cancellation: AbortSignal) {
     const session = await client.newSession();
     const models = sessionModels(session);
     if (!models.length) throw new Error('Google did not offer any models for this Antigravity account.');
-    if (thinkingOption(session)) {
+    if (thinkingOption(session) || modelOption(session)) {
       // The config describes the active model; each selection supplies its own list.
       for (const model of models) {
         signal.throwIfAborted();

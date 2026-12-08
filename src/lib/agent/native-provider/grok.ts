@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { AntigravityAcpClient, AntigravityRpcError, type AcpPromptResult } from '../antigravity/acp';
-import { configOptions, sessionModels } from '../antigravity/session-config';
+import { configOptions, selectOptions, sessionModels, thinkingOption } from '../antigravity/session-config';
 import { providerEnvironment, requireProviderCli, runProviderCli } from './cli';
-import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, sanitizedCounts, trustedLoginUrl } from './shared';
+import { addNativeTokenCounts, CONTINUE_NATIVE_TASK, effortOptions, isInlineImage, isInlineText, readNativeAttachment, resolveNativeThinkingValue, sanitizedCounts, trustedLoginUrl, type RawEffortValue } from './shared';
 import { NativeProviderAuthError, NativeProviderSetupError, NativeProviderTurnFailure, type NativeAdapter, type NativeProfile, type NativeTurn } from './types';
 import { acpNativeMcp } from './tools';
 
@@ -95,12 +95,27 @@ async function openGrok(profile: NativeProfile, signal: AbortSignal, turn?: Nati
 function grokModels(info: any, session: any) {
   const models = sessionModels(session);
   const state = session?.models ?? info?._meta?.modelState;
+  const sessionThinking = thinkingOption(session);
+  const sessionEfforts: RawEffortValue[] = sessionThinking
+    ? selectOptions(sessionThinking).map(option => ({ value: option.value, label: option.name }))
+    : [];
   const catalog = models.length ? models : sessionModels({ models: state });
   return catalog.map(({ id, label }) => {
     const meta = state?.availableModels?.find?.((item: any) => item?.modelId === id)?._meta;
-    const values: string[] = Array.isArray(meta?.reasoningEfforts)
-      ? meta.reasoningEfforts.map((option: any) => option?.value ?? option?.id).filter((value: any) => typeof value === 'string') : [];
-    return { id, label, thinking: effortOptions('grok-build', id, values, meta?.reasoningEffort),
+    const values: RawEffortValue[] = Array.isArray(meta?.reasoningEfforts)
+      ? meta.reasoningEfforts
+          .map((option: any) => typeof option === 'string'
+            ? option
+            : { value: option?.value ?? option?.id, label: option?.name ?? option?.label ?? option?.displayName })
+          .filter((entry: any) => typeof entry === 'string' || typeof entry?.value === 'string')
+      : [];
+    const effectiveValues = values.length > 0 ? values : sessionEfforts;
+    const fallback = typeof meta?.reasoningEffort === 'string'
+      ? meta.reasoningEffort
+      : typeof sessionThinking?.currentValue === 'string'
+        ? sessionThinking.currentValue
+        : undefined;
+    return { id, label, thinking: effortOptions('grok-build', id, effectiveValues, fallback),
       capabilities: ['image-input:' + String(info?.agentCapabilities?.promptCapabilities?.image === true)] };
   });
 }
@@ -183,13 +198,13 @@ export const grokBuildAdapter: NativeAdapter = {
       if (!grokModels(info, session).some(model => model.id === turn.model.id)) {
         throw new Error('Refresh Grok Build models and select a model available to this account.');
       }
-      const effort = turn.thinking && turn.model.thinking?.wireValues?.[turn.thinking];
+      const effort = resolveNativeThinkingValue('grok-build', turn.model, turn.thinking);
       const modelConfig = configOptions(session).find(option => option.category === 'model');
       if (modelConfig && !modelState) {
         const response = await client.request('session/set_config_option', {
           sessionId: client.sessionId, configId: modelConfig.id, value: turn.model.id,
         });
-        const reasoning = configOptions(response).find(option => option.category === 'thought_level' || option.id === 'thought_level');
+        const reasoning = thinkingOption(response);
         if (reasoning && effort) await client.request('session/set_config_option', {
           sessionId: client.sessionId, configId: reasoning.id, value: effort,
         });

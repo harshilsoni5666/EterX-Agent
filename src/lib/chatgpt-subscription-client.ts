@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { isConcreteModelId, modelEntryKey, type ModelSelectorEntry } from './agent/model-selector-store';
-import type { MainAgentThinkingLevel, ModelThinkingCapabilities } from './agent/model-routing';
+import { normalizeAdvertisedThinkingLevel, type MainAgentThinkingLevel, type ModelThinkingCapabilities } from './agent/model-routing';
 
 type ChatGptModel = {
   id: string;
@@ -141,24 +141,20 @@ export function codexModelFastAccount(modelId: string): string | null {
   return currentModels().some(model => model.id === modelId && model.fast) ? snapshot?.activeAccountId ?? null : null;
 }
 
-const EFFORTS: Partial<Record<string, MainAgentThinkingLevel>> = {
-  none: 'off', minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max',
-};
-
 export function codexModelThinking(modelId: string): ModelThinkingCapabilities | null {
   const model = currentModels().find(candidate => candidate.id === modelId);
   if (!model) return null;
   const wireValues: ModelThinkingCapabilities['wireValues'] = {};
   for (const effort of model.efforts) {
-    const level = Object.hasOwn(EFFORTS, effort) ? EFFORTS[effort] : undefined;
+    const level = normalizeAdvertisedThinkingLevel(effort);
     if (level) wireValues[level] = effort;
   }
-  const defaultEffort = model.defaultEffort;
+  const defaultLevel = normalizeAdvertisedThinkingLevel(model.defaultEffort) ?? undefined;
   return {
     provider: 'codex', modelId, source: 'provider', kind: 'effort',
     parameter: 'reasoning_effort', wireValues,
     levels: Object.keys(wireValues) as MainAgentThinkingLevel[],
-    defaultLevel: defaultEffort && Object.hasOwn(EFFORTS, defaultEffort) ? EFFORTS[defaultEffort] : undefined,
+    ...(defaultLevel ? { defaultLevel } : {}),
   };
 }
 

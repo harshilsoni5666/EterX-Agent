@@ -3,7 +3,7 @@
 import { desktopAntigravity, readAntigravityState } from './antigravity-client';
 import { isAccountModelProvider, isConcreteModelId, modelEntryKey, type ModelSelectorEntry } from './agent/model-selector-store';
 import { desktopNativeProvider, readNativeProviders } from './native-provider-client';
-import { isNativeProvider, NATIVE_PROVIDERS, type NativeProvider } from './native-provider-contract';
+import { isNativeProvider, NATIVE_PROVIDERS, withNativeThinkingParameter, type NativeProvider } from './native-provider-contract';
 import {
   codexCatalogPending, codexModelIsAvailable, codexModelLabel, codexModelThinking, codexModelWireCapabilities,
   codexThinkingCatalog, withCodexSubscriptionModels,
@@ -13,7 +13,9 @@ const antigravityModels = () => {
   const state = readAntigravityState();
   return state?.supported && state.connected ? state.models : [];
 };
-const nativeModels = (provider: NativeProvider) => readNativeProviders()?.providers[provider]?.models ?? [];
+const nativeModels = (provider: NativeProvider) => (readNativeProviders()?.providers[provider]?.models ?? []).map(model =>
+  model.thinking ? { ...model, thinking: withNativeThinkingParameter(provider, model.thinking) } : model,
+);
 
 export function withSubscriptionModels(entries: ModelSelectorEntry[]): ModelSelectorEntry[] {
   return [

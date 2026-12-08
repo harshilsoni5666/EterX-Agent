@@ -1,4 +1,4 @@
-import type { ModelThinkingCapabilities } from './agent/model-routing';
+import type { ModelThinkingCapabilities, ModelThinkingParameter } from './agent/model-routing';
 
 export const NATIVE_PROVIDERS = ['cursor', 'grok-build', 'claude-code'] as const;
 export type NativeProvider = typeof NATIVE_PROVIDERS[number];
@@ -29,6 +29,20 @@ export const SUBSCRIPTION_PROVIDER_NAMES: Record<SubscriptionProvider, string> =
 };
 export const isNativeSessionProvider = (value: unknown): value is NativeSessionProvider =>
   value === 'antigravity' || isNativeProvider(value);
+
+export const NATIVE_PROVIDER_THINKING_PARAMETER: Record<NativeProvider, ModelThinkingParameter> = {
+  cursor: 'reasoning_effort',
+  'grok-build': 'thought_level',
+  'claude-code': 'output_config.effort',
+};
+
+export function withNativeThinkingParameter(
+  provider: NativeProvider,
+  thinking?: ModelThinkingCapabilities | null,
+): ModelThinkingCapabilities | undefined {
+  if (!thinking) return undefined;
+  return thinking.parameter ? thinking : { ...thinking, parameter: NATIVE_PROVIDER_THINKING_PARAMETER[provider] };
+}
 
 export type NativeProviderModel = {
   id: string;
