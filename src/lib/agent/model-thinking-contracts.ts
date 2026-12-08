@@ -67,7 +67,7 @@ export function getDocumentedThinkingCapabilities(
   }
 
   if (provider === 'gemini') {
-    const gemini = id.replace(/^models\//, '').replace(/-preview(?:-\d{2}-\d{2})?$/, '');
+    const gemini = id.replace(/^models\//, '').replace(/-preview(?:-\d{2,4}-\d{2,4})?$/, '');
     switch (gemini) {
       case 'gemini-3.8-live':
         return { levels: [], source: 'documented' };

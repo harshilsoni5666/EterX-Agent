@@ -13,10 +13,15 @@ import {
   getGeminiThinkingConfig,
   getModelThinkingOptions,
   inferModelThinkingCapabilities,
+  normalizeAdvertisedThinkingLevel,
+  normalizeMainAgentThinkingLevel,
   normalizeThinkingLevelForModel,
+  resolveModelThinkingCapabilities,
   type ModelThinkingCapabilities,
 } from '../src/lib/agent/model-routing';
 import { applyCompatibleThinkingParameters } from '../src/lib/agent/provider-capabilities';
+import { effortOptions, resolveNativeThinkingValue } from '../src/lib/agent/native-provider/shared';
+import { withNativeThinkingParameter } from '../src/lib/native-provider-contract';
 
 assert.equal(formatModelName('google/gemma-4-31b-it:free'), 'Gemma 4 31B IT');
 assert.equal(formatModelName('z-ai/glm-5.2:free'), 'GLM 5.2');
@@ -166,5 +171,80 @@ applyCompatibleThinkingParameters(deepSeekMax, 'deepseek', 'deepseek-v4-pro', {
 assert.deepEqual(deepSeekMax, {
   reasoning_effort: 'max',
 });
+
+assert.equal(normalizeAdvertisedThinkingLevel('Extra High'), 'xhigh');
+assert.equal(normalizeAdvertisedThinkingLevel('extra_high'), 'xhigh');
+assert.equal(normalizeAdvertisedThinkingLevel('x-high'), 'xhigh');
+assert.equal(normalizeAdvertisedThinkingLevel('extra_low'), 'minimal');
+assert.equal(normalizeAdvertisedThinkingLevel('min'), 'minimal');
+assert.equal(normalizeAdvertisedThinkingLevel('med'), 'medium');
+assert.equal(normalizeAdvertisedThinkingLevel('maximum'), 'max');
+assert.equal(normalizeAdvertisedThinkingLevel('disabled'), 'off');
+assert.equal(normalizeAdvertisedThinkingLevel('no_thinking'), 'off');
+assert.equal(normalizeAdvertisedThinkingLevel('adaptive'), 'high');
+assert.equal(normalizeMainAgentThinkingLevel('HIGH'), 'high');
+assert.equal(normalizeMainAgentThinkingLevel('Extra High'), 'xhigh');
+assert.equal(normalizeMainAgentThinkingLevel('DISABLED'), 'off');
+
+const claudeCodeThinking = effortOptions('claude-code', 'claude-opus-4-6', ['low', 'medium', 'high', 'max'], 'high');
+assert.ok(claudeCodeThinking?.parameter === 'output_config.effort');
+assert.deepEqual(getModelThinkingOptions('claude-code', 'claude-opus-4-6', claudeCodeThinking).map(o => o.id), ['low', 'medium', 'high', 'max']);
+assert.equal(
+  resolveNativeThinkingValue('claude-code', { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', thinking: claudeCodeThinking }, 'LOW'),
+  'low',
+);
+assert.equal(
+  resolveNativeThinkingValue('claude-code', { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', thinking: claudeCodeThinking }, 'minimal'),
+  'high',
+);
+assert.equal(
+  resolveNativeThinkingValue('claude-code', { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', thinking: claudeCodeThinking }, 'extra_high'),
+  'high',
+);
+
+const cursorThinking = effortOptions(
+  'cursor',
+  'composer-reasoning',
+  [{ value: 'none' }, { value: 'extra_high', label: 'Extra High' }],
+  'Extra High',
+);
+assert.equal(cursorThinking?.parameter, 'reasoning_effort');
+assert.equal(cursorThinking?.defaultLevel, 'xhigh');
+assert.deepEqual(getModelThinkingOptions('cursor', 'composer-reasoning', cursorThinking).map(o => o.id), ['off', 'xhigh']);
+assert.equal(
+  resolveNativeThinkingValue('cursor', { id: 'composer-reasoning', label: 'Composer', thinking: cursorThinking }, 'Extra High'),
+  'extra_high',
+);
+
+const legacyCachedNative = withNativeThinkingParameter('grok-build', {
+  levels: ['off', 'high'],
+  wireValues: { off: 'disabled', high: 'enabled' },
+  source: 'provider',
+});
+assert.equal(legacyCachedNative?.parameter, 'thought_level');
+assert.deepEqual(getModelThinkingOptions('grok-build', 'grok-code', legacyCachedNative).map(o => o.id), ['off', 'high']);
+
+const anthropicOffParams: Record<string, any> = {};
+applyCompatibleThinkingParameters(anthropicOffParams, 'anthropic', 'claude-opus-4-6', {
+  level: 'off',
+  capabilities: { levels: ['off', 'low', 'medium', 'high', 'max'], parameter: 'output_config.effort', source: 'provider' },
+});
+assert.deepEqual(anthropicOffParams.thinking, { type: 'disabled' });
+assert.equal(anthropicOffParams.output_config, undefined);
+
+const anthropicCustomParams: Record<string, any> = {};
+applyCompatibleThinkingParameters(anthropicCustomParams, 'anthropic', 'claude-opus-4-6', {
+  level: 'max',
+  capabilities: {
+    levels: ['low', 'medium', 'high', 'max'],
+    wireValues: { max: 'max' },
+    parameter: 'output_config.effort',
+    source: 'provider',
+  },
+});
+assert.deepEqual(anthropicCustomParams.output_config, { effort: 'max' });
+
+assert.equal(resolveModelThinkingCapabilities('openai', 'gpt-5.4-mini')?.defaultLevel, 'off');
+assert.equal(resolveModelThinkingCapabilities('gemini', 'gemini-3-flash-preview-09-2026')?.defaultLevel, 'high');
 
 console.log('model selector store integration tests passed');

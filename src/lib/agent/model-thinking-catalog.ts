@@ -69,8 +69,12 @@ function readThinkingContract(model: any, provider: MainAgentProvider): ModelThi
   const reasoning = model?.reasoning ?? model?.capabilities?.reasoning;
   const thinking = model?.thinking ?? model?.thinkingConfig ?? model?.capabilities?.thinking;
   const effort = model?.effort ?? model?.capabilities?.effort;
-  if ([reasoning, thinking, effort].some(value => value === false || value?.supported === false)
-    || model?.supports_reasoning === false || model?.supports_thinking === false) return unsupported();
+  const reasoningDisabled = reasoning === false || reasoning?.supported === false || model?.supports_reasoning === false;
+  const thinkingDisabled = thinking === false || thinking?.supported === false || model?.supports_thinking === false;
+  const hasSupportedThinking = thinking?.supported === true || reasoning?.supported === true;
+  if (reasoningDisabled || thinkingDisabled || (!hasSupportedThinking && (effort === false || effort?.supported === false))) {
+    return unsupported();
+  }
 
   if (provider === 'openrouter') {
     // OpenRouter publishes its own per-model enum. null explicitly means all
@@ -141,7 +145,8 @@ function readThinkingContract(model: any, provider: MainAgentProvider): ModelThi
     if (parameter === 'thinking_budget') parameter = 'thinkingBudget';
   }
   if (!parameter) {
-    if (provider === 'anthropic' && effort) parameter = 'output_config.effort';
+    if (provider === 'anthropic' && effort && effort.supported !== false) parameter = 'output_config.effort';
+    else if (provider === 'anthropic' && thinking?.supported === true) parameter = 'thinking.budget_tokens';
     else if (provider === 'gemini' && (thinking || model?.supportedThinkingLevels)) parameter = 'thinkingLevel';
     else if (['openai', 'groq', 'mistral', 'deepseek', 'grok'].includes(provider)) parameter = 'reasoning_effort';
     else if (model?.supported_reasoning_efforts || model?.reasoning_effort_levels || model?.capabilities?.reasoning_effort_levels || reasoning?.supported_efforts || reasoning?.supportedEfforts) parameter = 'reasoning_effort';
@@ -153,9 +158,11 @@ function readThinkingContract(model: any, provider: MainAgentProvider): ModelThi
     thinking?.levels, thinking?.supported_levels, thinking?.supportedLevels, thinking?.supported_thinking_levels,
     effort?.supported_levels, effort?.levels, model?.supported_reasoning_efforts, model?.supportedThinkingLevels,
     model?.reasoning_effort_levels, model?.capabilities?.reasoning_effort_levels,
-  ].find(Array.isArray) ?? (effort && typeof effort === 'object'
-    && ['low', 'medium', 'high', 'xhigh', 'max'].some(level => typeof effort[level] === 'boolean')
-    ? ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => effort[level] === true)
+  ].find(Array.isArray) ?? (effort && typeof effort === 'object' && effort.supported !== false
+    && ['low', 'medium', 'high', 'xhigh', 'max'].some(level =>
+      typeof effort[level] === 'boolean' || typeof effort[level]?.supported === 'boolean')
+    ? ['low', 'medium', 'high', 'xhigh', 'max'].filter(level =>
+        effort[level] === true || effort[level]?.supported === true)
     : undefined);
 
   if (levels) {
@@ -169,10 +176,12 @@ function readThinkingContract(model: any, provider: MainAgentProvider): ModelThi
     if (hasProviderDefault && !levels.includes('high')) wireValues.high = 'default';
     const rawDefault = reasoning?.default_effort ?? reasoning?.defaultEffort ?? reasoning?.default ?? thinking?.default_level
       ?? thinking?.defaultLevel ?? effort?.default_level ?? model?.default_reasoning_effort;
+    const defaultLevel = (hasProviderDefault && rawDefault === 'default' ? 'high' : rawDefault)
+      ?? (parameter === documented?.parameter ? documented?.defaultLevel : undefined);
     const live = normalizeModelThinkingCapabilities({
       levels: levels.map((value: any) => hasProviderDefault && value === 'default' ? 'high'
         : typeof value === 'object' ? value?.effort ?? value?.level ?? value?.id : value),
-      defaultLevel: hasProviderDefault && rawDefault === 'default' ? 'high' : rawDefault,
+      defaultLevel,
       wireValues,
       parameter,
       source: 'provider',
@@ -188,6 +197,9 @@ function readThinkingContract(model: any, provider: MainAgentProvider): ModelThi
   }
 
   if (documented && parameter === documented.parameter) return documented;
+  if (provider === 'anthropic' && parameter === 'thinking.budget_tokens' && thinking?.supported === true) {
+    return { levels: ['off', 'low', 'medium', 'high'], parameter: 'thinking.budget_tokens', kind: 'budget', source: 'provider' };
+  }
   // A real boolean toggle can be represented as Off/On, without invented
   // Low/Medium/High budget presets or an extra reasoning_effort field.
   if (['enable_thinking', 'reasoning.enabled', 'chat_template_kwargs.enable_thinking', 'chat_template_kwargs.thinking'].includes(parameter) && advertisedParameters?.includes(parameter)) {

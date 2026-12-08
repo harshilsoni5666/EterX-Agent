@@ -71,7 +71,7 @@ export async function* streamMessagesBridge(client: OpenAI, params: Record<strin
   if (params.thinking) body.thinking = params.thinking;
   if (params.output_config) {
     body.output_config = params.output_config;
-    if (/^claude-opus-4[.-]5(?:-|$)/.test(params.model)) {
+    if (/(?:^|\/)claude-opus-4[.-]5(?:-|$)/i.test(params.model)) {
       body.thinking ??= { type: 'enabled', budget_tokens: getAnthropicThinkingBudget(params.output_config.effort) };
     } else if (body.thinking?.type !== 'disabled') {
       body.thinking = { ...body.thinking, type: 'adaptive' };

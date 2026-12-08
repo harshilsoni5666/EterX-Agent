@@ -7,6 +7,7 @@ import {
 import { createProviderChatStream } from '../src/lib/agent/provider-stream-adapter';
 import { isInterruptedProviderStream, isProviderFailoverError, withApiKeyRounds } from '../src/lib/agent/api-retry';
 import { getGeminiThinkingConfig, getModelThinkingOptions, inferModelThinkingCapabilities } from '../src/lib/agent/model-routing';
+import { readModelThinkingCapabilities } from '../src/lib/agent/model-thinking-catalog';
 import { applyCompatibleThinkingParameters } from '../src/lib/agent/provider-capabilities';
 import { OPENAI_COMPATIBLE_PROVIDERS } from '../src/lib/agent/provider-runtime';
 
@@ -124,6 +125,44 @@ async function main() {
     throw Object.assign(new Error("400 Invalid value: 'in-memory'"), { status: 400 });
   }));
   assert.equal(invalidCalls, 1);
+
+  const liveOpus46 = readModelThinkingCapabilities({
+    id: 'claude-opus-4-6',
+    capabilities: {
+      effort: {
+        supported: true,
+        low: { supported: true },
+        medium: { supported: true },
+        high: { supported: true },
+        max: { supported: true },
+      },
+      thinking: { supported: true },
+    },
+  }, 'anthropic');
+  assert.equal(liveOpus46.parameter, 'output_config.effort');
+  assert.deepEqual(liveOpus46.levels, ['low', 'medium', 'high', 'max']);
+  assert.equal(liveOpus46.defaultLevel, 'high');
+
+  const liveSonnet45 = readModelThinkingCapabilities({
+    id: 'claude-sonnet-4-5',
+    capabilities: {
+      effort: { supported: false, low: { supported: false }, medium: { supported: false } },
+      thinking: { supported: true, types: { adaptive: { supported: false }, enabled: { supported: true } } },
+    },
+  }, 'anthropic');
+  assert.equal(liveSonnet45.parameter, 'thinking.budget_tokens');
+  assert.deepEqual(liveSonnet45.levels, ['off', 'low', 'medium', 'high']);
+
+  const liveFutureBudgetClaude = readModelThinkingCapabilities({
+    id: 'claude-sonnet-6',
+    capabilities: {
+      effort: { supported: false },
+      thinking: { supported: true },
+    },
+  }, 'anthropic');
+  assert.equal(liveFutureBudgetClaude.parameter, 'thinking.budget_tokens');
+  assert.deepEqual(liveFutureBudgetClaude.levels, ['off', 'low', 'medium', 'high']);
+
   console.log('provider cache/request contract tests passed');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

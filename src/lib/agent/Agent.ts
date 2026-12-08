@@ -831,6 +831,7 @@ export class GeminiAgentClient {
         }, 150);
         // Fast mode changes reasoning depth, not how long a valid response
         // is allowed to take. Cancellation still reaches the provider.
+        const fastThinkingCapability = latestModelThinkingCapability('gemini', this.modelName, (context as any)?.modelThinkingCapability);
         const { response, usageId } = await meterModelResponse('gemini', this.modelName, () => this.ai.models.generateContent({
             model: this.modelName,
             contents,
@@ -838,7 +839,7 @@ export class GeminiAgentClient {
               abortSignal: responseController.signal,
               systemInstruction,
               ...(() => {
-                const thinkingConfig = getGeminiThinkingConfig('minimal', this.modelName, false);
+                const thinkingConfig = getGeminiThinkingConfig('minimal', this.modelName, false, fastThinkingCapability);
                 return thinkingConfig ? { thinkingConfig } : {};
               })(),
             },
@@ -853,8 +854,8 @@ export class GeminiAgentClient {
           }
           const usageTrace = createProviderUsageTrace('gemini', this.modelName, u, {
             cacheMode: resolveProviderPromptCacheMode('gemini', process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1'),
-            thinkingLevel: getModelThinkingOptions('gemini', this.modelName).length > 0
-              ? normalizeThinkingLevelForModel('minimal', 'gemini', this.modelName) : undefined,
+            thinkingLevel: getModelThinkingOptions('gemini', this.modelName, fastThinkingCapability).length > 0
+              ? normalizeThinkingLevelForModel('minimal', 'gemini', this.modelName, fastThinkingCapability) : undefined,
             phase: 'telegram_fast', usageId, contextRequestId: fastContextRequestId,
             contextEstimatedTokens: fastRequestEstimatedTokens,
             contextLocalEstimatedTokens: fastRequestLocalTokens,
@@ -4127,7 +4128,7 @@ ${ message.text }
         if (thinkingContract?.parameter === 'output_config.effort') {
           if (isModernClaude) params.thinking = { type: 'adaptive' };
           else params.thinking = { type: 'enabled', budget_tokens: getAnthropicThinkingBudget(currentThinkingLevel) };
-          params.output_config = { effort: toAnthropicEffort(currentThinkingLevel) };
+          params.output_config = { effort: thinkingContract.wireValues?.[currentThinkingLevel] ?? toAnthropicEffort(currentThinkingLevel) };
           params.max_tokens = Math.max(maxTokens, currentThinkingLevel === 'max' || currentThinkingLevel === 'xhigh' ? 65536 : 16384, Number(params.thinking?.budget_tokens || 0) + 2048);
         } else if (thinkingContract?.parameter === 'thinking.budget_tokens') {
           const budget = getAnthropicThinkingBudget(currentThinkingLevel);

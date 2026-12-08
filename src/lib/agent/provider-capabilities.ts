@@ -3,7 +3,7 @@ import type {
   MainAgentThinkingLevel,
   ModelThinkingCapabilities,
 } from './model-routing';
-import { getAnthropicThinkingBudget, resolveModelThinkingCapabilities, normalizeThinkingLevelForModel, toOpenAIReasoningEffort } from './model-routing';
+import { getAnthropicThinkingBudget, resolveModelThinkingCapabilities, normalizeThinkingLevelForModel, toAnthropicEffort, toOpenAIReasoningEffort } from './model-routing';
 import { extractProviderText } from '../streaming-lifecycle';
 
 /**
@@ -190,7 +190,11 @@ export function applyCompatibleThinkingParameters(
       if (provider === 'groq' && /^qwen\//i.test(modelName)) params.reasoning_format = 'parsed';
       break;
     case 'output_config.effort':
-      params.output_config = { effort };
+      if (level === 'off') {
+        params.thinking = { type: 'disabled' };
+      } else {
+        params.output_config = { effort: capabilities.wireValues?.[level] ?? toAnthropicEffort(level) };
+      }
       break;
     case 'thinking.budget_tokens':
       params.thinking = level === 'off' ? { type: 'disabled' } : { type: 'enabled', budget_tokens: getAnthropicThinkingBudget(level) };
