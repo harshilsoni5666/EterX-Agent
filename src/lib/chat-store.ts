@@ -113,7 +113,7 @@ function compactSummaryTrace(log: any, chatId: string, preserveFullFields: boole
   const copyFields = [
     'id', 'status', 'timestamp', 'endTime', 'startTime', 'runId', 'turnId',
     'rootRunId', 'rootTurnId', 'phase', 'chatMode', 'modelSelection', 'provider',
-    'model', 'modelId', '_queuedFollowUp', '_recoveredBoundary', 'isLive', 'code',
+    'model', 'modelId', 'importedFrom', '_queuedFollowUp', '_recoveredBoundary', 'isLive', 'code',
     'error', 'subAgent', 'subAgentId', 'subAgentChatId', 'isSubAgent',
     'terminalTask', 'auxiliaryRuntime', '_traceIdx', '_feedBoundaryId',
     '_feedBoundaryOrder', '_feedEventOrder',

@@ -24,6 +24,9 @@ export interface ImportOrigin {
   sourceUpdatedAt: number;
   sourceTitle: string;
   sourceWorkspace?: string;
+  sourceModel?: string;
+  sourceThinkingLevel?: string;
+  sourceFast?: boolean;
 }
 export interface ImportItemSummary {
   id: string;

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { normalizeAdvertisedThinkingLevel } from '../agent/model-routing';
 import type { ImportCategory, ImportItemSummary, ImportProvider } from './types';
 import { extractSourceContent, IMPORT_PRESENTATION_VERSION, mergeImportedAttachments, normalizeImportedUser, sourceFileCitations, type ImportedAttachment } from './presentation';
 
@@ -29,10 +30,51 @@ export interface ImportItem extends ImportItemSummary {
   sourcePath: string;
   sourceId: string;
   fingerprint: string;
+  sourceModel?: string;
+  sourceThinkingLevel?: string;
+  sourceFast?: boolean;
   content?: string;
   messages?: ImportedMessage[];
   config?: Obj;
   files?: Array<{ name: string; content: string; encoding?: 'base64' }>;
+}
+
+interface ImportedRuntimeSettings {
+  sourceModel?: string;
+  sourceThinkingLevel?: string;
+  sourceFast?: boolean;
+}
+
+function normalizeImportedEffort(value: unknown): string | undefined {
+  const text = string(value).trim();
+  if (!text) return undefined;
+  const advertised = normalizeAdvertisedThinkingLevel(text);
+  if (advertised) return advertised;
+  const normalized = text.toLowerCase().replace(/[\s_-]+/g, '-');
+  if (normalized === 'full') return 'max';
+  if (normalized === 'extended' || normalized === 'enterprise') return 'high';
+  return undefined;
+}
+
+function normalizeImportedFastTier(value: unknown): boolean | undefined {
+  const tier = string(value).trim().toLowerCase();
+  if (!tier) return undefined;
+  if (tier === 'priority' || tier === 'fast') return true;
+  if (['default', 'standard', 'flex', 'auto'].includes(tier)) return false;
+  return undefined;
+}
+
+function mergeCodexRuntimeSettings(target: ImportedRuntimeSettings, source: Obj) {
+  const collab = object(source.collaboration_mode);
+  const collabSettings = object(collab.settings);
+  const model = string(source.model || collabSettings.model).trim();
+  if (model) target.sourceModel = model;
+  const effort = normalizeImportedEffort(
+    source.effort || source.reasoning_effort || collabSettings.reasoning_effort || collabSettings.effort,
+  );
+  if (effort) target.sourceThinkingLevel = effort;
+  const fast = normalizeImportedFastTier(source.service_tier);
+  if (typeof fast === 'boolean') target.sourceFast = fast;
 }
 
 function message(raw: Obj, index: number, fallback: number): ImportedMessage | null {
@@ -62,7 +104,7 @@ function message(raw: Obj, index: number, fallback: number): ImportedMessage | n
   };
 }
 
-function makeChat(provider: ImportProvider, sourcePath: string, sourceId: string, title: string, workspace: string, messages: ImportedMessage[], modified: number): ImportItem | null {
+function makeChat(provider: ImportProvider, sourcePath: string, sourceId: string, title: string, workspace: string, messages: ImportedMessage[], modified: number, runtime?: ImportedRuntimeSettings): ImportItem | null {
   // Appended revisions replace the same source message without moving its
   // position. This also retains the settled version of a streamed message.
   const byMessageId = new Map<string, ImportedMessage>();
@@ -81,8 +123,11 @@ function makeChat(provider: ImportProvider, sourcePath: string, sourceId: string
   return {
     id, category: 'chats', name, detail: `${unique.filter(item => item.role !== 'tool').length} messages`,
     sourceId, sourcePath, workspace: workspace || undefined, messages: unique,
+    ...(runtime?.sourceModel ? { sourceModel: runtime.sourceModel } : {}),
+    ...(runtime?.sourceThinkingLevel ? { sourceThinkingLevel: runtime.sourceThinkingLevel } : {}),
+    ...(typeof runtime?.sourceFast === 'boolean' ? { sourceFast: runtime.sourceFast } : {}),
     updatedAt: /\.jsonl\.zst$/i.test(sourcePath) && messageTimes.length ? Math.max(...messageTimes) : Math.max(modified, ...messageTimes), count: unique.length,
-    fingerprint: digest(JSON.stringify([IMPORT_PRESENTATION_VERSION, name, workspace, unique])),
+    fingerprint: digest(JSON.stringify([IMPORT_PRESENTATION_VERSION, name, workspace, runtime?.sourceModel ?? '', runtime?.sourceThinkingLevel ?? '', runtime?.sourceFast ?? null, unique])),
   };
 }
 
@@ -97,6 +142,7 @@ export function parseJsonLines(provider: ImportProvider, content: string, source
   let sourceId = path.basename(sourcePath).replace(/\.(jsonl(?:\.zst)?|txt)$/i, '');
   let title = '';
   let workspace = '';
+  const codexRuntime: ImportedRuntimeSettings = {};
   const messages: ImportedMessage[] = [];
   const fallbackMessages: ImportedMessage[] = [];
   for (const [index, row] of records.entries()) {
@@ -104,13 +150,16 @@ export function parseJsonLines(provider: ImportProvider, content: string, source
     if (row.type === 'session_meta') {
       sourceId = string(payload.id) || sourceId;
       workspace = string(payload.cwd) || workspace;
+      if (provider === 'codex') mergeCodexRuntimeSettings(codexRuntime, payload);
     }
     if (row.sessionId) sourceId = string(row.sessionId) || sourceId;
     workspace = string(row.cwd) || workspace;
     if (row.type === 'custom-title') title = string(row.customTitle) || title;
     if (row.type === 'summary' && !title) title = string(row.summary).slice(0, 200);
     if (provider === 'codex') {
-      if (row.type === 'response_item' && payload.type === 'message') {
+      if (row.type === 'turn_context') {
+        mergeCodexRuntimeSettings(codexRuntime, payload);
+      } else if (row.type === 'response_item' && payload.type === 'message') {
         const item = message({ ...payload, timestamp: row.timestamp, id: payload.id || `response-${index}` }, index, modified);
         if (item) messages.push(item);
       } else if (row.type === 'response_item' && ['function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output'].includes(payload.type)) {
@@ -126,6 +175,10 @@ export function parseJsonLines(provider: ImportProvider, content: string, source
         const images = Array.isArray(payload.images) ? payload.images.map((image: unknown) => typeof image === 'string' ? { type: 'input_image', image_url: image } : image) : [];
         const item = message({ id: `event-${index}`, role: payload.type === 'user_message' ? 'user' : 'assistant', content: [{ type: 'input_text', text: payload.message }, ...images], phase: payload.phase, timestamp: row.timestamp }, index, modified);
         if (item) fallbackMessages.push(item);
+      } else if (row.type === 'event_msg' && payload.type === 'thread_settings_applied') {
+        mergeCodexRuntimeSettings(codexRuntime, object(payload.thread_settings));
+      } else if (row.type === 'event_msg' && ['task_started', 'turn_started'].includes(payload.type)) {
+        mergeCodexRuntimeSettings(codexRuntime, payload);
       }
     } else {
       const item = message(row, index, modified);
@@ -160,7 +213,10 @@ export function parseJsonLines(provider: ImportProvider, content: string, source
     sourceId = `${sourceId}:subagent:${path.basename(sourcePath).replace(/\.jsonl$/i, '')}`;
     title ||= `Agent · ${(messages.find(item => item.role === 'user')?.text || 'Imported work').replace(/\s+/g, ' ').slice(0, 150)}`;
   }
-  const chat = makeChat(provider, sourcePath, sourceId, title, workspace, messages, modified);
+  if (provider === 'codex' && codexRuntime.sourceModel && codexRuntime.sourceFast === undefined) {
+    codexRuntime.sourceFast = false;
+  }
+  const chat = makeChat(provider, sourcePath, sourceId, title, workspace, messages, modified, provider === 'codex' ? codexRuntime : undefined);
   return chat ? [chat] : [];
 }
 
@@ -205,7 +261,9 @@ export function parseJsonExport(provider: ImportProvider, data: unknown, sourceP
       }
       return result;
     });
-    const chat = makeChat(provider, sourcePath, string(row.uuid || row.id || row.composerId || row.sessionId) || `${path.basename(sourcePath)}:${index}`, string(row.name || row.title), string(row.cwd || row.workspacePath || row.projectPath), messages, timestamp(row.updated_at || row.updatedAt || row.lastUpdatedAt, modified));
+    const runtime: ImportedRuntimeSettings = {};
+    if (provider === 'codex') mergeCodexRuntimeSettings(runtime, row);
+    const chat = makeChat(provider, sourcePath, string(row.uuid || row.id || row.composerId || row.sessionId) || `${path.basename(sourcePath)}:${index}`, string(row.name || row.title), string(row.cwd || row.workspacePath || row.projectPath), messages, timestamp(row.updated_at || row.updatedAt || row.lastUpdatedAt, modified), provider === 'codex' ? runtime : undefined);
     return chat ? [chat] : [];
   });
 }

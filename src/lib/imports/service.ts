@@ -12,7 +12,18 @@ import { restoreImportedDiffContext, restoreProjectDiffContext } from './diff-co
 import { getMcpServerRecord, saveMcpServerRecord, type McpServerRecord } from '../connectors/store';
 import { detectImportSources, discoverLocal, discoverUploads, type Discovery } from './discovery';
 import { digest, frontmatter, string, type ImportItem } from './parsers';
-import { IMPORT_CATEGORIES, IMPORT_LABELS, type ImportedSetupEntry, type ImportJob, type ImportPreview, type ImportProvider, type ImportReport, type ImportSelection, type ImportSourceFile, type ImportSourceState, type ImportStatus } from './types';
+import { IMPORT_CATEGORIES, IMPORT_LABELS, type ImportedSetupEntry, type ImportJob, type ImportOrigin, type ImportPreview, type ImportProvider, type ImportReport, type ImportSelection, type ImportSourceFile, type ImportSourceState, type ImportStatus } from './types';
+
+function withImportOriginSourceSettings(origin: ImportOrigin, item?: ImportItem): ImportOrigin {
+  if (!item) return origin;
+  const { sourceModel: _model, sourceThinkingLevel: _thinking, sourceFast: _fast, ...base } = origin;
+  return {
+    ...base,
+    ...(item.sourceModel ? { sourceModel: item.sourceModel } : {}),
+    ...(item.sourceThinkingLevel ? { sourceThinkingLevel: item.sourceThinkingLevel } : {}),
+    ...(typeof item.sourceFast === 'boolean' ? { sourceFast: item.sourceFast } : {}),
+  };
+}
 
 interface Receipt { fingerprint: string; destination: string; destinationHash?: string; messageHashes?: Record<string, string> }
 interface ImportState {
@@ -200,7 +211,7 @@ async function repairPreviousImport(state: ImportState) {
         }
         report.updated++; report.chatIds.push(chat.id); changed = true;
         return { ...chat, workspacePath: connectedImportWorkspace(chat, workspaceRoots.get(chat.id) || null), traceLogs: [...sourceLogs, ...currentLogs.filter(log => !log.importedFrom)], importPresentationVersion: IMPORT_PRESENTATION_VERSION,
-          importOrigin: { ...chat.importOrigin, syncedAt: Date.now() } };
+          importOrigin: withImportOriginSourceSettings({ ...chat.importOrigin, syncedAt: Date.now() }, item) };
       });
       return changed ? chats : current;
     });
@@ -393,8 +404,23 @@ async function commitDiscovery(discovery: Discovery, selection: ImportSelection,
       if (existing && receipt?.fingerprint === item.fingerprint) {
         // An explicit re-import may reorganize existing chats without changing their transcript.
         const folderChanged = job.kind === 'import' && (existing.importFolder || null) !== (folder || null);
-        if (folderChanged || (existing.workspacePath || null) !== workspacePath) {
-          byId.set(id, { ...existing, workspacePath, ...(folderChanged ? { importFolder: folder || undefined } : {}) }); changed = true;
+        const nextOrigin = withImportOriginSourceSettings({
+          provider, sourceId: item.sourceId,
+          importedAt: existing?.importOrigin?.importedAt || Date.now(),
+          syncedAt: existing?.importOrigin?.syncedAt || Date.now(),
+          sourceUpdatedAt: item.updatedAt, sourceTitle: item.name, sourceWorkspace: item.workspace,
+        }, item);
+        const originChanged = existing.importOrigin?.sourceModel !== nextOrigin.sourceModel
+          || existing.importOrigin?.sourceThinkingLevel !== nextOrigin.sourceThinkingLevel
+          || existing.importOrigin?.sourceFast !== nextOrigin.sourceFast;
+        if (folderChanged || (existing.workspacePath || null) !== workspacePath || originChanged) {
+          byId.set(id, {
+            ...existing,
+            workspacePath,
+            ...(folderChanged ? { importFolder: folder || undefined } : {}),
+            ...(originChanged ? { importOrigin: withImportOriginSourceSettings({ ...existing.importOrigin, syncedAt: Date.now() }, item) } : {}),
+          });
+          changed = true;
           report.updated++; report.chatIds.push(id);
         } else report.unchanged++;
         continue;
@@ -433,7 +459,11 @@ async function commitDiscovery(discovery: Discovery, selection: ImportSelection,
         runLocation: existing?.runLocation || 'local', traceLogs: [...mergedSource, ...local],
         importPresentationVersion: IMPORT_PRESENTATION_VERSION,
         importFolder: existing && job.kind !== 'import' ? existing.importFolder : folder || undefined,
-        importOrigin: { provider, sourceId: item.sourceId, importedAt: existing?.importOrigin?.importedAt || now, syncedAt: now, sourceUpdatedAt: item.updatedAt, sourceTitle: item.name, sourceWorkspace: item.workspace },
+        importOrigin: withImportOriginSourceSettings({
+          provider, sourceId: item.sourceId,
+          importedAt: existing?.importOrigin?.importedAt || now, syncedAt: now,
+          sourceUpdatedAt: item.updatedAt, sourceTitle: item.name, sourceWorkspace: item.workspace,
+        }, item),
       });
       state.receipts[item.id] = { fingerprint: item.fingerprint, destination: id, messageHashes };
       report[existing ? 'updated' : 'created']++;
