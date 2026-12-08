@@ -16813,7 +16813,6 @@ function DeepWorkUI() {
             deleteChat={deleteChat}
             deleteChats={deleteChats}
             renameChat={renameChat}
-            toggleFavorite={toggleFavorite}
             moveChatToProject={moveChatToProject}
             onSearchClick={openChatSearch}
             isSearchOpen={cmdPaletteOpen}

@@ -1,16 +1,22 @@
 .history {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
-  padding-block: 5px 16px;
+  gap: 14px;
+  padding-block: 4px 14px;
 }
 
 .sectionHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 28px;
-  margin-block-end: 4px;
+  min-height: 24px;
+  margin-block-end: 2px;
+}
+
+.sectionBody:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
 }
 
 .sectionActions,
@@ -36,12 +42,14 @@
 }
 
 .sectionHeading {
-  gap: 6px;
-  min-height: 27px;
-  padding: 3px 10px;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 6px;
   color: var(--sidebar-muted-text);
   font-size: 12px;
-  font-weight: 600;
+  line-height: 16px;
+  font-weight: 500;
 }
 
 .sectionHeading svg,
@@ -50,11 +58,16 @@
 }
 
 .sectionHeading svg {
-  transition: opacity 110ms ease-out, rotate 110ms ease-out;
+  opacity: 0.72;
+  transition: opacity 110ms ease-out, rotate 120ms ease-out;
+}
+
+.sectionHeading:is(:hover, :focus-visible) svg {
+  opacity: 1;
 }
 
 .sectionHeading[aria-expanded='false'] svg {
-  rotate: 180deg;
+  rotate: -90deg;
 }
 
 .sectionHeading span,
@@ -70,17 +83,16 @@
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 33px;
+  min-height: 30px;
   align-items: center;
   gap: 2px;
   padding-inline-end: 4px;
-  border-radius: 9px;
+  border-radius: 8px;
 }
 
 .projectRow:is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])),
 .chatRow:is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']),
-.newChat:is(:hover, :focus-visible),
-.showMore:hover {
+.newChat:is(:hover, :focus-visible) {
   background: var(--sidebar-hover-bg);
   color: var(--sidebar-hover-text);
 }
@@ -89,15 +101,16 @@
 .newChat[aria-current='page'] {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-text);
+  font-weight: 500;
 }
 
 .projectTitle {
   flex: 1;
   min-width: 0;
   align-self: stretch;
-  gap: 9px;
-  padding-block: 3px;
-  padding-inline: 10px 6px;
+  gap: 8px;
+  padding-block: 2px;
+  padding-inline: 8px 6px;
   color: inherit;
 }
 
@@ -141,9 +154,10 @@
 }
 
 .iconButton {
-  flex: 0 0 26px;
-  width: 26px;
-  height: 26px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   justify-content: center;
   color: var(--sidebar-muted-text, var(--composer-menu-muted));
 }
@@ -169,7 +183,6 @@
 }
 
 @media (hover: hover) {
-  .sectionHeading:not(:hover, :focus-visible) svg,
   .rowAction {
     opacity: 0;
   }
@@ -208,23 +221,23 @@
     -webkit-mask-image: linear-gradient(
       to right,
       #000 0,
-      #000 calc(100% - 74px),
-      rgb(0 0 0 / 72%) calc(100% - 64px),
-      rgb(0 0 0 / 24%) calc(100% - 56px),
-      transparent calc(100% - 50px),
+      #000 calc(100% - 70px),
+      rgb(0 0 0 / 72%) calc(100% - 60px),
+      rgb(0 0 0 / 24%) calc(100% - 52px),
+      transparent calc(100% - 46px),
       transparent 100%
     );
     mask-image: linear-gradient(
       to right,
       #000 0,
-      #000 calc(100% - 74px),
-      rgb(0 0 0 / 72%) calc(100% - 64px),
-      rgb(0 0 0 / 24%) calc(100% - 56px),
-      transparent calc(100% - 50px),
+      #000 calc(100% - 70px),
+      rgb(0 0 0 / 72%) calc(100% - 60px),
+      rgb(0 0 0 / 24%) calc(100% - 52px),
+      transparent calc(100% - 46px),
       transparent 100%
     );
-    -webkit-mask-size: calc(100% + 74px) 100%;
-    mask-size: calc(100% + 74px) 100%;
+    -webkit-mask-size: calc(100% + 70px) 100%;
+    mask-size: calc(100% + 70px) 100%;
     -webkit-mask-repeat: no-repeat;
     mask-repeat: no-repeat;
     -webkit-mask-position: var(--project-mask-x) 0;
@@ -237,33 +250,33 @@
   }
 
   .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .projectTitleText {
-    --project-mask-x: -74px;
+    --project-mask-x: -70px;
   }
 
   .projectTitleText:dir(rtl) {
-    --project-mask-x: -74px;
+    --project-mask-x: -70px;
     -webkit-mask-image: linear-gradient(
       to left,
       #000 0,
-      #000 calc(100% - 74px),
-      rgb(0 0 0 / 72%) calc(100% - 64px),
-      rgb(0 0 0 / 24%) calc(100% - 56px),
-      transparent calc(100% - 50px),
+      #000 calc(100% - 70px),
+      rgb(0 0 0 / 72%) calc(100% - 60px),
+      rgb(0 0 0 / 24%) calc(100% - 52px),
+      transparent calc(100% - 46px),
       transparent 100%
     );
     mask-image: linear-gradient(
       to left,
       #000 0,
-      #000 calc(100% - 74px),
-      rgb(0 0 0 / 72%) calc(100% - 64px),
-      rgb(0 0 0 / 24%) calc(100% - 56px),
-      transparent calc(100% - 50px),
+      #000 calc(100% - 70px),
+      rgb(0 0 0 / 72%) calc(100% - 60px),
+      rgb(0 0 0 / 24%) calc(100% - 52px),
+      transparent calc(100% - 46px),
       transparent 100%
     );
   }
 
   .projectTitleText[data-overflow='true']:dir(rtl) {
-    --project-mask-x: -50px;
+    --project-mask-x: -46px;
   }
 
   .projectRow:not(:has(.projectNameEditor)):is(:hover, :has(:focus-visible), :has(.rowAction[data-state='open'])) .projectTitleText:dir(rtl) {
@@ -272,8 +285,8 @@
 }
 
 .projectChats {
-  --sidebar-chat-inset: 35px;
-  margin-block-end: 6px;
+  --sidebar-chat-inset: 31px;
+  margin-block: 1px 4px;
 }
 
 .chatList {
@@ -286,28 +299,30 @@
 .chatRow,
 .projectRow {
   color: var(--sidebar-text);
-  font-size: 13.5px;
-  font-weight: 450;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 430;
   transition: background-color 110ms ease-out, color 110ms ease-out;
 }
 
 .quickActions {
-  padding: 5px 8px;
+  padding: 4px 8px;
 }
 
 .newChat {
   flex: 1;
-  gap: 9px;
-  min-height: 34px;
-  padding-inline: 10px;
+  gap: 8px;
+  min-height: 31px;
+  padding-inline: 8px;
+  border-radius: 8px;
   white-space: nowrap;
 }
 
 .quickActions .iconButton {
-  width: 29px;
-  height: 29px;
-  flex-basis: 29px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+  border-radius: 8px;
 }
 
 .iconButton.focusToggle:enabled[aria-pressed='true'] {
@@ -324,11 +339,11 @@
   position: relative;
   display: flex;
   min-width: 0;
-  min-height: 33px;
+  min-height: 30px;
   align-items: center;
-  padding-block: 2px;
-  padding-inline: var(--sidebar-chat-inset, 10px) 5px;
-  border-radius: 9px;
+  padding-block: 1px;
+  padding-inline: var(--sidebar-chat-inset, 8px) 5px;
+  border-radius: 8px;
   text-align: start;
   cursor: pointer;
 }
@@ -365,7 +380,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   margin-inline-start: 4px;
 }
 
@@ -382,8 +397,8 @@
 }
 
 .chatStatus {
-  min-width: 26px;
-  min-height: 26px;
+  min-width: 24px;
+  min-height: 24px;
   justify-content: center;
   color: var(--sidebar-muted-text);
 }
@@ -480,23 +495,23 @@
     -webkit-mask-image: linear-gradient(
       to right,
       #000 0,
-      #000 calc(100% - 80px),
-      rgb(0 0 0 / 72%) calc(100% - 70px),
-      rgb(0 0 0 / 24%) calc(100% - 62px),
-      transparent calc(100% - 56px),
+      #000 calc(100% - 76px),
+      rgb(0 0 0 / 72%) calc(100% - 66px),
+      rgb(0 0 0 / 24%) calc(100% - 58px),
+      transparent calc(100% - 52px),
       transparent 100%
     );
     mask-image: linear-gradient(
       to right,
       #000 0,
-      #000 calc(100% - 80px),
-      rgb(0 0 0 / 72%) calc(100% - 70px),
-      rgb(0 0 0 / 24%) calc(100% - 62px),
-      transparent calc(100% - 56px),
+      #000 calc(100% - 76px),
+      rgb(0 0 0 / 72%) calc(100% - 66px),
+      rgb(0 0 0 / 24%) calc(100% - 58px),
+      transparent calc(100% - 52px),
       transparent 100%
     );
-    -webkit-mask-size: calc(100% + 80px) 100%;
-    mask-size: calc(100% + 80px) 100%;
+    -webkit-mask-size: calc(100% + 76px) 100%;
+    mask-size: calc(100% + 76px) 100%;
     -webkit-mask-repeat: no-repeat;
     mask-repeat: no-repeat;
     -webkit-mask-position: var(--chat-mask-x) 0;
@@ -504,31 +519,31 @@
   }
 
   .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent {
-    --chat-mask-x: -80px;
+    --chat-mask-x: -76px;
   }
 
   .chatRow:has(.chatActions:has(> :only-child)):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent {
-    --chat-mask-x: -52px;
+    --chat-mask-x: -50px;
   }
 
   .chatRow:has(.chatActions):not(:has(:global(.eterx-sidebar-chat-input))) .chatContent:dir(rtl) {
-    --chat-mask-x: -80px;
+    --chat-mask-x: -76px;
     -webkit-mask-image: linear-gradient(
       to left,
       #000 0,
-      #000 calc(100% - 80px),
-      rgb(0 0 0 / 72%) calc(100% - 70px),
-      rgb(0 0 0 / 24%) calc(100% - 62px),
-      transparent calc(100% - 56px),
+      #000 calc(100% - 76px),
+      rgb(0 0 0 / 72%) calc(100% - 66px),
+      rgb(0 0 0 / 24%) calc(100% - 58px),
+      transparent calc(100% - 52px),
       transparent 100%
     );
     mask-image: linear-gradient(
       to left,
       #000 0,
-      #000 calc(100% - 80px),
-      rgb(0 0 0 / 72%) calc(100% - 70px),
-      rgb(0 0 0 / 24%) calc(100% - 62px),
-      transparent calc(100% - 56px),
+      #000 calc(100% - 76px),
+      rgb(0 0 0 / 72%) calc(100% - 66px),
+      rgb(0 0 0 / 24%) calc(100% - 58px),
+      transparent calc(100% - 52px),
       transparent 100%
     );
   }
@@ -538,7 +553,7 @@
   }
 
   .chatRow:has(.chatActions:has(> :only-child)):not(:has(:global(.eterx-sidebar-chat-input))):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatContent:dir(rtl) {
-    --chat-mask-x: -28px;
+    --chat-mask-x: -26px;
   }
 
   .chatActions {
@@ -570,11 +585,11 @@
   }
 
   .chatRow:has(:global(.eterx-sidebar-chat-input)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatMeta {
-    padding-inline-end: 54px;
+    padding-inline-end: 50px;
   }
 
   .chatRow:has(:global(.eterx-sidebar-chat-input)):has(.chatActions:has(> :only-child)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatMeta {
-    padding-inline-end: 26px;
+    padding-inline-end: 24px;
   }
 
   .chatRow:has(:global(.eterx-sidebar-chat-input)):is(:hover, :focus-visible, :has(:focus-visible), [data-menu-open='true']) .chatStatus {
@@ -593,16 +608,32 @@
   font-size: 12px;
 }
 
-.empty,
-.showMore {
+.empty {
   margin: 1px 0;
-  padding: 5px 10px 5px var(--sidebar-chat-inset, 10px);
-  color: var(--sidebar-muted-text);
+  padding: 3px 8px 3px var(--sidebar-chat-inset, 8px);
+  color: color-mix(in srgb, var(--sidebar-muted-text) 78%, transparent);
   font-size: 12px;
+  line-height: 16px;
 }
 
 .showMore {
   justify-self: start;
+  min-height: 24px;
+  margin-block: 3px 2px;
+  margin-inline-start: var(--sidebar-chat-inset, 8px);
+  padding: 2px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--sidebar-strong-text) 6.5%, transparent);
+  color: color-mix(in srgb, var(--sidebar-text) 82%, transparent);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+
+.showMore:hover {
+  background: color-mix(in srgb, var(--sidebar-strong-text) 11%, transparent);
+  color: var(--sidebar-hover-text);
 }
 
 .menu,
@@ -1001,5 +1032,6 @@
   .chatActions,
   .newChat,
   .projectRow,
+  .showMore,
   .menu :is(.item, [role^='menuitem']) { transition: none; }
 }

@@ -5,7 +5,7 @@ import {
   AlarmClockCheck, AlarmClockOff, Archive, ArchiveRestore, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck,
   Clock3, Copy, ExternalLink, Filter, FolderClosed, FolderOpen, FolderSearch, Hash, History, Layers, LayoutList, ListFilter, MessageCircleQuestionMark,
   MoreHorizontal, PencilLine, Pin, PinOff, Play, Plus, RefreshCw, RotateCcw, Search, Settings, SquareCheck,
-  SquarePen, Star, Trash2, X,
+  SquarePen, Trash2, X,
 } from 'lucide-react';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { Tooltip } from '../ui/tooltip';
@@ -56,8 +56,8 @@ import { getClientPlatform, getPrimaryModifierLabel } from '../../lib/platform';
 import { SidebarHistory, SidebarNavigationDialog, SidebarOrganizationMenu, useSidebarTitleOverflowSync, type SidebarEdit } from './sidebar-navigation';
 import { SidebarProjectDialog } from './sidebar-project-dialog';
 
-const SIDEBAR_DEFAULT_WIDTH = 308;
-const SIDEBAR_LEGACY_DEFAULT_WIDTH = 256;
+const SIDEBAR_DEFAULT_WIDTH = 276;
+const SIDEBAR_LEGACY_DEFAULT_WIDTHS = new Set([256, 308]);
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_AUTO_CLOSE_EDGE = 28;
@@ -363,8 +363,8 @@ const lightweightSidebarCss = `
     --sidebar-menu-bg: #0f0f0f;
     --sidebar-menu-border: transparent;
     --sidebar-active-shadow: none;
-    --sidebar-unread-dot: #77BCFF;
-    --sidebar-unread-dot-ring: rgba(119, 188, 255, 0.18);
+    --sidebar-unread-dot: #4ea1ff;
+    --sidebar-unread-dot-ring: rgba(78, 161, 255, 0.18);
     --sidebar-muted-text: #8f8f8f;
     --sidebar-time-text: #8f8f8f;
     --sidebar-hover-text: #f1f3f7;
@@ -374,12 +374,12 @@ const lightweightSidebarCss = `
   }
 
   :root[data-theme="light"] .eterx-sidebar-shell {
-    --sidebar-hover-bg: #E8E8E8;
-    --sidebar-chat-hover-bg: #ececec;
-    --sidebar-chat-active-bg: #e5e5e5;
-    --sidebar-toggle-hover-bg: #E8E8E8;
-    --sidebar-active-bg: #E8E8E8;
-    --sidebar-toggle-active-bg: #DEDEDE;
+    --sidebar-hover-bg: #EDEDEB;
+    --sidebar-chat-hover-bg: #ededeb;
+    --sidebar-chat-active-bg: #e3e3e0;
+    --sidebar-toggle-hover-bg: #EDEDEB;
+    --sidebar-active-bg: #E3E3E0;
+    --sidebar-toggle-active-bg: #DADAD6;
     --sidebar-hover-border: transparent;
     --sidebar-active-border: rgba(0, 0, 0, 0.08);
     --sidebar-focus-ring: transparent;
@@ -1834,7 +1834,6 @@ const lightweightSidebarCss = `
     justify-content: center;
     width: 14px;
     height: 14px;
-    margin-right: 5px;
     flex: 0 0 14px;
     opacity: .9;
   }
@@ -2032,7 +2031,6 @@ interface SidebarProps {
   deleteChat: (id: string) => void;
   deleteChats?: (ids: string[]) => void;
   renameChat: (id: string, newTitle: string) => void;
-  toggleFavorite: (id: string) => void;
   moveChatToProject: (id: string, path: string | null) => void;
   onSearchClick: () => void;
   isSearchOpen: boolean;
@@ -2045,7 +2043,7 @@ interface SidebarProps {
 
 export const Sidebar = React.memo<SidebarProps>(
   ({
-    isOpen, desktop, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, toggleFavorite, moveChatToProject, onSearchClick, isSearchOpen, activeView, setActiveView, runningChats, unreadChats, onSettingsClick,
+    isOpen, desktop, titlebarExternal = false, setIsOpen, createNewChat, chatScope: selectedChatScope, onChatScopeChange, chats, historyStatus, retryHistory, activeChatId, additionalActiveChatIds, loadChat, copyChat, openChatWindow, deleteChat, deleteChats, renameChat, moveChatToProject, onSearchClick, isSearchOpen, activeView, setActiveView, runningChats, unreadChats, onSettingsClick,
     liveChatLedger, focusGroup, onFocusGroupChange, onSetChatSettled, onUpdateChatFocus, draftChatIds, terminalDraftId,
     onOpenChatTerminal, onOpenDevelopmentLink, onPrefetchChat, focusedQuestion, onOpenFocusQuestion, onOpenFocusTask, onScheduleInChat,
 }) => {
@@ -2720,7 +2718,7 @@ export const Sidebar = React.memo<SidebarProps>(
     const restoreWidth = () => {
       const storedWidth = Number(appStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
       if (Number.isFinite(storedWidth) && storedWidth >= SIDEBAR_MIN_WIDTH && storedWidth <= SIDEBAR_MAX_WIDTH) {
-        if (storedWidth === SIDEBAR_LEGACY_DEFAULT_WIDTH) {
+        if (SIDEBAR_LEGACY_DEFAULT_WIDTHS.has(storedWidth)) {
           appStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
           preferredSidebarWidthRef.current = SIDEBAR_DEFAULT_WIDTH;
           const nextWidth = clampSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
@@ -3827,7 +3825,7 @@ export const Sidebar = React.memo<SidebarProps>(
           {titlebarExternal ? (
             <div aria-hidden="true" className="eterx-sidebar-topbar eterx-mac-sidebar-topbar-spacer shrink-0" />
           ) : (
-            <div className="eterx-sidebar-topbar h-[var(--eterx-shell-topbar-height)] px-3 tracking-tight flex items-center justify-start [-webkit-app-region:drag]">
+            <div className="eterx-sidebar-topbar h-[var(--eterx-shell-topbar-height)] px-2.5 tracking-tight flex items-center justify-start [-webkit-app-region:drag]">
               <Tooltip text={isOpen ? "Close sidebar" : "Open sidebar"} side="right">
                 <button
                   type="button"
@@ -3846,7 +3844,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 </button>
               </Tooltip>
               {isOpen && (
-                <span className="eterx-sidebar-brand-text text-[var(--sidebar-text)] font-bold text-[19px] ml-3.5 select-none tracking-[0.01em] [-webkit-app-region:no-drag] leading-none flex items-center h-8 translate-y-[0.5px]">
+                <span className="eterx-sidebar-brand-text text-[var(--sidebar-text)] font-bold text-[19px] ml-2.5 select-none tracking-[0.01em] [-webkit-app-region:no-drag] leading-none flex items-center h-8 translate-y-[0.5px]">
                   EterX
                 </span>
               )}
@@ -3881,7 +3879,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
           {/* Expanded chat list */}
           {sidebarMounted ? (
-            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden pt-2">
+            <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden pt-1.5">
               {showHistoryToolbar && <div className="relative z-30 mb-1.5 flex min-h-7 items-center justify-between pl-3.5 pr-2">
                 {isSelectMode ? (
                   <span className="text-[13px] font-medium text-[var(--sidebar-muted-text)]">{selectedCount} selected</span>
@@ -4096,15 +4094,9 @@ export const Sidebar = React.memo<SidebarProps>(
                         onClick={(e) => e.stopPropagation()}
                       />
                     ) : focusMode ? (
-                      <>
-                        <FocusRowTitle title={chat.title} wrapTwoLines={desktopFocus && (variant === 'folder-multiline' || variant === 'card' && desktopPreferences.titleWrapTwoLines)} />
-                        {chat.isFavorite && <Star className="size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
-                      </>
+                      <FocusRowTitle title={chat.title} wrapTwoLines={desktopFocus && (variant === 'folder-multiline' || variant === 'card' && desktopPreferences.titleWrapTwoLines)} />
                     ) : (
-                      <>
-                        <span data-sidebar-chat-title="" className={sidebarStyles.chatTitle} title={chat.title}>{chat.title}</span>
-                        {chat.isFavorite && <Star className="ml-1.5 size-3 shrink-0 text-yellow-500/90" aria-hidden="true" />}
-                      </>
+                      <span data-sidebar-chat-title="" className={sidebarStyles.chatTitle} title={chat.title}>{chat.title}</span>
                     );
                     const chatOptionsButton = (
                       <button
@@ -4430,7 +4422,7 @@ export const Sidebar = React.memo<SidebarProps>(
 
           {/* Bottom Profile Area */}
           {sidebarMounted ? (
-            <div className="eterx-sidebar-profile eterx-sidebar-settings-footer relative z-10 shrink-0 px-2 py-2">
+            <div className="eterx-sidebar-profile eterx-sidebar-settings-footer relative z-10 shrink-0 px-2 py-1.5">
               <Tooltip text="Open settings" side="right">
                 <button
                   type="button"
@@ -4439,12 +4431,12 @@ export const Sidebar = React.memo<SidebarProps>(
                   onClick={onSettingsClick}
                   disabled={!onSettingsClick}
                   aria-label="Open settings"
-                className="eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger flex h-[42px] w-full cursor-pointer items-center gap-3 rounded-[10px] border border-transparent px-3 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group"
+                className="eterx-sidebar-profile-card eterx-sidebar-settings-button eterx-sidebar-settings-trigger flex h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-[8px] border border-transparent px-2 text-left text-[var(--sidebar-text)] transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--sidebar-focus-ring)] group"
                 >
-                  <span className="eterx-sidebar-profile-action flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-transparent text-current transition-colors">
-                    <Settings size={16} strokeWidth={1.8} aria-hidden="true" />
+                  <span className="eterx-sidebar-profile-action flex h-6 w-6 shrink-0 items-center justify-center rounded-[7px] border border-transparent text-current transition-colors">
+                    <Settings size={15} strokeWidth={1.8} aria-hidden="true" />
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-current transition-colors">
+                  <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-current transition-colors">
                     Settings
                   </span>
                 </button>
@@ -4942,20 +4934,6 @@ export const Sidebar = React.memo<SidebarProps>(
                 className="eterx-sidebar-action-item"
               >
                 <PencilLine strokeWidth={1.75} aria-hidden="true" /> Rename
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={chatActionPending}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleFavorite(menuState.id);
-                  setMenuState(null);
-                }}
-                className="eterx-sidebar-action-item"
-              >
-                <Star strokeWidth={1.75} aria-hidden="true" />
-                {menuChat?.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
               </button>
               {renderDestinationTrigger('project')}
               {!focusMode && !menuChatArchived && renderDestinationTrigger('section')}

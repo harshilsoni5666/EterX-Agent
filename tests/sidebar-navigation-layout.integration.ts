@@ -5,6 +5,7 @@ import { syncSidebarTitleOverflows } from '../src/lib/sidebar-navigation';
 
 const rootDir = process.cwd();
 const css = fs.readFileSync(path.join(rootDir, 'src/components/layout/sidebar-navigation.module.css'), 'utf8');
+const globalsCss = fs.readFileSync(path.join(rootDir, 'src/app/globals.css'), 'utf8');
 const sidebarTsx = fs.readFileSync(path.join(rootDir, 'src/components/layout/sidebar.tsx'), 'utf8');
 const sidebarNavTsx = fs.readFileSync(path.join(rootDir, 'src/components/layout/sidebar-navigation.tsx'), 'utf8');
 
@@ -69,8 +70,8 @@ assert.doesNotMatch(css, /\.chatRow:is\(:hover,\s*:focus-within/);
 assert.match(css, /\.chatTitle\[data-overflow='true'\]/);
 assert.match(css, /\.projectTitleText\[data-overflow='true'\]/);
 assert.match(css, /\.chatRow:has\(\.chatActions\):not\(:has\(:global\(\.eterx-sidebar-chat-input\)\)\)\s+\.chatContent/);
-assert.match(css, /--chat-mask-x:\s*-80px;/);
-assert.match(css, /--chat-mask-x:\s*-52px;/);
+assert.match(css, /--chat-mask-x:\s*-76px;/);
+assert.match(css, /--chat-mask-x:\s*-50px;/);
 assert.match(css, /:dir\(rtl\)/);
 
 // 5. Normal row markup renders chatContent/chatTitleWrap, omits actions during editing/select mode, and syncs overflow in normal mode.
@@ -80,5 +81,18 @@ assert.match(sidebarTsx, /!isSelectMode && editingChatRow !== rowKey && \(\s*<di
 assert.match(sidebarTsx, /useSidebarTitleOverflowSync\(\s*chatListRef,\s*!focusMode && isOpen/);
 assert.match(sidebarNavTsx, /className=\{styles\.projectActions\}/);
 assert.match(sidebarNavTsx, /data-sidebar-chat-title=""\s+className=\{styles\.projectTitleText\}/);
+
+// 6. Section open/close chevrons stay visible by default, rotate when collapsed, and favorites option is removed from chat menus.
+assert.doesNotMatch(css, /\.sectionHeading:not\(:hover,\s*:focus-visible\)\s+svg/);
+assert.match(css, /\.sectionHeading svg\s*\{[\s\S]*?opacity:\s*0\.72;/);
+assert.match(css, /\.sectionHeading\[aria-expanded='false'\] svg\s*\{[\s\S]*?rotate:\s*-90deg;/);
+assert.doesNotMatch(sidebarTsx, /Add to favorites|Remove from favorites/);
+assert.doesNotMatch(sidebarTsx, /toggleFavorite/);
+
+// 7. Enterprise sidebar proportions, aligned project chat inset, and compact Show more pill styling stay consistent.
+assert.match(sidebarTsx, /const SIDEBAR_DEFAULT_WIDTH = 276;/);
+assert.match(globalsCss, /--eterx-shell-sidebar-width:\s*276px;/);
+assert.match(css, /\.projectChats\s*\{[\s\S]*?--sidebar-chat-inset:\s*31px;/);
+assert.match(css, /\.showMore\s*\{[\s\S]*?border-radius:\s*7px;[\s\S]*?background:/);
 
 console.log('Sidebar navigation layout integration checks passed.');

@@ -249,11 +249,11 @@ function SidebarSection({ label, groupKey, expandedGroups, children, action }: {
       <div className={styles.sectionHeader}>
         <button type="button" className={styles.sectionHeading} id={`${id}-heading`} aria-expanded={expanded} aria-controls={id}
           onClick={() => setSidebarEntries('expanded', [groupKey], String(!expanded))}>
-          <span>{label}</span><ChevronDown size={13} aria-hidden="true" />
+          <span>{label}</span><ChevronDown size={12} strokeWidth={1.85} aria-hidden="true" />
         </button>
         {action && <div className={styles.sectionActions}>{action}</div>}
       </div>
-      <div id={id} hidden={!expanded}>{expanded && children}</div>
+      <div id={id} hidden={!expanded} className={styles.sectionBody}>{expanded && children}</div>
     </section>
   );
 }
@@ -403,7 +403,7 @@ function SidebarProjectRow<T extends SidebarChat>({
                 if (chats) setSidebarEntries('expanded', [groupKey], String(!expanded));
                 else onScope({ kind: 'project', path: project.path });
               }}>
-              {expanded ? <FolderOpen size={16} aria-hidden="true" /> : <FolderClosed size={16} aria-hidden="true" />}
+              {expanded ? <FolderOpen size={15} aria-hidden="true" /> : <FolderClosed size={15} aria-hidden="true" />}
               <span data-sidebar-chat-title="" className={styles.projectTitleText}>{project.label}</span>
             </button>
           )}
