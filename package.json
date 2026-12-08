@@ -180,7 +180,7 @@
     "test:voice-bluetooth": "tsx tests/voice-bluetooth-settings.integration.tsx",
     "test:agent-builder-quality": "tsx tests/agent-builder-quality.integration.ts",
     "test:antigravity": "tsx tests/antigravity-connection.integration.ts",
-    "test:usage-limits": "tsx tests/usage-limits.integration.ts",
+    "test:usage-limits": "tsx tests/usage-limits.integration.ts && tsx tests/usage-limits-ui.integration.tsx",
     "test:provider-runtime": "tsx tests/provider-runtime.integration.ts && tsx tests/model-catalog-pagination.integration.ts && tsx tests/provider-cache-contract.integration.ts && tsx tests/gemini-stream-recovery.integration.ts && npm run test:antigravity && npm run test:usage-limits",
     "test:local-openai-compat": "tsx tests/local-openai-compat.integration.ts",
     "test:development-ui": "tsx tests/development-ui-state.integration.ts",
