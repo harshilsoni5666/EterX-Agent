@@ -28,6 +28,7 @@ import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-
 import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
+import { focusComposerTextarea, shouldAutoFocusComposer } from '../../lib/composer-focus';
 import { DictationButton } from '../ui/dictation-button';
 import type { DictationControls } from '../../lib/use-local-dictation';
 import { Shimmer } from '../ui/shimmer';
@@ -354,6 +355,8 @@ export interface ChatInputProps {
   onRemoveQueuedFollowUp?: (id: string, chatId?: string) => boolean | void | Promise<boolean>;
   showScrollBottom?: boolean;
   onScrollToBottom?: () => void;
+  autoFocusRequest?: number;
+  autoFocusEnabled?: boolean;
 }
 
 type ComposerTextareaProps = Omit<
@@ -909,6 +912,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onRemoveQueuedFollowUp,
   showScrollBottom = false,
   onScrollToBottom = () => { },
+  autoFocusRequest = 0,
+  autoFocusEnabled = true,
 }) => {
   const workspaceVisible = useWorkspacePaneVisible();
   const reduceMotion = useReducedMotion();
@@ -924,7 +929,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const slashMenuId = React.useId();
   const modelSelectorRef = useRef<HTMLDivElement>(null);
-  const initialFocusAppliedRef = useRef(false);
+  const lastAutoFocusRequestRef = useRef(0);
   // Attachment preparation may outlive a chat switch. Scope the deferred send
   // to the composer that requested it instead of letting it fire in whichever
   // chat happens to be visible later.
@@ -1453,24 +1458,55 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   useEffect(() => {
     if (executionContextLocked) setShowAgentMenu(false);
   }, [executionContextLocked]);
+  const hasOpenComposerPopover =
+    showModelMenu ||
+    showAgentMenu ||
+    showPinMenu ||
+    showContextUsagePanel ||
+    openStatusMenu !== null ||
+    slashPanel !== null;
+
+  const autoFocusGuardsRef = useRef({
+    autoFocusEnabled,
+    workspaceVisible,
+    liveState,
+    dictationPhase: dictation.phase,
+    hasOpenPopover: hasOpenComposerPopover,
+  });
+  autoFocusGuardsRef.current = {
+    autoFocusEnabled,
+    workspaceVisible,
+    liveState,
+    dictationPhase: dictation.phase,
+    hasOpenPopover: hasOpenComposerPopover,
+  };
+
   useEffect(() => {
-    if (initialFocusAppliedRef.current) return;
-    initialFocusAppliedRef.current = true;
+    if (!autoFocusRequest || autoFocusRequest <= lastAutoFocusRequestRef.current) return;
+    lastAutoFocusRequestRef.current = autoFocusRequest;
 
-    const focusTimer = window.setTimeout(() => {
-      const activeElement = document.activeElement;
-      const activeIsEditable =
-        activeElement instanceof HTMLInputElement ||
-        activeElement instanceof HTMLTextAreaElement ||
-        (activeElement instanceof HTMLElement && activeElement.isContentEditable);
+    if (!shouldAutoFocusComposer({
+      autoFocusRequest,
+      lastHandledRequest: 0,
+      ...autoFocusGuardsRef.current,
+    })) {
+      return;
+    }
 
-      if (!activeIsEditable && !isThinking && dictation.phase === 'idle' && liveState === 'idle') {
-        textareaRef.current?.focus({ preventScroll: true });
+    const frame = window.requestAnimationFrame(() => {
+      const guards = autoFocusGuardsRef.current;
+      if (!shouldAutoFocusComposer({
+        autoFocusRequest: 1,
+        lastHandledRequest: 0,
+        ...guards,
+      })) {
+        return;
       }
-    }, 250);
+      focusComposerTextarea(textareaRef.current, document, window);
+    });
 
-    return () => window.clearTimeout(focusTimer);
-  }, []); // Focus only once when the input first mounts.
+    return () => window.cancelAnimationFrame(frame);
+  }, [autoFocusRequest]);
   const [logoHoverText, setLogoHoverText] = useState('');
 
   const logoHoverPhrases = [

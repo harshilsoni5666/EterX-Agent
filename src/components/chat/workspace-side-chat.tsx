@@ -62,7 +62,7 @@ export type SideChatActions = {
 const emptyLogs: any[] = [];
 const ignore = () => {};
 
-const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, chat, running, actions }: { id: string; tabId: string; workspaceOwner: string; chat?: SideChatSession; running: boolean; actions: SideChatActions }) {
+const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, chat, running, actions, autoFocusRequest = 0 }: { id: string; tabId: string; workspaceOwner: string; chat?: SideChatSession; running: boolean; actions: SideChatActions; autoFocusRequest?: number }) {
   const actionsRef = useRef(actions); actionsRef.current = actions;
   const initial = useRef<SideChatDraft | null>(null);
   if (!initial.current) initial.current = actions.draft(id);
@@ -343,6 +343,7 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       }}
       showScrollBottom={showBottom}
       onScrollToBottom={scrollBottom}
+      autoFocusRequest={autoFocusRequest}
     />
   </div></div></FilePanelReveal>;
 });
@@ -359,6 +360,7 @@ export function WorkspaceSideChat({ owner, tab, chats, liveChatLedger, mainChatI
   actions: SideChatActions;
 }) {
   const [search, setSearch] = useState('');
+  const [autoFocusSelection, setAutoFocusSelection] = useState({ chatId: '', request: 0 });
   const history = tab.chatHistory || (tab.chatId ? ['', tab.chatId] : ['']);
   const position = tab.chatPosition ?? history.length - 1;
   const liveChat = useLiveChat(liveChatLedger, tab.chatId || '');
@@ -369,12 +371,14 @@ export function WorkspaceSideChat({ owner, tab, chats, liveChatLedger, mainChatI
   const select = (id: string) => {
     const nextHistory = [...history.slice(0, position + 1), id];
     updateWorkspaceTab(owner, tab.id, { chatId: id || undefined, title: id ? chats.find(item => item.id === id)?.title || 'New side chat' : 'Side chat', chatHistory: nextHistory, chatPosition: nextHistory.length - 1 });
+    if (id) setAutoFocusSelection(previous => ({ chatId: id, request: previous.request + 1 }));
   };
   const navigate = (offset: number) => {
     const next = position + offset;
     if (next < 0 || next >= history.length) return;
     const id = history[next];
     updateWorkspaceTab(owner, tab.id, { chatId: id || undefined, title: id ? chats.find(chat => chat.id === id)?.title || 'New side chat' : 'Side chat', chatHistory: history, chatPosition: next });
+    if (id) setAutoFocusSelection(previous => ({ chatId: id, request: previous.request + 1 }));
   };
   return <div className="eterx-workspace-side-chat">
     <div className="eterx-workspace-chat-navigation">
@@ -384,7 +388,7 @@ export function WorkspaceSideChat({ owner, tab, chats, liveChatLedger, mainChatI
       <Tooltip text="New side chat"><button aria-label="New side chat" onClick={() => select(crypto.randomUUID())}><PremiumEdit className="w-4 h-4 text-current" strokeWidth={1.8} /></button></Tooltip>
       {selected && current && <Tooltip text="Open in main chat"><button aria-label="Open conversation in main chat" onClick={() => actions.openMain(selected)}><ArrowUpLeft size={17} /></button></Tooltip>}
     </div>
-    {selected ? <PlanPanelOwner.Provider value={owner}><Conversation key={selected} id={selected} tabId={tab.id} workspaceOwner={selected} chat={current} running={runningChats.has(selected)} actions={actions} /></PlanPanelOwner.Provider> : <div className="eterx-workspace-chat-picker">
+    {selected ? <PlanPanelOwner.Provider value={owner}><Conversation key={selected} id={selected} tabId={tab.id} workspaceOwner={selected} chat={current} running={runningChats.has(selected)} actions={actions} autoFocusRequest={autoFocusSelection.chatId === selected ? autoFocusSelection.request : 0} /></PlanPanelOwner.Provider> : <div className="eterx-workspace-chat-picker">
       <div className="eterx-workspace-search"><Search size={16} /><input aria-label="Search conversations" placeholder="Find a conversation…" value={search} onChange={event => setSearch(event.target.value)} /></div>
       <div className="eterx-workspace-chat-list eterx-scrollbar">
         {matchingChats.map(chat => (

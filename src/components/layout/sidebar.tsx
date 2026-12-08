@@ -2003,7 +2003,7 @@ interface SidebarProps {
   desktop: boolean;
   titlebarExternal?: boolean;
   setIsOpen: (open: boolean) => void;
-  createNewChat: (projectPath?: string) => void;
+  createNewChat: (projectPath?: string, options?: { focusComposer?: boolean }) => void;
   chatScope: ChatScope;
   onChatScopeChange: (scope: ChatScope) => void;
   chats: ChatSession[];
@@ -2025,7 +2025,7 @@ interface SidebarProps {
   retryHistory: () => void;
   activeChatId: string | null;
   additionalActiveChatIds?: Set<string> | string[];
-  loadChat: (id: string) => void;
+  loadChat: (id: string, options?: { focusComposer?: boolean }) => void;
   copyChat: (id: string) => Promise<void>;
   openChatWindow: (id: string) => Promise<void>;
   deleteChat: (id: string) => void;
@@ -2383,8 +2383,8 @@ export const Sidebar = React.memo<SidebarProps>(
       orderedVisibleLists: focusSections.filter(section => section.id !== 'settled' && section.id !== 'snoozed').map(section => section.chats),
       fallbackProjectPath: selectedProjectPath ?? chats.find(chat => chat.id === activeChatId)?.workspacePath,
     });
-    if (target?.kind === 'chat') loadChat(target.chatId);
-    if (target?.kind === 'new-chat') createNewChat(target.projectPath ?? undefined);
+    if (target?.kind === 'chat') loadChat(target.chatId, { focusComposer: false });
+    if (target?.kind === 'new-chat') createNewChat(target.projectPath ?? undefined, { focusComposer: false });
   }
 
   const toggleFocusPin = (ids: string | readonly string[]) => {

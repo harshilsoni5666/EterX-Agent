@@ -74,6 +74,7 @@ import { LocalFileLinkChip, decodeLocalFileHref, localAwareUrlTransform } from '
 import { Maximize2, Minimize2, AlertTriangle, CheckCircle2, ChevronDown, Sun, Moon, Clock3, Code2, GraduationCap, List, MessageSquare, Pencil, PenTool, SendHorizontal, SquarePen, Search, X, ArrowLeft, ListTodo, ChevronRight, Monitor, Terminal, GitBranch, GitCommit, PlusSquare, Check, FileCode, FileText, MoreHorizontal, Sparkles, Pin, PinOff, Archive, Split, Calendar, ExternalLink, Copy, ChevronLeft, History, RefreshCw, Plus, Pause, Play, SlidersHorizontal, ShieldCheck, Minus, ArrowUp, Mic, Power, LifeBuoy, Bug, Mail, Paperclip, Camera } from 'lucide-react';
 import { Tooltip } from '../components/ui/tooltip';
 import { WorkspacePaneVisibleContext } from '../components/ui/workspace-pane-visibility';
+import { readChatComposerAutoFocusEnabled } from '../lib/composer-focus';
 import { UsageLoadingFallback } from '../components/usage/usage-loading';
 import { safeCopyTextToClipboard } from '../components/ui/copy-button';
 import { getNativeFilePath } from '../lib/path-utils';
@@ -2560,6 +2561,22 @@ function DeepWorkUI() {
   // Tracks chats that were explicitly stopped — prevents reconcile from re-adding them during the cleanup window
   const stoppingChatsRef = useRef<Set<string>>(new Set());
   const activeViewRef = useRef<ActiveView>('chat');
+  const [composerFocusRequest, setComposerFocusRequest] = useState(0);
+  const requestComposerFocus = useCallback(() => {
+    setComposerFocusRequest(count => count + 1);
+  }, []);
+  const wasStartupReadyRef = useRef(false);
+  useEffect(() => {
+    if (!startupReady) {
+      wasStartupReadyRef.current = false;
+      return;
+    }
+    if (wasStartupReadyRef.current) return;
+    wasStartupReadyRef.current = true;
+    if (activeViewRef.current === 'chat') {
+      requestComposerFocus();
+    }
+  }, [startupReady, requestComposerFocus]);
   const isNetworkPaused = false;
 
   // Poll Git repository status, active branch, and list of branches
@@ -2696,9 +2713,12 @@ function DeepWorkUI() {
       setHeaderSearchOpen(false);
       setHeaderSearchQuery("");
     }
+    if (view === 'chat' && activeViewRef.current !== 'chat') {
+      requestComposerFocus();
+    }
     if (view !== 'projects') setScheduleInChat(null);
     setActiveViewState(view);
-  }, []);
+  }, [requestComposerFocus]);
   const navigateWorkspace = useCallback((view: ActiveView) => {
     if (isDevelopmentView(view)) {
       setDevelopmentLink(previous => shouldClearDevelopmentLinkOnNavigate(activeViewRef.current, view, previous?.item)
@@ -5105,7 +5125,7 @@ function DeepWorkUI() {
               if (!targetChatId || !chatsRef.current.some(chat => chat.id === targetChatId)) {
                 return { error: `Chat session not found for ID: ${targetChatId || '(missing)'}` };
               }
-              loadChat(targetChatId);
+              loadChat(targetChatId, { focusComposer: false });
               return {
                 success: true,
                 activeChatId: targetChatId,
@@ -7604,9 +7624,12 @@ function DeepWorkUI() {
     return request;
   });
 
-  const loadChat = useEventCallback((id: string) => {
+  const loadChat = useEventCallback((id: string, options?: { focusComposer?: boolean }) => {
     setIsUsageOpen(false);
     setDevelopmentLink(clearDevelopmentLinkIfPresent);
+    if (options?.focusComposer !== false) {
+      requestComposerFocus();
+    }
     // Read through the live ref so a sidebar callback from an earlier render
     // cannot hydrate the chat with an older in-memory stream snapshot.
     let chat = chatsRef.current.find(c => c.id === id);
@@ -8011,6 +8034,7 @@ function DeepWorkUI() {
         ...builderComposerState, chatModelSelection: preferred, agentMode: MODEL_PROVIDER_MODE[model.provider],
       });
       updateComposerStateAtKey(builderChatId, () => builderComposerState);
+      requestComposerFocus();
     } else {
       if (resolvedName && chat.title !== resolvedName && chat.title !== `Building Agent: ${ resolvedName }`) {
         const nextTitle = `Building Agent: ${ resolvedName }`;
@@ -8038,9 +8062,10 @@ function DeepWorkUI() {
     setBuildingAgentName(null);
     setActiveView('chat');
     updateInputValue('');
-  }, [handleAgentChange, showFreshWorkspace, updateInputValue]);
+    requestComposerFocus();
+  }, [handleAgentChange, requestComposerFocus, showFreshWorkspace, updateInputValue]);
 
-  const createNewChat = useCallback((projectPath?: string) => {
+  const createNewChat = useCallback((projectPath?: string, options?: { focusComposer?: boolean }) => {
     setRequestedWindowChatId(null);
     setIsUsageOpen(false);
     setDevelopmentLink(clearDevelopmentLinkIfPresent);
@@ -8095,7 +8120,10 @@ function DeepWorkUI() {
     }
     setBuildingAgentId(null);
     setBuildingAgentName(null);
-  }, [applyComposerState, readFreshWorkspacePath, rememberFreshWorkspace, showFreshWorkspace, syncProjectScope, updateComposerState]);
+    if (options?.focusComposer !== false) {
+      requestComposerFocus();
+    }
+  }, [applyComposerState, readFreshWorkspacePath, rememberFreshWorkspace, requestComposerFocus, showFreshWorkspace, syncProjectScope, updateComposerState]);
 
   const deleteChats = useCallback((ids: string[]) => {
     ids.forEach(disposeChatTerminals);
@@ -8282,11 +8310,11 @@ function DeepWorkUI() {
   }, [updateChatFocus]);
 
   const openSidebarTerminal = useEventCallback((id: string) => {
-    loadChat(id);
+    loadChat(id, { focusComposer: false });
     showTerminal(id, 'bottom');
   });
   const openSidebarDevelopmentLink = useEventCallback((id: string, link: DevelopmentLink) => {
-    loadChat(id);
+    loadChat(id, { focusComposer: false });
     if (isTrackerIssue(link)) openTrackerIssue(link);
     else openWorkspaceDevelopment(id, link);
   });
@@ -14594,7 +14622,7 @@ function DeepWorkUI() {
         runLocation: settings.runLocation,
       }));
       if (!chatsRef.current.some(chat => chat.id === id)) workspaceSelectionsRef.current.set(id, settings.workspacePath);
-      loadChat(id);
+      loadChat(id, { focusComposer: false });
       void startLiveSession(id);
     },
   };
@@ -18064,7 +18092,25 @@ function DeepWorkUI() {
                        }}
                        showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
                        onScrollToBottom={() => chatFeedRef.current?.scrollToLatest()}
-                     />
+                      autoFocusRequest={composerFocusRequest}
+                      autoFocusEnabled={readChatComposerAutoFocusEnabled({
+                        startupReady,
+                        activeView,
+                        documentVisible,
+                        isUsageOpen,
+                        isSettingsOpen,
+                        cmdPaletteOpen,
+                        feedbackOpen,
+                        isEditingChatTitle,
+                        headerSearchOpen,
+                        headerMenuOpen,
+                        chatActionMenuOpen,
+                        githubDropdownOpen,
+                        hasTopbarMenu: activeTopbarMenu !== null,
+                        hasFocusQuestion: Boolean(focusQuestionTarget),
+                        sideWorkspaceExpanded,
+                      })}
+                    />
 
                     {/* Disclaimer Text */}
                     {traceLogs.length === 0 && !isThinking && !isLiveSessionActive && (
