@@ -1,50 +1,128 @@
 'use strict';
 
 const fs = require('node:fs');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 const { transcribeProvider, transcribeLibraryName } = require('./transcribe-config');
 
 const LOAD_TIMEOUT_MS = 180_000;
+const RUNTIME_MISSING_ERROR_PATTERN = /runtime is missing|cannot find package|cannot find module|err_module_not_found|no transcribe\.cpp native library|cannot find the native koffi module|failed to load shared library|transcribe_library points at a missing file|partially installed|abierror|versionmismatch|not a valid win32 application/i;
+
+function prependEnvPath(env, key, directory) {
+  const existingKey = key.toLowerCase() === 'path'
+    ? (Object.keys(env).find(candidate => candidate.toLowerCase() === 'path') || 'PATH')
+    : key;
+  env[existingKey] = [directory, env[existingKey]].filter(Boolean).join(path.delimiter);
+}
 
 class TranscribeProcess {
-  constructor({ app, fork, log }) {
+  constructor({ app, fork, log, platform = process.platform, arch = process.arch, resourcesPath = process.resourcesPath, resolveModule } = {}) {
     this.app = app;
     this.fork = fork;
     this.log = log;
+    this.platform = platform;
+    this.arch = arch;
+    this.resourcesPath = resourcesPath;
+    this.resolveModule = resolveModule || createRequire(__filename).resolve;
   }
 
   hasModel(id) {
     return this.worker?.id === id && this.worker.ready;
   }
 
-  launch(cpuOnly) {
-    const platform = process.platform;
-    const arch = process.arch;
+  runtimeMissingMessage() {
+    return this.app.isPackaged
+      ? 'The local speech runtime is missing. Reinstall EterX to restore it.'
+      : 'The local speech runtime is missing. Run npm install (and npm run desktop:prepare-whisper on Windows ARM64) to install it.';
+  }
+
+  resolveRuntimePaths() {
+    const platform = this.platform;
+    const arch = this.arch;
     const provider = transcribeProvider(platform, arch);
     const library = transcribeLibraryName(platform);
-    const resources = this.app.isPackaged ? path.join(process.resourcesPath, 'runtime') : null;
+    const resources = this.app.isPackaged ? path.join(this.resourcesPath, 'runtime') : null;
+    if (resources) {
+      const bindingPath = path.join(resources, 'dependencies.asar', 'node_modules', 'transcribe-cpp', 'dist', 'index.js');
+      let libraryPath = null;
+      if (provider) {
+        libraryPath = path.join(resources, 'dependencies.asar.unpacked', 'node_modules', ...provider.split('/'), library);
+      } else if (platform === 'win32' && arch === 'arm64') {
+        const candidates = [
+          path.join(this.resourcesPath, 'app.asar.unpacked', 'runtime', 'assets', 'native', 'transcribe', 'win32-arm64', library),
+          path.join(resources, 'assets', 'native', 'transcribe', 'win32-arm64', library),
+        ];
+        libraryPath = candidates.find(candidate => fs.existsSync(candidate)) || candidates[0];
+      }
+      return {
+        bindingPath,
+        bindingExists: fs.existsSync(bindingPath),
+        libraryPath,
+        libraryExists: Boolean(libraryPath && fs.existsSync(libraryPath)),
+        provider,
+      };
+    }
+
+    let bindingPkg = null;
+    try {
+      bindingPkg = this.resolveModule('transcribe-cpp/package.json');
+    } catch { }
+    let libraryPath = null;
+    if (provider) {
+      try {
+        libraryPath = path.join(path.dirname(this.resolveModule(`${provider}/package.json`)), library);
+      } catch {
+        const tuple = provider.replace('@transcribe-cpp/', '');
+        const prebuild = bindingPkg ? path.join(path.dirname(bindingPkg), 'prebuilds', tuple, 'lib', library) : null;
+        if (prebuild && fs.existsSync(prebuild)) libraryPath = prebuild;
+      }
+    } else if (platform === 'win32' && arch === 'arm64') {
+      libraryPath = path.join(this.app.getAppPath(), 'desktop-runtime', 'assets', 'native', 'transcribe', 'win32-arm64', library);
+    }
+    if (!libraryPath && process.env.TRANSCRIBE_LIBRARY) {
+      libraryPath = process.env.TRANSCRIBE_LIBRARY;
+    }
+    return {
+      bindingPath: null,
+      bindingExists: Boolean(bindingPkg),
+      libraryPath,
+      libraryExists: Boolean(libraryPath && fs.existsSync(libraryPath)),
+      provider,
+    };
+  }
+
+  assertRuntimeAvailable() {
+    const resolved = this.resolveRuntimePaths();
+    if (!resolved.provider && !(this.platform === 'win32' && this.arch === 'arm64') && !resolved.libraryExists) {
+      throw new Error(`The local speech runtime for ${this.platform}/${this.arch} is unavailable.`);
+    }
+    if (!resolved.bindingExists || !resolved.libraryExists) {
+      throw new Error(this.runtimeMissingMessage());
+    }
+    return resolved;
+  }
+
+  launch(cpuOnly) {
+    const resolved = this.assertRuntimeAvailable();
     const env = { ...process.env };
     delete env.TRANSCRIBE_LIBRARY;
     delete env.TRANSCRIBE_BACKENDS;
     if (cpuOnly) env.TRANSCRIBE_BACKENDS = 'cpu';
-    if (resources && provider) {
-      env.TRANSCRIBE_LIBRARY = path.join(resources, 'dependencies.asar.unpacked', 'node_modules', provider, library);
-    } else if (platform === 'win32' && arch === 'arm64') {
-      const root = resources ? path.join(process.resourcesPath, 'app.asar.unpacked', 'runtime') : path.join(this.app.getAppPath(), 'desktop-runtime');
-      env.TRANSCRIBE_LIBRARY = path.join(root, 'assets', 'native', 'transcribe', 'win32-arm64', library);
-    }
-    if (env.TRANSCRIBE_LIBRARY && !fs.existsSync(env.TRANSCRIBE_LIBRARY)) {
-      throw new Error('The local speech runtime is missing. Reinstall EterX to restore it.');
+    if (resolved.libraryPath) {
+      env.TRANSCRIBE_LIBRARY = resolved.libraryPath;
+      const libraryDir = path.dirname(resolved.libraryPath);
+      if (this.platform === 'linux') prependEnvPath(env, 'LD_LIBRARY_PATH', libraryDir);
+      else if (this.platform === 'darwin') prependEnvPath(env, 'DYLD_LIBRARY_PATH', libraryDir);
+      else if (this.platform === 'win32') prependEnvPath(env, 'PATH', libraryDir);
     }
 
-    const bindingPath = resources ? path.join(resources, 'dependencies.asar', 'node_modules', 'transcribe-cpp', 'dist', 'index.js') : null;
     const child = this.fork(path.join(__dirname, 'transcribe-worker.js'), [], {
       env,
       stdio: 'pipe',
       serviceName: 'EterX Speech',
       allowLoadingUnsignedLibraries: true,
     });
-    const worker = { child, bindingPath, requests: new Map(), counter: 0, ready: false };
+    const worker = { child, bindingPath: resolved.bindingPath, requests: new Map(), counter: 0, ready: false };
     this.worker = worker;
     child.stderr?.on('data', chunk => this.log(`[transcribe.cpp] ${String(chunk).trim().slice(0, 1200)}`));
     child.stdout?.resume();
@@ -81,8 +159,9 @@ class TranscribeProcess {
     });
   }
 
-  async load(id, file, signal) {
+  async load(id, file, signal, onRetry) {
     if (this.hasModel(id)) return;
+    this.assertRuntimeAvailable();
     this.stop();
     // Driver failures stay in the worker. Retry with CPU backends only.
     for (const cpuOnly of [false, true]) {
@@ -97,13 +176,15 @@ class TranscribeProcess {
       } catch (error) {
         this.stop();
         signal.throwIfAborted();
-        this.log(`[transcribe.cpp] Model load failed: ${error.message || error}`);
-        if (cpuOnly) {
-          const message = /runtime is missing|cannot find package|no transcribe.cpp native library/i.test(error.message)
-            ? 'The local speech runtime is missing. Reinstall EterX to restore it.'
-            : 'Could not load the local speech model. Try a smaller model in Settings → Voice.';
-          throw new Error(message, { cause: error });
+        const missingRuntime = RUNTIME_MISSING_ERROR_PATTERN.test(String(error?.message || error));
+        this.log(`[transcribe.cpp] Model load failed: ${error?.message || error}`);
+        if (missingRuntime) {
+          throw new Error(this.runtimeMissingMessage(), { cause: error });
         }
+        if (cpuOnly) {
+          throw new Error('Could not load the local speech model. Try a smaller model in Settings → Voice.', { cause: error });
+        }
+        onRetry?.();
       }
     }
   }
@@ -118,7 +199,7 @@ class TranscribeProcess {
     this.worker = null;
     if (!worker) return;
     for (const finish of worker.requests.values()) finish(new Error('The local speech process was stopped.'));
-    worker.child.kill();
+    try { worker.child.kill(); } catch { }
   }
 }
 

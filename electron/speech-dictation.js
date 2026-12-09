@@ -311,6 +311,9 @@ class SpeechDictation {
     if (model.engine === 'whisper.cpp' && !runtime) {
       throw new Error(`The local speech runtime for ${process.platform}/${process.arch} is missing. Reinstall EterX to restore it.`);
     }
+    if (model.engine === 'transcribe.cpp') {
+      this.transcribe.assertRuntimeAvailable();
+    }
     // An explicit Settings download can outlive a cancelled microphone start.
     // Wait for it before taking the lock used to switch native engines.
     this.loading(`Preparing ${model.name}…`);
@@ -325,7 +328,12 @@ class SpeechDictation {
       if (this.pendingStart !== request) return;
       this.loading(`Loading ${model.name}…`);
       if (model.engine === 'transcribe.cpp') {
-        await this.transcribe.load(model.id, modelPath, request.controller.signal);
+        await this.transcribe.load(
+          model.id,
+          modelPath,
+          request.controller.signal,
+          () => this.loading('Retrying local speech recognition on the CPU…'),
+        );
         return;
       }
       try {
@@ -342,6 +350,7 @@ class SpeechDictation {
   }
 
   async start(owner, language, sessionId = crypto.randomUUID(), modelId) {
+    if (this.closed) throw new Error('Local speech recognition is shutting down.');
     const selectedLanguage = normalizeLanguage(language);
     const model = getModel(modelId, selectedLanguage);
     const modelLanguage = getModelLanguage(model, selectedLanguage);

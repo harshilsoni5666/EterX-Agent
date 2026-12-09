@@ -4,9 +4,28 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 
 const port = process.parentPort;
+let loadedModel;
 let session;
 let pending = Promise.resolve();
 const jobs = new Map();
+
+function disposeLoaded() {
+  const currentSession = session;
+  const currentModel = loadedModel;
+  session = null;
+  loadedModel = null;
+  try { currentSession?.dispose?.(); } catch { }
+  try { currentModel?.dispose?.(); } catch { }
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    for (const controller of jobs.values()) controller.abort();
+    jobs.clear();
+    disposeLoaded();
+    process.exit(0);
+  });
+}
 
 port.on('message', ({ data }) => {
   if (data.type === 'cancel') {
@@ -19,13 +38,15 @@ port.on('message', ({ data }) => {
     try {
       controller.signal.throwIfAborted();
       if (data.type === 'load') {
+        disposeLoaded();
         const { bindingPath } = data;
         const { TranscribeModel } = await import(bindingPath ? pathToFileURL(bindingPath).href : 'transcribe-cpp');
-        const model = await TranscribeModel.load(data.file, { backend: data.cpuOnly ? 'cpu' : 'auto' });
+        loadedModel = await TranscribeModel.load(data.file, { backend: data.cpuOnly ? 'cpu' : 'auto' });
         const nThreads = Math.max(1, Math.min(8, Math.floor(os.availableParallelism() * 0.75)));
-        session = model.createSession({ nThreads });
+        session = loadedModel.createSession({ nThreads });
         port.postMessage({ id: data.id });
       } else if (data.type === 'decode') {
+        if (!session) throw new Error('The local speech model is not loaded.');
         const pcm = Float32Array.from(data.samples, sample => sample / 32768);
         const result = await session.run(pcm, {
           language: data.language === 'auto' ? undefined : data.language,
@@ -35,7 +56,11 @@ port.on('message', ({ data }) => {
         port.postMessage({ id: data.id, text: result.text.replace(/\s+/g, ' ').trim() });
       }
     } catch (error) {
-      port.postMessage({ id: data.id, error: String(error?.message || error) });
+      if (!controller.signal.aborted && typeof error?.partialResult?.text === 'string') {
+        port.postMessage({ id: data.id, text: error.partialResult.text.replace(/\s+/g, ' ').trim() });
+      } else {
+        port.postMessage({ id: data.id, error: String(error?.message || error) });
+      }
     } finally {
       jobs.delete(data.id);
     }
