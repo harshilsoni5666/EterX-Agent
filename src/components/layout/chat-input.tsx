@@ -260,6 +260,8 @@ export interface ChatInputProps {
   liveOutputText?: string;
   liveInputText?: string;
   liveError?: string | null;
+  dictationError?: string | null;
+  onDismissDictationError?: () => void;
   liveMicVolume?: number;
   liveModelVolume?: number | number[];
   liveActiveTool?: string | null;
@@ -862,6 +864,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   liveState = 'idle', hasBackgroundLiveSession = false, onLiveStart = () => { }, onLiveStop = () => { },
   liveOutputText = '', liveInputText = '',
   liveError = null,
+  dictationError = null,
+  onDismissDictationError,
   liveMicVolume = 0, liveModelVolume = 0, liveActiveTool = null,
   isMicMuted = false, onToggleMicMute = () => { },
   isSpeakerMuted = false, onToggleSpeakerMute = () => { },
@@ -2669,6 +2673,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </motion.button>
         )}</AnimatePresence>
 
+      {dictationError && (
+        <div role="alert" className="mb-2 flex items-center gap-3 rounded-xl border border-amber-400/20 bg-[#25221d] px-3 py-2 text-[12px] text-amber-100">
+          <span className="min-w-0 flex-1 break-words">{dictationError}</span>
+          {onDismissDictationError && (
+            <button type="button" onClick={onDismissDictationError} aria-label="Dismiss dictation error" className="shrink-0 rounded-lg p-1 text-amber-200/80 hover:bg-white/10 hover:text-amber-100">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      )}
       {liveError && (
         <div role="alert" className="mb-2 flex items-center gap-3 rounded-xl border border-amber-400/20 bg-[#25221d] px-3 py-2 text-[12px] text-amber-100">
           <span className="min-w-0 flex-1 break-words">{liveError}</span>

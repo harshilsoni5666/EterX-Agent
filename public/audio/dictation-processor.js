@@ -48,7 +48,7 @@ class DictationProcessor extends AudioWorkletProcessor {
         this.sum += value * portion;
         this.weight += portion;
         remaining -= portion;
-        if (this.weight === sampleRate) {
+        if (this.weight >= sampleRate) {
           const sample = Math.max(-1, Math.min(1, this.sum / sampleRate));
           this.packet[this.length++] = Math.round(sample * (sample < 0 ? 32768 : 32767));
           this.sum = 0;

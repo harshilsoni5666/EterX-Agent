@@ -108,6 +108,11 @@ export function createDictationCapture(
       const tracks = stream.getAudioTracks();
       if (!tracks.some(track => track.readyState === 'live')) throw new Error('The microphone disconnected. Reconnect it and try again.');
       tracks.forEach(track => track.addEventListener('ended', () => { if (!stopped) onEnded(); }, { once: true }));
+      if (context.state === 'suspended') await context.resume();
+      if (stopped) {
+        stream.getTracks().forEach(track => track.stop());
+        return false;
+      }
       source = context.createMediaStreamSource(stream);
       processor = new AudioWorkletNode(context, 'eterx-dictation', {
         channelCount: 1,
