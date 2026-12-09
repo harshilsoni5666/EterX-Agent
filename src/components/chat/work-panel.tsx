@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GitBranch, GitCommitHorizontal, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Pin, UsersRound, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Pin, UsersRound, X } from 'lucide-react';
 import type { readChatContextUsage } from '../../lib/chat-context-usage';
 import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
-import { addWorkspaceTab, openWorkspaceGit, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { addWorkspaceTab, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
 import { useTraceSelection } from '../../lib/use-trace-selection';
 import { useWorkspaceRoots } from '../../lib/use-workspace-roots';
 import { watchWorkspaceFolder } from '../../lib/workspace-file-events';
@@ -23,6 +23,7 @@ import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
 import { openLocalFilePath } from './local-file-link';
 import { ScheduledWork } from './scheduled-work';
+import { useWorkPanelGitStatus, WorkPanelGitControls } from './work-panel-git';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
 
 type WorkPanelAgent = WorkspaceSubAgentsProps['agents'][number] & {
@@ -301,6 +302,8 @@ type WorkPanelProps = {
   workspacePath: string | null;
   workspaceName: string;
   workspaceLocked: boolean;
+  canSwitchWorktree?: boolean;
+  selectedModel?: { provider?: string; modelId?: string } | null;
   traceLogs: any[];
   media: ChatMediaItem[];
   mediaError: string;
@@ -321,7 +324,7 @@ type WorkPanelProps = {
 
 export function WorkPanel({
   cardRef, chatRef, triggerRef, widthPreference, attached, panelId, owner, chatId, workspacePath, workspaceName, workspaceLocked,
-  traceLogs, media, mediaError, retryMedia, pins,
+  canSwitchWorktree = true, selectedModel, traceLogs, media, mediaError, retryMedia, pins,
   plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onViewScheduledTask, onClose,
 }: WorkPanelProps) {
   const present = useIsPresent();
@@ -350,7 +353,7 @@ export function WorkPanel({
     if (attached && drag.current) finishResize(drag.current.pointerId, true);
   }, [attached, finishResize]);
 
-  const [openMenu, setOpenMenu] = useState<'project' | 'sources' | 'agents' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'project' | 'sources' | 'agents' | 'git-branch' | 'git-actions' | null>(null);
   const [projectError, setProjectError] = useState('');
   const [sourceError, setSourceError] = useState('');
   const [planOpen, setPlanOpen] = useState(true);
@@ -379,7 +382,7 @@ export function WorkPanel({
 
   useEffect(() => {
     if (!present) { setOpenMenu(null); return; }
-    if (!openMenu) return;
+    if (openMenu !== 'project' && openMenu !== 'sources' && openMenu !== 'agents') return;
     const [anchor, menu] = openMenu === 'project' ? [projectAnchor, projectMenu]
       : openMenu === 'sources' ? [sourcesAnchor, sourcesMenu] : [agentAnchor, agentMenu];
     const dismiss = (event: PointerEvent) => {
@@ -435,6 +438,14 @@ export function WorkPanel({
   const rootState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, workspace.folders || emptyFolders);
   const preferences = useGitPreferences();
   const summary = useWorkingTreeSummary(rootState.roots, preferences.ready && preferences.gitIntegration, preferences.gitAutoDetect);
+  const gitRoot = summary?.root || workspacePath || rootState.roots[0] || '';
+  const { status: gitStatus, refresh: refreshGitStatus } = useWorkPanelGitStatus(
+    gitRoot,
+    preferences.ready && preferences.gitIntegration && Boolean(gitRoot),
+    preferences.gitAutoDetect,
+  );
+  const resolvedGitRoot = gitStatus?.root || summary?.root || gitRoot;
+  const hasRepository = Boolean(summary || gitStatus?.available);
   const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
   const editorChanges = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath)
     .filter(file => !workspacePath || isWithinWorkspace(file.filepath, workspacePath)), [reviewLogs, owner, workspacePath]);
@@ -480,11 +491,29 @@ export function WorkPanel({
   const failed = previousAgents.filter(agent => ['failed', 'error'].includes(String(agent.status || '').toLowerCase())).length;
   const steps = (plan?.steps || []).filter(step => step?.name && typeof step.status === 'string');
   const completeSteps = steps.filter(step => step.status === 'done').length;
-  const totals = summary?.files.reduce((sum, file) => ({
-    added: sum.added + (file.linesAdded || 0), removed: sum.removed + (file.linesRemoved || 0),
-  }), { added: 0, removed: 0 });
-  const hasTextStats = summary?.files.some(file => file.linesAdded !== undefined || file.linesRemoved !== undefined);
+  const gitFiles = useMemo(() => gitStatus?.files ?? [], [gitStatus?.files]);
+  const totals = useMemo(() => {
+    if (summary) {
+      return summary.files.reduce((sum, file) => ({
+        added: sum.added + (file.linesAdded || 0), removed: sum.removed + (file.linesRemoved || 0),
+      }), { added: 0, removed: 0 });
+    }
+    return gitFiles.reduce((sum, file) => ({
+      added: sum.added + (file.stagedStats?.added ?? 0) + (file.workingStats?.added ?? 0),
+      removed: sum.removed + (file.stagedStats?.removed ?? 0) + (file.workingStats?.removed ?? 0),
+    }), { added: 0, removed: 0 });
+  }, [gitFiles, summary]);
+  const changeCount = summary ? summary.files.length : gitFiles.length;
+  const changeTruncated = summary ? summary.truncated : false;
+  const hasTextStats = summary
+    ? summary.files.some(file => file.linesAdded !== undefined || file.linesRemoved !== undefined)
+    : gitFiles.some(file =>
+      Boolean(file.stagedStats && !file.stagedStats.binary) || Boolean(file.workingStats && !file.workingStats.binary));
   const showGitActions = preferences.gitWorkspaceEnabled;
+  const gitControlsMenu = openMenu === 'git-branch' ? 'branch' : openMenu === 'git-actions' ? 'actions' : null;
+  const handleGitControlsMenuChange = useCallback((next: 'branch' | 'actions' | null) => {
+    setOpenMenu(next === 'branch' ? 'git-branch' : next === 'actions' ? 'git-actions' : null);
+  }, []);
   const openSideAgents = () => { addWorkspaceTab(owner, 'subagents'); onClose(); };
   const openSource = async (event: MouseEvent<HTMLButtonElement>, item: Source) => {
     setSourceError('');
@@ -529,6 +558,8 @@ export function WorkPanel({
       if (anchor) {
         setOpenMenu(null);
         anchor.current?.querySelector('button')?.focus({ preventScroll: true });
+      } else if (openMenu === 'git-branch' || openMenu === 'git-actions') {
+        setOpenMenu(null);
       } else onClose(true);
     }}>
     {!attached && <div className="eterx-work-panel-resize" role="separator" tabIndex={canResize ? 0 : -1}
@@ -631,18 +662,29 @@ export function WorkPanel({
             </AdaptiveMenu>}
           </section>
 
-          {summary && <section className="eterx-work-panel-section" aria-label="Repository">
-            <button type="button" className="eterx-work-panel-row" disabled={!showGitActions} title={summary.root} onClick={() => {
-              openWorkspaceGit(owner, workspacePath || summary.root, 'branches'); onClose();
-            }}><GitBranch size={16} aria-hidden="true" /><span className="eterx-work-panel-label">{summary.branch || 'Current branch'}</span>{showGitActions && <ChevronRight size={14} aria-hidden="true" />}</button>
-            {showGitActions && <button type="button" className="eterx-work-panel-row" onClick={() => {
-              openWorkspaceGit(owner, workspacePath || summary.root, 'changes', true); onClose();
-            }}><GitCommitHorizontal size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Commit</span><ChevronRight size={14} aria-hidden="true" /></button>}
+          {hasRepository && <section className="eterx-work-panel-section" aria-label="Repository">
+            <WorkPanelGitControls
+              owner={owner}
+              chatId={chatId}
+              repoRoot={resolvedGitRoot}
+              fallbackBranch={summary?.branch}
+              status={gitStatus}
+              refreshStatus={refreshGitStatus}
+              showGitActions={showGitActions}
+              workspaceLocked={workspaceLocked}
+              canSwitchWorktree={canSwitchWorktree}
+              branchPrefix={preferences.gitBranchPrefix}
+              selectedModel={selectedModel}
+              openMenu={gitControlsMenu}
+              onOpenMenuChange={handleGitControlsMenuChange}
+              onSelectWorkspace={onSelectWorkspace}
+              onClosePanel={onClose}
+            />
             <button type="button" className="eterx-work-panel-row" onClick={() => {
               openWorkspaceReview(owner, { scope: 'working', selected: '', filter: '', showTree: true, hideViewed: false }); onClose();
             }}><FileDiff size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Changes</span>
-              {summary.files.length > 0 && <span className="eterx-work-panel-meta">{summary.files.length}{summary.truncated ? '+' : ''}</span>}
-              {(hasTextStats || !summary.files.length) && <ChangeTotals added={totals?.added} removed={totals?.removed} />}
+              {changeCount > 0 && <span className="eterx-work-panel-meta">{changeCount}{changeTruncated ? '+' : ''}</span>}
+              {(hasTextStats || !changeCount) && <ChangeTotals added={totals.added} removed={totals.removed} />}
             </button>
           </section>}
 

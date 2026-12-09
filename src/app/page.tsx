@@ -3023,12 +3023,13 @@ function DeepWorkUI() {
   const immediateChatFlushesRef = useRef<Set<string>>(new Set());
   // CRITICAL: Ref for activeChatId so polling closures always see the latest value
   const activeChatIdRef = useRef<string | null>(null);
+  const [dictationError, setDictationError] = useState<string | null>(null);
   const mainDictation = useLocalDictation({
     getOwner: () => activeView === 'chat' && activeChatIdRef.current === activeChatId
       ? composerStateKey(activeChatId, activeComposerSurfaceRef.current) : null,
     getText: () => inputValueRef.current,
     onText: updateInputValue,
-    onError: message => alert(message),
+    onError: message => setDictationError(message || null),
   });
   const proxyDictation = useLocalDictation({
     getOwner: () => showProxyChat && activeView === 'chat' && activeChatIdRef.current === activeChatId ? activeChatId : null,
@@ -3036,11 +3037,15 @@ function DeepWorkUI() {
     onText: setProxyChatInput,
     onError: setProxyComposerError,
   });
-  const { stop: stopMainDictation, reset: resetMainDictation } = mainDictation;
+  const { stop: stopMainDictation, reset: resetMainDictation, phase: mainDictationPhase } = mainDictation;
   const { stop: stopProxyDictation, phase: proxyDictationPhase } = proxyDictation;
+  useEffect(() => {
+    if (mainDictationPhase === 'listening') setDictationError(null);
+  }, [mainDictationPhase]);
   const stopSpeechDictation = useCallback(() => {
     stopMainDictation();
     stopProxyDictation();
+    setDictationError(null);
   }, [stopMainDictation, stopProxyDictation]);
   const handleInputDraftChange = useCallback((value: string) => {
     resetMainDictation(value);
@@ -12182,6 +12187,7 @@ function DeepWorkUI() {
         setProxyComposerError('');
       } else {
         stopProxyDictation();
+        setDictationError(null);
       }
       if (liveSessionTokenRef.current || liveSessionRef.current) stopLiveSession();
     }
@@ -17661,6 +17667,8 @@ function DeepWorkUI() {
                         workspacePath={activeWorkspacePath}
                         workspaceName={currentWorkspacePicker?.name || projectFolderName(activeWorkspacePath)}
                         workspaceLocked={Boolean(currentWorkspacePicker?.locked || activeSubAgentTab || isThinking)}
+                        canSwitchWorktree={activeRunLocation === 'local'}
+                        selectedModel={parseModelEntryKey(effectiveMainModelSelection)}
                         traceLogs={traceLogs}
                         media={chatMedia}
                         mediaError={chatMediaError}
@@ -17782,6 +17790,8 @@ function DeepWorkUI() {
                       liveState={activeChatId === liveChatId ? liveState : 'idle'}
                       hasBackgroundLiveSession={hasBackgroundLiveSession}
                       liveError={liveError}
+                      dictationError={dictationError}
+                      onDismissDictationError={() => setDictationError(null)}
                       onLiveStart={() => {
                         const ownerId = activeChatIdRef.current;
                         if (liveChatIdRef.current && liveChatIdRef.current !== ownerId) stopLiveSession();

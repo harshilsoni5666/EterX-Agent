@@ -1,4 +1,4 @@
-:is(.eterx-work-panel, .eterx-work-panel-toggle, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu) {
+:is(.eterx-work-panel, .eterx-work-panel-toggle, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu) {
   --work-panel-surface: var(--light-surface, color-mix(in srgb, var(--background) 93%, var(--foreground)));
   --work-panel-line: color-mix(in srgb, var(--foreground) 11%, transparent);
   --work-panel-tint: color-mix(in srgb, var(--foreground) 5%, transparent);
@@ -83,24 +83,27 @@
 }
 
 .eterx-work-panel-sources-list { padding: 6px; }
-/* Override the shared composer menu rules so only the Sources list scrolls. */
-:root .eterx-composer-menu-portal > .eterx-work-panel-sources-menu[data-adaptive-menu="true"] {
+/* Override the shared composer menu rules so only the internal list scrolls. */
+:root .eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   overflow: clip !important;
 }
-:root[data-theme] .eterx-composer-shell.eterx-composer-menu-portal > .eterx-work-panel-sources-menu[data-adaptive-menu="true"] {
+:root[data-theme] .eterx-composer-shell.eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   background: var(--background) linear-gradient(var(--composer-menu-surface), var(--composer-menu-surface)) !important;
+  border: 1px solid var(--work-panel-line) !important;
+  color: var(--foreground) !important;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 26%) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 .eterx-work-panel-sources-menu[data-adaptive-menu="true"] > .eterx-work-panel-body {
   flex-shrink: 1 !important;
 }
-:is(.eterx-work-panel-sources-menu .eterx-work-panel-scroll, .eterx-work-panel-agent-scroll):focus-visible {
+:is(.eterx-work-panel-sources-menu .eterx-work-panel-scroll, .eterx-work-panel-agent-scroll, .eterx-work-panel-branch-list):focus-visible {
   outline: 1px solid var(--sidebar-focus-ring, currentColor);
   outline-offset: -1px;
 }
 
-:is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu)[data-adaptive-menu="true"] {
+:is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   animation: eterx-work-panel-menu-appear 220ms var(--work-panel-ease);
 }
 
@@ -341,15 +344,614 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
 .eterx-proxy-chat-window[data-work-panel-obscured="true"] { visibility: hidden; pointer-events: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu)[data-adaptive-menu="true"] { animation: none; }
+  :is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] { animation: none; }
   .eterx-work-panel-toggle,
   .eterx-work-panel-scroll,
   .eterx-work-panel-resize > svg,
   button.eterx-work-panel-row,
   .eterx-work-panel-icon-button,
-  .eterx-work-panel-row > svg[data-open],
+  .eterx-work-panel-row svg[data-open],
   .eterx-work-panel-agent-title-text { transition: none; }
   .eterx-work-panel-agent:is(:hover, :focus-visible) .eterx-work-panel-agent-title[data-clipped="true"] { mask-image: none; }
   .eterx-work-panel-agent:is(:hover, :focus-visible) .eterx-work-panel-agent-title[data-clipped="true"] > .eterx-work-panel-agent-title-text { position: absolute; opacity: 0; transform: none; transition: none; }
   .eterx-work-panel-agent:is(:hover, :focus-visible) .eterx-work-panel-agent-title[data-clipped="true"] > .eterx-work-panel-agent-title-expanded { display: block; white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Repository split/select controls & popovers */
+.eterx-work-panel-select-wrap { position: relative; min-inline-size: 0; }
+.eterx-work-panel-select-row {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border-radius: 8px;
+}
+.eterx-work-panel-select-label {
+  display: flex;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  align-items: center;
+  gap: 9px;
+  min-block-size: var(--work-panel-row-height, 32px);
+  padding: 4px 9px;
+  border-start-start-radius: 8px;
+  border-end-start-radius: 8px;
+  transition: background-color 160ms var(--work-panel-ease);
+}
+.eterx-work-panel-select-label > svg {
+  flex: 0 0 auto;
+  color: var(--work-panel-secondary);
+  stroke-width: 1.8;
+}
+.eterx-work-panel-select-icon {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  inline-size: 32px;
+  align-self: stretch;
+  border-start-end-radius: 8px;
+  border-end-end-radius: 8px;
+  color: var(--work-panel-secondary);
+  transition: background-color 160ms var(--work-panel-ease);
+}
+.eterx-work-panel-select-icon::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 50%;
+  inline-size: 1px;
+  block-size: 16px;
+  translate: 0 -50%;
+  background: transparent;
+  transition: background-color 160ms var(--work-panel-ease);
+}
+.eterx-work-panel-select-row:not(:disabled):is(:hover, [aria-expanded="true"]) .eterx-work-panel-select-icon::before {
+  background: var(--work-panel-line);
+}
+.eterx-work-panel-select-icon > svg[data-open] { transition: rotate 220ms var(--work-panel-ease); }
+.eterx-work-panel-select-icon > svg[data-open="true"] { rotate: 180deg; }
+
+.eterx-work-panel-middle-ref {
+  display: inline-flex;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.eterx-work-panel-middle-whole {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.eterx-work-panel-middle-head {
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+.eterx-work-panel-middle-tail {
+  flex: 0 0 auto;
+  white-space: pre;
+}
+
+.eterx-work-panel-split-group {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border-radius: 8px;
+  transition: background-color 180ms var(--work-panel-ease);
+}
+.eterx-work-panel-split-group:is(:hover, [data-open="true"], [data-busy="true"]) {
+  background: var(--work-panel-tint);
+}
+.eterx-work-panel-split-primary {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.eterx-work-panel-split-primary[data-disabled="true"] {
+  opacity: .64;
+  cursor: not-allowed;
+}
+.eterx-work-panel-split-primary[data-disabled="true"]:hover {
+  background: transparent;
+}
+.eterx-work-panel-split-secondary {
+  flex: 0 0 auto;
+  justify-content: center;
+  inline-size: 32px;
+  padding-inline: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.eterx-work-panel-split-secondary > svg[data-open="true"] { rotate: 180deg; }
+.eterx-work-panel-split-separator {
+  flex: 0 0 auto;
+  inline-size: 1px;
+  block-size: 16px;
+  background: transparent;
+  transition: background-color 160ms var(--work-panel-ease);
+}
+.eterx-work-panel-split-group:is(:hover, [data-open="true"]) > .eterx-work-panel-split-separator {
+  background: var(--work-panel-line);
+}
+.eterx-work-panel-gh-icon {
+  inline-size: 15px;
+  block-size: 15px;
+  flex: 0 0 auto;
+  color: var(--work-panel-secondary);
+}
+.eterx-work-panel-git-success-icon {
+  color: var(--diff-added, var(--diff-default-added, #34d399)) !important;
+}
+.eterx-work-panel-git-external {
+  flex: 0 0 auto;
+  color: var(--work-panel-secondary);
+  opacity: .75;
+}
+.eterx-work-panel-git-elapsed {
+  flex: 0 0 auto;
+  color: var(--work-panel-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.eterx-work-panel-branch-menu {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 260px;
+  border-radius: 13px;
+  padding: 0;
+}
+.eterx-work-panel-branch-search {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 10px 4px;
+  padding-block: 4px 6px;
+  border-block-end: 1.5px solid var(--work-panel-line);
+  color: var(--muted-foreground);
+  cursor: text;
+  transition: border-color 140ms ease;
+}
+.eterx-work-panel-branch-search:focus-within {
+  border-block-end-color: #3b82f6;
+}
+.eterx-work-panel-branch-search > input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.35;
+}
+.eterx-work-panel-branch-search > input::placeholder {
+  color: var(--muted-foreground);
+  opacity: .8;
+}
+.eterx-work-panel-branch-clear {
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.eterx-work-panel-branch-clear:hover {
+  background: var(--work-panel-hover);
+  color: var(--foreground);
+}
+.eterx-work-panel-branch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-block-size: 228px;
+  padding: 4px 6px 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.eterx-work-panel-branch-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 30px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.eterx-work-panel-branch-option:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.eterx-work-panel-branch-option[data-current="true"] {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+.eterx-work-panel-branch-option:not(:disabled):is(:hover, [data-highlighted="true"]) {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.eterx-work-panel-branch-name {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.eterx-work-panel-branch-badge {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+  opacity: .68;
+  font-size: 11px;
+  font-weight: 450;
+}
+.eterx-work-panel-branch-create {
+  justify-content: flex-start;
+  gap: 7px;
+  color: var(--foreground);
+}
+.eterx-work-panel-branch-create > svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+.eterx-work-panel-branch-create-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.eterx-work-panel-branch-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.eterx-work-panel-action-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 13px;
+}
+.eterx-work-panel-action-disabled-wrap {
+  display: block;
+  inline-size: 100%;
+  cursor: not-allowed;
+}
+.eterx-work-panel-action-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  inline-size: 100%;
+  min-block-size: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.eterx-work-panel-action-menu-item > svg {
+  flex: 0 0 auto;
+  color: var(--muted-foreground);
+}
+.eterx-work-panel-action-menu-item:not(:disabled):is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--foreground) 9%, transparent);
+}
+.eterx-work-panel-action-menu-item:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+
+.eterx-work-panel-git-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 2px 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--diff-removed, #f87171) 28%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--diff-removed, #f87171) 8%, transparent);
+  color: var(--diff-removed, #f87171);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.eterx-work-panel-git-error > svg {
+  flex: 0 0 auto;
+  margin-block-start: 2px;
+}
+.eterx-work-panel-git-error-body {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.eterx-work-panel-git-error-link {
+  display: inline-block;
+  margin-inline-start: 6px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.eterx-work-panel-git-error > button:last-child {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  opacity: .75;
+  cursor: pointer;
+}
+.eterx-work-panel-git-error > button:last-child:hover { opacity: 1; }
+
+/* Commit & default branch confirmation dialogs */
+.eterx-git-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  background: rgb(0 0 0 / 55%);
+  backdrop-filter: blur(4px);
+}
+.eterx-git-modal {
+  position: fixed;
+  inset-block-start: 50%;
+  inset-inline-start: 50%;
+  translate: -50% -50%;
+  z-index: 12001;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  inline-size: min(460px, calc(100vw - 32px));
+  max-block-size: calc(100dvh - 48px);
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--background) 96%, var(--foreground));
+  color: var(--foreground);
+  box-shadow: 0 22px 54px rgb(0 0 0 / 42%);
+}
+.eterx-git-modal.is-wide {
+  inline-size: min(520px, calc(100vw - 32px));
+}
+.eterx-git-modal-header {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.eterx-git-modal-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.eterx-git-modal-description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.eterx-git-modal-hint {
+  margin: 2px 0 0;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.eterx-git-modal-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--foreground) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  font-size: 12.5px;
+}
+.eterx-git-modal-meta-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 10px;
+}
+.eterx-git-modal-meta-key { color: var(--muted-foreground); }
+.eterx-git-modal-meta-val {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+}
+.eterx-git-modal-meta-branch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 550;
+}
+.eterx-git-modal-default-tag {
+  color: #eab308;
+  font-size: 11.5px;
+  font-weight: 550;
+}
+.eterx-git-modal-files-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.eterx-git-modal-files-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.eterx-git-modal-files-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted-foreground);
+}
+.eterx-git-modal-files-subset { font-size: 11.5px; }
+.eterx-git-modal-edit-btn {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.eterx-git-modal-edit-btn:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+.eterx-git-modal-empty {
+  margin: 0;
+  font-weight: 550;
+}
+.eterx-git-modal-files-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-block-size: 170px;
+  padding: 4px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  overflow: auto;
+}
+.eterx-git-modal-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+}
+.eterx-git-modal-file-row:hover {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.eterx-git-modal-file-path {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.eterx-git-modal-file-path.is-excluded { color: var(--muted-foreground); }
+.eterx-git-modal-file-stats {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+.eterx-git-modal-file-stats .is-added,
+.eterx-git-modal-totals .is-added { color: var(--diff-added, #4ade80); }
+.eterx-git-modal-file-stats .is-removed,
+.eterx-git-modal-totals .is-removed { color: var(--diff-removed, #f87171); }
+.eterx-git-modal-file-stats .is-sep,
+.eterx-git-modal-file-stats .is-excluded,
+.eterx-git-modal-totals .is-sep { color: var(--muted-foreground); }
+.eterx-git-modal-totals {
+  display: flex;
+  justify-content: flex-end;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.eterx-git-modal-message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.eterx-git-modal-message > label {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.eterx-git-modal-message > textarea {
+  inline-size: 100%;
+  min-block-size: 76px;
+  max-block-size: 180px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+.eterx-git-modal-message > textarea:focus {
+  border-color: #3b82f6;
+}
+.eterx-git-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+}
+.eterx-git-modal-footer.is-split > .is-start {
+  margin-inline-end: auto;
+}
+.eterx-git-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 14%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.eterx-git-modal-btn:not(:disabled):hover {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.eterx-git-modal-btn.is-primary {
+  border-color: transparent;
+  background: var(--foreground);
+  color: var(--background);
+}
+.eterx-git-modal-btn.is-primary:not(:disabled):hover {
+  opacity: .9;
+}
+.eterx-git-modal-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
 }
