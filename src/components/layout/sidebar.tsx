@@ -38,14 +38,14 @@ import { useFocusTriage } from './sidebar-focus-triage';
 import {
   collectTransferFiles,
   getFocusAutoSettleCandidates,
-  parseSidebarThreadDrag,
+  orderFocusDragIds,
+  planFocusDragInsertion,
   queueSidebarDroppedFiles,
-  resolveDragDropPosition,
   resolveFocusMultiSelect,
-  serializeSidebarThreadDrag,
-  SIDEBAR_THREAD_DRAG,
+  useDesktopFocusDrag,
   useDesktopFocusList,
   useDesktopFocusSweep,
+  type FocusDragCommit,
 } from './desktop-focus-list';
 import { FocusFolder } from './sidebar-focus-folder';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../chat/chat-history-notice';
@@ -495,6 +495,7 @@ const lightweightSidebarCss = `
   }
 
   .eterx-sidebar-focus-scroll {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -509,6 +510,29 @@ const lightweightSidebarCss = `
     width: 100%;
     height: 100%;
     padding: 4px 8px 8px;
+  }
+
+  .eterx-sidebar-focus-unified[data-focus-dragging="true"] {
+    padding-bottom: 52px;
+  }
+
+  .eterx-sidebar-focus-scroll[data-focus-dragging="true"] {
+    cursor: grabbing;
+    user-select: none;
+  }
+
+  .eterx-sidebar-focus-scroll[data-focus-dragging="true"] .eterx-sidebar-focus-row {
+    content-visibility: visible;
+    transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease;
+  }
+
+  .eterx-sidebar-focus-scroll[data-focus-dragging="true"] .eterx-sidebar-focus-row:not([data-dragging="true"]):hover {
+    background: transparent;
+  }
+
+  .eterx-sidebar-focus-scroll[data-focus-dragging="true"] .eterx-sidebar-focus-row:not([data-dragging="true"]) :is(.eterx-focus-row-actions, .eterx-sidebar-focus-options) {
+    opacity: 0 !important;
+    pointer-events: none !important;
   }
 
   .eterx-sidebar-focus-scroll[hidden] {
@@ -535,51 +559,114 @@ const lightweightSidebarCss = `
   .eterx-focus-drag-boundary {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     height: 0;
-    margin: 0 6px;
+    margin: 0;
+    padding: 0 8px;
     overflow: hidden;
-    border: 1px solid transparent;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 500;
     letter-spacing: 0.02em;
-    color: var(--sidebar-muted-text);
-    transition: height 120ms ease, margin 120ms ease, color 120ms ease;
+    color: color-mix(in srgb, var(--sidebar-muted-text) 78%, transparent);
+    user-select: none;
+    transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), color 120ms ease;
   }
 
   .eterx-focus-drag-boundary::after {
     content: "";
     flex: 1;
     height: 1px;
-    background: color-mix(in srgb, var(--sidebar-active-border) 80%, transparent);
+    background: color-mix(in srgb, var(--sidebar-active-border) 55%, transparent);
+    transition: background-color 120ms ease;
   }
 
   .eterx-focus-drag-boundary[data-pinned-divider="true"] {
     height: 1px;
-    border: 0;
-    margin: 4px 10px;
-    background: color-mix(in srgb, var(--sidebar-active-border) 60%, transparent);
+    margin: 3px 8px;
+    padding: 0;
+    overflow: visible;
   }
 
-  .eterx-focus-drag-boundary[data-visible="true"] {
-    height: 22px;
-    margin: 2px 6px;
-    padding: 0 6px;
-    border-radius: 6px;
+  .eterx-focus-drag-boundary[data-pinned-divider="true"]::after {
+    background: color-mix(in srgb, var(--sidebar-active-border) 68%, transparent);
+  }
+
+  .eterx-focus-drag-boundary[data-visible="true"],
+  .eterx-focus-drag-boundary[data-drop-active="true"] {
+    height: 24px;
+    margin: 0;
+    padding: 0 8px;
   }
 
   .eterx-focus-drag-boundary[data-drop-active="true"] {
-    height: 24px;
-    margin: 2px 6px;
-    padding: 0 6px;
-    border-radius: 6px;
     color: var(--sidebar-status-blue);
-    background: color-mix(in srgb, var(--sidebar-status-blue) 12%, transparent);
-    border-color: color-mix(in srgb, var(--sidebar-status-blue) 55%, transparent);
   }
 
   .eterx-focus-drag-boundary[data-drop-active="true"]::after {
-    background: color-mix(in srgb, var(--sidebar-status-blue) 50%, transparent);
+    background: color-mix(in srgb, var(--sidebar-status-blue) 45%, transparent);
+  }
+
+  .eterx-focus-section-placeholder {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 36px;
+    margin: 2px 4px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px dashed color-mix(in srgb, var(--sidebar-active-border) 85%, transparent);
+    color: var(--sidebar-muted-text);
+    font-size: 12px;
+    font-weight: 500;
+    user-select: none;
+    transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .eterx-focus-section-placeholder[data-drop-active="true"] {
+    color: var(--sidebar-status-blue);
+    border-color: color-mix(in srgb, var(--sidebar-status-blue) 58%, transparent);
+    background: color-mix(in srgb, var(--sidebar-status-blue) 9%, transparent);
+  }
+
+  .eterx-focus-drag-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+
+  .eterx-focus-drag-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--sidebar-active-border) 55%, transparent);
+    color: var(--sidebar-strong-text);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .eterx-focus-drop-verb-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid color-mix(in srgb, var(--sidebar-status-blue) 42%, transparent);
+    background: color-mix(in srgb, var(--sidebar-status-blue) 12%, transparent);
+    color: var(--sidebar-status-blue);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
   }
 
   .eterx-sidebar-focus-row {
@@ -783,29 +870,34 @@ const lightweightSidebarCss = `
 
   .eterx-sidebar-focus-row[data-swept],
   .eterx-sidebar-focus-row[data-drop-position="inside"],
-  .eterx-sidebar-focus-shelf[data-drop-active="true"] > .eterx-sidebar-focus-group,
   .eterx-focus-folder-drop[data-drop-active="true"] > .eterx-focus-folder > .eterx-focus-folder-header {
     background: var(--sidebar-active-bg);
     border-color: var(--sidebar-status-blue);
   }
 
-  .eterx-sidebar-focus-row[data-drop-position="before"]::before,
-  .eterx-sidebar-focus-row[data-drop-position="after"]::after {
-    content: "";
-    position: absolute;
-    inset-inline: 8px;
-    height: 2px;
-    border-radius: 999px;
-    background: var(--sidebar-status-blue);
-    pointer-events: none;
+  .eterx-sidebar-focus-shelf[data-drop-active="true"] > .eterx-sidebar-focus-group {
+    color: var(--sidebar-status-blue);
+    background: color-mix(in srgb, var(--sidebar-status-blue) 9%, var(--sidebar-active-bg));
   }
 
-  .eterx-sidebar-focus-row[data-drop-position="before"]::before {
-    top: -1px;
+  .eterx-sidebar-focus-row[data-dragging="true"] {
+    z-index: 35;
+    position: relative;
+    opacity: 1 !important;
+    cursor: grabbing;
+    background: var(--sidebar-active-bg);
+    border-color: color-mix(in srgb, var(--sidebar-status-blue) 32%, var(--sidebar-active-border));
+    box-shadow: 0 12px 28px rgb(0 0 0 / 0.48), 0 0 0 1px color-mix(in srgb, var(--sidebar-active-border) 80%, transparent);
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease !important;
+    will-change: transform;
   }
 
-  .eterx-sidebar-focus-row[data-drop-position="after"]::after {
-    bottom: -1px;
+  :root[data-theme="light"] .eterx-sidebar-focus-row[data-dragging="true"] {
+    box-shadow: 0 10px 24px rgb(0 0 0 / 0.14), 0 0 0 1px color-mix(in srgb, var(--sidebar-active-border) 90%, transparent);
+  }
+
+  .eterx-sidebar-focus-row[data-drag-secondary="true"] {
+    display: none !important;
   }
 
   .eterx-focus-jump-hint {
@@ -1209,7 +1301,9 @@ const lightweightSidebarCss = `
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .eterx-sidebar-focus-row {
+    .eterx-sidebar-focus-row,
+    .eterx-focus-drag-boundary,
+    .eterx-focus-section-placeholder {
       transition: none !important;
     }
 
@@ -2107,14 +2201,9 @@ export const Sidebar = React.memo<SidebarProps>(
     (!!draftChatIds?.has('new_chat') || !!terminalCounts.get(terminalDraftId));
   const [focusSelectedIds, setFocusSelectedIds] = React.useState<Set<string>>(() => new Set());
   const focusSelectionAnchorRef = React.useRef<string | null>(null);
+  const focusFolderTargetsRef = React.useRef<Map<string, { path?: string; label: string }>>(new Map());
   const [jumpHintsVisible, setJumpHintsVisible] = React.useState(false);
-  const [focusDropTarget, setFocusDropTarget] = React.useState<
-    | { kind: 'row'; chatId: string; position: 'before' | 'after' | 'inside' }
-    | { kind: 'shelf'; group: FocusGroup }
-    | { kind: 'folder'; key: string }
-    | null
-  >(null);
-  const [focusDragging, setFocusDragging] = React.useState(false);
+  const [focusFileDropId, setFocusFileDropId] = React.useState<string | null>(null);
   const [focusLiveAnnouncement, setFocusLiveAnnouncement] = React.useState('');
   const triage = useFocusTriage({ desktop, updateChat: onUpdateChatFocus, advance: advanceAfterTriage });
   const [customSnooze, setCustomSnooze] = React.useState<{ ids: string[]; title: string; trigger: HTMLElement | null } | null>(null);
@@ -2176,8 +2265,7 @@ export const Sidebar = React.memo<SidebarProps>(
     closeScopeMenu();
     setMenuState(null);
     setCustomSnooze(null);
-    setFocusDropTarget(null);
-    setFocusDragging(false);
+    setFocusFileDropId(null);
     setJumpHintsVisible(false);
     setNavigationEdit(null);
     setProjectDialogTrigger(null);
@@ -2446,28 +2534,41 @@ export const Sidebar = React.memo<SidebarProps>(
       (row ?? scopeMenuTriggerRef.current)?.focus({ preventScroll: true });
     });
   };
-  const handleFocusTriageDrop = async (targetGroup: FocusGroup, rawDrag: string, targetChatId?: string, position: 'before' | 'after' = 'before') => {
-    const payload = parseSidebarThreadDrag(rawDrag);
-    if (!payload || targetGroup === 'working') return;
+  const commitFocusDrag = (commit: FocusDragCommit) => {
+    const { dragIds, sourceGroup, target } = commit;
+    if (dragIds.length === 0) return;
+
+    if (target.kind === 'folder' && target.folderKey) {
+      const folder = focusFolderTargetsRef.current.get(target.folderKey);
+      if (!folder) return;
+      shiftGuard.current?.recordInput();
+      for (const id of dragIds) {
+        moveChatToProject(id, folder.path ?? null);
+      }
+      setFocusSelectedIds(new Set());
+      setFocusLiveAnnouncement(`Moved ${dragIds.length} ${dragIds.length === 1 ? 'chat' : 'chats'} to ${folder.label}`);
+      return;
+    }
+
+    const targetGroup = target.group;
+    if (targetGroup === 'working') return;
     shiftGuard.current?.recordInput();
-    const chatIds = payload.chatIds;
-    const settledIds = chatIds.filter(id => focusDetails.get(id)?.group === 'settled');
-    const snoozedIds = chatIds.filter(id => focusDetails.get(id)?.group === 'snoozed' && !focusDetails.get(id)?.runWakeAt);
 
     if (targetGroup === 'settled') {
-      const settleable = chatIds.filter(id => {
+      const settleable = dragIds.filter(id => {
         const detail = focusDetails.get(id);
         return detail && !detail.isLiveRun && detail.group !== 'settled' && canSettleFocusItem(detail.status);
       });
       if (settleable.length > 0) {
         triage.change(settleable, 'settle');
         setFocusSelectedIds(new Set());
+        setFocusLiveAnnouncement(`Settled ${settleable.length} ${settleable.length === 1 ? 'chat' : 'chats'}`);
       }
       return;
     }
 
     if (targetGroup === 'snoozed') {
-      const snoozable = chatIds.filter(id => {
+      const snoozable = dragIds.filter(id => {
         const detail = focusDetails.get(id);
         return detail && !detail.runWakeAt && canSnoozeChat({
           hasPendingInput: detail.status === 'input',
@@ -2483,45 +2584,43 @@ export const Sidebar = React.memo<SidebarProps>(
         }).find(option => option.id === 'in-3-hours')?.wakeAt ?? Date.now() + 3 * HOUR_MS;
         triage.change(snoozable, 'snooze', defaultWakeAt);
         setFocusSelectedIds(new Set());
+        setFocusLiveAnnouncement(`Snoozed ${snoozable.length} ${snoozable.length === 1 ? 'chat' : 'chats'}`);
       }
       return;
     }
 
+    const settledIds = dragIds.filter(id => focusDetails.get(id)?.group === 'settled');
+    const snoozedIds = dragIds.filter(id => focusDetails.get(id)?.group === 'snoozed' && !focusDetails.get(id)?.runWakeAt);
+    const pinnedSourceIds = dragIds.filter(id => focusDetails.get(id)?.group === 'pinned');
+
+    const field = targetGroup === 'pinned' ? 'pin-order' : 'active-order';
+    const existingKeys = field === 'pin-order' ? navigationPreferences.pinOrderKeys : navigationPreferences.activeOrderKeys;
+    const existingIds = (targetGroup === 'pinned' ? focusGroups.pinned : focusGroups.attention).map(c => c.id);
+    const { updatedKeys } = planFocusDragInsertion({
+      existingIds,
+      movedIds: dragIds,
+      insertIndex: target.insertIndex ?? existingIds.length,
+      existingKeys,
+    });
+    setSidebarOrderKeys(field, updatedKeys);
+
     if (settledIds.length > 0) triage.change(settledIds, 'unsettle');
-    if (snoozedIds.length > 0) await wakeFocusChats(snoozedIds);
+    if (snoozedIds.length > 0) void wakeFocusChats(snoozedIds);
 
     if (targetGroup === 'pinned') {
-      setSidebarEntries('pinned-chat', chatIds, '1');
-    } else if (payload.sourceGroup === 'pinned') {
-      setSidebarEntries('pinned-chat', chatIds, null);
+      const toPin = dragIds.filter(id => focusDetails.get(id)?.group !== 'pinned');
+      if (toPin.length > 0) setSidebarEntries('pinned-chat', toPin, '1');
+    } else if (pinnedSourceIds.length > 0 || sourceGroup === 'pinned') {
+      setSidebarEntries('pinned-chat', pinnedSourceIds.length > 0 ? pinnedSourceIds : dragIds, null);
     }
 
-    if (targetChatId && !chatIds.includes(targetChatId)) {
-      const field = targetGroup === 'pinned' ? 'pin-order' : 'active-order';
-      const existingKeys = new Map(
-        field === 'pin-order' ? navigationPreferences.pinOrderKeys : navigationPreferences.activeOrderKeys,
-      );
-      const currentIds = (targetGroup === 'pinned' ? focusGroups.pinned : focusGroups.attention).map(c => c.id);
-      for (const id of chatIds) {
-        if (!currentIds.includes(id)) currentIds.push(id);
-      }
-      let ordered = [...currentIds];
-      for (let offset = 0; offset < chatIds.length; offset += 1) {
-        const movedId = chatIds[offset];
-        const siblings = ordered.filter(id => id !== movedId);
-        const targetIdx = siblings.indexOf(targetChatId);
-        if (targetIdx < 0) break;
-        const insertAt = position === 'after' ? targetIdx + 1 + offset : targetIdx;
-        const updates = planSidebarReorder(ordered, movedId, insertAt, existingKeys);
-        updates.forEach((value, key) => existingKeys.set(key, value));
-        siblings.splice(Math.max(0, Math.min(insertAt, siblings.length)), 0, movedId);
-        ordered = siblings;
-      }
-      setSidebarOrderKeys(field, existingKeys);
-    }
     setFocusSelectedIds(new Set());
     setFocusLiveAnnouncement(
-      targetGroup === 'pinned' ? `Pinned ${chatIds.length} ${chatIds.length === 1 ? 'chat' : 'chats'}` : 'Updated chat order',
+      targetGroup === 'pinned'
+        ? `Pinned ${dragIds.length} ${dragIds.length === 1 ? 'chat' : 'chats'}`
+        : pinnedSourceIds.length > 0 || sourceGroup === 'pinned'
+          ? `Unpinned ${dragIds.length} ${dragIds.length === 1 ? 'chat' : 'chats'}`
+          : 'Updated chat order',
     );
   };
   const focusSections = React.useMemo(() => FOCUS_GROUPS.map(section => {
@@ -2823,7 +2922,58 @@ export const Sidebar = React.memo<SidebarProps>(
     visibleChatCount, settledCount, desktopPreferences.groupFocusByProject, desktopPreferences.rowPlacement,
     focusSections.map(section => [section.id, section.expanded, section.chats.map(chat => chat.id), section.tasks.map(task => task.id)]),
   ]) : '';
-  const shiftGuard = useDesktopFocusList(chatListRef, desktopFocus && isOpen, focusLayoutKey, focusScopeKey);
+  const prepareForDropRef = React.useRef<() => void>(() => {});
+  const focusDragMeta = React.useMemo(() => {
+    const pinnedIds = focusGroups.pinned.slice(0, visibleChatCount).map(chat => chat.id);
+    const attentionIds = focusGroups.attention.slice(0, visibleChatCount).map(chat => chat.id);
+    const orderedAllIds = [
+      ...focusGroups.pinned,
+      ...focusGroups.attention,
+      ...focusGroups.working,
+      ...focusGroups.snoozed,
+      ...focusGroups.settled,
+    ].map(chat => chat.id);
+    const chatGroups = new Map<string, FocusGroup>();
+    const settleEligibleIds = new Set<string>();
+    const snoozeEligibleIds = new Set<string>();
+    focusDetails.forEach((detail, id) => {
+      chatGroups.set(id, detail.group);
+      if (!detail.isLiveRun && detail.group !== 'settled' && canSettleFocusItem(detail.status)) {
+        settleEligibleIds.add(id);
+      }
+      if (!detail.runWakeAt && canSnoozeChat({
+        hasPendingInput: detail.status === 'input',
+        hasPendingApproval: detail.status === 'approval',
+        queuedTurnAt: detail.queuedTurnAt,
+        now: focusClock,
+      })) {
+        snoozeEligibleIds.add(id);
+      }
+    });
+    return { pinnedIds, attentionIds, orderedAllIds, chatGroups, settleEligibleIds, snoozeEligibleIds };
+  }, [focusClock, focusDetails, focusGroups, visibleChatCount]);
+  const [editingChatRow, setEditingChatRow] = React.useState<string | null>(null);
+  const [editTitle, setEditTitle] = React.useState('');
+
+  const [isSelectMode, setIsSelectMode] = React.useState(false);
+  const focusDrag = useDesktopFocusDrag({
+    listRef: chatListRef,
+    enabled: desktopFocus && isOpen && !isSelectMode && editingChatRow === null,
+    groupByProject: desktopFocus && desktopPreferences.groupFocusByProject && chatScope.kind === 'recents' && !isSelectMode,
+    pinnedIds: focusDragMeta.pinnedIds,
+    attentionIds: focusDragMeta.attentionIds,
+    orderedAllIds: focusDragMeta.orderedAllIds,
+    selectedIds: focusSelectedIds,
+    chatGroups: focusDragMeta.chatGroups,
+    settleEligibleIds: focusDragMeta.settleEligibleIds,
+    snoozeEligibleIds: focusDragMeta.snoozeEligibleIds,
+    onBeforeCommit: () => prepareForDropRef.current(),
+    onCommit: commitFocusDrag,
+  });
+  const { shiftGuard, prepareForDrop } = useDesktopFocusList(
+    chatListRef, desktopFocus && isOpen, focusLayoutKey, focusScopeKey, Boolean(focusDrag.ui),
+  );
+  prepareForDropRef.current = prepareForDrop;
   const dragPointerXRef = React.useRef<number | null>(null);
   const dragPointerYRef = React.useRef<number | null>(null);
   const lastDragTouchedChatRef = React.useRef<string | null>(null);
@@ -2833,10 +2983,6 @@ export const Sidebar = React.memo<SidebarProps>(
 
   const [isProjectPending, startProjectTransition] = React.useTransition();
 
-  const [editingChatRow, setEditingChatRow] = React.useState<string | null>(null);
-  const [editTitle, setEditTitle] = React.useState('');
-
-  const [isSelectMode, setIsSelectMode] = React.useState(false);
   const [selectedChatIds, setSelectedChatIds] = React.useState<Set<string>>(new Set());
   const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
   const [isDeleting, setIsDeleting] = React.useState(false);
@@ -3516,36 +3662,18 @@ export const Sidebar = React.memo<SidebarProps>(
         }
         folder.rows.push(chat);
       }
+      focusFolderTargetsRef.current.clear();
+      folderRows.forEach((folder, key) => {
+        focusFolderTargetsRef.current.set(key, { path: folder.path, label: folder.label });
+      });
       return [...folderRows].sort(([left], [right]) =>
         Number(navigationPreferences.pinnedProjects.has(right)) - Number(navigationPreferences.pinnedProjects.has(left)),
       ).map(([key, folder]) => (
         <div
           key={key}
           className="eterx-focus-folder-drop"
-          data-drop-active={desktopFocus && focusDropTarget?.kind === 'folder' && focusDropTarget.key === key ? 'true' : undefined}
-          onDragOver={desktopFocus ? event => {
-            if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'move';
-            setFocusDropTarget(current => current?.kind === 'folder' && current.key === key ? current : { kind: 'folder', key });
-          } : undefined}
-          onDragLeave={desktopFocus ? event => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setFocusDropTarget(current => current?.kind === 'folder' && current.key === key ? null : current);
-            }
-          } : undefined}
-          onDrop={desktopFocus ? event => {
-            const payload = parseSidebarThreadDrag(event.dataTransfer.getData(SIDEBAR_THREAD_DRAG));
-            setFocusDropTarget(null);
-            if (!payload) return;
-            event.preventDefault();
-            event.stopPropagation();
-            shiftGuard.current?.recordInput();
-            for (const id of payload.chatIds) {
-              moveChatToProject(id, folder.path ?? null);
-            }
-            setFocusLiveAnnouncement(`Moved ${payload.chatIds.length} ${payload.chatIds.length === 1 ? 'chat' : 'chats'} to ${folder.label}`);
-          } : undefined}
+          data-focus-folder-key={desktopFocus ? key : undefined}
+          data-drop-active={desktopFocus && focusDrag.ui?.target?.kind === 'folder' && focusDrag.ui.target.folderKey === key ? 'true' : undefined}
         >
           <FocusFolder
             folderKey={key}
@@ -3608,33 +3736,23 @@ export const Sidebar = React.memo<SidebarProps>(
       const { id: shelf, expanded, label, count, empty } = section;
       if (shelf === 'pinned' || shelf === 'attention' || (count === 0 && shelf !== 'settled')) return null;
       const sectionId = 'eterx-sidebar-focus-' + shelf;
+      const isDraggingNow = desktopFocus && Boolean(focusDrag.ui);
       const acceptsDrop = desktopFocus && shelf !== 'working';
-      const isDropActive = acceptsDrop && focusDropTarget?.kind === 'shelf' && focusDropTarget.group === shelf;
+      const isDropActive = acceptsDrop && focusDrag.ui?.target?.kind === 'shelf' && focusDrag.ui.target.group === shelf;
+      const dragIdSet = focusDrag.ui ? new Set(focusDrag.ui.dragIds) : null;
+      const remainingCount = dragIdSet
+        ? section.chats.filter(chat => !dragIdSet.has(chat.id)).length + section.tasks.length
+        : count;
+      const showSettledPlaceholder = shelf === 'settled' && expanded && isDraggingNow && (
+        remainingCount === 0 && (focusDrag.ui!.sourceGroup !== 'settled' || focusDrag.ui!.target?.group !== 'settled')
+      );
       return (
         <section
           key={shelf}
           className={`eterx-sidebar-focus-shelf${pushToBottom ? ' eterx-sidebar-focus-shelf-push' : ''}`}
           data-sidebar-section-group={desktopFocus || undefined}
+          data-focus-shelf={desktopFocus ? shelf : undefined}
           data-drop-active={isDropActive ? 'true' : undefined}
-          onDragOver={acceptsDrop ? event => {
-            if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'move';
-            setFocusDropTarget(current => current?.kind === 'shelf' && current.group === shelf ? current : { kind: 'shelf', group: shelf });
-          } : undefined}
-          onDragLeave={acceptsDrop ? event => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setFocusDropTarget(current => current?.kind === 'shelf' && current.group === shelf ? null : current);
-            }
-          } : undefined}
-          onDrop={acceptsDrop ? event => {
-            const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
-            setFocusDropTarget(null);
-            if (!raw) return;
-            event.preventDefault();
-            event.stopPropagation();
-            void handleFocusTriageDrop(shelf, raw);
-          } : undefined}
         >
           <button
             ref={button => { focusGroupButtons.current[shelf] = button; }}
@@ -3661,7 +3779,15 @@ export const Sidebar = React.memo<SidebarProps>(
             id={sectionId}
             hidden={!expanded && section.chats.length === 0}
           >
-            {expanded && count === 0 && (
+            {showSettledPlaceholder ? (
+              <div
+                data-focus-section-placeholder="settled"
+                className="eterx-focus-section-placeholder"
+                data-drop-active={isDropActive ? 'true' : undefined}
+              >
+                Drop to settle
+              </div>
+            ) : expanded && count === 0 && (
               <p className="px-2.5 py-2 text-[12px] text-[var(--sidebar-muted-text)]">{empty}</p>
             )}
             {renderFocusRows(section)}
@@ -3681,6 +3807,18 @@ export const Sidebar = React.memo<SidebarProps>(
     const showPinnedDivider = pinnedCount > 0 && (attention.chats.length > 0 || attention.tasks.length > 0);
     const hasTopItems = hasFreshDraft || pinnedCount > 0 || attention.chats.length > 0 || attention.tasks.length > 0;
     const showScopedEmpty = historyStatus === 'ready' && !hasTopItems && workingCount === 0 && snoozedCount === 0;
+    const isFocusDragging = desktopFocus && Boolean(focusDrag.ui);
+    const dragIdSet = focusDrag.ui ? new Set(focusDrag.ui.dragIds) : null;
+    const draggingAllAttentionOut = Boolean(
+      isFocusDragging
+      && focusDrag.ui?.sourceGroup === 'attention'
+      && focusGroups.attention.every(chat => dragIdSet!.has(chat.id))
+      && unlinkedTasks.attention.length === 0
+      && focusDrag.ui?.target?.group !== 'attention',
+    );
+    const showActivePlaceholder = isFocusDragging
+      && !desktopPreferences.groupFocusByProject
+      && ((attention.chats.length === 0 && unlinkedTasks.attention.length === 0) || draggingAllAttentionOut);
     const activeFilterName = selectedImportFolder
       || (selectedProjectPath
         ? (navigationPreferences.projectNames.get(chatWorkspaceKey(selectedProjectPath)) || chatWorkspaceName(selectedProjectPath))
@@ -3690,27 +3828,8 @@ export const Sidebar = React.memo<SidebarProps>(
         className="eterx-sidebar-focus-scroll eterx-sidebar-focus-unified"
         data-sidebar-chat-scroll
         data-desktop-focus-scroll={desktopFocus || undefined}
+        data-focus-dragging={isFocusDragging ? 'true' : undefined}
         onScroll={event => handleChatScroll(event, attention.chats.length + (pinned?.chats.length ?? 0))}
-        onDragOver={desktopFocus ? event => {
-          if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
-          if ((event.target as Element)?.closest('[data-chat-id],[data-sidebar-section-group],[data-focus-drag-boundary]')) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = 'move';
-          setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? current : { kind: 'shelf', group: 'attention' });
-        } : undefined}
-        onDragLeave={desktopFocus ? event => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? null : current);
-          }
-        } : undefined}
-        onDrop={desktopFocus ? event => {
-          const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
-          setFocusDropTarget(null);
-          if (!raw) return;
-          event.preventDefault();
-          event.stopPropagation();
-          void handleFocusTriageDrop('attention', raw);
-        } : undefined}
       >
         {hasFreshDraft && !isSelectMode && (
           <button type="button" className="eterx-focus-draft-row" data-sidebar-tree-item="true"
@@ -3724,69 +3843,40 @@ export const Sidebar = React.memo<SidebarProps>(
           <div
             data-focus-drag-boundary="pinned"
             className="eterx-focus-drag-boundary"
-            data-visible={focusDragging ? 'true' : undefined}
-            data-drop-active={focusDropTarget?.kind === 'shelf' && focusDropTarget.group === 'pinned' ? 'true' : undefined}
-            onDragOver={event => {
-              if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              event.dataTransfer.dropEffect = 'move';
-              setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'pinned' ? current : { kind: 'shelf', group: 'pinned' });
-            }}
-            onDragLeave={event => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'pinned' ? null : current);
-              }
-            }}
-            onDrop={event => {
-              const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
-              setFocusDropTarget(null);
-              if (!raw) return;
-              event.preventDefault();
-              event.stopPropagation();
-              void handleFocusTriageDrop('pinned', raw);
-            }}
+            data-visible={isFocusDragging ? 'true' : undefined}
+            data-drop-active={focusDrag.ui?.target?.group === 'pinned' ? 'true' : undefined}
           >
             <span>Pinned</span>
           </div>
         )}
         {pinned && pinnedCount > 0 && renderFocusRows({ ...pinned, expanded: true, chats: focusGroups.pinned, tasks: unlinkedTasks.pinned })}
-        {(showPinnedDivider || (desktopFocus && focusDragging)) && (
+        {(showPinnedDivider || isFocusDragging) && (
           <div
             data-focus-drag-boundary="attention"
             className="eterx-focus-drag-boundary"
-            data-visible={desktopFocus && focusDragging ? 'true' : undefined}
-            data-pinned-divider={!focusDragging && showPinnedDivider ? 'true' : undefined}
-            data-drop-active={desktopFocus && focusDropTarget?.kind === 'shelf' && focusDropTarget.group === 'attention' ? 'true' : undefined}
-            onDragOver={desktopFocus ? event => {
-              if (!event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG)) return;
-              event.preventDefault();
-              event.stopPropagation();
-              event.dataTransfer.dropEffect = 'move';
-              setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? current : { kind: 'shelf', group: 'attention' });
-            } : undefined}
-            onDragLeave={desktopFocus ? event => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setFocusDropTarget(current => current?.kind === 'shelf' && current.group === 'attention' ? null : current);
-              }
-            } : undefined}
-            onDrop={desktopFocus ? event => {
-              const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
-              setFocusDropTarget(null);
-              if (!raw) return;
-              event.preventDefault();
-              event.stopPropagation();
-              void handleFocusTriageDrop('attention', raw);
-            } : undefined}
+            data-visible={isFocusDragging ? 'true' : undefined}
+            data-pinned-divider={!isFocusDragging && showPinnedDivider ? 'true' : undefined}
+            data-drop-active={isFocusDragging && focusDrag.ui?.target?.kind === 'order' && focusDrag.ui.target.group === 'attention' ? 'true' : undefined}
+            data-drag-shift-y={isFocusDragging && focusDrag.ui?.boundaryShift ? focusDrag.ui.boundaryShift : undefined}
+            style={isFocusDragging ? focusDrag.getBoundaryDragStyle() : undefined}
           >
-            {focusDragging && <span>Active</span>}
+            {isFocusDragging && <span>Active</span>}
           </div>
         )}
-        {showScopedEmpty && isProjectPending ? (
+        {showActivePlaceholder && (
+          <div
+            data-focus-section-placeholder="attention"
+            className="eterx-focus-section-placeholder"
+            data-drop-active={focusDrag.ui?.target?.kind === 'order' && focusDrag.ui.target.group === 'attention' ? 'true' : undefined}
+          >
+            Drop to move to Active
+          </div>
+        )}
+        {!isFocusDragging && showScopedEmpty && isProjectPending ? (
           <div role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
             <SidebarLoadingSpinner className="h-4 w-4" /> Switching chat view…
           </div>
-        ) : showScopedEmpty && (activeFilterName || settledTotal === 0) && (
+        ) : !isFocusDragging && showScopedEmpty && (activeFilterName || settledTotal === 0) && (
           <div className="eterx-focus-empty-state eterx-focus-list-empty">
             <span>
               {activeFilterName
@@ -3963,7 +4053,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   } else shiftGuard.current?.recordInput();
                 } : undefined}
                 onClickCapture={desktopFocus ? event => {
-                  if (event.detail && (sweep.suppressClick() || shiftGuard.current?.shouldSuppressPress(event.target))) {
+                  if (event.detail && (focusDrag.suppressClick() || sweep.suppressClick() || shiftGuard.current?.shouldSuppressPress(event.target))) {
                     event.preventDefault();
                     event.stopPropagation();
                   }
@@ -4129,17 +4219,19 @@ export const Sidebar = React.memo<SidebarProps>(
                     );
 
                     const isFocusMultiSelected = desktopFocus && !isSelectMode && focusSelectedIds.has(chat.id);
-                    const rowDropPosition = desktopFocus && focusDropTarget?.kind === 'row' && focusDropTarget.chatId === chat.id
-                      ? focusDropTarget.position : undefined;
+                    const isDraggedLead = desktopFocus && focusDrag.ui?.activeId === chat.id;
+                    const isDraggedSecondary = desktopFocus && Boolean(focusDrag.ui && focusDrag.ui.activeId !== chat.id && focusDrag.ui.dragIds.includes(chat.id));
+                    const rowShiftY = desktopFocus ? focusDrag.getRowShift(chat.id) : 0;
+                    const rowDropPosition = desktopFocus && focusFileDropId === chat.id ? 'inside' : undefined;
                     const row = (
                       <div
                         key={chat.id}
                         role="button"
                         tabIndex={0}
-                        draggable={desktopFocus && !isSelectMode && editingChatRow !== rowKey}
                         aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : isWorking ? ', working' : hasUnread ? ', unread agent update' : '' }`}
                         aria-describedby={!focusMode && !isSelectMode ? statusId : undefined}
                         aria-pressed={isSelectMode ? isSelected : undefined}
+                        style={desktopFocus ? focusDrag.getRowDragStyle(chat.id) : undefined}
                         onPointerDown={(e) => {
                           if (isSelectMode) {
                             e.preventDefault();
@@ -4152,59 +4244,35 @@ export const Sidebar = React.memo<SidebarProps>(
                             dragSelectStateRef.current = willSelect;
                             setDragSelectState(willSelect);
                             applyChatSelection(chat.id, willSelect);
+                            return;
+                          }
+                          if (desktopFocus && editingChatRow !== rowKey) {
+                            focusDrag.start(e, chat.id, focusChat?.group);
                           }
                         }}
-                        onDragStart={desktopFocus && !isSelectMode ? event => {
-                          const dragIds = focusSelectedIds.size > 1 && focusSelectedIds.has(chat.id)
-                            ? [...focusSelectedIds].filter(id => focusChats.some(c => c.id === id))
-                            : [chat.id];
-                          event.dataTransfer.effectAllowed = 'move';
-                          event.dataTransfer.setData(
-                            SIDEBAR_THREAD_DRAG,
-                            serializeSidebarThreadDrag({ chatIds: dragIds, sourceGroup: focusChat?.group ?? 'attention' }),
-                          );
-                          setFocusDragging(true);
-                          shiftGuard.current?.recordInput();
-                        } : undefined}
-                        onDragEnd={desktopFocus ? () => { setFocusDragging(false); setFocusDropTarget(null); } : undefined}
                         onDragOver={desktopFocus && !isSelectMode ? event => {
-                          const hasThread = event.dataTransfer.types.includes(SIDEBAR_THREAD_DRAG);
-                          const hasFiles = event.dataTransfer.types.includes('Files');
-                          if (!hasThread && !hasFiles) return;
-                          if (hasThread && focusChat?.group === 'working') return;
+                          if (!event.dataTransfer.types.includes('Files')) return;
                           event.preventDefault();
-                          event.dataTransfer.dropEffect = hasFiles ? 'copy' : 'move';
-                          const position = hasFiles ? 'inside' : resolveDragDropPosition(event.clientY, event.currentTarget.getBoundingClientRect());
-                          setFocusDropTarget(current => (
-                            current?.kind === 'row' && current.chatId === chat.id && current.position === position
-                              ? current : { kind: 'row', chatId: chat.id, position }
-                          ));
+                          event.dataTransfer.dropEffect = 'copy';
+                          setFocusFileDropId(current => (current === chat.id ? current : chat.id));
                         } : undefined}
                         onDragLeave={desktopFocus ? event => {
                           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                            setFocusDropTarget(current => current?.kind === 'row' && current.chatId === chat.id ? null : current);
+                            setFocusFileDropId(current => (current === chat.id ? null : current));
                           }
                         } : undefined}
                         onDrop={desktopFocus && !isSelectMode ? event => {
-                          const currentPos = focusDropTarget?.kind === 'row' && focusDropTarget.chatId === chat.id && focusDropTarget.position === 'after' ? 'after' : 'before';
-                          setFocusDropTarget(null);
-                          if (event.dataTransfer.types.includes('Files')) {
-                            const files = collectTransferFiles(event.dataTransfer);
-                            if (files.length > 0) {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              queueSidebarDroppedFiles(chat.id, files);
-                              loadChat(chat.id);
-                              setActiveView('chat');
-                              setFocusLiveAnnouncement(`Attached ${files.length} ${files.length === 1 ? 'file' : 'files'} to ${chat.title}`);
-                            }
-                            return;
+                          setFocusFileDropId(null);
+                          if (!event.dataTransfer.types.includes('Files')) return;
+                          const files = collectTransferFiles(event.dataTransfer);
+                          if (files.length > 0) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            queueSidebarDroppedFiles(chat.id, files);
+                            loadChat(chat.id);
+                            setActiveView('chat');
+                            setFocusLiveAnnouncement(`Attached ${files.length} ${files.length === 1 ? 'file' : 'files'} to ${chat.title}`);
                           }
-                          const raw = event.dataTransfer.getData(SIDEBAR_THREAD_DRAG);
-                          if (!raw || !focusChat || focusChat.group === 'working') return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          void handleFocusTriageDrop(focusChat.group, raw, chat.id, currentPos);
                         } : undefined}
                         onContextMenu={(e) => {
                           if (!e.currentTarget.contains(e.target as Node)) return;
@@ -4233,6 +4301,9 @@ export const Sidebar = React.memo<SidebarProps>(
                         data-recede-working={desktopFocus && recede && focusStatus === 'working' ? 'true' : undefined}
                         data-has-draft={desktopFocus && hasUnsentDraft ? 'true' : undefined}
                         data-multi-selected={isFocusMultiSelected ? 'true' : undefined}
+                        data-dragging={isDraggedLead ? 'true' : undefined}
+                        data-drag-secondary={isDraggedSecondary ? 'true' : undefined}
+                        data-drag-shift-y={rowShiftY ? rowShiftY : undefined}
                         data-drop-position={rowDropPosition}
                         data-focus-status={focusStatus}
                         data-title-pending={desktopFocus && isWorking && chat.titleState === 'temporary' || undefined}
@@ -4334,6 +4405,10 @@ export const Sidebar = React.memo<SidebarProps>(
                             onOpenDevelopmentLink={!isSelectMode && desktopFocus ? openLink : undefined}
                             fallback={importProvider}
                             commits={!isSelectMode ? focusCommits : undefined}
+                            isDragging={isDraggedLead}
+                            dragCount={isDraggedLead ? focusDrag.ui?.dragIds.length : 1}
+                            dropVerb={isDraggedLead ? focusDrag.ui?.dropVerb : null}
+                            dragTargetGroup={isDraggedLead ? (focusDrag.ui?.target?.group ?? null) : null}
                           />
                         ) : (
                           <>
@@ -4375,7 +4450,7 @@ export const Sidebar = React.memo<SidebarProps>(
                       <FocusChatHover
                         key={chat.id}
                         desktop={desktopFocus}
-                        disabled={!isOpen || isSelectMode || Boolean(menuState) || scopeMenuOpen || editingChatRow === rowKey}
+                        disabled={!isOpen || isSelectMode || Boolean(menuState) || scopeMenuOpen || editingChatRow === rowKey || Boolean(focusDrag.ui)}
                         workspacePath={focusWorkspace.path}
                         workspaceSignalsEnabled={isOpen && desktopPreferences.rowPlacement.branch !== 'hidden'}
                         onIntentPrefetch={desktopFocus ? () => { void onPrefetchChat(chat.id); } : undefined}

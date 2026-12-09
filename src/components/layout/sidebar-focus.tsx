@@ -1,11 +1,12 @@
 import React from 'react';
 import { useIsPresent, usePresenceData } from 'framer-motion';
 import {
-  AlarmClock, ArrowRightLeft, Bot, CircleAlert, CircleCheck, CircleDashed, CircleDotDashed, CirclePause, CircleStop,
-  Clock3, Cloud, ExternalLink, FolderGit2, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest,
+  AlarmClock, AlarmClockOff, ArrowRightLeft, Bot, CircleAlert, CircleCheck, CircleDashed, CircleDotDashed, CirclePause, CircleStop,
+  Clock3, Cloud, ExternalLink, FolderGit2, FolderInput, Gauge, GitBranch, GitCommitHorizontal, GitPullRequest,
   Laptop, MessageCircleQuestionMark, Monitor, Pin, PinOff, RefreshCw, Server, ShieldAlert,
-  SquareDashed, SquarePen, Target, Terminal,
+  SquareDashed, SquarePen, Target, Terminal, Undo2,
 } from 'lucide-react';
+import type { FocusDropVerb } from './desktop-focus-list';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
 import { isDeviceMachineKind, normalizeDeviceName, type DeviceMachineKind } from '../../lib/device-identity-shared';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
@@ -818,6 +819,10 @@ export function FocusRowContent({
   onDismissWoke,
   onOpenTerminal,
   onOpenDevelopmentLink,
+  isDragging = false,
+  dragCount = 1,
+  dropVerb = null,
+  dragTargetGroup = null,
 }: {
   rowId: string;
   titleLabel?: string;
@@ -852,6 +857,10 @@ export function FocusRowContent({
   onDismissWoke?: () => void;
   onOpenTerminal?: () => void;
   onOpenDevelopmentLink?: (link: DevelopmentLink) => void;
+  isDragging?: boolean;
+  dragCount?: number;
+  dropVerb?: FocusDropVerb | null;
+  dragTargetGroup?: FocusGroup | null;
 }) {
   const present = useIsPresent();
   const exitStatuses = usePresenceData() as ReadonlyMap<string, FocusStatus | undefined> | undefined;
@@ -867,7 +876,8 @@ export function FocusRowContent({
   const branchDescription = commitBranch && branchInfo?.branch && commitBranch !== branchInfo.branch
     ? `Checked out on ${branchInfo.branch}. This chat last committed on ${commitBranch}.`
     : branchInfo?.detached ? `Detached at ${branch}` : branch;
-  const pinIndicator = pinned ? (
+  const showPinIndicator = pinned && (!isDragging || (dragTargetGroup === 'pinned' && dropVerb === null));
+  const pinIndicator = showPinIndicator ? (
     <span
       role="button"
       tabIndex={-1}
@@ -883,6 +893,27 @@ export function FocusRowContent({
     >
       <Pin className="eterx-focus-pin-icon" size={11.5} strokeWidth={2} aria-hidden="true" />
       <PinOff className="eterx-focus-unpin-icon" size={11.5} strokeWidth={2} aria-hidden="true" />
+    </span>
+  ) : null;
+
+  const dragBadge = isDragging ? (
+    <span className="eterx-focus-drag-badges">
+      {dragCount > 1 && (
+        <span className="eterx-focus-drag-count" aria-label={`${dragCount} selected chats`}>
+          {dragCount}
+        </span>
+      )}
+      {dropVerb && (
+        <span className="eterx-focus-drop-verb-badge" role="status">
+          {dropVerb === 'pin' ? <><Pin size={11.5} aria-hidden="true" /><span>Pin</span></>
+            : dropVerb === 'unpin' ? <><PinOff size={11.5} aria-hidden="true" /><span>Unpin</span></>
+              : dropVerb === 'settle' ? <><CircleCheck size={11.5} aria-hidden="true" /><span>Settle</span></>
+                : dropVerb === 'unsettle' ? <><Undo2 size={11.5} aria-hidden="true" /><span>Un-settle</span></>
+                  : dropVerb === 'wake' ? <><AlarmClockOff size={11.5} aria-hidden="true" /><span>Wake</span></>
+                    : dropVerb === 'snooze' ? <><AlarmClock size={11.5} aria-hidden="true" /><span>Snooze</span></>
+                      : <><FolderInput size={11.5} aria-hidden="true" /><span>Move</span></>}
+        </span>
+      )}
     </span>
   ) : null;
 
@@ -904,8 +935,8 @@ export function FocusRowContent({
         {jumpHint !== undefined && (
           <span className="eterx-focus-jump-hint" aria-hidden="true">{jumpHint}</span>
         )}
-        <span className="eterx-focus-row-end eterx-focus-slim-end" data-has-actions={present && Boolean(actions) || undefined}>
-          {present && input ? input : <span className="eterx-focus-row-result">
+        <span className="eterx-focus-row-end eterx-focus-slim-end" data-has-actions={!isDragging && present && Boolean(actions) || undefined}>
+          {dragBadge || (present && input ? input : <span className="eterx-focus-row-result">
             {displayStatus === 'woke' && onDismissWoke ? (
               <FocusWokeBadge title={titleLabel ?? rowId} date={date} onDismiss={onDismissWoke} />
             ) : displayStatus === 'snoozed' && wakeLabel ? (
@@ -923,17 +954,17 @@ export function FocusRowContent({
             ) : slimTime ? (
               <span className="eterx-sidebar-focus-age" title={date}>{slimTime}</span>
             ) : null}
-          </span>}
-          {present && actions}
+          </span>)}
+          {!isDragging && present && actions}
         </span>
       </span>
     );
   }
 
   const statusEnd = (
-    <span className="eterx-focus-row-end" data-has-input={present && Boolean(input) || undefined}
-          data-has-actions={present && Boolean(actions) || undefined}>
-          {present && input ? input : (
+    <span className="eterx-focus-row-end" data-has-input={!isDragging && present && Boolean(input) || undefined}
+          data-has-actions={!isDragging && present && Boolean(actions) || undefined}>
+          {dragBadge || (present && input ? input : (
             <span className="eterx-focus-row-result">
               {displayStatus === 'woke' && onDismissWoke ? (
                 <FocusWokeBadge title={titleLabel ?? rowId} date={date} onDismiss={onDismissWoke} />
@@ -949,8 +980,8 @@ export function FocusRowContent({
                 </span>
               ) : age && (!layout || layout.rowPlacement.time === 'top') && <span className="eterx-sidebar-focus-age" title={date}>{age}</span>}
             </span>
-          )}
-          {present && actions}
+          ))}
+          {!isDragging && present && actions}
     </span>
   );
   const device = (
