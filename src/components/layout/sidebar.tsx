@@ -85,13 +85,13 @@ function SidebarLoadingSpinner({ className = 'h-5 w-5' }: { className?: string }
         <circle
           cx="8"
           cy="8"
-          r="5.25"
+          r="6.5"
           stroke="currentColor"
-          strokeOpacity="0.18"
+          strokeOpacity="0.22"
           strokeWidth="1.5"
         />
         <path
-          d="M8 2.75A5.25 5.25 0 0 1 12.022 11.375"
+          d="M8 1.5A6.5 6.5 0 0 1 12.979 12.178"
           stroke="currentColor"
           strokeWidth="1.6"
           strokeLinecap="round"
@@ -4420,7 +4420,7 @@ export const Sidebar = React.memo<SidebarProps>(
                                   <SidebarChatQuestion chatId={chat.id} statusId={statusId} title={chat.title}
                                     ledger={liveChatLedger} focusedQuestion={focusedQuestion} onOpenQuestion={onOpenFocusQuestion} />
                                   <span className={sidebarStyles.chatStatus} aria-hidden="true">
-                                    {isWorking ? <SidebarLoadingSpinner className="size-3" />
+                                    {isWorking ? <SidebarLoadingSpinner className="size-4" />
                                       : hasUnread ? <span className="eterx-sidebar-unread-dot" />
                                       : isPinned ? <Pin size={12} strokeWidth={1.75} /> : null}
                                   </span>
