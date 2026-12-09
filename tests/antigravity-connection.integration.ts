@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
 async function postMcp(url: string, authorization: string, body: unknown) {
@@ -1048,6 +1049,146 @@ async function main() {
           hadRejection: true,
           hadFailedTool: false,
           continuedWithoutProgress: false,
+        }),
+        /permission was denied/i,
+      );
+    }
+
+    // 11. Antigravity permission normalization handles deferred proxy schemas,
+    //     varied MCP titles/metadata, read/search workspace tools, file:// URIs,
+    //     disabled workspace tool profiles, nested plan arguments, and one-shot
+    //     recovery when an initial disallowed built-in tool fails without output.
+    {
+      const schemaDir = path.join(dataDir, 'perm-schemas');
+      const wsDir = path.join(dataDir, 'perm-workspace');
+      const outsideDir = path.join(dataDir, 'perm-outside');
+      await mkdir(schemaDir, { recursive: true });
+      await mkdir(path.join(wsDir, 'src'), { recursive: true });
+      await mkdir(outsideDir, { recursive: true });
+      const sampleFile = path.join(wsDir, 'src', 'app.ts');
+      const outsideFile = path.join(outsideDir, 'private.txt');
+      await writeFile(sampleFile, 'export const ok = true;\n', 'utf8');
+      await writeFile(outsideFile, 'secret\n', 'utf8');
+
+      const options = [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }];
+      const fallbackOptions = [{ optionId: 'allow-any', kind: 'allow_always' }, { optionId: 'deny-any', kind: 'reject_always' }];
+      const fullTools = new Map([
+        ['workspace_run_command', { name: 'workspace_run_command', description: 'Run', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+        ['workspace_edit_file', { name: 'workspace_edit_file', description: 'Edit', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+      ]);
+      const scope = { cwd: wsDir, allowedRoots: [wsDir] };
+
+      // Deferred proxy schemas (`tool_search.json`, `tool_call.json`) must be readable in schemaDirectory.
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(schemaDir, 'tool_search.json') } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.ok(
+        readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'tool_call.json') }, fullTools)?.content.includes('"tool_call"'),
+      );
+
+      // Varied MCP permission shapes (trailing args in title, camelCase metadata, toolCallId, fallback option kinds).
+      assert.deepEqual(
+        antigravityPermission(
+          { options: fallbackOptions, toolCall: { title: 'Run mcp_eterx_workspace_run_command (mode=inspect).' } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow-any' } },
+      );
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { rawInput: { serverName: ANTIGRAVITY_AGENT, toolName: 'tool_search' } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { toolCallId: 'call_mcp_eterx_workspace_edit_file-xyz123', title: 'Tool request' } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+
+      // Client read/search tools with TargetFile, file:// URI, and workspace-defaulted search are allowed inside allowedRoots,
+      // while out-of-workspace searches, built-in shell edits, and custom profiles without workspace tools are rejected.
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'View file', kind: 'read', rawInput: { TargetFile: pathToFileURL(sampleFile).href } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'Run client_grep_search', kind: 'search', rawInput: { Query: 'ok' } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'Run client_list_dir', kind: 'search', rawInput: { DirectoryPath: outsideDir } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
+      );
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'Run run_command', kind: 'execute', rawInput: { CommandLine: 'ls' } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
+      );
+      const webOnlyTools = new Map([
+        ['web_search', { name: 'web_search', description: 'Search web', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+      ]);
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { title: 'Run client_view_file?', rawInput: { TargetFile: sampleFile } } },
+          schemaDir, webOnlyTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
+      );
+
+      // Plan mode permits wrapped Arguments: { mode: 'inspect' } while still denying writes.
+      assert.deepEqual(
+        antigravityPermission(
+          { options, toolCall: { rawInput: { ServerName: ANTIGRAVITY_AGENT, ToolName: 'workspace_run_command', Arguments: { mode: 'inspect' } } } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), { ...scope, planMode: true },
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow' } },
+      );
+
+      // Recoverable disallowed built-in rejection can retry once when EterX MCP tools are available, then fails if repeated.
+      assert.deepEqual(
+        evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: false,
+          toolActivityChangedSinceLastText: true,
+          progressed: false,
+          hadRejection: true,
+          hadFailedTool: false,
+          continuedWithoutProgress: false,
+          canRecoverRejection: true,
+        }),
+        { action: 'continue', nextContinuedWithoutProgress: true },
+      );
+      assert.throws(
+        () => evaluateAntigravityPromptContinuation({
+          stopReason: 'end_turn',
+          hasPendingInput: false,
+          promptTextAdded: false,
+          toolActivityChangedSinceLastText: true,
+          progressed: false,
+          hadRejection: true,
+          hadFailedTool: false,
+          continuedWithoutProgress: true,
+          canRecoverRejection: false,
         }),
         /permission was denied/i,
       );

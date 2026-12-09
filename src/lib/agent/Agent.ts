@@ -2115,7 +2115,7 @@ ${ message.text }
       dynamicContextParts.push([
         'ATTACHED FILE CONTEXT',
         ...mediaFiles.map((file) => `- ${ file.name || file.path } (${ file.mimeType }) at ${ file.path }`),
-        'If file contents are needed, use workspace tools to read the saved local path.'
+        'Images are supplied visually when the model accepts visual input; use workspace tools on saved local paths only for non-image files or when a command explicitly needs the file path.',
       ].join('\n'));
     }
 
@@ -2758,12 +2758,17 @@ ${ message.text }
                   infra.callHistory, infra.toolCallCounts, infra.sharedCacheDisabled, infra.executionGovernor,
                   infra.evidenceLedger, infra.contextFabric, currentRequest, loadedSkills, true);
                 const { output, image } = splitComputerToolResult(name, result);
+                const isAdvisoryHint = typeof output?.error === 'string' && output.error.startsWith('HINT:');
+                const hasToolError = Boolean(
+                  (!isAdvisoryHint && output?.error)
+                  || (output?.success === false && typeof output?.exitCode !== 'number' && !output?.timedOut && !Array.isArray(output?.results)),
+                );
                 return {
                   content: [
                     { type: 'text' as const, text: this.stringifyMistralToolOutput(output) ?? '' },
                     ...(image ? [{ type: 'image' as const, ...image }] : []),
                   ],
-                  ...(output?.error || output?.success === false ? { isError: true } : {}),
+                  ...(hasToolError ? { isError: true } : {}),
                 };
               },
             }));

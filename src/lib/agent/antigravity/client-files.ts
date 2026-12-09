@@ -1,7 +1,8 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import type { NativeMcpTool } from '../native-provider/tools';
+import { fileURLToPath } from 'node:url';
+import { NATIVE_PROXY_TOOL_DEFINITIONS, type NativeMcpTool } from '../native-provider/tools';
 import type { AcpReadTextFile } from './acp';
 
 const CLIENT_FILE_MAX_BYTES = 8 * 1024 * 1024;
@@ -57,24 +58,43 @@ async function canonicalExistingPath(targetPath: string): Promise<string | undef
   }
 }
 
+function normalizeFileCandidate(requestPath: unknown): string | undefined {
+  if (typeof requestPath !== 'string') return undefined;
+  const trimmed = requestPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return undefined;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return undefined;
+    }
+  }
+  return trimmed;
+}
+
 function resolveCandidatePath(requestPath: unknown, cwd?: string | null): string | undefined {
-  if (typeof requestPath !== 'string' || !requestPath.trim() || requestPath.includes('\0')) return undefined;
-  if (path.isAbsolute(requestPath)) return path.resolve(requestPath);
-  if (cwd && cwd.trim()) return path.resolve(cwd, requestPath);
+  const normalized = normalizeFileCandidate(requestPath);
+  if (!normalized) return undefined;
+  if (path.isAbsolute(normalized)) return path.resolve(normalized);
+  if (cwd && cwd.trim()) return path.resolve(cwd, normalized);
   return undefined;
 }
 
 export function readAntigravityToolSchema(directory: string, request: AcpReadTextFile, tools: ReadonlyMap<string, NativeMcpTool>) {
-  if (typeof request.path !== 'string' || !path.isAbsolute(request.path)) return;
+  const normalizedPath = normalizeFileCandidate(request.path);
+  if (!normalizedPath || !path.isAbsolute(normalizedPath)) return;
   const resolvedDir = path.resolve(directory);
-  const resolvedReq = path.resolve(request.path);
+  const resolvedReq = path.resolve(normalizedPath);
   const filename = path.relative(
     process.platform === 'win32' ? resolvedDir.toLowerCase() : resolvedDir,
     process.platform === 'win32' ? resolvedReq.toLowerCase() : resolvedReq,
   );
   if (!filename || filename.startsWith('..') || path.isAbsolute(filename) || filename.includes(path.sep) || !filename.endsWith('.json')) return;
   const baseName = path.basename(resolvedReq, '.json');
-  const tool = tools.get(baseName);
+  const proxyTool = tools.size > 0 && (baseName === 'tool_search' || baseName === 'tool_call')
+    ? NATIVE_PROXY_TOOL_DEFINITIONS[baseName]
+    : undefined;
+  const tool = tools.get(baseName) ?? proxyTool;
   if (!tool) return;
   const text = JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.inputSchema }, null, 2);
   const { line, limit } = request;
@@ -97,8 +117,9 @@ export function canReadAntigravityClientFile(input: {
   requestPath: unknown;
   tools: ReadonlyMap<string, NativeMcpTool>;
 }): boolean {
-  if (typeof input.requestPath === 'string' && path.isAbsolute(input.requestPath) &&
-      readAntigravityToolSchema(input.schemaDirectory, { path: input.requestPath }, input.tools)) {
+  const normalizedRequest = normalizeFileCandidate(input.requestPath);
+  if (normalizedRequest && path.isAbsolute(normalizedRequest) &&
+      readAntigravityToolSchema(input.schemaDirectory, { path: normalizedRequest }, input.tools)) {
     return true;
   }
   const candidate = resolveCandidatePath(input.requestPath, input.cwd);
