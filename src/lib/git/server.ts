@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCommitSummary } from './chat-commits';
+import { runStackedGitAction } from './stacked';
 import type { GitBranch, GitCommit, GitDiff, GitFile, GitFileStats, GitMutation, GitMutationResult, GitRepositoryInfo, GitSnapshot, GitStash, GitStatus, GitUnavailable } from './types';
 
 export class GitError extends Error {
@@ -130,6 +131,41 @@ async function optionalRef(root: string, ref: string): Promise<string> {
   return git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', ref]).then(value => value.trim(), () => '');
 }
 
+function primaryRemoteName(remotes: string[], upstream: string, preferred?: string): string {
+  if (preferred && remotes.includes(preferred)) return preferred;
+  const tracking = upstream ? remotes.find(name => upstream.startsWith(name + '/')) : '';
+  return tracking || (remotes.includes('origin') ? 'origin' : remotes[0]) || '';
+}
+
+async function resolveDefaultBranch(root: string, remote: string): Promise<string | undefined> {
+  if (remote) {
+    const sym = await git(root, ['symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`]).then(v => v.trim(), () => '');
+    const stripped = sym.startsWith(remote + '/') ? sym.slice(remote.length + 1) : sym;
+    if (stripped && !stripped.endsWith('/HEAD')) {
+      const exists = await optionalRef(root, `refs/heads/${stripped}`) || await optionalRef(root, `refs/remotes/${remote}/${stripped}`);
+      if (exists) return stripped;
+    }
+  }
+  for (const candidate of ['main', 'master']) {
+    if (await optionalRef(root, `refs/heads/${candidate}`)) return candidate;
+  }
+  if (remote) {
+    for (const candidate of ['main', 'master']) {
+      if (await optionalRef(root, `refs/remotes/${remote}/${candidate}`)) return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function detectRemoteProvider(root: string, remote: string): Promise<'github' | 'gitlab' | null> {
+  if (!remote) return null;
+  const url = await git(root, ['remote', 'get-url', '--', remote]).then(v => v.trim(), () => '');
+  if (!url) return null;
+  if (/github\.com|ssh\.github\.com/i.test(url)) return 'github';
+  if (/gitlab\.com|altssh\.gitlab\.com/i.test(url)) return 'gitlab';
+  return null;
+}
+
 async function repositoryInfo(root: string): Promise<GitRepositoryInfo> {
   const [head, branch, upstream, remoteText] = await Promise.all([
     optionalRef(root, 'HEAD'),
@@ -137,9 +173,19 @@ async function repositoryInfo(root: string): Promise<GitRepositoryInfo> {
     git(root, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']).then(value => value.trim(), () => ''),
     git(root, ['remote']),
   ]);
+  const remotes = remoteText.trim().split(/\r?\n/).filter(Boolean);
+  const primaryRemote = primaryRemoteName(remotes, upstream);
+  const [defaultBranch, provider] = await Promise.all([
+    resolveDefaultBranch(root, primaryRemote),
+    detectRemoteProvider(root, primaryRemote),
+  ]);
+  const activeBranch = branch || head.slice(0, 8);
+  const detached = !branch;
   return {
-    available: true, root, head, branch: branch || head.slice(0, 8), detached: !branch,
-    upstream, remotes: remoteText.trim().split(/\r?\n/).filter(Boolean),
+    available: true, root, head, branch: activeBranch, detached,
+    upstream, remotes, defaultBranch,
+    isDefaultRef: Boolean(!detached && defaultBranch && activeBranch === defaultBranch),
+    provider,
   };
 }
 
@@ -149,17 +195,29 @@ async function snapshot(root: string): Promise<GitSnapshot> {
     repositoryInfo(root),
     git(root, ['rev-parse', '--absolute-git-dir']).then(value => value.trim()),
   ]);
-  const { head, upstream } = info;
+  const { head, upstream, defaultBranch, detached, branch, remotes } = info;
+  const primaryRemote = primaryRemoteName(remotes, upstream);
+  const defaultCompareRef = !detached && head && defaultBranch && branch !== defaultBranch
+    ? (primaryRemote && await optionalRef(root, `refs/remotes/${primaryRemote}/${defaultBranch}`))
+      ? `refs/remotes/${primaryRemote}/${defaultBranch}`
+      : (await optionalRef(root, `refs/heads/${defaultBranch}`))
+        ? `refs/heads/${defaultBranch}`
+        : ''
+    : '';
   const operations = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'];
-  const [index, counts, active] = await Promise.all([
+  const [index, counts, defaultAheadRaw, active] = await Promise.all([
     fs.readFile(path.join(gitDirectory, 'index')).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return Buffer.alloc(0); throw error; }),
     head && upstream ? git(root, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}', '--']).catch(() => '') : Promise.resolve(''),
+    defaultCompareRef ? git(root, ['rev-list', '--count', `${defaultCompareRef}..HEAD`, '--']).catch(() => '') : Promise.resolve(''),
     Promise.all(operations.map(name => fs.access(path.join(gitDirectory, name)).then(() => name, () => ''))),
   ]);
   const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
+  const aheadOfDefault = Number.parseInt(defaultAheadRaw.trim(), 10);
   const operation = active.find(Boolean) || '';
   return {
-    ...info, gitDirectory, ahead: ahead || 0, behind: behind || 0, files: parseStatus(raw), operation,
+    ...info, gitDirectory, ahead: ahead || 0, behind: behind || 0,
+    ...(Number.isFinite(aheadOfDefault) ? { aheadOfDefault } : {}),
+    files: parseStatus(raw), operation,
     revision: digest(JSON.stringify([head, info.detached ? '' : info.branch, raw, digest(index), operation])),
   };
 }
@@ -239,11 +297,29 @@ export async function readGitView(input: unknown, view: string, options: URLSear
   }
   if (view === 'diff') return fileDiff(root, relativeFile(options.get('path')), options.get('staged') === 'true');
   if (view === 'branches') {
-    const output = await git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(HEAD)%00%(upstream:short)%00%(subject)%00%(worktreepath)', 'refs/heads', 'refs/remotes']);
-    const branches: GitBranch[] = output.trim().split('\n').filter(Boolean).map(line => {
+    const [output, info] = await Promise.all([
+      git(root, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(HEAD)%00%(upstream:short)%00%(subject)%00%(worktreepath)', 'refs/heads', 'refs/remotes']),
+      repositoryInfo(root),
+    ]);
+    const parsed = output.trim().split('\n').filter(Boolean).map(line => {
       const [ref, current, upstream, subject, worktree] = line.split('\0');
-      return { name: ref.replace(/^refs\/(heads|remotes)\//, ''), current: current === '*', remote: ref.startsWith('refs/remotes/'), upstream: upstream || '', subject: subject || '', worktree: worktree || '' };
+      const remote = ref.startsWith('refs/remotes/');
+      const name = ref.replace(/^refs\/(heads|remotes)\//, '');
+      return {
+        name,
+        current: current === '*',
+        remote,
+        upstream: upstream || '',
+        subject: subject || '',
+        worktree: worktree || '',
+        isDefault: !remote && Boolean(info.defaultBranch) && name === info.defaultBranch,
+      };
     }).filter(branch => !branch.name.endsWith('/HEAD'));
+    const worktrees = [...new Set(parsed.map(branch => branch.worktree).filter(Boolean))];
+    const accessible = new Set(await Promise.all(worktrees.map(dir => fs.access(dir).then(() => dir, () => ''))));
+    const branches: GitBranch[] = parsed
+      .map(branch => ({ ...branch, worktree: branch.worktree && accessible.has(branch.worktree) ? branch.worktree : '' }))
+      .sort((a, b) => Number(b.current) - Number(a.current) || Number(a.remote) - Number(b.remote));
     return { branches };
   }
   if (view === 'history') {
@@ -303,7 +379,18 @@ export async function mutateRepository(input: GitMutation): Promise<GitMutationR
     }
     const current = await snapshot(root);
     if (input.action !== 'fetch' && input.revision !== current.revision) throw new GitError('The repository changed since you last viewed it. Refresh and review the latest state.', 409);
-    if (current.operation && !['stage', 'unstage', 'fetch', 'commit', 'set-identity'].includes(input.action)) throw new GitError('Finish the current Git operation in Terminal before starting another action.');
+    if (current.operation && !['stage', 'unstage', 'fetch', 'commit', 'set-identity', 'stacked'].includes(input.action)) throw new GitError('Finish the current Git operation in Terminal before starting another action.');
+    if (input.action === 'stacked') {
+      return runStackedGitAction(root, current, input, {
+        runGit: git,
+        optionalRef,
+        branchName,
+        relativeFile,
+        createGitError: (message, status = 400, code = 'git-error') => new GitError(message, status, code),
+        selectRemote: (snap, preferred) => primaryRemoteName(snap.remotes, snap.upstream, preferred),
+        readDefaultBranch: (repoRoot, remote) => resolveDefaultBranch(repoRoot, remote),
+      });
+    }
     if (input.action === 'stage' || input.action === 'unstage') {
       if (!Array.isArray(input.paths) || !input.paths.length || input.paths.length > 500) throw new GitError('Select between 1 and 500 files.');
       const selected = input.paths.map(relativeFile).map(file => {
@@ -371,9 +458,18 @@ export async function mutateRepository(input: GitMutation): Promise<GitMutationR
       }
       requireClean(current);
       if (input.action === 'switch-branch') {
-        if (local) await git(root, ['switch', '--no-guess', '--', branch]);
-        else await git(root, ['switch', '--track', '--', 'refs/remotes/' + branch]);
-        return { message: `Switched to ${branch}.` };
+        if (local) {
+          await git(root, ['switch', '--no-guess', '--', branch]);
+          return { message: `Switched to ${branch}.` };
+        }
+        const remotePrefix = current.remotes.find(name => branch.startsWith(name + '/'));
+        const derivedLocal = remotePrefix ? branch.slice(remotePrefix.length + 1) : '';
+        if (derivedLocal && await optionalRef(root, 'refs/heads/' + derivedLocal)) {
+          await git(root, ['switch', '--no-guess', '--', derivedLocal]);
+          return { message: `Switched to ${derivedLocal}.` };
+        }
+        await git(root, ['switch', '--track', '--', 'refs/remotes/' + branch]);
+        return { message: `Switched to ${derivedLocal || branch}.` };
       }
       if (current.detached || !current.head) throw new GitError('Create a branch and a first commit before merging.');
       if (!input.confirmed) throw new GitError('Confirm the target and source branches before merging.');

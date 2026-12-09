@@ -20,6 +20,10 @@ export type GitRepositoryInfo = {
   detached: boolean;
   upstream: string;
   remotes: string[];
+  defaultBranch?: string;
+  isDefaultRef?: boolean;
+  aheadOfDefault?: number;
+  provider?: 'github' | 'gitlab' | null;
 };
 export type GitSnapshot = GitRepositoryInfo & {
   gitDirectory: string;
@@ -32,11 +36,12 @@ export type GitSnapshot = GitRepositoryInfo & {
 export type GitUnavailable = { available: false; root: string; reason: 'not-repository' | 'not-installed' };
 export type GitRepository = GitRepositoryInfo | GitUnavailable;
 export type GitStatus = GitSnapshot | GitUnavailable;
-export type GitBranch = { name: string; current: boolean; remote: boolean; upstream: string; subject: string; worktree: string };
+export type GitBranch = { name: string; current: boolean; remote: boolean; upstream: string; subject: string; worktree: string; isDefault?: boolean };
 export type GitCommit = { hash: string; shortHash: string; author: string; date: string; subject: string; refs: string };
 export type GitStash = { ref: string; hash: string; subject: string; date: string };
 export type GitDiff = { text: string; truncated: boolean; token: string; notice?: string };
-export type GitAction = 'init' | 'stage' | 'unstage' | 'commit' | 'fetch' | 'pull' | 'push' | 'create-branch' | 'switch-branch' | 'delete-branch' | 'merge' | 'stash-save' | 'stash-apply' | 'stash-drop' | 'discard' | 'add-remote' | 'set-identity';
+export type GitStackedActionKind = 'commit' | 'push' | 'commit_push' | 'create_pr' | 'commit_push_pr';
+export type GitAction = 'init' | 'stage' | 'unstage' | 'commit' | 'fetch' | 'pull' | 'push' | 'create-branch' | 'switch-branch' | 'delete-branch' | 'merge' | 'stash-save' | 'stash-apply' | 'stash-drop' | 'discard' | 'add-remote' | 'set-identity' | 'stacked';
 export type GitMutation = {
   action: GitAction;
   root: string;
@@ -55,5 +60,24 @@ export type GitMutation = {
   confirmed?: boolean;
   name?: string;
   email?: string;
+  stackedAction?: GitStackedActionKind;
+  featureBranch?: boolean;
+  expectedBranch?: string;
+  branchPrefix?: string;
+  selectedModel?: { provider?: string; modelId?: string } | null;
 };
-export type GitMutationResult = { message: string; commit?: ChatCommitReceipt };
+export type GitPullRequestReceipt = {
+  status: 'created' | 'opened_existing';
+  id?: string;
+  url: string;
+  title?: string;
+  headBranch: string;
+  baseBranch: string;
+};
+export type GitMutationResult = {
+  message: string;
+  commit?: ChatCommitReceipt;
+  branch?: string;
+  pushed?: boolean;
+  pullRequest?: GitPullRequestReceipt;
+};
