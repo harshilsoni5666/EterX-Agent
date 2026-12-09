@@ -35,11 +35,6 @@
   z-index: 60;
   opacity: min(1, calc(3 * var(--eterx-side-pane-progress)));
 }
-.eterx-workspace-toggle[aria-expanded="true"] {
-  background: var(--sidebar-toggle-hover-bg);
-  border-color: var(--border);
-  color: var(--sidebar-hover-text);
-}
 @media (prefers-reduced-motion: reduce) {
   .eterx-main-panel[data-workspace-open], .eterx-workspace-toggle { transition: none; }
 }

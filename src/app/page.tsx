@@ -68,7 +68,7 @@ import { ChatDevelopmentLinks } from '../components/chat/chat-development-links'
 import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, toggleWorkspace, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, showTerminal, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -1458,6 +1458,7 @@ function DeepWorkUI() {
   const conversationPaneRef = useRef<HTMLDivElement>(null);
   const workspaceMainPanelRef = useRef<HTMLDivElement>(null);
   const workspaceTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusSideWorkspaceCloseOnOpenRef = useRef(false);
   const restoreWorkspaceTriggerFocus = useCallback(() => {
     workspaceTriggerRef.current?.focus({ preventScroll: true });
   }, []);
@@ -2580,6 +2581,17 @@ function DeepWorkUI() {
   const canUseMonitor = activeView === 'chat' && !!activeChatId;
   const sideWorkspaceOpen = workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)));
   const sideWorkspaceExpanded = sideWorkspaceOpen && workspaceControls.expanded;
+  useLayoutEffect(() => {
+    if (!sideWorkspaceOpen) {
+      focusSideWorkspaceCloseOnOpenRef.current = false;
+      return;
+    }
+    if (!focusSideWorkspaceCloseOnOpenRef.current) return;
+    focusSideWorkspaceCloseOnOpenRef.current = false;
+    document.getElementById('eterx-side-workspace')
+      ?.querySelector<HTMLButtonElement>('[aria-label="Hide workspace"]')
+      ?.focus({ preventScroll: true });
+  }, [sideWorkspaceOpen]);
   const [firstTaskSessionStartedAt] = useState(Date.now);
   const showHeaderPrompts = startupReady && activeView === 'chat' && documentVisible && !workspaceControls.expanded
     && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen;
@@ -17608,16 +17620,21 @@ function DeepWorkUI() {
                         </svg>
                       </button>
                     </Tooltip>
-                    <Tooltip text={sideWorkspaceOpen ? 'Hide side workspace' : 'Open side workspace'} side="bottom">
-                      <button ref={workspaceTriggerRef} type="button" aria-label="Side workspace" aria-expanded={sideWorkspaceOpen}
-                        aria-controls={sideWorkspaceOpen ? 'eterx-side-workspace' : undefined} onClick={() => toggleWorkspace(terminalChatId)}
-                        className="eterx-header-icon-button eterx-workspace-toggle flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <rect x="3" y="3" width="18" height="18" rx="4" />
-                          <path d="M17 7v10" />
-                        </svg>
-                      </button>
-                    </Tooltip>
+                    {!sideWorkspaceOpen && (
+                      <Tooltip text="Open side workspace" side="bottom">
+                        <button ref={workspaceTriggerRef} type="button" aria-label="Open side workspace" aria-expanded={false}
+                          onClick={() => {
+                            focusSideWorkspaceCloseOnOpenRef.current = !sideWorkspaceOpen;
+                            updateWorkspace(terminalChatId, { open: true });
+                          }}
+                          className="eterx-header-icon-button eterx-workspace-toggle flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="4" />
+                            <path d="M17 7v10" />
+                          </svg>
+                        </button>
+                      </Tooltip>
+                    )}
                   </>
                 )}
                 {canUseMonitor && (
