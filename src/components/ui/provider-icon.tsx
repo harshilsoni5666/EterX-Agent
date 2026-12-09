@@ -5,7 +5,7 @@ import styles from './provider-icon.module.css';
 const PROVIDER_ICON_PATH: Record<string, string> = {
   gemini: '/icons/providers/gemini.svg',
   openai: '/icons/providers/openai.svg',
-  codex: '/icons/import-providers/codex.png',
+  codex: '/icons/providers/openai.svg',
   antigravity: '/icons/providers/antigravity.png',
   'claude-code': '/icons/import-providers/claude.png',
   'grok-build': '/icons/providers/grok.svg',
@@ -55,8 +55,8 @@ const PROVIDER_ICON_PATH: Record<string, string> = {
 const NEUTRAL_ICON_COLOR = 'var(--provider-icon-neutral, #D4D4D8)';
 
 const PROVIDER_ICON_COLOR: Record<string, string> = {
-  openai: '#10A37F',
-  codex: '#10A37F',
+  openai: NEUTRAL_ICON_COLOR,
+  codex: NEUTRAL_ICON_COLOR,
   anthropic: '#D97757',
   grok: NEUTRAL_ICON_COLOR,
   'grok-build': NEUTRAL_ICON_COLOR,
@@ -85,6 +85,7 @@ const PROVIDER_ICON_MASK_SIZE: Record<string, string> = {
   gemini: '76%',
   mistral: '82%',
   openai: '86%',
+  codex: '86%',
   openrouter: '84%',
   groq: '86%',
   anthropic: '82%',
@@ -102,7 +103,7 @@ export function ProviderIconAsset({ provider, className = 'h-4 w-4', color }: {
   </span>;
   const iconPath = PROVIDER_ICON_PATH[provider];
   if (!iconPath) return <Key aria-hidden="true" className={`shrink-0 ${className}`} />;
-  if ((provider !== 'codex' && /\.(?:ico|png|jpe?g|webp)$/i.test(iconPath)) || PROVIDER_ICON_INTRINSIC_COLOR.has(provider)) {
+  if (/\.(?:ico|png|jpe?g|webp)$/i.test(iconPath) || PROVIDER_ICON_INTRINSIC_COLOR.has(provider)) {
     return <img aria-hidden="true" alt="" className={`shrink-0 object-contain ${className}`} src={iconPath} />;
   }
   const mask = `url(${iconPath}) center / ${PROVIDER_ICON_MASK_SIZE[provider] || '84%'} no-repeat`;
