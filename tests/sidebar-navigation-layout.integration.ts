@@ -95,4 +95,9 @@ assert.match(globalsCss, /--eterx-shell-sidebar-width:\s*276px;/);
 assert.match(css, /\.projectChats\s*\{[\s\S]*?--sidebar-chat-inset:\s*31px;/);
 assert.match(css, /\.showMore\s*\{[\s\S]*?border-radius:\s*7px;[\s\S]*?background:/);
 
+// 8. Normal sidebar working spinner fills its 24px status container cleanly without reverting to the undersized 12px ring.
+assert.match(css, /\.chatStatus\s*\{[\s\S]*?min-width:\s*24px;[\s\S]*?min-height:\s*24px;[\s\S]*?justify-content:\s*center;/);
+assert.match(sidebarTsx, /<span className=\{sidebarStyles\.chatStatus\} aria-hidden="true">\s*\{isWorking \? <SidebarLoadingSpinner className="size-4" \/>/);
+assert.match(sidebarTsx, /function SidebarLoadingSpinner[\s\S]*?<circle[\s\S]*?cx="8"[\s\S]*?cy="8"[\s\S]*?r="6\.5"/);
+
 console.log('Sidebar navigation layout integration checks passed.');

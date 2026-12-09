@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { open, mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
@@ -107,6 +107,7 @@ function buildAntigravityGuidance(input: {
       ? `You are running inside an isolated scratch working directory (${input.workspaceCwd}) because no workspace folder is selected.`
       : `Your active EterX workspace root is ${input.workspaceCwd}.${input.additionalDirectories.length ? ` Additional workspace roots: ${input.additionalDirectories.join(', ')}.` : ''}`,
     'Inspect workspace files with `client_view_file` or EterX workspace tools rooted at that workspace.',
+    'For workspace edits, terminal commands, builds, browser work, or sub-agents, use EterX MCP tools (`workspace_edit_file`, `workspace_run_command`, `workspace_workbench`, `spawn_sub_agent`, etc.) whenever attached; built-in host write or shell tools (`run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) are denied by the EterX host.',
     'Never fabricate file contents, tool outputs, command results, or test outcomes; report exact errors or denials directly.',
   ];
   if (directTools.length) {
@@ -404,12 +405,15 @@ export type AntigravityPermissionScope = {
 };
 
 function unwrapMcpTarget(name: string, raw: any): { targetName: string; targetArgs?: Record<string, unknown> } {
-  if (name !== 'tool_call' || !raw || typeof raw !== 'object') {
-    return { targetName: name, targetArgs: raw && typeof raw === 'object' ? raw : undefined };
+  if (!raw || typeof raw !== 'object') {
+    return { targetName: name, targetArgs: undefined };
   }
   const nested = raw.Arguments && typeof raw.Arguments === 'object' ? raw.Arguments
     : raw.arguments && typeof raw.arguments === 'object' ? raw.arguments
       : raw;
+  if (name !== 'tool_call') {
+    return { targetName: name, targetArgs: nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : raw };
+  }
   const targetName = typeof nested?.name === 'string' ? nested.name.trim() : name;
   let targetArgs = nested?.arguments;
   if (typeof targetArgs === 'string') {
@@ -421,6 +425,65 @@ function unwrapMcpTarget(name: string, raw: any): { targetName: string; targetAr
   };
 }
 
+function resolveAntigravityMcpToolName(call: any, tools: ReadonlyMap<string, NativeMcpTool>): string | undefined {
+  const raw = call?.rawInput;
+  const meta = call?._meta;
+  const mcpMeta = meta?.mcp;
+  const title = typeof call?.title === 'string' ? call.title.trim() : '';
+  const server = raw?.ServerName ?? raw?.serverName ?? raw?.server
+    ?? meta?.serverName ?? meta?.server ?? mcpMeta?.serverName ?? mcpMeta?.server;
+  const rawTool = raw?.ToolName ?? raw?.toolName ?? raw?.tool
+    ?? meta?.toolName ?? meta?.tool ?? mcpMeta?.toolName ?? mcpMeta?.tool;
+  if (server === ANTIGRAVITY_AGENT && typeof rawTool === 'string' && rawTool.trim()) {
+    return rawTool.trim();
+  }
+  const titleMcpMatch = /\bmcp_eterx_([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title)
+    ?? /^(?:Run(?:ning)?|Call(?:ing)?|MCP Tool(?::|\s)+)\s*eterx[/:]([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title);
+  if (titleMcpMatch?.[1]) {
+    return titleMcpMatch[1];
+  }
+  if (/^MCP Tool\b/i.test(title) && !server) {
+    const directTitleMatch = /^MCP Tool(?::|\s)+([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title)?.[1];
+    if (directTitleMatch && (tools.has(directTitleMatch) || directTitleMatch === 'tool_search' || directTitleMatch === 'tool_call')) {
+      return directTitleMatch;
+    }
+  }
+  const callId = typeof call?.toolCallId === 'string' ? call.toolCallId.trim() : '';
+  const callIdCandidate = /^(?:call_)?mcp_eterx_([a-zA-Z0-9_]+)/i.exec(callId)?.[1];
+  if (callIdCandidate && (tools.has(callIdCandidate) || callIdCandidate === 'tool_search' || callIdCandidate === 'tool_call')) {
+    return callIdCandidate;
+  }
+  return undefined;
+}
+
+function extractAntigravityRequestedPath(call: any): unknown {
+  const raw = call?.rawInput;
+  const nested = raw?.Arguments && typeof raw.Arguments === 'object' ? raw.Arguments
+    : raw?.arguments && typeof raw.arguments === 'object' ? raw.arguments
+      : undefined;
+  const pickPath = (source: any) => source?.absolute_path
+    ?? source?.AbsolutePath
+    ?? source?.target_file
+    ?? source?.TargetFile
+    ?? source?.file_path
+    ?? source?.filePath
+    ?? source?.FilePath
+    ?? source?.directory_path
+    ?? source?.DirectoryPath
+    ?? source?.directoryPath
+    ?? source?.search_directory
+    ?? source?.SearchDirectory
+    ?? source?.search_path
+    ?? source?.SearchPath
+    ?? source?.path
+    ?? source?.uri
+    ?? source?.file;
+  return call?.locations?.[0]?.path
+    ?? call?.locations?.[0]?.uri
+    ?? pickPath(raw)
+    ?? pickPath(nested);
+}
+
 export function isAntigravityPermissionRejected(params: any, decision: any): boolean {
   if (decision?.outcome?.outcome === 'cancelled') return true;
   if (decision?.outcome?.outcome !== 'selected' || !Array.isArray(params?.options)) return false;
@@ -429,8 +492,12 @@ export function isAntigravityPermissionRejected(params: any, decision: any): boo
 }
 
 function normalizeReadKey(targetPath: string, cwd?: string | null): string {
-  const resolved = path.isAbsolute(targetPath) ? path.resolve(targetPath)
-    : cwd ? path.resolve(cwd, targetPath) : path.resolve(targetPath);
+  let cleanPath = targetPath.trim();
+  if (/^file:\/\//i.test(cleanPath)) {
+    try { cleanPath = fileURLToPath(cleanPath); } catch { /* Keep raw value if malformed. */ }
+  }
+  const resolved = path.isAbsolute(cleanPath) ? path.resolve(cleanPath)
+    : cwd ? path.resolve(cwd, cleanPath) : path.resolve(cleanPath);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
@@ -443,6 +510,7 @@ export function evaluateAntigravityPromptContinuation(input: {
   hadRejection: boolean;
   hadFailedTool: boolean;
   continuedWithoutProgress: boolean;
+  canRecoverRejection?: boolean;
 }): { action: 'break' | 'continue'; nextContinuedWithoutProgress: boolean } {
   const reachedLimit = input.stopReason === 'max_turn_requests' || input.stopReason === 'max_tokens';
   if (!reachedLimit && input.stopReason !== 'end_turn') {
@@ -455,10 +523,14 @@ export function evaluateAntigravityPromptContinuation(input: {
     return { action: 'break', nextContinuedWithoutProgress: input.continuedWithoutProgress };
   }
   // Never fire a synthetic continuation immediately after a permission denial or
-  // failed tool call when no productive work completed during the prompt.
+  // failed tool call when no productive work completed during the prompt, unless
+  // an initial disallowed built-in call can be redirected once to EterX MCP tools.
   if (!reachedLimit && !input.progressed && (input.hadRejection || input.hadFailedTool)) {
     if (input.promptTextAdded) {
       return { action: 'break', nextContinuedWithoutProgress: input.continuedWithoutProgress };
+    }
+    if (input.hadRejection && input.canRecoverRejection && !input.continuedWithoutProgress) {
+      return { action: 'continue', nextContinuedWithoutProgress: true };
     }
     throw new AntigravityTurnFailure(
       input.hadRejection
@@ -483,18 +555,25 @@ export function antigravityPermission(
   const call = params?.toolCall;
   const raw = call?.rawInput;
   const title = typeof call?.title === 'string' ? call.title.trim() : '';
-  const name = raw?.ServerName === ANTIGRAVITY_AGENT ? raw.ToolName
-    : raw?.server === ANTIGRAVITY_AGENT ? (raw.tool ?? raw.ToolName)
-      : /^(?:Run(?:ning)?|MCP Tool(?::|\s)+)\s*mcp_eterx_([a-zA-Z0-9_.-]+)\??$/i.exec(title)?.[1]
-        ?? (title.startsWith('MCP Tool') && (raw?.ServerName === ANTIGRAVITY_AGENT || raw?.server === ANTIGRAVITY_AGENT) ? (raw?.ToolName ?? raw?.tool) : undefined);
-  const requestedPath = call?.locations?.[0]?.path ?? raw?.absolute_path ?? raw?.AbsolutePath ?? raw?.path ?? raw?.file_path;
-  const isReadRequest = /^Run(?:ning)?\s+client_view_file\??$/i.test(title) || (call?.kind === 'read' && !name);
-  const allowedRead = isReadRequest && canReadAntigravityClientFile({
-    cwd: scope?.cwd,
-    allowedRoots: scope?.allowedRoots ?? [],
+  const name = resolveAntigravityMcpToolName(call, tools);
+  const requestedPath = extractAntigravityRequestedPath(call);
+  const isReadTitle = /^(?:(?:Run(?:ning)?|View(?:ing)?|Read(?:ing)?)\s+)?(?:client_view_file(?:_outline)?|client_view_code_item|view_file(?:_outline)?|view_code_item|read_file)\b/i.test(title);
+  const isSearchTitle = /^(?:(?:Run(?:ning)?|Search(?:ing)?|List(?:ing)?|Find(?:ing)?)\s+)?(?:client_(?:list_dir|find_by_name|grep_search)|list_dir|find_by_name|grep_search)\b/i.test(title);
+  const isReadRequest = !name && (isReadTitle || call?.kind === 'read');
+  const isSearchRequest = !name && (isSearchTitle || call?.kind === 'search');
+  const workspaceReadEnabled = tools.size === 0
+    || tools.has('workspace_run_command')
+    || tools.has('workspace_edit_file')
+    || tools.has('workspace_workbench');
+  const effectiveSearchPath = requestedPath === undefined && isSearchRequest && workspaceReadEnabled && scope?.cwd && scope.allowedRoots?.length
+    ? scope.cwd
+    : requestedPath;
+  const allowedRead = (isReadRequest || isSearchRequest) && canReadAntigravityClientFile({
+    cwd: workspaceReadEnabled ? scope?.cwd : undefined,
+    allowedRoots: workspaceReadEnabled ? (scope?.allowedRoots ?? []) : [],
     allowedFiles: scope?.allowedFiles,
     schemaDirectory,
-    requestPath: requestedPath,
+    requestPath: isSearchRequest ? effectiveSearchPath : requestedPath,
     tools,
   });
   // The MCP server enforces live EterX controls for every invocation.
@@ -505,8 +584,13 @@ export function antigravityPermission(
       allowedMcpTool = false;
     }
   }
-  const kind = allowedRead || allowedMcpTool ? 'allow_once' : 'reject_once';
-  const option = Array.isArray(params?.options) && params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string');
+  const allowed = allowedRead || allowedMcpTool;
+  const kind = allowed ? 'allow_once' : 'reject_once';
+  const fallbackPrefix = allowed ? 'allow' : 'reject';
+  const option = Array.isArray(params?.options) && (
+    params.options.find((entry: any) => entry?.kind === kind && typeof entry.optionId === 'string')
+    ?? params.options.find((entry: any) => typeof entry?.kind === 'string' && entry.kind.startsWith(fallbackPrefix) && typeof entry.optionId === 'string')
+  );
   return option ? { outcome: { outcome: 'selected', optionId: option.optionId } } : CANCELLED;
 }
 
@@ -569,6 +653,8 @@ export async function runAntigravityTurn(turn: Turn) {
     let promptAccepted = false;
     let completedClientReads = 0;
     let rejectedPermissions = 0;
+    let rejectedNonMcpPermissions = 0;
+    const rejectedToolLabels = new Set<string>();
     let failedToolCalls = 0;
     const planMode = context ? planModeForContext(context) : false;
     const servedClientReadPaths = new Set<string>();
@@ -673,6 +759,12 @@ export async function runAntigravityTurn(turn: Turn) {
           const decision = antigravityPermission(params, directory, tools, signal, permissionScope);
           if (promptStarted && !signal.aborted && isAntigravityPermissionRejected(params, decision)) {
             rejectedPermissions++;
+            const call = params?.toolCall;
+            if (!resolveAntigravityMcpToolName(call, tools)) {
+              rejectedNonMcpPermissions++;
+            }
+            const rawTitle = typeof call?.title === 'string' ? call.title.trim() : '';
+            if (rawTitle) rejectedToolLabels.add(rawTitle.slice(0, 80));
             tracker.beginToolActivity();
           }
           return decision;
@@ -695,7 +787,7 @@ export async function runAntigravityTurn(turn: Turn) {
             acceptPrompt();
             if (update.status === 'failed' || update.status === 'cancelled') {
               const title = typeof update.title === 'string' ? update.title : '';
-              const target = update.locations?.[0]?.path ?? update.rawInput?.absolute_path ?? update.rawInput?.AbsolutePath ?? update.rawInput?.path;
+              const target = extractAntigravityRequestedPath(update);
               const repairedRead = /client_view_file/i.test(title) && typeof target === 'string'
                 && servedClientReadPaths.has(normalizeReadKey(target, runtimeWorkspace!.cwd));
               if (!repairedRead) {
@@ -738,6 +830,7 @@ export async function runAntigravityTurn(turn: Turn) {
         let continued = false;
         let continuedWithoutProgress = false;
         let retriedHttp404 = false;
+        let retriedRejection = false;
         promptStarted = true;
 
         for (;;) {
@@ -746,7 +839,9 @@ export async function runAntigravityTurn(turn: Turn) {
           const workBeforePrompt = completedTools.size;
           const readsBeforePrompt = completedClientReads;
           const rejectionsBeforePrompt = rejectedPermissions;
+          const nonMcpRejectionsBeforePrompt = rejectedNonMcpPermissions;
           const failuresBeforePrompt = failedToolCalls;
+          rejectedToolLabels.clear();
           tracker.beginPrompt();
           const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
           if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
@@ -780,6 +875,8 @@ export async function runAntigravityTurn(turn: Turn) {
           }
           usage = antigravityMeasuredUsage(result) ?? usage;
 
+          const hadNonMcpRejection = rejectedNonMcpPermissions > nonMcpRejectionsBeforePrompt;
+          const canRecoverRejection = !retriedRejection && hadNonMcpRejection && Boolean(bridge && tools.size > 0);
           const decision = evaluateAntigravityPromptContinuation({
             stopReason: result.stopReason,
             hasPendingInput: hasPendingInput(),
@@ -789,10 +886,21 @@ export async function runAntigravityTurn(turn: Turn) {
             hadRejection: rejectedPermissions > rejectionsBeforePrompt,
             hadFailedTool: failedToolCalls > failuresBeforePrompt,
             continuedWithoutProgress,
+            canRecoverRejection,
           });
           continuedWithoutProgress = decision.nextContinuedWithoutProgress;
           if (decision.action === 'break') break;
           continued = true;
+          if (rejectedPermissions > rejectionsBeforePrompt && canRecoverRejection) {
+            retriedRejection = true;
+            const deniedList = [...rejectedToolLabels].join(', ') || 'that client tool';
+            const eterxAlternatives = bridge!.toolNames.filter(item => item !== 'tool_call').join(', ');
+            nextPrompt = [{
+              type: 'text',
+              text: `${deniedList} is denied by the EterX host. Retry this step using EterX MCP tools (${eterxAlternatives}) or \`client_view_file\` on files inside ${runtimeWorkspace!.cwd}, and do not call disabled built-in host tools.`,
+            }];
+            continue;
+          }
           nextPrompt = [{ type: 'text', text: CONTINUE }];
         }
 

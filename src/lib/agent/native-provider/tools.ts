@@ -29,20 +29,32 @@ export type NativeMcpOptions = {
 };
 
 const DEFAULT_MAX_PROXY_SCHEMA_BYTES = 24_000;
-const TOOL_SEARCH_SCHEMA = {
+export const TOOL_SEARCH_SCHEMA = {
   type: 'object',
   properties: {
     query: { type: 'string', description: 'Optional tool name or keyword query. Omit to list matching EterX tools.' },
     limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum matching tools to return (default 10).' },
   },
 };
-const TOOL_CALL_SCHEMA = {
+export const TOOL_CALL_SCHEMA = {
   type: 'object',
   properties: {
     name: { type: 'string', description: 'Exact EterX tool name discovered from tool_search.' },
     arguments: { type: 'object', additionalProperties: true, description: 'JSON object matching that tool input schema.' },
   },
   required: ['name'],
+};
+export const NATIVE_PROXY_TOOL_DEFINITIONS: Readonly<Record<'tool_search' | 'tool_call', Omit<NativeMcpTool, 'execute'>>> = {
+  tool_search: {
+    name: 'tool_search',
+    description: 'Search available EterX tools by name or keyword to inspect their parameter schemas before calling tool_call.',
+    inputSchema: TOOL_SEARCH_SCHEMA,
+  },
+  tool_call: {
+    name: 'tool_call',
+    description: 'Execute an EterX tool discovered via tool_search.',
+    inputSchema: TOOL_CALL_SCHEMA,
+  },
 };
 
 function toolKeywords(value: string): string[] {
@@ -138,18 +150,14 @@ function buildDeferredProxyTools(
   return [
     ...directTools,
     {
-      name: 'tool_search',
-      description: 'Search available EterX tools by name or keyword to inspect their parameter schemas before calling tool_call.',
-      inputSchema: TOOL_SEARCH_SCHEMA,
+      ...NATIVE_PROXY_TOOL_DEFINITIONS.tool_search,
       async execute(rawArgs: unknown) {
         const args = rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : {};
         return JSON.stringify(searchNativeMcpTools(tools, { query: args.query, limit: args.limit }, maxProxySchemaBytes));
       },
     },
     {
-      name: 'tool_call',
-      description: 'Execute an EterX tool discovered via tool_search.',
-      inputSchema: TOOL_CALL_SCHEMA,
+      ...NATIVE_PROXY_TOOL_DEFINITIONS.tool_call,
       async execute(rawArgs: unknown) {
         const args = rawArgs && typeof rawArgs === 'object' ? rawArgs as Record<string, unknown> : {};
         const name = typeof args.name === 'string' ? args.name.trim() : '';
@@ -239,7 +247,7 @@ export async function openNativeMcp(
     try {
       for await (const chunk of request) {
         bytes += chunk.length;
-        if (bytes > 512 * 1024) { reply(413); return; }
+        if (bytes > 4 * 1024 * 1024) { reply(413); return; }
         parts.push(chunk);
       }
       const rpc = JSON.parse(Buffer.concat(parts).toString('utf8'));

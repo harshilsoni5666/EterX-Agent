@@ -158,7 +158,8 @@ export class AntigravityAcpClient {
     if (message?.jsonrpc !== '2.0') return;
     if (typeof message.method === 'string') {
       const params = message.params;
-      const forSession = this.sessionId && params?.sessionId === this.sessionId;
+      const msgSessionId = params?.sessionId ?? params?.session_id;
+      const forSession = Boolean(this.sessionId && msgSessionId === this.sessionId);
       if (message.method === 'session/update') {
         if (forSession && params.update) {
           if (params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {

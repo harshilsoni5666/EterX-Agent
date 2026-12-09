@@ -30,7 +30,7 @@ function SourceMark({ provider, small = false }: { provider: ImportProvider; sma
     {provider === 'cursor' ? <>
       <img className={styles.cursorLogoDark} src="/icons/import-providers/cursor-dark.png" alt="" draggable={false} />
       <img className={styles.cursorLogoLight} src="/icons/import-providers/cursor-light.png" alt="" draggable={false} />
-    </> : <img className={styles.sourceLogo} src={provider === 'codex' ? '/icons/import-providers/codex.png' : '/icons/import-providers/claude.png'} alt="" draggable={false} />}
+    </> : <img className={styles.sourceLogo} src={provider === 'codex' ? '/icons/providers/openai.svg' : '/icons/import-providers/claude.png'} alt="" draggable={false} />}
   </span>;
 }
 function Checkbox({ checked, mixed, label, onChange, disabled }: { checked: boolean; mixed?: boolean; label: string; onChange: (checked: boolean) => void; disabled?: boolean }) {

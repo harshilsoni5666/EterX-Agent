@@ -31,11 +31,17 @@ import {
   undoLatestSidebarAction,
 } from '../src/lib/sidebar-triage';
 import {
+  computeFocusRowShifts,
   getFocusAutoSettleCandidates,
+  orderFocusDragIds,
   parseSidebarThreadDrag,
+  planFocusDragInsertion,
   resolveDragDropPosition,
+  resolveFocusDragPlacement,
+  resolveFocusDropVerb,
   resolveFocusMultiSelect,
   serializeSidebarThreadDrag,
+  type FocusDragSlotRect,
 } from '../src/components/layout/desktop-focus-list';
 import { FOCUS_GROUPS, mergeChatFocusDisposition, readFocusTrace } from '../src/lib/chat-focus';
 import {
@@ -262,6 +268,162 @@ assert.deepEqual(parseSidebarThreadDrag(serializedDrag), { chatIds: ['a', 'b'], 
 assert.equal(parseSidebarThreadDrag('not-json'), null);
 assert.equal(resolveDragDropPosition(110, { top: 100, height: 60 }), 'before');
 assert.equal(resolveDragDropPosition(145, { top: 100, height: 60 }), 'after');
+
+// Focus drag verbs, visual block ordering, and key planning across keyless/keyed lists.
+assert.equal(resolveFocusDropVerb('attention', 'pinned'), 'pin');
+assert.equal(resolveFocusDropVerb('pinned', 'attention'), 'unpin');
+assert.equal(resolveFocusDropVerb('settled', 'attention'), 'unsettle');
+assert.equal(resolveFocusDropVerb('snoozed', 'attention'), 'wake');
+assert.equal(resolveFocusDropVerb('attention', 'settled'), 'settle');
+assert.equal(resolveFocusDropVerb('attention', 'snoozed'), 'snooze');
+assert.equal(resolveFocusDropVerb('pinned', 'pinned'), null);
+assert.equal(resolveFocusDropVerb('working', 'pinned'), null);
+assert.equal(resolveFocusDropVerb('attention', 'attention', true), 'move');
+
+// Visual multi-select order respects sidebar display order even if user clicked bottom-to-top.
+const clickedReverseSelection = new Set(['c3', 'c1']);
+assert.deepEqual(
+  orderFocusDragIds(clickedReverseSelection, 'c3', ['c1', 'c2', 'c3', 'c4']),
+  ['c1', 'c3'],
+);
+
+// Inserting single or multi-select blocks works cleanly both downwards and upwards, even when initial keys are empty.
+const downPlan = planFocusDragInsertion({
+  existingIds: ['c1', 'c2', 'c3', 'c4'],
+  movedIds: ['c1', 'c2'],
+  insertIndex: 1, // siblings = ['c3', 'c4'] -> ['c3', 'c1', 'c2', 'c4']
+  existingKeys: new Map(),
+});
+assert.deepEqual(downPlan.orderedIds, ['c3', 'c1', 'c2', 'c4']);
+const upPlan = planFocusDragInsertion({
+  existingIds: downPlan.orderedIds,
+  movedIds: ['c2', 'c4'],
+  insertIndex: 0,
+  existingKeys: downPlan.updatedKeys,
+});
+assert.deepEqual(upPlan.orderedIds, ['c2', 'c4', 'c3', 'c1']);
+const resortedUp = sortChatsWithOrderKeys(
+  upPlan.orderedIds.map((id, idx) => ({ id, updatedAt: idx })),
+  item => upPlan.updatedKeys.get(item.id),
+);
+assert.deepEqual(resortedUp.map(item => item.id), ['c2', 'c4', 'c3', 'c1']);
+
+// Boundary hysteresis prevents oscillation when stationary inside Pinned <-> Active divider.
+const makeSlot = (id: string, top: number, height = 80): FocusDragSlotRect => ({
+  id, top, bottom: top + height, height, midY: top + height / 2,
+});
+const pinnedSlots = [makeSlot('p1', 28)];
+const pinnedBoundary = { top: 0, bottom: 24 };
+const activeBoundary = { top: 112, bottom: 136 };
+const attentionSlots = [makeSlot('a1', 140), makeSlot('a2', 224)];
+
+const movingUpOnDivider = resolveFocusDragPlacement({
+  pointerY: 124,
+  pointerDeltaY: -4,
+  sourceGroup: 'attention',
+  activeId: 'a1',
+  dragIds: ['a1'],
+  canSettle: true,
+  canSnooze: true,
+  previousTarget: { kind: 'order', group: 'attention', insertIndex: 0 },
+  pinnedBoundary,
+  activeBoundary,
+  pinnedSlots,
+  attentionSlots,
+  attentionPlaceholder: null,
+  workingRange: null,
+  snoozedRange: null,
+  settledRange: { top: 320, bottom: 380 },
+});
+assert.deepEqual(movingUpOnDivider, { kind: 'order', group: 'pinned', insertIndex: 1 });
+
+const steadyOnDivider = resolveFocusDragPlacement({
+  pointerY: 124,
+  pointerDeltaY: 0,
+  sourceGroup: 'attention',
+  activeId: 'a1',
+  dragIds: ['a1'],
+  canSettle: true,
+  canSnooze: true,
+  previousTarget: movingUpOnDivider,
+  pinnedBoundary,
+  activeBoundary,
+  pinnedSlots,
+  attentionSlots,
+  attentionPlaceholder: null,
+  workingRange: null,
+  snoozedRange: null,
+  settledRange: { top: 320, bottom: 380 },
+});
+assert.deepEqual(steadyOnDivider, movingUpOnDivider);
+
+const movingDownOnDivider = resolveFocusDragPlacement({
+  pointerY: 124,
+  pointerDeltaY: 5,
+  sourceGroup: 'pinned',
+  activeId: 'p1',
+  dragIds: ['p1'],
+  canSettle: true,
+  canSnooze: true,
+  previousTarget: { kind: 'order', group: 'pinned', insertIndex: 0 },
+  pinnedBoundary,
+  activeBoundary,
+  pinnedSlots,
+  attentionSlots,
+  attentionPlaceholder: null,
+  workingRange: null,
+  snoozedRange: null,
+  settledRange: { top: 320, bottom: 380 },
+});
+assert.deepEqual(movingDownOnDivider, { kind: 'order', group: 'attention', insertIndex: 0 });
+
+// Settled shelf gating respects eligibility, while slot shift projection keeps layout height balanced across boundaries.
+assert.equal(
+  resolveFocusDragPlacement({
+    pointerY: 340,
+    pointerDeltaY: 8,
+    sourceGroup: 'attention',
+    activeId: 'a1',
+    dragIds: ['a1'],
+    canSettle: false,
+    canSnooze: false,
+    previousTarget: { kind: 'order', group: 'attention', insertIndex: 0 },
+    pinnedBoundary,
+    activeBoundary,
+    pinnedSlots,
+    attentionSlots,
+    attentionPlaceholder: null,
+    workingRange: null,
+    snoozedRange: null,
+    settledRange: { top: 320, bottom: 380 },
+  }),
+  null,
+);
+
+const crossBoundaryShift = computeFocusRowShifts({
+  pinnedSlots,
+  attentionSlots,
+  activeBoundary,
+  activeId: 'a2',
+  dragIds: ['a2'],
+  target: { kind: 'order', group: 'pinned', insertIndex: 0 },
+  rowGap: 4,
+});
+// Inserting a2 (80+4 = +84px) above p1 pushes p1, activeBoundary, and a1 down cleanly without shifting a2's own slot.
+assert.equal(crossBoundaryShift.rowShifts.get('p1'), 84);
+assert.equal(crossBoundaryShift.boundaryShift, 84);
+assert.equal(crossBoundaryShift.rowShifts.get('a1'), 84);
+
+const settleCloseShift = computeFocusRowShifts({
+  pinnedSlots,
+  attentionSlots,
+  activeBoundary,
+  activeId: 'a1',
+  dragIds: ['a1'],
+  target: { kind: 'shelf', group: 'settled' },
+  rowGap: 4,
+});
+assert.equal(settleCloseShift.rowShifts.get('a2'), -84);
 
 // Direct multi-select handles Shift range selection, Mod toggle, and plain click clearing.
 const afterToggle = resolveFocusMultiSelect({
