@@ -521,15 +521,15 @@
     opacity: 1;
   }
 
-  .eterx-terminal-trace-row > .eterx-activity-row-end {
+  :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row) > .eterx-activity-row-end {
     gap: 0;
   }
 
-  .eterx-terminal-trace-row > .eterx-activity-row-end > .eterx-trace-duration {
+  :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row) > .eterx-activity-row-end > :not(.eterx-activity-time):not(:last-child) {
     margin-inline-end: 6px;
   }
 
-  :where(.eterx-terminal-trace-row > .eterx-activity-row-end) > .eterx-activity-time {
+  :where(:is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row) > .eterx-activity-row-end) > .eterx-activity-time {
     inline-size: 0;
     min-inline-size: 0;
     overflow: hidden;
@@ -537,7 +537,8 @@
     transition: inline-size 140ms ease-out, margin-inline-end 140ms ease-out, opacity 140ms ease-out;
   }
 
-  .eterx-terminal-trace-row:is(:hover, :focus-visible, :has(:focus-visible)) > .eterx-activity-row-end > .eterx-activity-time {
+  :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):is(:hover, :focus-visible, :has(:focus-visible)) > .eterx-activity-row-end > .eterx-activity-time,
+  :is(.eterx-action-chip, .eterx-file-change-row)[aria-expanded="true"] > .eterx-activity-row-end > .eterx-activity-time {
     inline-size: max-content;
     margin-inline-end: 6px;
   }
@@ -561,8 +562,30 @@
   mask-image: linear-gradient(to right, #000 calc(100% - min(32px, 28%)), transparent);
 }
 
-:root[data-theme] .eterx-activity-panel .eterx-terminal-trace-row > .eterx-trace-label {
+:root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(
+  .eterx-terminal-trace-row > .eterx-trace-label,
+  .eterx-file-change-row > .eterx-file-change-title,
+  .eterx-action-chip > .eterx-action-verb
+) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(
+  .eterx-terminal-trace-row > .eterx-trace-label,
+  .eterx-file-change-row:has(> .eterx-activity-row-detail:not(:empty)) > .eterx-file-change-title,
+  .eterx-action-chip:has(> .eterx-activity-row-detail:not(:empty)) > .eterx-action-verb,
+  .eterx-web-source-row:has(> .eterx-source-summary) > .eterx-action-verb
+) {
   max-width: 13rem;
+}
+
+:root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row) > .eterx-activity-row-detail {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 :root[data-theme] :is(.eterx-chat-feed, .eterx-chat-column, .eterx-workspace-side-conversation) .eterx-activity-panel .eterx-terminal-trace[data-status="failed"] > .eterx-terminal-trace-row > :is(.eterx-action-icon, .eterx-trace-label) {
@@ -856,7 +879,7 @@
 .eterx-web-source-row {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 7px;
   width: 100%;
   min-width: 0;
@@ -867,8 +890,9 @@
 }
 
 .eterx-web-source-row > .eterx-action-icon { flex: 0 0 20px; }
-.eterx-web-source-row > .eterx-action-verb { min-width: 0; overflow-wrap: anywhere; }
-.eterx-web-source-row > .eterx-activity-row-end { margin-inline-start: auto; }
+.eterx-web-source-row > .eterx-action-verb { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eterx-web-source-row > .eterx-source-summary { flex: 0 0 auto; white-space: nowrap; }
+.eterx-web-source-row > .eterx-activity-row-end { flex: 0 0 auto; margin-inline-start: auto; }
 .eterx-web-source-row:not(button) { cursor: default; }
 .eterx-web-source-row:focus-visible { outline: 2px solid var(--activity-focus, #90908a); outline-offset: 2px; }
 .eterx-source-summary { display: inline-flex; align-items: center; gap: 6px; margin-left: 5px; color: var(--activity-muted, #8e8d89); }
@@ -1045,41 +1069,20 @@
 
 @container eterx-conversation (max-width: 520px) {
   .eterx-activity-panel { --activity-height: min(280px, 40dvh); }
-  :root[data-theme] .eterx-activity-panel .eterx-terminal-trace-row > .eterx-trace-label { max-width: 8.5rem; }
+  :root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(
+    .eterx-terminal-trace-row > .eterx-trace-label,
+    .eterx-file-change-row:has(> .eterx-activity-row-detail:not(:empty)) > .eterx-file-change-title,
+    .eterx-action-chip:has(> .eterx-activity-row-detail:not(:empty)) > .eterx-action-verb,
+    .eterx-web-source-row:has(> .eterx-source-summary) > .eterx-action-verb
+  ) {
+    max-width: 8.5rem;
+  }
 }
 
 @container eterx-conversation (max-width: 460px) {
   .eterx-action-sequence[data-has-header="true"] > .eterx-activity-disclosure,
   .eterx-control-activity-details {
     padding-inline-start: 5px;
-  }
-
-  :root[data-theme] :is(.eterx-thinking-process-stack, .eterx-activity-panel) :is(.eterx-action-chip, .eterx-terminal-trace-row, .eterx-file-change-row):has(> .eterx-activity-row-detail:not(:empty)) {
-    grid-template-columns: 20px minmax(0, 1fr) auto;
-    row-gap: 0;
-  }
-
-  .eterx-activity-row-detail:not(:empty) {
-    grid-area: 2 / 2 / 3 / -1;
-  }
-
-  /* The command has its own line here, so metadata can fade without reflow. */
-  @media (hover: hover) {
-    .eterx-terminal-trace-row > .eterx-activity-row-end > .eterx-activity-time {
-      inline-size: max-content;
-      margin-inline-end: 6px;
-      transition: opacity 140ms ease-out;
-    }
-  }
-
-  :has(> .eterx-activity-row-detail:not(:empty)) > .eterx-activity-row-end {
-    grid-area: 1 / 3;
-  }
-
-  .eterx-file-change-row > .eterx-file-change-title {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }
 

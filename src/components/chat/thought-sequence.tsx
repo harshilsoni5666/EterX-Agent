@@ -1872,7 +1872,7 @@ const hasVisibleChangeStats = (stats?: { added: number; removed: number } | null
 
 const ChangeStats = ({
   stats,
-  className = 'flex shrink-0 items-center gap-1 text-[12.5px] font-semibold tabular-nums leading-tight',
+  className = 'flex shrink-0 items-center gap-1 whitespace-nowrap text-[12.5px] font-semibold tabular-nums leading-tight',
   addedClassName = 'eterx-file-change-added text-[#3EE06F]',
   removedClassName = 'eterx-file-change-removed text-[#FF6D63]',
 }: {
@@ -3229,7 +3229,7 @@ const FileChangeTraceCard = ({
         <span className="eterx-action-icon eterx-file-change-icon flex h-5 w-5 shrink-0 items-center justify-center">
           <ActionIcon size={15} strokeWidth={1.8} aria-hidden="true" color={effectiveIsLiveChip ? '#E8E6E3' : '#DAD6CF'} />
         </span>
-        <ActivityShimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-max whitespace-nowrap text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
+        <ActivityShimmer active={effectiveIsLiveChip} className="eterx-file-change-title min-w-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">
           {title}
         </ActivityShimmer>
         <span className="eterx-activity-row-detail eterx-file-change-detail flex min-w-0 items-center gap-1.5 overflow-hidden">
@@ -3240,7 +3240,7 @@ const FileChangeTraceCard = ({
             </span>
           ) : null}
           {lineContext && (
-            <span className="eterx-file-change-lines shrink-0 text-[12px] font-medium leading-tight text-[#857E73]">
+            <span className="eterx-file-change-lines shrink-0 whitespace-nowrap text-[12px] font-medium leading-tight text-[#857E73]">
               {lineContext}
             </span>
           )}
@@ -3668,7 +3668,7 @@ const ActionChip = ({
         </span>
         <ActivityShimmer active={isLiveChip} className="eterx-action-verb shrink-0 truncate text-[12.5px] font-medium leading-tight tracking-normal text-[#C8C1B8]">{displayVerbLabel}</ActivityShimmer>
         {hasFile && (
-          <span className="eterx-activity-row-detail flex min-w-0 items-center gap-2">
+          <span className="eterx-activity-row-detail flex min-w-0 items-center gap-2 overflow-hidden">
             <LocalFileIcon fileName={fileName} size="sm" />
             <button
               type="button"
@@ -3687,14 +3687,14 @@ const ActionChip = ({
               >
                 <ChangeStats
                   stats={diffStats}
-                  className="inline-flex shrink-0 items-center gap-1"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap"
                   addedClassName="eterx-action-diff-added text-[#3EE06F]"
                   removedClassName="eterx-action-diff-removed text-[#FF6D63]"
                 />
               </button>
             )}
             {lineContext && (
-              <span className="shrink-0 text-[11px] font-medium leading-tight text-[#857E73]">
+              <span className="shrink-0 whitespace-nowrap text-[11px] font-medium leading-tight text-[#857E73]">
                 {lineContext}
               </span>
             )}
@@ -3705,7 +3705,7 @@ const ActionChip = ({
         )}
         {!hasFile && !subtitle && <span className="min-w-0" />}
         <ActivityRowEnd timestamp={actionTime} expandable={Boolean(preview)}>
-          {outcomeLabel && <span className={actionFailed ? 'eterx-tool-failure-label' : 'text-[11px] text-[#AAA49C]'}>{outcomeLabel}</span>}
+          {outcomeLabel && <span className={`shrink-0 whitespace-nowrap ${actionFailed ? 'eterx-tool-failure-label' : 'text-[11px] text-[#AAA49C]'}`}>{outcomeLabel}</span>}
         </ActivityRowEnd>
       </div>
       {desktopDetail && (
