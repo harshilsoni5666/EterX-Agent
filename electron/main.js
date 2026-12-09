@@ -57,6 +57,7 @@ const {
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
   prepareUnsignedMacUpdate, launchUnsignedMacUpdate, discardMacBundleUpdate,
   prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate,
+  stopAppImageZygotesBeforeExit,
 } = require('./update-installers');
 const { readUpdateInstallAttempt, writeUpdateInstallAttempt } = require('./update-install-state');
 const { normalizeReleaseNotes } = require('./release-notes');
@@ -908,12 +909,35 @@ function clearDesktopUpdateDownloadWatchdog() {
   desktopUpdateDownloadWatchdog = null;
 }
 
+function destroyDesktopWindowsForUpdate() {
+  stopAutomaticDesktopUpdateChecks();
+  clearBootRetry();
+  activeBootId += 1;
+  bootInProgress = false;
+  mainWindowWantsVisible = false;
+  try { computerUseOverlay?.dispose(); } catch { }
+  computerUseOverlay = null;
+  try { desktopSpeechDictation.shutdown(); } catch { }
+  try { bluetoothManager.shutdown(); } catch { }
+  if (backgroundTray && !backgroundTray.isDestroyed()) {
+    try { backgroundTray.destroy(); } catch { }
+  }
+  backgroundTray = null;
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.destroy();
+    } catch { }
+  }
+}
+
 function quitForDesktopUpdate(quit = () => app.quit()) {
+  if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = setTimeout(() => {
     void restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX did not close in time. Close any pending dialogs and try again.'));
   }, 45_000);
   setImmediate(() => {
     try {
+      destroyDesktopWindowsForUpdate();
       quit();
     } catch (error) {
       void restoreDesktopRuntimeAfterInstallerFailure(error);
@@ -945,6 +969,9 @@ function restoreDesktopRuntimeAfterInstallerFailure(error) {
   desktopUpdateRecoveryPromise = Promise.resolve().then(async () => {
     if (restartRuntime) {
       await startPackagedServer();
+      if (savedGatewaySettings?.enabled) {
+        void gatewayDaemon?.start?.().catch(err => logToFile(`[update] Could not restart gateway daemon: ${err?.message || err}`));
+      }
       if (mainWindow && !mainWindow.isDestroyed()) await bootApp({ retryOnFailure: true });
       else showMainWindow();
     }
@@ -1500,6 +1527,12 @@ function initializeDesktopUpdates() {
         bytesPerSecond: 0,
         message: describeDesktopUpdateError(error, operation),
       });
+    });
+
+    desktopAutoUpdater.nativeUpdater?.on?.('before-quit-for-update', () => {
+      isQuitting = true;
+      destroyDesktopWindowsForUpdate();
+      try { desktopAutoUpdater.closeServerIfExists?.(); } catch { }
     });
 
     publishDesktopUpdateState({
@@ -4573,10 +4606,18 @@ ipcMain.handle('desktop-update-install', async () => {
       lastInstall: null,
       message: 'Restarting EterX to apply the update...',
     });
-    // Release the local server before handing control to the installer. This
-    // avoids locked runtime files on Windows and a stale helper process on
-    // macOS, while leaving AppData untouched.
-    await stopPackagedServer(5000);
+    // Release local server, daemon, and hardware helpers before handing control to
+    // the updater so Windows avoids locked files, macOS quits cleanly, and Linux
+    // unmounts its AppImage cleanly without leaving AppData touched.
+    try { computerUseOverlay?.dispose(); } catch { }
+    computerUseOverlay = null;
+    try { desktopSpeechDictation.shutdown(); } catch { }
+    try { bluetoothManager.shutdown(); } catch { }
+    try { chatGptSubscription?.stop(); } catch { }
+    await Promise.allSettled([
+      stopPackagedServer(5000),
+      gatewayDaemon?.stop ? Promise.race([gatewayDaemon.stop(), delay(2500)]) : Promise.resolve(),
+    ]);
     const installLog = path.join(app.getPath('userData'), 'update-install.log');
     if (preparedAppImage) {
       await launchAppImageUpdate(preparedAppImage, {
@@ -4600,7 +4641,10 @@ ipcMain.handle('desktop-update-install', async () => {
       return desktopUpdateState;
     }
 
-    quitForDesktopUpdate(() => desktopAutoUpdater.nativeUpdater.quitAndInstall());
+    quitForDesktopUpdate(() => {
+      try { desktopAutoUpdater.closeServerIfExists?.(); } catch { }
+      desktopAutoUpdater.nativeUpdater.quitAndInstall();
+    });
     return desktopUpdateState;
   }).catch(async error => {
     await restoreDesktopRuntimeAfterInstallerFailure(error);
@@ -5007,6 +5051,12 @@ app.on('will-quit', () => {
   if (app.isPackaged) void disposeCodexBridgeEnvironment(codexBridgeEnvironment);
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;
+});
+
+process.on('exit', () => {
+  if (process.platform === 'linux' && process.env.APPIMAGE) {
+    stopAppImageZygotesBeforeExit(process.pid);
+  }
 });
 
 app.on('activate', function () {

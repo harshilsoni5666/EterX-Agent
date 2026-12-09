@@ -1,0 +1,233 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const {
+  MACOS_UPDATE_COMMAND,
+  APPIMAGE_UPDATE_COMMAND,
+  WINDOWS_UPDATE_SCRIPT,
+  applyMacAdhocSignatureWithEntitlements,
+  launchWindowsUpdateInstaller,
+  discardMacBundleUpdate,
+  discardAppImageUpdate,
+  stopAppImageZygotesBeforeExit,
+} = require('../electron/update-installers');
+
+async function waitForCondition(predicate, timeoutMs = 15_000, intervalMs = 100) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return predicate();
+}
+
+async function testWindowsRealDetachedUpdater() {
+  if (process.platform !== 'win32') return;
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-win-restart test-'));
+  const appDir = path.join(root, 'Program Files', 'EterX App');
+  const dlDir = path.join(root, 'downloads');
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(dlDir, { recursive: true });
+
+  const installLog = path.join(root, 'update-install.log');
+  const installedMarker = path.join(root, 'installed.txt');
+  const relaunchedMarker = path.join(root, 'relaunched.txt');
+  const installerCmd = path.join(dlDir, 'EterX Setup 0.2.0.cmd');
+  const appCmd = path.join(appDir, 'EterX.cmd');
+  const packageFile = path.join(dlDir, 'package file.7z');
+  fs.writeFileSync(packageFile, 'dummy-package', 'utf8');
+
+  // Fake app binary (.cmd) marks when relaunched cleanly with cwd === appDir.
+  fs.writeFileSync(appCmd, [
+    '@echo off',
+    `> "${relaunchedMarker}" echo %CD%`,
+  ].join('\r\n'), 'utf8');
+
+  // Fake NSIS installer (.cmd) captures exact raw CLI arguments including spaces in /D=...
+  fs.writeFileSync(installerCmd, [
+    '@echo off',
+    `> "${installedMarker}" echo %*`,
+  ].join('\r\n'), 'utf8');
+
+  // Spawn a separate parent Node process that launches the Windows updater and exits immediately.
+  const childRunner = `
+    const { launchWindowsUpdateInstaller } = require(${JSON.stringify(require.resolve('../electron/update-installers'))});
+    (async () => {
+      await launchWindowsUpdateInstaller(
+        {
+          downloadedUpdateHelper: {
+            file: ${JSON.stringify(installerCmd)},
+            packageFile: ${JSON.stringify(packageFile)},
+            downloadedFileInfo: { isAdminRightsRequired: false },
+          },
+        },
+        {
+          appPath: ${JSON.stringify(appCmd)},
+          installLog: ${JSON.stringify(installLog)},
+        }
+      );
+      process.exit(0);
+    })().catch((err) => { console.error(err); process.exit(1); });
+  `;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ['-e', childRunner], { stdio: 'pipe', windowsHide: true });
+      let stderr = '';
+      child.stderr.on('data', (d) => { stderr += d.toString(); });
+      child.on('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Launcher child failed (${code}): ${stderr}`));
+      });
+    });
+
+    const finished = await waitForCondition(
+      () => fs.existsSync(installedMarker) && fs.existsSync(relaunchedMarker),
+      20_000,
+    );
+    assert.equal(finished, true, `Timed out waiting for Windows updater. Log:\n${fs.existsSync(installLog) ? fs.readFileSync(installLog, 'utf8') : '(no log)'}`);
+
+    const argsCaptured = fs.readFileSync(installedMarker, 'utf8').trim();
+    assert.ok(argsCaptured.includes('--updated'), `Missing --updated in: ${argsCaptured}`);
+    assert.ok(argsCaptured.includes('/S'), `Missing /S in: ${argsCaptured}`);
+    assert.ok(argsCaptured.includes(`--package-file="${packageFile}"`), `Missing quoted package-file in: ${argsCaptured}`);
+    assert.ok(argsCaptured.endsWith(`/D=${appDir}`), `Expected unquoted final /D=${appDir}, got: ${argsCaptured}`);
+
+    const relaunchCwd = fs.readFileSync(relaunchedMarker, 'utf8').trim();
+    assert.equal(relaunchCwd.toLowerCase(), appDir.toLowerCase());
+
+    const logText = fs.readFileSync(installLog, 'utf8');
+    assert.ok(logText.includes('Windows updater started for pid'));
+    assert.ok(logText.includes('Windows update installer exited with code 0.'));
+    assert.ok(logText.includes(`Relaunching EterX from ${appCmd}`));
+
+    // Confirm temporary update work directory was cleaned up automatically.
+    await waitForCondition(
+      () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('eterx-win-update-') && (() => {
+        try {
+          const cfg = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), name, 'config.json'), 'utf8'));
+          return cfg.installLog === installLog;
+        } catch {
+          return false;
+        }
+      })()).length === 0,
+      3_000,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testMacOsSigningAndUpdateScript() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-mac-test-'));
+  const bundlePath = path.join(root, 'EterX.app');
+  fs.mkdirSync(bundlePath, { recursive: true });
+  try {
+    const calls = [];
+    let attempt = 0;
+    await applyMacAdhocSignatureWithEntitlements(bundlePath, async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      attempt += 1;
+      // Fail outer-only verification once so fallback deep ad-hoc signing is exercised.
+      if (attempt === 2) {
+        const plistPath = path.join(root, 'eterx-entitlements.plist');
+        const plist = fs.readFileSync(plistPath, 'utf8');
+        assert.ok(plist.includes('com.apple.security.cs.allow-jit'));
+        assert.ok(plist.includes('com.apple.security.cs.allow-unsigned-executable-memory'));
+        assert.ok(plist.includes('com.apple.security.cs.disable-library-validation'));
+        throw new Error('sealed resource missing');
+      }
+      return { stdout: '', stderr: '' };
+    });
+    assert.equal(calls.length, 4);
+    assert.ok(!calls[0].includes('--deep'));
+    assert.ok(calls[2].includes('--deep'));
+    assert.equal(fs.existsSync(path.join(root, 'eterx-entitlements.plist')), false);
+
+    // Ensure MACOS_UPDATE_COMMAND does not block forever on `open -n -W`.
+    assert.ok(!MACOS_UPDATE_COMMAND.includes('/usr/bin/open -n -W'));
+    assert.ok(MACOS_UPDATE_COMMAND.includes('/usr/bin/open -n "$target"'));
+    assert.ok(MACOS_UPDATE_COMMAND.includes('replacement_confirmed=1'));
+
+    await assert.rejects(
+      () => discardMacBundleUpdate({
+        targetPath: path.join(root, 'EterX.app'),
+        transactionRoot: path.join(root, 'bad-dir'),
+        stagingPath: path.join(root, 'bad-dir', 'next.app'),
+        previousPath: path.join(root, 'bad-dir', 'previous.app'),
+      }),
+      /invalid/i,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testLinuxAppImageAndZygoteCleanup() {
+  // Verify script closes extra file descriptors, detaches in background, and cleans up zygotes.
+  assert.ok(APPIMAGE_UPDATE_COMMAND.includes('spawn_detached_appimage'));
+  assert.ok(APPIMAGE_UPDATE_COMMAND.includes('/proc/self/fd/*'));
+  assert.ok(!APPIMAGE_UPDATE_COMMAND.includes('\nif "$launcher" "$@" >/dev/null 2>&1; then exit 0; fi'));
+
+  // Mock /proc layout with 1 zygote child and 1 non-zygote child.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-proc-test-'));
+  try {
+    const pid = 4242;
+    fs.mkdirSync(path.join(root, String(pid), 'task', '4242'), { recursive: true });
+    fs.writeFileSync(path.join(root, String(pid), 'task', '4242', 'children'), '5001 5002\n');
+    fs.mkdirSync(path.join(root, '5001'), { recursive: true });
+    fs.writeFileSync(path.join(root, '5001', 'cmdline'), '/app/eterx\0--type=zygote\0--no-sandbox');
+    fs.writeFileSync(path.join(root, '5001', 'stat'), '5001 (eterx) Z 4242');
+    fs.mkdirSync(path.join(root, '5002'), { recursive: true });
+    fs.writeFileSync(path.join(root, '5002', 'cmdline'), '/app/eterx\0--type=renderer');
+    fs.writeFileSync(path.join(root, '5002', 'stat'), '5002 (eterx) S 4242');
+
+    const killed = [];
+    const zygotes = stopAppImageZygotesBeforeExit(pid, {
+      procRoot: root,
+      killFn: (targetPid, sig) => killed.push([targetPid, sig]),
+      waitMs: 50,
+    });
+    assert.deepEqual(zygotes, [5001]);
+    assert.deepEqual(killed, [[5001, 'SIGKILL']]);
+
+    await assert.rejects(
+      () => discardAppImageUpdate({
+        targetPath: '/tmp/EterX.AppImage',
+        transactionRoot: '/tmp/not-eterx',
+        stagingPath: '/tmp/not-eterx/next.AppImage',
+        previousPath: '/tmp/not-eterx/previous.AppImage',
+      }),
+      /invalid/i,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // Ensure WINDOWS_UPDATE_SCRIPT cleans up helper processes inside appDir.
+  assert.ok(WINDOWS_UPDATE_SCRIPT.includes('Get-ProcessesInsideAppDir'));
+  assert.ok(WINDOWS_UPDATE_SCRIPT.includes('Stop-Process -Id $stalePid -Force'));
+}
+
+async function testMainLifecycleHooks() {
+  const source = fs.readFileSync('electron/main.js', 'utf8');
+  assert.ok(source.includes('function destroyDesktopWindowsForUpdate()'));
+  assert.ok(source.includes("nativeUpdater?.on?.('before-quit-for-update'"));
+  assert.ok(source.includes('stopAppImageZygotesBeforeExit(process.pid)'));
+  assert.ok(source.includes('gatewayDaemon?.stop'));
+  assert.ok(source.includes('enhanceUpdaterDownloadPipeline'));
+}
+
+(async () => {
+  await testWindowsRealDetachedUpdater();
+  await testMacOsSigningAndUpdateScript();
+  await testLinuxAppImageAndZygoteCleanup();
+  await testMainLifecycleHooks();
+  console.log('Desktop update restart tests passed: real Windows detached PowerShell launcher + handle wait + /D= quoting, macOS entitlements + non-blocking relaunch, Linux FD closure + zygote reaper.');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

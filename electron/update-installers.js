@@ -1,20 +1,21 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
-const { promisify } = require('util');
 
-const run = promisify(execFile);
-
-const WAIT_FOR_APP_EXIT_COMMAND = `
-wait_for_app_exit() {
-  wait_count=0
-  while kill -0 "$1" 2>/dev/null && [ "$wait_count" -lt 120 ]; do
-    sleep 0.25
-    wait_count=$((wait_count + 1))
-  done
-  ! kill -0 "$1" 2>/dev/null
+function run(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(command, args, options, (error, stdout, stderr) => {
+      if (error) {
+        error.stdout = stdout;
+        error.stderr = stderr;
+        reject(error);
+        return;
+      }
+      resolve({ stdout, stderr });
+    });
+  });
 }
-`;
 
 async function spawnInstaller(executable, args, { cwd, env, installLog }) {
   const log = await fs.promises.open(installLog, 'a', 0o600);
@@ -34,79 +35,302 @@ async function spawnInstaller(executable, args, { cwd, env, installLog }) {
       });
     });
   } finally {
-    await log.close().catch(() => {});
+    await log.close();
   }
 }
 
-const WINDOWS_UPDATE_COMMAND = `
+async function spawnAndConfirm(executable, args, { cwd, env, windowsHide = true } = {}) {
+  return await new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(executable, args, {
+      cwd,
+      env,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide,
+    });
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.once('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (code === 0) {
+        resolve({ code, signal });
+      } else {
+        reject(new Error(`${path.basename(executable)} exited with code ${code ?? signal ?? 'unknown'}.`));
+      }
+    });
+    child.unref();
+  });
+}
+
+// Wait only for this running instance so unrelated copies stay untouched.
+const WAIT_FOR_APP_EXIT_COMMAND = String.raw`
+wait_for_app_exit() {
+  target_pid="$1"
+  attempts=0
+  while kill -0 "$target_pid" 2>/dev/null; do
+    if [ "$attempts" -ge 120 ]; then
+      return 1
+    fi
+    sleep 0.25
+    attempts=$((attempts + 1))
+  done
+  return 0
+}
+`;
+
+// Wait for the main process and any child processes still inside $appDir,
+// invoke the verified NSIS installer cleanly, log every step, and reopen the
+// installed application even if recovery is needed.
+const WINDOWS_UPDATE_SCRIPT = String.raw`
+param([Parameter(Mandatory = $true)][string]$ConfigPath)
+
 $ErrorActionPreference = 'Stop'
-$appPath = $env:ETERX_UPDATE_APP_PATH
-$appPid = [int]$env:ETERX_UPDATE_APP_PID
-$installerOptions = @{
-  FilePath = $env:ETERX_UPDATE_INSTALLER
-  ArgumentList = $env:ETERX_UPDATE_INSTALLER_ARGS
-  WorkingDirectory = [IO.Path]::GetDirectoryName($env:ETERX_UPDATE_INSTALLER)
-  WindowStyle = 'Hidden'
-  PassThru = $true
-  Wait = $true
-}
-if ($env:ETERX_UPDATE_REQUIRE_ADMIN -eq '1') { $installerOptions.Verb = 'RunAs' }
-Remove-Item Env:ETERX_UPDATE_APP_PATH, Env:ETERX_UPDATE_APP_PID, Env:ETERX_UPDATE_INSTALLER, Env:ETERX_UPDATE_INSTALLER_ARGS, Env:ETERX_UPDATE_REQUIRE_ADMIN
+$config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$scriptDir = [string]$config.workDir
+$logPath = [string]$config.installLog
+$appPid = [int]$config.appPid
+$appPath = [string]$config.appPath
+$appDir = [string]$config.appDir
+$installerPath = [string]$config.installerPath
+$packageFile = [string]$config.packageFile
+$requireAdmin = [bool]$config.requireAdmin
 
-$appProcess = Get-Process -Id $appPid -ErrorAction SilentlyContinue
-if ($appProcess) {
-  try {
-    if (-not $appProcess.WaitForExit(30000)) {
-      Write-Output 'EterX did not exit. The installer was left unused.'
-      exit 1
+function Write-UpdateLog([string]$Message) {
+  $line = "$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')) $Message"
+  $dir = [IO.Path]::GetDirectoryName($logPath)
+  if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+    [IO.Directory]::CreateDirectory($dir) | Out-Null
+  }
+  for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    try {
+      $fs = New-Object System.IO.FileStream($logPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+      try {
+        $writer = New-Object System.IO.StreamWriter($fs, [System.Text.UTF8Encoding]::new($false))
+        $writer.WriteLine($line)
+        $writer.Flush()
+      } finally {
+        $fs.Dispose()
+      }
+      return
+    } catch {
+      Start-Sleep -Milliseconds 100
     }
-  } catch {
-    if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw }
   }
 }
+
+function Get-ProcessesInsideAppDir([string]$NormalizedDir, [string]$ExcludedPath) {
+  $matches = New-Object System.Collections.Generic.List[int]
+  try {
+    $all = Get-CimInstance Win32_Process -ErrorAction Stop
+    foreach ($proc in $all) {
+      if ($proc.ProcessId -eq $PID) { continue }
+      $exe = [string]$proc.ExecutablePath
+      if (-not $exe) { continue }
+      if ($ExcludedPath -and $exe.Equals($ExcludedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+      if ($exe.StartsWith($NormalizedDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $matches.Add([int]$proc.ProcessId)
+      }
+    }
+    return ,$matches.ToArray()
+  } catch {
+    try {
+      foreach ($proc in (Get-Process -ErrorAction SilentlyContinue)) {
+        if ($proc.Id -eq $PID) { continue }
+        try {
+          $exe = [string]$proc.Path
+          if ($exe -and $exe.StartsWith($NormalizedDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $matches.Add([int]$proc.Id)
+          }
+        } catch { }
+      }
+    } catch { }
+    return ,$matches.ToArray()
+  }
+}
+
+Write-UpdateLog "Windows updater started for pid $appPid installing $installerPath into $appDir"
 
 try {
+  $appProcess = Get-Process -Id $appPid -ErrorAction SilentlyContinue
+  if ($appProcess) {
+    try {
+      if (-not $appProcess.WaitForExit(30000)) {
+        Write-UpdateLog 'EterX main process did not exit within 30s. Leaving the current installation untouched.'
+        exit 1
+      }
+    } catch {
+      if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw }
+    }
+  }
+
+  $normalizedAppDir = $appDir.TrimEnd('\', '/') + '\'
+  $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
+  if ($lingeringPids.Length -gt 0) {
+    Write-UpdateLog "Waiting for $($lingeringPids.Length) helper process(es) inside $appDir to release handles..."
+    for ($waitStep = 0; $waitStep -lt 24; $waitStep++) {
+      Start-Sleep -Milliseconds 250
+      $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
+      if ($lingeringPids.Length -eq 0) { break }
+    }
+    if ($lingeringPids.Length -gt 0) {
+      Write-UpdateLog "Stopping lingering process(es) in app directory: $($lingeringPids -join ', ')"
+      foreach ($stalePid in $lingeringPids) {
+        try { Stop-Process -Id $stalePid -Force -ErrorAction SilentlyContinue } catch { }
+      }
+      for ($waitStep = 0; $waitStep -lt 8; $waitStep++) {
+        Start-Sleep -Milliseconds 250
+        $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
+        if ($lingeringPids.Length -eq 0) { break }
+      }
+    }
+  }
+  Start-Sleep -Milliseconds 350
+
+  # NSIS reads the final /D= argument as a raw path including spaces, unquoted.
+  $argTokens = New-Object System.Collections.Generic.List[string]
+  $argTokens.Add('--updated')
+  $argTokens.Add('/S')
+  if ($packageFile) {
+    $argTokens.Add("--package-file=""$packageFile""")
+  }
+  $argTokens.Add("/D=$appDir")
+  $argString = [string]::Join(' ', $argTokens)
+
+  $installerOptions = @{
+    FilePath = $installerPath
+    ArgumentList = $argString
+    WorkingDirectory = [IO.Path]::GetDirectoryName($installerPath)
+    Wait = $true
+    PassThru = $true
+    WindowStyle = 'Hidden'
+  }
+  if ($requireAdmin) {
+    $installerOptions['Verb'] = 'RunAs'
+  }
+
+  $installer = $null
   try {
     $installer = Start-Process @installerOptions
   } catch {
     $cause = $_.Exception.GetBaseException()
-    if ($installerOptions.ContainsKey('Verb') -or $cause.NativeErrorCode -notin 5, 740) { throw }
+    $nativeCode = if ($cause.PSObject.Properties['NativeErrorCode']) { [int]$cause.NativeErrorCode } else { 0 }
+    if ($installerOptions.ContainsKey('Verb') -or ($nativeCode -notin 5, 740)) { throw }
+    Write-UpdateLog 'Elevation required for target directory; retrying installer with UAC prompt.'
     $installer = Start-Process @installerOptions -Verb RunAs
   }
-  Write-Output "Windows update installer exited with code $($installer.ExitCode)."
+
+  $exitCode = if ($installer -and $null -ne $installer.ExitCode) { [int]$installer.ExitCode } else { -1 }
+  Write-UpdateLog "Windows update installer exited with code $exitCode."
 } catch {
-  Write-Output "Windows update installer failed: $($_.Exception.Message)"
+  Write-UpdateLog "Windows update installer failed: $($_.Exception.Message)"
 } finally {
-  Start-Process -FilePath $appPath -WorkingDirectory ([IO.Path]::GetDirectoryName($appPath))
+  try {
+    if (Test-Path -LiteralPath $appPath) {
+      Write-UpdateLog "Relaunching EterX from $appPath"
+      Start-Process -FilePath $appPath -WorkingDirectory $appDir | Out-Null
+    } else {
+      Write-UpdateLog "Updated executable not found at $appPath; automatic relaunch skipped."
+    }
+  } catch {
+    Write-UpdateLog "Could not relaunch EterX: $($_.Exception.Message)"
+  }
+  if ($scriptDir -and (Test-Path -LiteralPath $scriptDir)) {
+    try { Remove-Item -LiteralPath $scriptDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+  }
 }
 `;
 
-async function launchWindowsUpdateInstaller(updater, { appPath, installLog }) {
+const WINDOWS_VBS_LAUNCHER = String.raw`
+Option Explicit
+Dim shell, cmd
+Set shell = CreateObject("WScript.Shell")
+cmd = """" & WScript.Arguments(0) & """ -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & WScript.Arguments(1) & """ """ & WScript.Arguments(2) & """"
+shell.Run cmd, 0, False
+`;
+
+async function launchWindowsUpdateInstaller(updater, { appPath, installLog, spawnImpl } = {}) {
   const installerPath = updater.downloadedUpdateHelper?.file || updater.installerPath;
   if (!installerPath) throw new Error('The downloaded Windows installer is no longer available.');
-  const args = ['--updated', '/S'];
-  const packageFile = updater.downloadedUpdateHelper?.packageFile;
-  if (packageFile) args.push(`--package-file="${packageFile}"`);
-  // NSIS reads the final /D argument as a raw path, including spaces.
-  args.push(`/D=${path.dirname(appPath)}`);
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  // The detached process waits for the old executable to unlock, then
-  // reopens whichever version is installed when the installer finishes.
-  await spawnInstaller(powershell, [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-    Buffer.from(WINDOWS_UPDATE_COMMAND, 'utf16le').toString('base64'),
-  ], {
-    cwd: path.dirname(installerPath),
-    installLog,
-    env: {
-      ...process.env,
-      ETERX_UPDATE_APP_PATH: appPath,
-      ETERX_UPDATE_APP_PID: String(process.pid),
-      ETERX_UPDATE_INSTALLER: installerPath,
-      ETERX_UPDATE_INSTALLER_ARGS: args.join(' '),
-      ETERX_UPDATE_REQUIRE_ADMIN: updater.downloadedUpdateHelper?.downloadedFileInfo?.isAdminRightsRequired ? '1' : '0',
-    },
-  });
+
+  const appDir = path.dirname(appPath);
+  const packageFile = updater.downloadedUpdateHelper?.packageFile || '';
+  const requireAdmin = Boolean(updater.downloadedUpdateHelper?.downloadedFileInfo?.isAdminRightsRequired);
+  const powershell = path.join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
+  const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
+  const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+
+  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eterx-win-update-'));
+  const scriptPath = path.join(workDir, 'eterx-update.ps1');
+  const configPath = path.join(workDir, 'config.json');
+  const vbsPath = path.join(workDir, 'launch.vbs');
+
+  try {
+    await Promise.all([
+      fs.promises.writeFile(scriptPath, WINDOWS_UPDATE_SCRIPT, { encoding: 'utf8', mode: 0o600 }),
+      fs.promises.writeFile(configPath, JSON.stringify({
+        appPid: process.pid,
+        appPath,
+        appDir,
+        installerPath,
+        packageFile,
+        installLog,
+        requireAdmin,
+        workDir,
+      }), { encoding: 'utf8', mode: 0o600 }),
+      fs.promises.writeFile(vbsPath, WINDOWS_VBS_LAUNCHER, { encoding: 'utf8', mode: 0o600 }),
+    ]);
+
+    const cwd = path.dirname(installerPath);
+    if (typeof spawnImpl === 'function') {
+      await spawnImpl(wscript, ['//B', '//Nologo', vbsPath, powershell, scriptPath, configPath], { cwd, workDir, scriptPath, configPath });
+      return;
+    }
+
+    // PowerShell ConsoleHost aborts silently under Node's `detached: true`
+    // (DETACHED_PROCESS) on Windows. Launch it via WScript (GUI subsystem)
+    // and await the 30ms WScript handoff so we know the updater actually started
+    // before quitting EterX. Fall back to a minimized `cmd /c start` if WSH is disabled.
+    try {
+      await spawnAndConfirm(wscript, ['//B', '//Nologo', vbsPath, powershell, scriptPath, configPath], {
+        cwd,
+        windowsHide: true,
+      });
+    } catch (wscriptError) {
+      await new Promise((resolve, reject) => {
+        const psArgs = [
+          '/d', '/c', 'start', '""', '/min',
+          powershell, '-NoLogo', '-NoProfile', '-NonInteractive',
+          '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+          '-File', scriptPath, configPath,
+        ];
+        const fallback = spawn(cmd, psArgs, {
+          cwd,
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+        });
+        fallback.once('error', () => reject(wscriptError));
+        fallback.once('spawn', () => {
+          fallback.unref();
+          resolve();
+        });
+      });
+    }
+  } catch (error) {
+    await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => { });
+    throw error;
+  }
 }
 
 async function macBundleHasDeveloperSignature(bundlePath) {
@@ -151,6 +375,41 @@ async function prepareSignedMacUpdate(updater) {
   });
 }
 
+const MACOS_ELECTRON_ENTITLEMENTS = String.raw`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.device.camera</key>
+  <true/>
+</dict>
+</plist>
+`;
+
+async function applyMacAdhocSignatureWithEntitlements(bundlePath, runImpl = run) {
+  const entitlementsPath = path.join(path.dirname(bundlePath), 'eterx-entitlements.plist');
+  await fs.promises.writeFile(entitlementsPath, MACOS_ELECTRON_ENTITLEMENTS, { encoding: 'utf8', mode: 0o600 });
+  try {
+    try {
+      // Preserve valid helper/framework signatures when only the outer bundle needs ad-hoc signing.
+      await runImpl('/usr/bin/codesign', ['--force', '--sign', '-', '--entitlements', entitlementsPath, bundlePath]);
+      await runImpl('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundlePath]);
+    } catch {
+      await runImpl('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', '--entitlements', entitlementsPath, bundlePath]);
+      await runImpl('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundlePath]);
+    }
+  } finally {
+    await fs.promises.rm(entitlementsPath, { force: true }).catch(() => { });
+  }
+}
+
 async function prepareUnsignedMacUpdate(archivePath, bundlePath) {
   const targetPath = await fs.promises.realpath(bundlePath);
   const parent = path.dirname(targetPath);
@@ -172,61 +431,61 @@ async function prepareUnsignedMacUpdate(archivePath, bundlePath) {
     const executableStat = await fs.promises.lstat(executable);
     if (!executableStat.isFile()) throw new Error('The verified macOS update is missing the EterX executable.');
     await fs.promises.chmod(executable, executableStat.mode | 0o700);
-    await run('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', prepared.stagingPath]).catch(() => {});
+    await run('/usr/bin/xattr', ['-dr', 'com.apple.quarantine', prepared.stagingPath]).catch(() => { });
     try {
-      await run('/usr/bin/codesign', ['--verify', '--deep', prepared.stagingPath]);
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', prepared.stagingPath]);
     } catch {
-      await run('/usr/bin/codesign', [
-        '--force', '--deep', '--sign', '-', '--preserve-metadata=entitlements,flags,runtime', prepared.stagingPath,
-      ]);
+      await applyMacAdhocSignatureWithEntitlements(prepared.stagingPath);
     }
     return prepared;
   } catch (error) {
-    await discardMacBundleUpdate(prepared).catch(() => {});
+    await discardMacBundleUpdate(prepared).catch(() => { });
     throw error;
   }
 }
 
 const MACOS_UPDATE_COMMAND = WAIT_FOR_APP_EXIT_COMMAND + String.raw`
-set -eu
 app_pid="$1"
 target="$2"
 staging="$3"
 previous="$4"
 transaction="$5"
 executable_pattern="$6"
+
 parent_exited=0
 previous_moved=0
 replacement_installed=0
+replacement_confirmed=0
 
 cleanup() {
   exit_code=$?
-  trap - EXIT INT TERM HUP
+  trap - EXIT HUP
+  if [ "$replacement_confirmed" -eq 1 ]; then
+    exit 0
+  fi
   if [ "$previous_moved" -eq 1 ] && [ -d "$previous" ]; then
     if [ "$replacement_installed" -eq 1 ]; then
-      if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then exit "$exit_code"; fi
-      if ! mv "$target" "$staging"; then
-        printf 'Could not move the replacement. The previous bundle is at %s\n' "$previous"
-        exit 1
+      # If the launched replacement is already alive, preserve it instead of rolling back.
+      if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
+        exit "$exit_code"
       fi
+      rm -rf -- "$target"
     fi
-    if ! mv "$previous" "$target"; then
-      if [ "$replacement_installed" -eq 1 ]; then mv "$staging" "$target" || true; fi
-      printf 'Could not restore the previous bundle from %s\n' "$previous"
-      exit 1
+    if [ ! -e "$target" ]; then
+      mv "$previous" "$target" || exit "$exit_code"
     fi
-    printf '%s\n' 'The updated app could not open. Restored the previous bundle.'
-    previous_moved=0
+    rm -rf -- "$staging"
+    if [ "$parent_exited" -eq 1 ] && [ -d "$target" ]; then
+      /usr/bin/open -n "$target" >/dev/null 2>&1 || true
+    fi
+    exit "$exit_code"
   fi
-  rm -rf "$transaction"
-  if [ "$previous_moved" -eq 0 ] && [ "$parent_exited" -eq 1 ]; then
-    /usr/bin/open "$target" || true
-  fi
+  rm -rf -- "$staging"
+  rmdir -- "$transaction" 2>/dev/null || true
   exit "$exit_code"
 }
+
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 if ! wait_for_app_exit "$app_pid"; then
@@ -239,9 +498,35 @@ mv "$target" "$previous"
 previous_moved=1
 mv "$staging" "$target"
 replacement_installed=1
+/usr/bin/xattr -dr com.apple.quarantine "$target" >/dev/null 2>&1 || true
 printf 'Opening the updated bundle at %s\n' "$target"
-# The replacement retires its backup when its app window loads.
-/usr/bin/open -n -W "$target"
+if ! /usr/bin/open -n "$target"; then
+  printf '%s\n' 'macOS could not open the updated bundle. Restoring the previous version.'
+  exit 1
+fi
+
+# Verify startup asynchronously without blocking on -W for the entire app lifetime.
+started=0
+checks=0
+while [ "$checks" -lt 48 ]; do
+  if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
+    started=1
+    break
+  fi
+  sleep 0.25
+  checks=$((checks + 1))
+done
+if [ "$started" -ne 1 ]; then
+  printf '%s\n' 'Updated EterX bundle did not stay open during startup. Restoring previous version.'
+  exit 1
+fi
+sleep 1
+if ! /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
+  printf '%s\n' 'Updated EterX bundle closed right after startup. Restoring previous version.'
+  exit 1
+fi
+replacement_confirmed=1
+exit 0
 `;
 
 async function launchUnsignedMacUpdate(prepared, installLog) {
@@ -288,10 +573,12 @@ async function prepareAppImageUpdate(archivePath, appImagePath) {
     }
     return prepared;
   } catch (error) {
-    await discardAppImageUpdate(prepared).catch(() => {});
+    await discardAppImageUpdate(prepared).catch(() => { });
     throw error;
   }
 }
+
+const APPIMAGE_CLOSE_FDS_SNIPPET = 'for fd in /proc/self/fd/*; do fd=${fd##*/}; case "$fd" in *[!0-9]*|[012]) ;; *) eval "exec $fd>&-" 2>/dev/null || true ;; esac; done; exec "$@" </dev/null >/dev/null 2>&1';
 
 const APPIMAGE_UPDATE_COMMAND = WAIT_FOR_APP_EXIT_COMMAND + String.raw`
 app_pid="$1"
@@ -304,7 +591,17 @@ shift 6
 
 discard_staging() {
   rm -f -- "$staging" "$previous"
-  rmdir -- "$transaction"
+  rmdir -- "$transaction" 2>/dev/null || true
+}
+
+spawn_detached_appimage() {
+  if command -v bash >/dev/null 2>&1; then
+    # Close extra inherited descriptors (>2) so the relaunched AppImage cannot
+    # pin the previous FUSE mount or keepalive pipes open.
+    bash -p -c '` + APPIMAGE_CLOSE_FDS_SNIPPET + String.raw`' eterx-appimage-launch "$@" &
+  else
+    "$@" </dev/null >/dev/null 2>&1 &
+  fi
 }
 
 if ! wait_for_app_exit "$app_pid"; then
@@ -316,17 +613,41 @@ fi
 if ! mv -fT -- "$staging" "$target"; then
   printf '%s\n' 'Could not replace the AppImage. Reopening the previous version.'
   discard_staging
-  exec "$launcher" "$@"
+  spawn_detached_appimage "$launcher" "$@"
+  exit 1
 fi
 
-if "$launcher" "$@" >/dev/null 2>&1; then exit 0; fi
-# The new app removes its backup after its window loads.
+printf 'Launching updated AppImage at %s\n' "$launcher"
+spawn_detached_appimage "$launcher" "$@"
+child_pid=$!
+
+alive=1
+checks=0
+while [ "$checks" -lt 10 ]; do
+  if ! kill -0 "$child_pid" 2>/dev/null; then
+    wait "$child_pid" 2>/dev/null
+    child_rc=$?
+    if [ "$child_rc" -ne 0 ]; then
+      alive=0
+    fi
+    break
+  fi
+  sleep 0.25
+  checks=$((checks + 1))
+done
+
+if [ "$alive" -eq 1 ]; then
+  exit 0
+fi
+
+# Startup failed immediately after replacement. Restore the previous AppImage.
 if [ -f "$previous" ]; then
   printf '%s\n' 'The updated AppImage could not open. Restoring the previous version.'
   mv -fT -- "$previous" "$target" || exit 1
-  rmdir -- "$transaction"
-  exec "$launcher" "$@"
+  rmdir -- "$transaction" 2>/dev/null || true
+  spawn_detached_appimage "$launcher" "$@"
 fi
+exit 1
 `;
 
 async function launchAppImageUpdate(prepared, { appImagePath, args, installLog }) {
@@ -386,7 +707,68 @@ async function discardUpdateStaging(prepared, stagingName, previousName) {
   await fs.promises.rm(prepared.transactionRoot, { recursive: true, force: true });
 }
 
+/**
+ * Terminates Chromium zygote children synchronously during Linux AppImage exit
+ * so they never linger holding the unmounted FUSE filesystem open.
+ */
+function stopAppImageZygotesBeforeExit(pid, {
+  procRoot = '/proc',
+  fsImpl = fs,
+  killFn = (targetPid, signalName) => process.kill(targetPid, signalName),
+  waitMs = 1000,
+} = {}) {
+  const readText = (filePath) => {
+    try {
+      return fsImpl.readFileSync(filePath, 'utf8');
+    } catch {
+      return undefined;
+    }
+  };
+  let tasks;
+  try {
+    tasks = fsImpl.readdirSync(`${procRoot}/${pid}/task`);
+  } catch {
+    return [];
+  }
+  const childPids = Array.from(new Set(tasks.flatMap((task) =>
+    (readText(`${procRoot}/${pid}/task/${task}/children`) || '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map(Number)
+      .filter((value) => Number.isInteger(value) && value > 0),
+  )));
+  const zygotes = childPids.filter((childPid) => {
+    const cmdline = (readText(`${procRoot}/${childPid}/cmdline`) || '').replaceAll('\0', ' ');
+    return cmdline.split(' ').includes('--type=zygote');
+  });
+  for (const zygotePid of zygotes) {
+    try {
+      killFn(zygotePid, 'SIGKILL');
+    } catch { }
+  }
+  if (zygotes.length > 0 && waitMs > 0) {
+    const tick = new Int32Array(new SharedArrayBuffer(4));
+    const isAlive = (targetPid) => {
+      const stat = readText(`${procRoot}/${targetPid}/stat`);
+      if (!stat) return false;
+      const state = stat.charAt(stat.lastIndexOf(')') + 2);
+      return state !== 'Z' && state !== 'X';
+    };
+    let remaining = zygotes.filter(isAlive);
+    for (let waited = 0; waited < waitMs && remaining.length > 0; waited += 10) {
+      Atomics.wait(tick, 0, 0, 10);
+      remaining = remaining.filter(isAlive);
+    }
+  }
+  return zygotes;
+}
+
 module.exports = {
+  MACOS_UPDATE_COMMAND,
+  APPIMAGE_UPDATE_COMMAND,
+  WINDOWS_UPDATE_SCRIPT,
+  WINDOWS_VBS_LAUNCHER,
+  applyMacAdhocSignatureWithEntitlements,
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature,
   prepareSignedMacUpdate,
@@ -396,4 +778,5 @@ module.exports = {
   prepareAppImageUpdate,
   launchAppImageUpdate,
   discardAppImageUpdate,
+  stopAppImageZygotesBeforeExit,
 };
