@@ -3,10 +3,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { usePresence } from 'framer-motion';
-import { Blocks, FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
+import { FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, DEFAULT_WORKSPACE_WIDTH_RATIO, openWorkbenchView, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
+import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, DEFAULT_WORKSPACE_WIDTH_RATIO, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
 import { openTerminalDock, useChatTerminalControls } from '../../lib/chat-terminal-store';
 import { ChatTerminalDock } from './chat-terminal-dock';
 import type { SideChatActions, SideChatSession } from './workspace-side-chat';
@@ -28,8 +28,6 @@ import { useTraceSelection } from '../../lib/use-trace-selection';
 import { useWorkspaceRoots } from '../../lib/use-workspace-roots';
 import { useWorkspaceScrollBoundary } from './use-workspace-scroll-boundary';
 import { revealInWorkspaceScroller } from './workspace-scroll';
-import { useAppVisibility } from '../../lib/app-visibility';
-import { useWorkbenchActivity } from '../../lib/workbench/use-activity';
 import { useWorkspacePaneVisible, WorkspacePaneVisibleContext } from '../ui/workspace-pane-visibility';
 
 const workspaceChoices = [
@@ -41,16 +39,11 @@ const workspaceChoices = [
   { kind: 'git', title: 'Git', icon: GitBranch, key: 'G' },
   { kind: 'terminal', title: 'Terminal', icon: TerminalSquare, key: 'T' },
   { kind: 'browser', title: 'Browser', icon: Globe, key: 'B' },
-  { kind: 'workbench', title: 'Workbench', icon: Blocks, key: 'W' },
 ] as const;
 const name = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const Files = memo(WorkspaceFiles);
 const Browser = memo(WorkspaceBrowser);
 const Review = memo(WorkspaceReview);
-const Workbench = dynamic(() => import('./workspace-workbench').then(module => module.WorkspaceWorkbench), {
-  ssr: false,
-  loading: () => <div className="eterx-workspace-empty"><Loader2 size={22} className="animate-spin" /><p>Opening workbench…</p></div>,
-});
 const Git = dynamic(() => import('./workspace-git').then(module => module.WorkspaceGit), {
   ssr: false,
   loading: () => <div className="eterx-workspace-empty"><Loader2 size={22} className="animate-spin" /><p>Opening Git…</p></div>,
@@ -65,17 +58,11 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const gitPreferences = useGitPreferences();
   const gitEnabled = gitPreferences.ready && gitPreferences.gitIntegration && gitPreferences.gitWorkspaceEnabled;
   const planAvailable = Boolean(mainChatId && plan);
-  const appVisible = useAppVisibility();
   const paneVisible = useWorkspacePaneVisible() && present;
-  const { snapshot: activity } = useWorkbenchActivity(mainChatId, appVisible && paneVisible);
-  const workbenchTab = state.tabs.find(tab => tab.kind === 'workbench');
-  const initialWorkbenchView = activity.targets.length ? 'services'
-    : activity.tasks.length ? 'runs' : undefined;
-  const workbenchAvailable = Boolean(initialWorkbenchView || workbenchTab?.workbenchWindow);
   const choices = useMemo(() => workspaceChoices.filter(choice =>
     (choice.kind !== 'git' || gitEnabled) && (choice.kind !== 'plan' || planAvailable),
   ), [gitEnabled, planAvailable]);
-  const menuChoices = choices.filter(choice => choice.kind !== 'workbench' || workbenchAvailable);
+  const menuChoices = choices;
   const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
   const reviewFiles = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath), [reviewLogs, owner, workspacePath]);
   const openedPaths = useMemo(() => state.tabs.filter(tab => tab.kind === 'files' && tab.path).map(tab => tab.path!), [state.tabs]);
@@ -159,13 +146,9 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       if (mainChatId && plan) openPlanInWorkspace(owner, mainChatId, plan);
       return;
     }
-    if (kind === 'workbench' && !workbenchTab) {
-      if (mainChatId) openWorkbenchView(owner, mainChatId, initialWorkbenchView);
-      return;
-    }
     addWorkspaceTab(owner, kind);
     if (kind === 'terminal') openTerminal();
-  }, [owner, mainChatId, plan, workbenchTab, initialWorkbenchView, openTerminal]);
+  }, [owner, mainChatId, plan, openTerminal]);
   const toggleMenu = async () => {
     if (menu) { setMenu(false); return; }
     const api = (window as any).electronAPI;
@@ -174,7 +157,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       if (!rect) return;
       setNativeMenu(true); setMenu(true);
       try {
-        const kind = await api.workspaceBrowserMenu(active.id, { x: rect.left, y: rect.bottom + 5, gitEnabled, planAvailable, workbenchAvailable });
+        const kind = await api.workspaceBrowserMenu(active.id, { x: rect.left, y: rect.bottom + 5, gitEnabled, planAvailable });
         if (menuChoices.some(choice => choice.kind === kind)) choose(kind as WorkspaceKind);
       } catch { /* A closed or restarting browser can dismiss its menu. */ }
       finally { setMenu(false); setNativeMenu(false); }
@@ -407,11 +390,6 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       {state.tabs.filter(tab => tab.kind === 'files' || tab.kind === 'review' || tab.kind === 'changes' || tab.kind === 'git').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>
         {tab.kind === 'git' ? <Git development={development} owner={owner} chatId={mainChatId} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} /> : tab.kind === 'changes' ? <WorkspaceTurnChanges key={tab.changes?.id || tab.id} owner={owner} tab={tab} isActive={tab.id === state.activeId} /> : tab.kind === 'files' ? <Files owner={owner} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />
           : <Review owner={owner} tab={tab} isActive={tab.id === state.activeId} files={reviewFiles} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />}
-      </div>)}
-      {state.tabs.filter(tab => tab.kind === 'workbench').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>
-        <Workbench owner={owner} chatId={tab.workbenchChatId || mainChatId} tab={tab}
-          workspacePath={tab.workbenchChatId && tab.workbenchChatId !== mainChatId ? chats.find(chat => chat.id === tab.workbenchChatId)?.workspacePath : workspacePath}
-          isActive={tab.id === state.activeId} />
       </div>)}
       </WorkspacePaneVisibleContext.Provider>
     </div>

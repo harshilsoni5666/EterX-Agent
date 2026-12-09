@@ -54,7 +54,6 @@ import { NewChatAtmosphere } from '../components/chat/new-chat-atmosphere';
 import { useChatMedia, useChatMediaRevision } from '../components/chat/chat-media';
 import { ChatTerminalDock } from '../components/chat/chat-terminal-dock';
 import { WorkPanel } from '../components/chat/work-panel';
-import { workbenchTraceResult } from '../lib/workbench/activity-trace';
 import { projectFolderName } from '../components/layout/project-folder-picker';
 import { requestWorkspace, type RunLocation } from '../lib/managed-workspaces';
 import { isTrackerIssue, saveDevelopmentLink, type DevelopmentLink } from '../lib/development/links';
@@ -65,10 +64,9 @@ import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktre
 import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
 import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
-import { WorkspaceWorkbenchSync } from '../components/chat/workspace-workbench-sync';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkbenchView, openWorkspaceDevelopment, resolveWorkspaceOwner, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkspaceDevelopment, resolveWorkspaceOwner, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, showTerminal, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -2717,11 +2715,6 @@ function DeepWorkUI() {
     setShowProxyAttachMenu(false);
     setIsUsageOpen(open => !open);
   }, [closeSettingsWindow]);
-  const openWorkbenchDevices = useCallback(() => {
-    if (!activeChatId) return;
-    closeSettingsWindow();
-    openWorkbenchView(terminalChatId, activeChatId, 'devices');
-  }, [activeChatId, closeSettingsWindow, terminalChatId]);
   const openChatSearch = useCallback(() => setCmdPaletteOpen(true), []);
   const closeChatSearch = useCallback(() => setCmdPaletteOpen(false), []);
 
@@ -13656,9 +13649,7 @@ function DeepWorkUI() {
                 endTime: at,
                 timestamp: at,
                 durationMs,
-                toolResult: active.toolName === 'workspace_workbench'
-                  ? workbenchTraceResult(event.toolResult)
-                  : active.toolName === 'get_skill_guidelines' && active.toolArgs?.skill_name === 'development_workbench' ? undefined : event.toolResult,
+                toolResult: event.toolResult,
                 status: failed ? 'error' : 'completed',
                 isLive: false,
                 isStreaming: false,
@@ -16868,7 +16859,7 @@ function DeepWorkUI() {
       )}
 
       <SettingsPanelLoader isOpen={isSettingsOpen} initialTab={settingsInitialTab as any} initialSubscriptionProvider={settingsSubscriptionProvider} onTabChange={setSettingsInitialTab} onClose={closeSettingsWindow}
-        onOpenDevices={activeChatId ? openWorkbenchDevices : undefined} workspaceSources={nonBuilderChats} workspaceScope={sidebarChatScope} />
+        workspaceSources={nonBuilderChats} workspaceScope={sidebarChatScope} />
       <FeedbackDialog open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
 
       <div data-usage-open={isUsageOpen || undefined} className="eterx-workspace-shell min-w-0 flex-1 flex flex-col relative overflow-hidden z-10 transition-colors duration-300">
@@ -17161,7 +17152,6 @@ function DeepWorkUI() {
 
               <div className="flex shrink-0 items-center gap-1 pointer-events-auto [-webkit-app-region:no-drag] ml-auto">
                 {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} onOpenTrackerIssue={openTrackerIssue} />}
-                {canUseMonitor && activeChatId && <WorkspaceWorkbenchSync key={activeChatId} chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && (
                   <>
                     <Tooltip text="Bottom terminal" side="bottom">
@@ -17752,7 +17742,6 @@ function DeepWorkUI() {
                       focusedQuestion={focusedQuestion}
                       onEditUserMessage={handleEditFeedMessage}
                       onOpenAgentTeam={handleOpenAgentTeam}
-                      onOpenWorkbenchSettings={openSettingsWindow}
                       subAgentAssetIndexes={subAgentAssetIndexes}
                       isFeedActivityPaused={Boolean(selectedFeedPaused)}
                       isSubAgentTab={!!activeSubAgentTab}

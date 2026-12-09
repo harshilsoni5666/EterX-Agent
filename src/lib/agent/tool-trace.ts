@@ -91,7 +91,6 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   code_execution: 'Running code',
   write_stdin: 'Sending input',
   manage_terminal_task: 'Managing process',
-  workspace_workbench: 'Using development workbench',
   git_operations: 'Running Git operation',
   db_query: 'Querying database',
   database: 'Querying database',

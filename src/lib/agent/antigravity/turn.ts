@@ -69,7 +69,6 @@ export class AntigravityTurnFailure extends NativeProviderTurnFailure {}
 export { canReadAntigravityClientFile, readAntigravityClientTextFile, readAntigravityToolSchema };
 
 export const ANTIGRAVITY_CORE_TOOLS = [
-  'workspace_workbench',
   'workspace_edit_file',
   'workspace_run_command',
   'spawn_sub_agent',
@@ -107,7 +106,7 @@ function buildAntigravityGuidance(input: {
       ? `You are running inside an isolated scratch working directory (${input.workspaceCwd}) because no workspace folder is selected.`
       : `Your active EterX workspace root is ${input.workspaceCwd}.${input.additionalDirectories.length ? ` Additional workspace roots: ${input.additionalDirectories.join(', ')}.` : ''}`,
     'Inspect workspace files with `client_view_file` or EterX workspace tools rooted at that workspace.',
-    'For workspace edits, terminal commands, builds, browser work, or sub-agents, use EterX MCP tools (`workspace_edit_file`, `workspace_run_command`, `workspace_workbench`, `spawn_sub_agent`, etc.) whenever attached; built-in host write or shell tools (`run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) are denied by the EterX host.',
+    'For workspace edits, terminal commands, builds, browser work, or sub-agents, use EterX MCP tools (`workspace_edit_file`, `workspace_run_command`, `spawn_sub_agent`, etc.) whenever attached; built-in host write or shell tools (`run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) are denied by the EterX host.',
     'Never fabricate file contents, tool outputs, command results, or test outcomes; report exact errors or denials directly.',
   ];
   if (directTools.length) {
@@ -563,8 +562,7 @@ export function antigravityPermission(
   const isSearchRequest = !name && (isSearchTitle || call?.kind === 'search');
   const workspaceReadEnabled = tools.size === 0
     || tools.has('workspace_run_command')
-    || tools.has('workspace_edit_file')
-    || tools.has('workspace_workbench');
+    || tools.has('workspace_edit_file');
   const effectiveSearchPath = requestedPath === undefined && isSearchRequest && workspaceReadEnabled && scope?.cwd && scope.allowedRoots?.length
     ? scope.cwd
     : requestedPath;

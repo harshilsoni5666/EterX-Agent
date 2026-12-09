@@ -17,7 +17,6 @@ import { getEterxWorkspaceDir } from '../../storage-paths';
 import { managedWorkspaces } from '../../workspace/managed';
 import { resolveTerminalOutputKind, terminalOutputPageChars, type TerminalOutputKind } from '../../source-read-policy';
 import { recordTelemetry, updateTelemetryTurn } from '../../../telemetry/runtime';
-import { notifyWorkbench, terminalWorkbenchUrls } from '../../../workbench/events';
 
 type TerminalTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
 
@@ -77,8 +76,6 @@ export interface TerminalBackgroundTask {
   droppedOutputChars: number;
   maxOutputChars: number;
   outputKind?: TerminalOutputKind;
-  previewUrls?: string[];
-  previewLines?: Partial<Record<'stdout' | 'stderr', string>>;
   checkInMs: number;
   hardTimeoutMs?: number;
   handedOff: boolean;
@@ -260,7 +257,6 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
   };
 
   terminalTasks.set(id, task);
-  notifyWorkbench(task.ownerChatId);
   persistTaskStatus(task).catch(() => undefined);
 
   let invocation: ReturnType<typeof buildTerminalShellInvocation>;
@@ -640,7 +636,7 @@ function refreshTerminalHistory(): void {
             command: status.command, program: status.program, args: status.args, pid: status.pid, cwd: status.cwd,
             exitCode: status.exitCode ?? null, startedAt: status.startedAt,
             completedAt: status.completedAt, background: status.background === true,
-            outputKind: status.outputKind, previewUrls: status.previewUrls,
+            outputKind: status.outputKind,
           });
         } catch { /* Ignore incomplete or removed records. */ }
       }
@@ -819,7 +815,6 @@ function retainFinishedTask(task: TerminalBackgroundTask) {
   // process handles or callbacks that still reference the launching agent.
   task.process = undefined;
   task.stop = undefined;
-  task.previewLines = undefined;
   if (task.traceContext) task.traceContext._onTrace = undefined;
   const timer = setTimeout(() => {
     if (terminalTasks.get(task.id) === task && task.status !== 'running') terminalTasks.delete(task.id);
@@ -832,21 +827,6 @@ function appendTaskOutput(task: TerminalBackgroundTask, stream: 'stdout' | 'stde
   task.lastActivityAt = Date.now();
   task.totalOutputChars += text.length;
   task.pendingTraceOutput = (task.pendingTraceOutput + text).slice(-MAX_LIVE_TRACE_CHARS);
-  if (task.outputKind !== 'read') {
-    task.previewLines ??= {};
-    const combined = (task.previewLines[stream] || '') + text;
-    const boundary = Math.max(combined.lastIndexOf('\n'), combined.lastIndexOf('\r'));
-    task.previewLines[stream] = combined.slice(boundary + 1).slice(-2048);
-    if (boundary >= 0 && /https?:/i.test(combined)) {
-      const urls = terminalWorkbenchUrls(combined.slice(Math.max(0, boundary - 8192), boundary));
-      const previous = task.previewUrls || [];
-      const discovered = urls.filter(url => !previous.includes(url));
-      if (discovered.length) {
-        task.previewUrls = [...previous, ...discovered].slice(-8);
-        notifyWorkbench(task.ownerChatId);
-      }
-    }
-  }
   // Disk is the exact archive. Neither a read nor an explicit retention hint
   // grants an unbounded heap buffer, trace payload, or provider response.
   const outputLimit = terminalOutputPageChars(task.maxOutputChars);
@@ -1143,7 +1123,6 @@ function compactTask(task: TerminalBackgroundTask): any {
     terminalTask: true,
     background: task.background === true,
     outputKind: resolveTerminalOutputKind(task.command, task.outputKind),
-    previewUrls: task.previewUrls,
     status: task.status,
     description: task.description,
     command: task.command,
@@ -1266,7 +1245,6 @@ function clearTaskTimers(task: TerminalBackgroundTask) {
 
 async function persistTaskStatus(task: TerminalBackgroundTask) {
   terminalHistory.tasks.set(task.id, { ...compactTask(task), ownerChatId: task.ownerChatId });
-  notifyWorkbench(task.ownerChatId);
   task.statusWrite = (task.statusWrite || Promise.resolve())
     .catch(() => undefined)
     .then(async () => {
@@ -1313,7 +1291,6 @@ function serializeTask(task: TerminalBackgroundTask): Record<string, any> {
     totalOutputChars: task.totalOutputChars,
     maxOutputChars: task.maxOutputChars,
     outputKind: resolveTerminalOutputKind(task.command, task.outputKind),
-    previewUrls: task.previewUrls,
     checkInMs: task.checkInMs,
     hardTimeoutMs: task.hardTimeoutMs,
     handedOff: task.handedOff,

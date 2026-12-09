@@ -3918,24 +3918,6 @@ ipcMain.handle('select-files', async () => {
   return result.filePaths;
 });
 
-ipcMain.handle('workbench-choose-file', async (event, kind) => {
-  const target = getWorkspaceWindow(event);
-  if (!target) throw new Error('File selection is unavailable in this window.');
-  const options = kind === 'ssh-key'
-    ? { title: 'Choose an SSH identity file', properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'] }
-    : kind === 'app' && process.platform === 'darwin'
-      ? { title: 'Choose a simulator app', properties: ['openDirectory', 'treatPackageAsDirectory'] }
-      : kind === 'apk'
-        ? { title: 'Choose an Android APK', properties: ['openFile'], filters: [{ name: 'Android app', extensions: ['apk'] }] }
-        : null;
-  if (!options) throw new Error('Choose a file for the selected device or connection.');
-  const result = await dialog.showOpenDialog(target, options);
-  const selected = result.filePaths[0];
-  if (result.canceled || !selected) return null;
-  if (kind !== 'ssh-key' && path.extname(selected).toLowerCase() !== '.' + kind) throw new Error('Choose a .' + kind + ' build.');
-  return selected;
-});
-
 // IPC: List folder contents for browsing
 ipcMain.handle('list-folder', async (event, folderPath) => {
   try {

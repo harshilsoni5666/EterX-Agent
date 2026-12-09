@@ -149,9 +149,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   ],
   connections: [
     { title: 'Service accounts', keywords: 'connectors github gitlab jira linear account API token credential pull request issues browse verify disconnect', target: 'service-accounts' },
-    { title: 'Local devices', keywords: 'workbench device manager this computer SDK android emulator platform tools Xcode simulator readiness', target: 'local-device-runtimes' },
-    { title: 'Remote machines', keywords: 'ssh connection remote host add enable disable mac macos linux android development simulator workbench connect', target: 'remote-device-connections' },
-    { title: 'Device setup', keywords: 'install download iphone ipad apple watch tv visionos android studio xcode sdk idb SSH keys remote login requirements', target: 'device-setup' },
   ],
   browser: [
     { title: 'Use built-in model search first', section: 'Web search', keywords: 'native web grounding browse prefer model builtin search priority' },

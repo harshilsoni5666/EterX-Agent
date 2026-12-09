@@ -250,7 +250,7 @@ html[data-theme="light"] .eterx-side-workspace img.eterx-workspace-pack-icon:is(
 .eterx-workspace-suggestions span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .eterx-workspace-browser-viewport { flex:1; min-height:0; position:relative; overflow:hidden; }
 /* Native preview bounds are rectangular and paint above the DOM corner clip. */
-.eterx-side-workspace .eterx-wb-browser-canvas:not([data-device-mode="true"]) > .eterx-workspace-browser-viewport {
+.eterx-side-workspace .eterx-workspace-browser > .eterx-workspace-browser-viewport {
   margin-right: calc(var(--eterx-main-panel-radius) / 3);
   margin-bottom: calc(var(--eterx-main-panel-radius) / 3);
 }

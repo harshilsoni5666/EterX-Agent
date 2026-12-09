@@ -58,7 +58,6 @@ const categoryIcons = new Map<string, LucideIcon>(Object.entries({
 const toolIcons = new Map<string, LucideIcon>(Object.entries({
   workspace_run_command: SquareTerminal,
   workspace_edit_file: FilePenLine,
-  workspace_workbench: PanelsTopLeft,
   terminal_access: SquareTerminal,
   exec_command: SquareTerminal,
   write_stdin: SquareTerminal,

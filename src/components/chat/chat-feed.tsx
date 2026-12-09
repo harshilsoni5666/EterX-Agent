@@ -38,8 +38,6 @@ import { formatUnknownError } from '../../lib/agent/error-format';
 import { mergeFeedTracePayload } from '../../lib/chat-feed-lifecycle';
 import { FilePanelOwner } from '../../contexts/FilePanelContext';
 import { TurnChangesCard } from './turn-changes';
-import { WorkbenchChatContext } from './workbench-chat-action';
-import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { mediaGenerationKind } from '../../lib/media-generation-activity';
 import { reconcileModelUsageLogs, summarizeModelUsage } from '../../lib/model-usage';
 import { projectChatModelHandoffs, type ChatModelHandoff } from '../../lib/chat-model-handoff';
@@ -81,7 +79,6 @@ interface ChatFeedProps {
   getInitialScrollPosition?: () => number | 'bottom';
   isCompressed?: boolean;
   onOpenAgentTeam?: (agentName?: string) => void;
-  onOpenWorkbenchSettings?: (tab: 'connections' | 'computer') => void;
   subAgentAssetIndexes?: Record<string, number>;
   isFeedActivityPaused?: boolean;
   onAnswerAskUser?: (timestamp: number, answer: string | null, responseKey?: string) => void;
@@ -1901,8 +1898,8 @@ const ThoughtSequence = ({
   };
 
   const isOpen = open;
-  const hasCollapsedActivity = turnLogs.some(log => log?.type === 'context_compaction' || isWorkbenchTrace(log) || mediaGenerationKind(log));
-  const hasRealActions = stepCount > 0 && turnLogs.some(log => !isWorkbenchTrace(log) && !mediaGenerationKind(log) && isMainStreamActionLog(log));
+  const hasCollapsedActivity = turnLogs.some(log => log?.type === 'context_compaction' || mediaGenerationKind(log));
+  const hasRealActions = stepCount > 0 && turnLogs.some(log => !mediaGenerationKind(log) && isMainStreamActionLog(log));
   const showTimeline = isOpen || !hasRealActions;
   const visibleWorkLogs = showThinkingInContainer ? turnLogs : turnLogs.filter(log => log?.type !== 'thought_stream');
   const hasNarrativeWork = hasVisibleNarrative(visibleWorkLogs);
@@ -3800,8 +3797,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 });
 
 export const ChatFeed = React.memo(function ChatFeed(props: ChatFeedProps) {
-  const workbench = useMemo(() => ({ chatId: props.chatId, openSettings: props.onOpenWorkbenchSettings }), [props.chatId, props.onOpenWorkbenchSettings]);
   return <FilePanelOwner value={props.workspaceOwner || props.chatId || undefined}>
-    <WorkbenchChatContext.Provider value={workbench}><ChatFeedContent {...props} /></WorkbenchChatContext.Provider>
+    <ChatFeedContent {...props} />
   </FilePanelOwner>;
 });

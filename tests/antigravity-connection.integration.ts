@@ -369,11 +369,11 @@ async function main() {
       const mcpController = new AbortController();
       const mcp = await openNativeMcp(coreMcpTools, mcpController.signal, {
         exposure: 'deferred-proxy',
-        directToolNames: ['workspace_workbench', 'workspace_edit_file'],
+        directToolNames: ['workspace_run_command', 'workspace_edit_file'],
       });
       assert.ok(mcp);
       try {
-        assert.deepEqual(mcp.toolNames, ['workspace_edit_file', 'workspace_workbench', 'tool_search', 'tool_call']);
+        assert.deepEqual(mcp.toolNames, ['workspace_edit_file', 'workspace_run_command', 'tool_search', 'tool_call']);
         const unauthorized = await fetch(mcp.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         assert.equal(unauthorized.status, 403);
         const wellKnown = await fetch(mcp.url.replace('/mcp', '/.well-known/oauth-authorization-server'));
@@ -381,7 +381,7 @@ async function main() {
 
         const listed = await postMcp(mcp.url, mcp.authorization, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
         assert.equal(listed.status, 200);
-        assert.deepEqual(listed.json.result.tools.map((t: any) => t.name), ['workspace_edit_file', 'workspace_workbench', 'tool_search', 'tool_call']);
+        assert.deepEqual(listed.json.result.tools.map((t: any) => t.name), ['workspace_edit_file', 'workspace_run_command', 'tool_search', 'tool_call']);
         assert.equal(await mcp.waitForToolsList(1_000), true);
 
         const recursiveProxy = await postMcp(mcp.url, mcp.authorization, {
@@ -392,27 +392,27 @@ async function main() {
 
         const searched = await postMcp(mcp.url, mcp.authorization, {
           jsonrpc: '2.0', id: 2, method: 'tools/call',
-          params: { name: 'tool_search', arguments: { query: 'workspace_workbench', limit: 3 } },
+          params: { name: 'tool_search', arguments: { query: 'workspace_run_command', limit: 3 } },
         });
         const searchPayload = JSON.parse(searched.json.result.content[0].text);
         assert.equal(searchPayload.totalTools, coreMcpTools.length);
-        assert.equal(searchPayload.matches[0].name, 'workspace_workbench');
+        assert.equal(searchPayload.matches[0].name, 'workspace_run_command');
 
         const calledObj = await postMcp(mcp.url, mcp.authorization, {
           jsonrpc: '2.0', id: 3, method: 'tools/call',
-          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: { action: 'status' } } },
+          params: { name: 'tool_call', arguments: { name: 'workspace_run_command', arguments: { action: 'status' } } },
         });
-        assert.deepEqual(JSON.parse(calledObj.json.result.content[0].text), { echoedTool: 'workspace_workbench', args: { action: 'status' } });
+        assert.deepEqual(JSON.parse(calledObj.json.result.content[0].text), { echoedTool: 'workspace_run_command', args: { action: 'status' } });
 
         const calledStr = await postMcp(mcp.url, mcp.authorization, {
           jsonrpc: '2.0', id: 4, method: 'tools/call',
-          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: '{"action":"ping"}' } },
+          params: { name: 'tool_call', arguments: { name: 'workspace_run_command', arguments: '{"action":"ping"}' } },
         });
-        assert.deepEqual(JSON.parse(calledStr.json.result.content[0].text), { echoedTool: 'workspace_workbench', args: { action: 'ping' } });
+        assert.deepEqual(JSON.parse(calledStr.json.result.content[0].text), { echoedTool: 'workspace_run_command', args: { action: 'ping' } });
 
         const badJson = await postMcp(mcp.url, mcp.authorization, {
           jsonrpc: '2.0', id: 5, method: 'tools/call',
-          params: { name: 'tool_call', arguments: { name: 'workspace_workbench', arguments: '{not-json' } },
+          params: { name: 'tool_call', arguments: { name: 'workspace_run_command', arguments: '{not-json' } },
         });
         assert.equal(badJson.json.result.isError, true);
 
@@ -432,7 +432,7 @@ async function main() {
       const schemaDir = path.join(dataDir, 'SchemaDir');
       await mkdir(schemaDir, { recursive: true });
       const toolMap = new Map([
-        ['workspace_workbench', { name: 'workspace_workbench', description: 'Workbench', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
+        ['workspace_run_command', { name: 'workspace_run_command', description: 'Run command', inputSchema: { type: 'object' }, async execute() { return 'ok'; } }],
       ]);
       const options = [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }];
 
@@ -445,14 +445,14 @@ async function main() {
         { outcome: { outcome: 'selected', optionId: 'allow' } },
       );
       assert.deepEqual(
-        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(dataDir, 'schemadir', 'workspace_workbench.json') } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
+        antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(dataDir, 'schemadir', 'workspace_run_command.json') } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
         { outcome: { outcome: 'selected', optionId: 'allow' } },
       );
       assert.deepEqual(
         antigravityPermission({ options, toolCall: { title: 'Run client_view_file?', rawInput: { AbsolutePath: path.join(schemaDir, '..', 'secret.json') } } }, schemaDir, toolMap, AbortSignal.timeout(1000)),
         { outcome: { outcome: 'selected', optionId: 'deny' } },
       );
-      assert.equal(readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'sub', 'workspace_workbench.json') }, toolMap), undefined);
+      assert.equal(readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'sub', 'workspace_run_command.json') }, toolMap), undefined);
 
       // Workspace-scoped client file reads, BOM handling, line slicing, attachment whitelist, and traversal guards.
       const wsDir = path.join(dataDir, 'ws-files');

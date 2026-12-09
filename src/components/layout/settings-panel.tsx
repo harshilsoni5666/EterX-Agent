@@ -758,7 +758,6 @@ export interface SettingsPanelProps {
   initialTab?: Tab | LegacyTab;
   initialSubscriptionProvider?: SubscriptionProvider;
   onTabChange?: (tab: Tab) => void;
-  onOpenDevices?: () => void;
   workspaceSources?: readonly WorkspaceSource[];
   workspaceScope?: ChatScope;
   standalone?: boolean;
@@ -2169,7 +2168,7 @@ function SettingsOverlay({ children }: { children: React.ReactNode }) {
 }
 
 // ═══════════════════════════════════════════════════════
-export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen, onClose, initialTab = 'general', initialSubscriptionProvider = 'codex', onTabChange, onOpenDevices, workspaceSources, workspaceScope, standalone = false }) => {
+export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen, onClose, initialTab = 'general', initialSubscriptionProvider = 'codex', onTabChange, workspaceSources, workspaceScope, standalone = false }) => {
   const reduceMotion = useReducedMotion();
   const [activeTab, setActiveTab] = useState<Tab>(normalizeSettingsTab(initialTab));
   const [subscriptionProvider, setSubscriptionProvider] = useState<SubscriptionProvider>(initialSubscriptionProvider);
@@ -5370,7 +5369,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                         </div>
                       )}
 
-                      {activeTab === 'connections' && <ConnectionsSettings onOpenDevices={onOpenDevices} />}
+                      {activeTab === 'connections' && <ConnectionsSettings />}
 
                       {activeTab === 'computer' && (
                         <ComputerUseSettings

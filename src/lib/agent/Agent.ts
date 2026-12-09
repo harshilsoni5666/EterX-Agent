@@ -1,7 +1,6 @@
 import { planModeForContext, planningDeclarations, PLAN_MODE_INSTRUCTION, AUTO_MODE_INSTRUCTION } from './plan-mode';
 import { beginRequestedImplementation, retireOpenPlan } from './tools/core/plan-persistence';
 import { desktopTraceOutcome, splitComputerToolResult } from './computer/tool-vision';
-import { workbenchTraceArgs, workbenchTraceResult } from '../workbench/activity-trace';
 import { randomUUID as desktopRunUUID } from 'crypto';
 import { isRuntimeSwarmMode } from './swarm-mode';
 import { swarmCoordinator, SWARM_LIMITS, SWARM_MODE_INSTRUCTION } from './swarm-coordinator';
@@ -2346,7 +2345,6 @@ ${ message.text }
       web_search: { text: 'Researching', type: 'exploration', iconCategory: 'web_search', argKey: 'query' },
       workspace_edit_file: { text: 'Editing file', type: 'file_edit', iconCategory: 'file_edit', argKey: 'filename' },
       browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
-      workspace_workbench: { text: 'Using workbench', type: 'exploration', iconCategory: 'computer', argKey: 'action' },
       get_skill_guidelines: { text: 'Loading skill', type: 'exploration', iconCategory: 'skill', argKey: 'skill_name' },
       spawn_sub_agent: { text: 'Managing agent work', type: 'exploration', iconCategory: 'agent', argKey: 'mode' },
       task_decomposer: { text: 'Preparing plan', type: 'task_plan', iconCategory: 'plan', argKey: 'complexTask' },
@@ -2521,8 +2519,7 @@ ${ message.text }
       const settledEvent = {
         ...publishedActionEvent,
         ...desktopTraceOutcome(canonicalToolName, output),
-        ...(canonicalToolName === 'workspace_workbench' && { result: workbenchTraceResult(output) }),
-        toolArgs: canonicalToolName === 'workspace_workbench' ? workbenchTraceArgs(effectiveArgs) : effectiveArgs,
+        toolArgs: effectiveArgs,
         status: cancelled ? 'stopped' : failed ? 'failed' : 'completed',
         isLive: false,
         isStreaming: false,
@@ -2596,7 +2593,7 @@ ${ message.text }
       filename: admittedTraceFields.filename || evt.filename,
       files: admittedTraceFields.files,
       fileCount: admittedTraceFields.fileCount,
-      toolArgs: canonicalToolName === 'workspace_workbench' ? workbenchTraceArgs(effectiveArgs) : effectiveArgs,
+      toolArgs: effectiveArgs,
     };
 
     // Plan tools publish their own tracker-backed lifecycle (generating ->
@@ -2660,12 +2657,11 @@ ${ message.text }
 
       // --- Emit tool_result_preview event for all other tools ---
       const EXCLUDED_PREVIEW_TOOLS = new Set([
-        'skill_loader', 'screenshot_capture', 'workspace_workbench',
+        'skill_loader', 'screenshot_capture',
         'browser_control', 'checkpoint', 'computer', 'screen_agent',
         'task_decomposer', 'task_checkpoint'
       ]);
-      const workbenchSkill = canonicalToolName === 'get_skill_guidelines' && effectiveArgs?.skill_name === 'development_workbench';
-      if (output !== undefined && output !== null && !workbenchSkill && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
+      if (output !== undefined && output !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
         if (!['workspace_edit_file', 'workspace_run_command'].includes(canonicalToolName)) {
           const resultEvt = {
             type: 'tool_result_preview',
@@ -6052,7 +6048,7 @@ OUTPUT CONTRACT
     // The edit tool is side-effecting, and terminal reads/checks may
     // legitimately repeat after the workspace changes.
     // ask_user: always needs fresh interaction
-    const neverDedupTools = ['workspace_edit_file', 'workspace_run_command', 'workspace_workbench', 'ask_user', 'task_decomposer', 'task_checkpoint', 'browser_control', 'spawn_sub_agent', 'scheduled_tasks', 'wait_timer'];
+    const neverDedupTools = ['workspace_edit_file', 'workspace_run_command', 'ask_user', 'task_decomposer', 'task_checkpoint', 'browser_control', 'spawn_sub_agent', 'scheduled_tasks', 'wait_timer'];
     const dedupToolName = normalizedSig.split(':')[0];
     if (neverDedupTools.includes(dedupToolName)) return false;
 
@@ -8047,7 +8043,6 @@ OUTPUT CONTRACT
         channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKey: 'action' },
         connector_mcp: { text: 'Using connected service', type: 'communication', iconCategory: 'connector', argKey: 'connector_id' },
         browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
-        workspace_workbench: { text: 'Using workbench', type: 'exploration', iconCategory: 'computer', argKey: 'action' },
         // Next-Gen tools
         // Agent orchestration is never a shell command. Keeping it on the
         // exploration/action path prevents collect/status payloads from being
@@ -8369,7 +8364,7 @@ OUTPUT CONTRACT
           filename: admittedTraceFields.filename || evt.filename,
           files: admittedTraceFields.files,
           fileCount: admittedTraceFields.fileCount,
-          toolArgs: canonicalToolName === 'workspace_workbench' ? workbenchTraceArgs(effectiveArgs) : effectiveArgs,
+          toolArgs: effectiveArgs,
         };
 
         const toolEligible = !(
@@ -8411,8 +8406,7 @@ OUTPUT CONTRACT
           const settledEvent = {
             ...admittedActionEvent,
             ...desktopTraceOutcome(canonicalToolName, rawOutput),
-            ...(canonicalToolName === 'workspace_workbench' && { result: workbenchTraceResult(rawOutput) }),
-            toolArgs: canonicalToolName === 'workspace_workbench' ? workbenchTraceArgs(effectiveArgs) : effectiveArgs,
+            toolArgs: effectiveArgs,
             status: cancelled ? 'stopped' : failed ? 'failed' : 'completed',
             isLive: false,
             isStreaming: false,
@@ -8562,12 +8556,11 @@ OUTPUT CONTRACT
 
                 // --- Emit tool_result_preview event for all other tools ---
                 const EXCLUDED_PREVIEW_TOOLS = new Set([
-                  'skill_loader', 'screenshot_capture', 'workspace_workbench',
+                  'skill_loader', 'screenshot_capture',
                   'browser_control', 'checkpoint', 'computer', 'screen_agent',
                   'task_decomposer', 'task_checkpoint'
                 ]);
-                const workbenchSkill = canonicalToolName === 'get_skill_guidelines' && effectiveArgs?.skill_name === 'development_workbench';
-                if (toolOutput !== undefined && toolOutput !== null && !workbenchSkill && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
+                if (toolOutput !== undefined && toolOutput !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
                   if (!['workspace_edit_file', 'workspace_run_command'].includes(canonicalToolName)) {
                     const resultEvt = {
                       type: 'tool_result_preview',

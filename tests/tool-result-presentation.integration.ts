@@ -54,7 +54,7 @@ assert.equal(getActionSummary({ toolName: 'imported_action_results' }).singular,
 
 for (const [toolName, icon] of Object.entries({
   workspace_edit_file: FilePenLine,
-  workspace_workbench: PanelsTopLeft,
+  control_app_ui: PanelsTopLeft,
   screenshot_capture: Camera,
   desktop_notification: Bell,
   scheduled_tasks: CalendarClock,

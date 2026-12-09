@@ -13,7 +13,6 @@ import './light-theme.polish.css';
 import './composer-responsive.css';
 import './conversation-layout.css';
 import './side-workspace.css';
-import './workspace-workbench.css';
 import './git-workspace.css';
 import './development-workspace.css';
 import './turn-changes.css';

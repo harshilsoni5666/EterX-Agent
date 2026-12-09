@@ -23,7 +23,6 @@ import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
 import { openLocalFilePath } from './local-file-link';
 import { ScheduledWork } from './scheduled-work';
-import { WorkPanelDevelopment } from './work-panel-development';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
 
 type WorkPanelAgent = WorkspaceSubAgentsProps['agents'][number] & {
@@ -646,8 +645,6 @@ export function WorkPanel({
               {(hasTextStats || !summary.files.length) && <ChangeTotals added={totals?.added} removed={totals?.removed} />}
             </button>
           </section>}
-
-          <WorkPanelDevelopment owner={owner} chatId={chatId} onOpen={onClose} />
 
           {plan && (steps.length > 0 || plan.document?.trim()) && <section className="eterx-work-panel-section" aria-label="Task Plan">
             <button type="button" className="eterx-work-panel-row" title={plan.goal} aria-expanded={planOpen} aria-controls={planOpen ? plansId : undefined} onClick={() => setPlanOpen(value => !value)}>

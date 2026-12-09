@@ -3,8 +3,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ActivityViewport } from './activity-viewport';
 import { ActivityDisclosure } from './activity-disclosure';
 import { ActivityRowEnd, getActivityTimestamp } from './activity-row-end';
-import { WorkbenchChatAction } from './workbench-chat-action';
-import { isWorkbenchTrace } from '../../lib/workbench/activity-trace';
 import { ImageGenerationChatAction } from './image-generation-chat-action';
 import { VideoGenerationChatAction } from './video-generation-chat-action';
 import { mediaGenerationKind } from '../../lib/media-generation-activity';
@@ -4670,7 +4668,7 @@ const HtmlPreviewCard = ({ log }: { log: any }) => {
 
 export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, isLast, showLiveIndicator = false, showInitialPendingIndicator = false, subscriptionProvider, onOpenAgentTeam, isSubAgentTab = false, onEditUserMessage, assetIndexes, renderContextCompaction, collapsed = false }: { logs: any[], liveLogs?: any[], isThinking: boolean, isLast: boolean, showLiveIndicator?: boolean, showInitialPendingIndicator?: boolean, subscriptionProvider?: SubscriptionProvider, onOpenAgentTeam?: (agentName?: string) => void, isSubAgentTab?: boolean, isAgentBuilder?: boolean, onEditUserMessage?: (text: string) => void, assetIndexes?: SubAgentAssetIndexes, renderContextCompaction?: (log: any) => React.ReactNode, collapsed?: boolean }) => {
   const isFlowLog = (l: any) => {
-    if (collapsed && l?.type !== 'context_compaction' && !isWorkbenchTrace(l) && !mediaGenerationKind(l)) return false;
+    if (collapsed && l?.type !== 'context_compaction' && !mediaGenerationKind(l)) return false;
     if (l?.type === 'progress' && String(l?.text || '').startsWith('This chat history differs from its saved working context.')) return false;
     const agentName = String(l?.agentName || l?.subAgent || '').trim().toLowerCase();
     const explicitlyMain = agentName === 'main';
@@ -4775,7 +4773,6 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
     aBufKind = nextKind;
     aBuf.push(log);
   };
-  const workbenchActions = timelineLogs.filter(log => isWorkbenchTrace(log) && ACTION_EVENT_TYPES.has(String(log.type)));
   const mediaPreviewsByAction = new Map(timelineLogs.filter(log => mediaGenerationKind(log) && ACTION_EVENT_TYPES.has(String(log.type)))
     .map(log => [log, getActionPreviewCandidates(log, timelineLogs).filter(preview =>
       (preview.type === 'tool_result_preview' || mediaGenerationKind(preview) === 'video') && previewBelongsToAction(preview, log, timelineLogs))]));
@@ -4783,12 +4780,7 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
   timelineLogs.forEach((log, idx) => {
     if (ownedMediaPreviews.has(log)) return;
     const mediaKind = mediaGenerationKind(log);
-    if (isWorkbenchTrace(log)) {
-      if (log.type === 'tool_result_preview' && workbenchActions.some(action => previewBelongsToAction(log, action, timelineLogs))) return;
-      flush(idx - 1);
-      segs.push({ kind: 'workbench', log, idx });
-    }
-    else if (mediaKind && (mediaPreviewsByAction.has(log) || log.type === 'tool_result_preview' || log.type === 'file_preview')) {
+    if (mediaKind && (mediaPreviewsByAction.has(log) || log.type === 'tool_result_preview' || log.type === 'file_preview')) {
       flush(idx - 1);
       segs.push({ kind: 'media_generation', mediaKind, log, idx });
     }
@@ -4924,12 +4916,6 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
         const phaseIsLastVisible = i === displaySegs.length - 1;
         const phaseIsActive = isThinking && isLast && phaseIsLastVisible;
 
-        if (seg.kind === 'workbench') {
-          const preview = getActionPreviewCandidates(seg.log, timelineLogs).findLast(item =>
-            item.type === 'tool_result_preview' && previewBelongsToAction(item, seg.log, timelineLogs));
-          return <WorkbenchChatAction key={'workbench-' + getTimelineRowIdentity(seg.log, seg.idx)}
-            log={seg.log} preview={preview} turnActive={isThinking && isLast} />;
-        }
         if (seg.kind === 'media_generation') {
           const MediaAction = seg.mediaKind === 'video' ? VideoGenerationChatAction : ImageGenerationChatAction;
           return <MediaAction key={seg.mediaKind + '-' + getTimelineRowIdentity(seg.log, seg.idx)}
