@@ -27,8 +27,6 @@
 :root .eterx-agent-overflow-menu,
 :root .eterx-theme-menu,
 :root .eterx-help-menu,
-:root .eterx-github-menu,
-:root .eterx-github-submenu,
 :root .eterx-proxy-attach-menu,
 :root .eterx-proxy-inset-menu,
 :root .eterx-proxy-runtime-model-menu,
@@ -67,8 +65,6 @@
 :root .eterx-help-menu,
 :root .eterx-chat-action-menu,
 :root .eterx-thread-switcher,
-:root .eterx-github-menu,
-:root .eterx-github-submenu,
 :root .eterx-proxy-attach-menu,
 :root .eterx-proxy-inset-menu,
 :root .eterx-sidebar-menu,
@@ -99,7 +95,7 @@
    visible so a menu is easy to scan without raising contrast everywhere. */
 :root .eterx-composer-shell :is(.eterx-status-menu-item, .eterx-agent-popout > button, .eterx-agent-popout .eterx-scrollbar button, .eterx-model-option-row > button),
 :root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"],
-:root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-work-menu-task-row, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button) {
+:root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-work-menu-task-row, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button) {
   border-radius: 11px !important;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease !important;
 }
@@ -109,7 +105,7 @@
 :root .eterx-composer-shell .eterx-model-option-row > button:is(:hover, [aria-pressed="true"], [aria-checked="true"]),
 :root .eterx-composer-shell .eterx-model-option-row[data-thinking-open="true"] > button,
 :root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"]:not(.eterx-sidebar-menu-danger):not(:disabled):not([aria-disabled="true"]):is(:hover, :focus-visible, [data-highlighted], [aria-checked="true"], [data-active="true"]),
-:root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button:not(.eterx-sidebar-menu-danger), .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button, .eterx-github-menu button, .eterx-github-submenu button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"], [aria-checked="true"], [data-active="true"]) {
+:root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button:not(.eterx-sidebar-menu-danger), .eterx-sidebar-project-menu-item, .eterx-project-menu-item:not(.eterx-project-menu-danger), .eterx-proxy-popout-item, .eterx-proxy-runtime-model-menu button):not(:disabled):is(:hover, :focus-visible, [aria-pressed="true"], [aria-checked="true"], [data-active="true"]) {
   background: var(--eterx-menu-hover) !important;
   color: var(--foreground, #f2f0ec) !important;
 }
@@ -117,7 +113,7 @@
 :root .eterx-composer-shell [data-adaptive-menu="true"] button:focus-visible,
 :root [role="menu"]:where(:not([data-project-picker], [data-sidebar-menu], .eterx-sidebar-action-menu)) [role^="menuitem"]:focus-visible,
 :root .eterx-model-thinking-popout button:focus-visible,
-:root :is(.eterx-agent-overflow-menu, .eterx-theme-menu, .eterx-help-menu, .eterx-github-menu, .eterx-github-submenu, .eterx-workspace-menu, .eterx-workspace-add-menu, .eterx-sidebar-menu, .eterx-sidebar-project-menu) button:focus-visible {
+:root :is(.eterx-agent-overflow-menu, .eterx-theme-menu, .eterx-help-menu, .eterx-workspace-menu, .eterx-workspace-add-menu, .eterx-sidebar-menu, .eterx-sidebar-project-menu) button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--foreground, #fff) 36%, transparent) !important;
   outline-offset: -2px;
 }
@@ -161,21 +157,6 @@
 :root .eterx-workspace-add-menu button,
 :root .eterx-workspace-folder-menu button {
   color: var(--foreground, #f2f0ec);
-}
-
-:root .eterx-github-menu,
-:root .eterx-github-submenu {
-  color: var(--foreground, #f2f0ec) !important;
-}
-
-:root .eterx-github-menu button,
-:root .eterx-github-submenu button {
-  color: color-mix(in srgb, var(--foreground, #fff) 84%, transparent) !important;
-}
-
-:root .eterx-github-menu button:is(:hover, :focus-visible),
-:root .eterx-github-submenu button:is(:hover, :focus-visible) {
-  color: var(--foreground, #fff) !important;
 }
 
 :root .eterx-workspace-folder-menu-heading {
@@ -357,7 +338,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-help-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-proxy-popout-item, .eterx-github-menu button, .eterx-github-submenu button) {
+  :root :is(.eterx-agent-overflow-item, .eterx-theme-menu-item, .eterx-help-menu-item, .eterx-work-menu-row, .eterx-work-menu-section-button, .eterx-workspace-menu button, .eterx-workspace-add-menu button, .eterx-workspace-folder-menu button, .eterx-sidebar-menu button, .eterx-sidebar-project-menu-item, .eterx-proxy-popout-item) {
     transition: none !important;
   }
 }

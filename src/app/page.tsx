@@ -80,12 +80,11 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { markdownComponents, normalizeMarkdownForRendering, rehypePlugins, replyRemarkPlugins } from '../components/chat/markdown-renderer';
 import { LocalFileLinkChip, decodeLocalFileHref, localAwareUrlTransform } from '../components/chat/local-file-link';
-import { Maximize2, Minimize2, AlertTriangle, CheckCircle2, ChevronDown, Sun, Moon, Clock3, Code2, GraduationCap, List, MessageSquare, Pencil, PenTool, SendHorizontal, SquarePen, Search, X, ArrowLeft, ListTodo, ChevronRight, Monitor, Terminal, GitBranch, GitCommit, PlusSquare, Check, FileCode, FileText, MoreHorizontal, Sparkles, Pin, PinOff, Archive, Split, Calendar, ExternalLink, Copy, ChevronLeft, History, RefreshCw, Plus, Pause, Play, SlidersHorizontal, ShieldCheck, Minus, ArrowUp, Mic, Power, LifeBuoy, Bug, Mail, Paperclip, Camera } from 'lucide-react';
+import { Maximize2, Minimize2, AlertTriangle, CheckCircle2, ChevronDown, Sun, Moon, Code2, GraduationCap, List, MessageSquare, Pencil, PenTool, SendHorizontal, SquarePen, Search, X, ArrowLeft, ListTodo, ChevronRight, Monitor, Terminal, PlusSquare, Check, FileCode, FileText, MoreHorizontal, Sparkles, Pin, PinOff, Archive, Split, Calendar, ExternalLink, Copy, ChevronLeft, History, RefreshCw, Plus, Pause, Play, SlidersHorizontal, ShieldCheck, Minus, ArrowUp, Mic, Power, LifeBuoy, Bug, Mail, Paperclip, Camera } from 'lucide-react';
 import { Tooltip } from '../components/ui/tooltip';
 import { WorkspacePaneVisibleContext } from '../components/ui/workspace-pane-visibility';
 import { readChatComposerAutoFocusEnabled } from '../lib/composer-focus';
 import { UsageLoadingFallback } from '../components/usage/usage-loading';
-import { safeCopyTextToClipboard } from '../components/ui/copy-button';
 import { getNativeFilePath } from '../lib/path-utils';
 import { captureProxyScreenshot, hasPendingProxyControlWrites, prepareProxyAttachments, readProxyManagerResponse, readProxyManagerSnapshot, waitForProxyControlWrites, writeProxyControl, type ProxyControlSettings, type ProxyManagerSnapshot } from '../lib/proxy-chat-client';
 import { ActivityShimmer } from '../components/ui/shimmer';
@@ -2518,20 +2517,6 @@ function DeepWorkUI() {
   );
   const attachmentRevision = useChatMediaRevision(traceLogs, selectedQueuedFollowUps);
   const { items: chatMedia, error: chatMediaError, retry: retryChatMedia } = useChatMedia(activeChatId, attachmentRevision, workPanelOpen);
-  const [isHeaderGitRepo, setIsHeaderGitRepo] = useState(false);
-  const [githubDropdownOpen, setGithubDropdownOpen] = useState(false);
-  const githubDropdownRef = useRef<HTMLDivElement | null>(null);
-  const githubTriggerRef = useRef<HTMLButtonElement>(null);
-  const [recentCommits, setRecentCommits] = useState<Array<{ hash: string; msg: string }>>([]);
-  const [gitStatusList, setGitStatusList] = useState<Array<{ status: string; path: string }>>([]);
-  const [hoveredSubmenu, setHoveredSubmenu] = useState<'branch' | 'commits' | 'status' | null>(null);
-  const [isCommitsLoading, setIsCommitsLoading] = useState(false);
-  const [currentBranch, setCurrentBranch] = useState('safe-hardening');
-  const [branchSearch, setBranchSearch] = useState('');
-  const [gitBranches, setGitBranches] = useState(['main', 'safe-hardening']);
-  const [isCreatingBranch, setIsCreatingBranch] = useState(false);
-  const [newBranchName, setNewBranchName] = useState('');
-  const [gitError, setGitError] = useState<string | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isUsageOpen, setIsUsageOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
@@ -2594,7 +2579,7 @@ function DeepWorkUI() {
   }, [sideWorkspaceOpen]);
   const [firstTaskSessionStartedAt] = useState(Date.now);
   const showHeaderPrompts = startupReady && activeView === 'chat' && documentVisible && !workspaceControls.expanded
-    && !isUsageOpen && !isSettingsOpen && !feedbackOpen && !githubDropdownOpen;
+    && !isUsageOpen && !isSettingsOpen && !feedbackOpen;
   const { open: firstTaskPromptOpen, recordCompletion: recordFirstTaskCompletion, dismiss: dismissFirstTaskPrompt } = useFirstTaskPrompt(
     showHeaderPrompts && canUseMonitor,
   );
@@ -2630,105 +2615,6 @@ function DeepWorkUI() {
   }, [startupReady, requestComposerFocus]);
   const isNetworkPaused = false;
 
-  // Poll Git repository status, active branch, and list of branches
-  useEffect(() => {
-    let active = true;
-    let checkInFlight = false;
-    const checkGitStatus = () => {
-      if (checkInFlight) return;
-      if (!activeWorkspacePath) {
-        if (active) {
-          setIsHeaderGitRepo(false);
-          setCurrentBranch('main');
-          setGitBranches(previous => (
-            previous.length === 1 && previous[0] === 'main'
-              ? previous
-              : ['main']
-          ));
-        }
-        return;
-      }
-      checkInFlight = true;
-      const workspacePathAtCheck = activeWorkspacePath;
-
-      // Get current active branch name
-      fetch('/api/code/execute', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: 'git branch --show-current', cwd: workspacePathAtCheck }),
-      })
-        .then(r => r.json())
-        .then(data => {
-          if (!active || activeWorkspacePath !== workspacePathAtCheck) return;
-          if (data.stdout?.trim() && !data.stdout.includes('Sandbox') && !data.stdout.includes(' ') && !data.stdout.includes('error:')) {
-            const activeBranch = data.stdout.trim();
-            setCurrentBranch(activeBranch);
-            setIsHeaderGitRepo(true);
-
-            // Get all local branches
-            return fetch('/api/code/execute', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ command: 'git branch', cwd: workspacePathAtCheck }),
-            })
-              .then(r2 => r2.json())
-              .then(data2 => {
-                if (!active || activeWorkspacePath !== workspacePathAtCheck) return;
-                if (data2.stdout) {
-                  const list = data2.stdout
-                    .split('\n')
-                    .map((b: string) => {
-                      let cleaned = b.trim();
-                      if (cleaned.startsWith('*')) {
-                        cleaned = cleaned.substring(1).trim();
-                      }
-                      return cleaned;
-                    })
-                    .filter((b: string) => {
-                      return b && !b.includes(' ') && !b.includes('Sandbox') && !b.includes('error:') && !b.includes('fatal:');
-                    });
-                  if (list.length > 0) {
-                    setGitBranches(previous => (
-                      previous.length === list.length && previous.every((branch, index) => branch === list[index])
-                        ? previous
-                        : list
-                    ));
-                  }
-                }
-              })
-              .catch(() => { });
-          } else {
-            setIsHeaderGitRepo(false);
-            setCurrentBranch('main');
-          }
-        })
-        .catch(() => {
-          if (!active || activeWorkspacePath !== workspacePathAtCheck) return;
-          setIsHeaderGitRepo(false);
-          setCurrentBranch('main');
-        })
-        .finally(() => { checkInFlight = false; });
-    };
-
-    const checkGitStatusWhenVisible = () => {
-      if (!isAppVisible()) return;
-      checkGitStatus();
-    };
-    checkGitStatusWhenVisible();
-    // A repository status refresh starts two shell commands. Refresh promptly
-    // when the app regains focus, with a quiet safety cadence while visible,
-    // instead of waking the disk and server every four seconds forever.
-    const interval = setInterval(checkGitStatusWhenVisible, 15000);
-    window.addEventListener('focus', checkGitStatusWhenVisible);
-    const stopVisibility = subscribeAppVisibility(checkGitStatusWhenVisible);
-    return () => {
-      active = false;
-      clearInterval(interval);
-      window.removeEventListener('focus', checkGitStatusWhenVisible);
-      stopVisibility();
-    };
-  }, [activeWorkspacePath]);
-
   // In compact desktop windows the sidebar becomes an overlay at 960px.
   // Close it automatically at the same boundary so the workspace never opens
   // underneath a modal-width navigation panel.
@@ -2759,8 +2645,6 @@ function DeepWorkUI() {
       setHeaderMenuOpen(false);
       setChatActionMenuOpen(false);
       setIsEditingChatTitle(false);
-      setGithubDropdownOpen(false);
-      setHoveredSubmenu(null);
       setHeaderSearchOpen(false);
       setHeaderSearchQuery("");
     }
@@ -16534,111 +16418,6 @@ function DeepWorkUI() {
         : activeTurnTraceLogs.includes(workPanelPlan)
   );
 
-  const handleCheckoutBranch = async (branchName: string) => {
-    setGitError(null);
-    setCurrentBranch(branchName);
-
-    if (activeWorkspacePath) {
-      try {
-        const response = await fetch('/api/code/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command: `git checkout ${ branchName }`, cwd: activeWorkspacePath }),
-        });
-        const data = await response.json();
-        if (data.stderr && data.stderr.includes('error:')) {
-          setGitError(data.stderr);
-        }
-      } catch (err) {
-        console.error('Failed to checkout branch:', err);
-      }
-    }
-  };
-
-  const handleCreateBranchSubmit = async () => {
-    if (!newBranchName.trim()) return;
-    setGitError(null);
-    const newName = newBranchName.trim();
-    setCurrentBranch(newName);
-
-    if (activeWorkspacePath) {
-      try {
-        const response = await fetch('/api/code/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ command: `git checkout -b ${ newName }`, cwd: activeWorkspacePath }),
-        });
-        const data = await response.json();
-        if (data.stderr && data.stderr.includes('error:')) {
-          setGitError(data.stderr);
-        }
-      } catch (err) {
-        console.error('Failed to create branch:', err);
-      }
-    }
-
-    setGitBranches(previous => previous.includes(newName) ? previous : [...previous, newName]);
-
-    setIsCreatingBranch(false);
-    setNewBranchName('');
-    setHoveredSubmenu(null);
-  };
-
-  const loadRecentCommits = useCallback(() => {
-    if (!activeWorkspacePath) return;
-    setIsCommitsLoading(true);
-    fetch('/api/code/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'git log -n 5 --oneline', cwd: activeWorkspacePath }),
-    })
-      .then(r => r.json())
-      .then(data => {
-        if (data.stdout) {
-          const parsed = data.stdout
-            .split('\n')
-            .filter(Boolean)
-            .map((line: string) => {
-              const parts = line.split(' ');
-              const hash = parts[0];
-              const msg = parts.slice(1).join(' ');
-              return { hash, msg };
-            });
-          setRecentCommits(parsed);
-        }
-        setIsCommitsLoading(false);
-      })
-      .catch(() => {
-        setIsCommitsLoading(false);
-      });
-  }, [activeWorkspacePath]);
-
-  const loadGitStatus = useCallback(() => {
-    if (!activeWorkspacePath) return;
-    fetch('/api/code/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'git status -s', cwd: activeWorkspacePath }),
-    })
-      .then(r => r.json())
-      .then(data => {
-        if (data.stdout) {
-          const parsed = data.stdout
-            .split('\n')
-            .filter(Boolean)
-            .map((line: string) => {
-              const status = line.substring(0, 2).trim();
-              const path = line.substring(3).trim();
-              return { status, path };
-            });
-          setGitStatusList(parsed);
-        } else {
-          setGitStatusList([]);
-        }
-      })
-      .catch(() => setGitStatusList([]));
-  }, [activeWorkspacePath]);
-
   const petMonitorTitle = useMemo(() => {
     const activeChat = activeChatId ? chats.find(chat => chat.id === activeChatId) : null;
     if (activeChat?.title && !isDefaultChatTitle(activeChat.title)) return activeChat.title;
@@ -17381,233 +17160,6 @@ function DeepWorkUI() {
               )}
 
               <div className="flex shrink-0 items-center gap-1 pointer-events-auto [-webkit-app-region:no-drag] ml-auto">
-                {canUseMonitor && isHeaderGitRepo && (
-                  <div className="relative group">
-                    <button
-                      ref={githubTriggerRef}
-                      type="button"
-                      aria-label={`Git branch ${ currentBranch }`}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (firstTaskPromptOpen) dismissFirstTaskPrompt();
-                        setGithubDropdownOpen(!githubDropdownOpen);
-                        closeWorkPanel();
-                      }}
-                      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent bg-transparent text-[var(--sidebar-muted-text)] transition-colors duration-150 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] focus-visible:outline-hidden ${ githubDropdownOpen ? 'text-white bg-[var(--sidebar-toggle-hover-bg)]' : '' }`}
-                    >
-                      <svg viewBox="0 0 16 16" className="h-[17px] w-[17px] fill-current">
-                        <path fillRule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
-                      </svg>
-                    </button>
-                    {/* Tooltip on hover */}
-                    {!githubDropdownOpen && (
-                      <div className="absolute right-0 top-[calc(100%+8px)] hidden group-hover:block z-[90] bg-[#1E1E1E]/95 border border-white/[0.08] backdrop-blur-xl rounded-md px-2 py-1 text-[11px] font-semibold text-white/90 whitespace-nowrap shadow-none select-none pointer-events-none">
-                        Branch: {currentBranch}
-                      </div>
-                    )}
-                    <AnimatePresence>
-                      {githubDropdownOpen && (
-                        <>
-                          <div className="fixed inset-0 z-40" onClick={() => { setGithubDropdownOpen(false); setHoveredSubmenu(null); }} />
-                          <motion.div
-                            ref={githubDropdownRef}
-                            initial={{ opacity: 0, y: 8, scale: 0.98 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
-                            exit={{ opacity: 0, y: 8, scale: 0.98 }}
-                            transition={{ duration: 0.15, ease: "easeOut" }}
-                            className="eterx-github-menu absolute right-0 top-[calc(100%+10px)] z-50 flex w-[236px] flex-col rounded-xl border border-white/[0.08] bg-[#1A1A1A]/95 backdrop-blur-2xl p-1.5 shadow-none text-[#F4F1EA]"
-                            onClick={(e) => e.stopPropagation()}
-
-                          >
-                            <div
-                              className="eterx-git-section-label"
-
-                            >
-                              Git Workspace
-                            </div>
-
-                            {/* Branch Selection (Submenu) */}
-                            <div className="relative">
-                              <button
-                                type="button"
-                                className={`eterx-git-menu-row w-full text-left px-2.5 py-1.5 text-[12px] font-semibold rounded-lg transition-all flex items-center justify-between ${ hoveredSubmenu === 'branch' ? 'text-white bg-white/5' : 'text-white/75 hover:text-white hover:bg-white/5' }`}
-                                aria-expanded={hoveredSubmenu === 'branch'}
-                                onClick={() => setHoveredSubmenu(previous => previous === 'branch' ? null : 'branch')}
-
-                              >
-                                <div className="flex min-w-0 flex-1 items-center gap-2 pr-2">
-                                  <GitBranch className="h-3.5 w-3.5 text-white/75" />
-                                  <span className="eterx-git-branch-label">Branch</span><span className="eterx-git-branch-name" title={currentBranch}>{currentBranch}</span>
-                                </div>
-                                <ChevronDown className="h-3.5 w-3.5 text-white/40" />
-                              </button>
-                            </div>
-
-                            {/* Create Branch Form */}
-                            {isCreatingBranch ? (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  handleCreateBranchSubmit();
-                                }}
-                                className="eterx-git-branch-form flex items-center gap-2 border border-white/10 rounded-lg px-2.5 py-1 bg-white/[0.02] mt-1 mx-0.5"
-
-                              >
-                                <GitBranch className="h-3.5 w-3.5 text-white/50" />
-                                <input
-                                  autoFocus
-                                  value={newBranchName}
-                                  onChange={(e) => setNewBranchName(e.target.value)}
-                                  placeholder="Branch name..."
-                                  className="bg-transparent text-[12px] text-white placeholder-white/30 outline-hidden w-full font-medium"
-                                  onBlur={() => {
-                                    if (!newBranchName.trim()) {
-                                      setIsCreatingBranch(false);
-                                    }
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      setIsCreatingBranch(false);
-                                      setNewBranchName('');
-                                    }
-                                  }}
-                                />
-                              </form>
-                            ) : (
-                              <button
-                                type="button"
-                                className="eterx-git-menu-row w-full text-left px-2.5 py-1.5 text-[12px] font-semibold text-white/75 hover:text-white hover:bg-white/5 rounded-lg transition-all flex items-center gap-2"
-
-                                onClick={() => {
-                                  setIsCreatingBranch(true);
-                                  setNewBranchName('');
-                                }}
-                              >
-                                <Plus className="h-3.5 w-3.5 text-white/75" />
-                                <span>Create Branch</span>
-                              </button>
-                            )}
-
-                            <div className="h-px bg-white/[0.06] my-1.5 mx-1" />
-
-                            {/* Recent Commits (Submenu Button) */}
-                            <div className="relative">
-                              <button
-                                type="button"
-                                className={`eterx-git-menu-row w-full text-left px-2.5 py-1.5 text-[12px] font-semibold rounded-lg transition-all flex items-center justify-between ${ hoveredSubmenu === 'commits' ? 'text-white bg-white/5' : 'text-white/75 hover:text-white hover:bg-white/5' }`}
-                                aria-expanded={hoveredSubmenu === 'commits'}
-                                onClick={() => { setHoveredSubmenu(previous => previous === 'commits' ? null : 'commits'); loadRecentCommits(); }}
-
-                              >
-                                <div className="flex items-center gap-2">
-                                  <Clock3 className="h-3.5 w-3.5" />
-                                  <span>Recent Commits</span>
-                                </div>
-                                <ChevronDown className="h-3.5 w-3.5 text-white/40" />
-                              </button>
-                            </div>
-
-                            {/* Floating Side Submenu Panel */}
-                            <AnimatePresence>
-                              {hoveredSubmenu && (
-                                <motion.div
-                                  initial={{ opacity: 0, x: 6, scale: 0.98 }}
-                                  animate={{ opacity: 1, x: 0, scale: 1 }}
-                                  exit={{ opacity: 0, x: 6, scale: 0.98 }}
-                                  transition={{ duration: 0.15, ease: "easeOut" }}
-
-
-                                  className="eterx-github-submenu relative flex w-[245px] flex-col rounded-xl border border-white/[0.08] bg-[#1A1A1A]/95 backdrop-blur-2xl p-1.5 shadow-none text-[#F4F1EA] pointer-events-auto"
-                                >
-                                  {hoveredSubmenu === 'branch' && (
-                                    <>
-                                      <div className="eterx-git-section-label">
-                                        Select Branch
-                                      </div>
-                                      <div className="flex flex-col gap-0.5 max-h-[220px] overflow-y-auto eterx-scrollbar">
-                                        {(gitBranches.includes(currentBranch) ? gitBranches : [...gitBranches, currentBranch]).map(branch => {
-                                          const isCurrent = branch === currentBranch;
-                                          return (
-                                            <button
-                                              key={branch}
-                                              type="button"
-                                              className={`eterx-git-menu-row group/item flex items-center justify-between px-2.5 py-1.5 text-[12px] font-semibold rounded-lg transition-colors leading-none ${ isCurrent ? 'bg-white/[0.08] text-white' : 'text-white/60 hover:text-white hover:bg-white/5' }`}
-                                              onClick={() => {
-                                                handleCheckoutBranch(branch);
-                                                setGithubDropdownOpen(false);
-                                                setHoveredSubmenu(null);
-                                              }}
-                                            >
-                                              <span className="truncate pr-1 text-left">{branch}</span>
-                                              {isCurrent && <Check className="h-3 w-3 shrink-0" />}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    </>
-                                  )}
-
-                                  {hoveredSubmenu === 'commits' && (
-                                    <>
-                                      <div className="px-2.5 py-1 flex items-center justify-between mb-1 select-none">
-                                        <span className="eterx-git-section-label">
-                                          Commit History
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            loadRecentCommits();
-                                          }}
-                                          className="p-1 rounded-sm hover:bg-white/5 text-white/40 hover:text-white transition-colors"
-                                          title="Refresh commits"
-                                        >
-                                          <RefreshCw className={`h-3 w-3 ${ isCommitsLoading ? 'animate-spin' : '' }`} />
-                                        </button>
-                                      </div>
-
-                                      {isCommitsLoading ? (
-                                        <div className="flex flex-col items-center justify-center py-6 select-none">
-                                          <RefreshCw className="h-4 w-4 animate-spin text-white/40" />
-                                          <span className="text-[10px] text-white/30 mt-2 font-medium">Loading commits...</span>
-                                        </div>
-                                      ) : recentCommits.length === 0 ? (
-                                        <div className="px-2.5 py-2 text-[11px] text-white/40 font-medium text-center">No commits found</div>
-                                      ) : (
-                                        <div className="flex flex-col gap-0.5 max-h-[220px] overflow-y-auto eterx-scrollbar">
-                                          {recentCommits.map((c, idx) => (
-                                            <button
-                                              key={idx}
-                                              type="button"
-                                              onClick={async () => {
-                                                const didCopy = await safeCopyTextToClipboard(c.hash);
-                                                if (didCopy) alert(`Copied hash ${ c.hash } to clipboard!`);
-                                              }}
-                                              className="eterx-git-menu-row text-left px-2 py-1.5 rounded-lg hover:bg-white/5 transition-all flex items-center gap-2"
-                                              title="Click to copy hash"
-                                            >
-                                              <span className="text-[10px] font-mono font-bold text-white/50 bg-white/[0.04] px-1.5 py-0.5 rounded-sm border border-white/[0.06] shrink-0 leading-none">
-                                                {c.hash}
-                                              </span>
-                                              <span className="text-[11.5px] text-white/80 truncate font-semibold flex-1 leading-none">
-                                                {c.msg}
-                                              </span>
-                                            </button>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </>
-                                  )}
-                                </motion.div>
-                              )}
-                            </AnimatePresence>
-                          </motion.div>
-                        </>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                )}
                 {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} onOpenTrackerIssue={openTrackerIssue} />}
                 {canUseMonitor && activeChatId && <WorkspaceWorkbenchSync key={activeChatId} chatId={activeChatId} owner={terminalChatId} />}
                 {canUseMonitor && (
@@ -17642,7 +17194,7 @@ function DeepWorkUI() {
                     <button ref={workPanelTriggerRef} type="button" aria-label="Work Panel" aria-expanded={workPanelOpen}
                       aria-controls={workPanelOpen ? 'eterx-chat-work-panel' : undefined}
                       className="eterx-header-icon-button eterx-work-panel-toggle flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-                      onClick={() => { setGithubDropdownOpen(false); setWorkPanel(workPanelOpen || !activeChatId ? null : { owner: activeChatId, revealAgents: false }); }}
+                      onClick={() => { setWorkPanel(workPanelOpen || !activeChatId ? null : { owner: activeChatId, revealAgents: false }); }}
                       onKeyDown={event => { if (event.key === 'Escape' && workPanelOpen) { event.stopPropagation(); closeWorkPanel(true); } }}>
                       <ListTodo size={17} strokeWidth={1.85} aria-hidden="true" />
                     </button>
@@ -17655,7 +17207,7 @@ function DeepWorkUI() {
                 onOpenProviderSettings={provider => openSettingsWindow('subscription', provider)}
                 onDismiss={dismissFirstTaskPrompt}
                 onFeedback={openFeedback}
-                restoreFocus={() => (githubTriggerRef.current ?? workPanelTriggerRef.current)?.focus({ preventScroll: true })}
+                restoreFocus={() => workPanelTriggerRef.current?.focus({ preventScroll: true })}
               />
             </div>
 
@@ -18348,7 +17900,6 @@ function DeepWorkUI() {
                         headerSearchOpen,
                         headerMenuOpen,
                         chatActionMenuOpen,
-                        githubDropdownOpen,
                         hasTopbarMenu: activeTopbarMenu !== null,
                         hasFocusQuestion: Boolean(focusQuestionTarget),
                         sideWorkspaceExpanded,

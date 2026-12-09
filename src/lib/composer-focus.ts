@@ -10,7 +10,6 @@ export interface ChatComposerAutoFocusVisibility {
   headerSearchOpen: boolean;
   headerMenuOpen: boolean;
   chatActionMenuOpen: boolean;
-  githubDropdownOpen: boolean;
   hasTopbarMenu: boolean;
   hasFocusQuestion: boolean;
   sideWorkspaceExpanded: boolean;
@@ -31,7 +30,6 @@ export function readChatComposerAutoFocusEnabled(
     !visibility.headerSearchOpen &&
     !visibility.headerMenuOpen &&
     !visibility.chatActionMenuOpen &&
-    !visibility.githubDropdownOpen &&
     !visibility.hasTopbarMenu &&
     !visibility.hasFocusQuestion &&
     !visibility.sideWorkspaceExpanded
