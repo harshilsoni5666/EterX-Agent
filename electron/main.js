@@ -836,13 +836,13 @@ function scheduleAutomaticDesktopUpdateCheck() {
   if (!desktopAutoUpdater || !desktopUpdateChecksAreActive()) return;
   if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise || desktopUpdateInstallPromise || desktopUpdateState.downloadReady ||
     ['downloading', 'ready', 'installing'].includes(desktopUpdateState.status)) return;
-  if (!desktopUpdateNextCheckAt) desktopUpdateNextCheckAt = Date.now() + 8_000;
+  if (!desktopUpdateNextCheckAt) desktopUpdateNextCheckAt = Date.now() + 1_000;
   publishDesktopUpdateState({ nextCheckAt: new Date(desktopUpdateNextCheckAt).toISOString() });
   desktopUpdateCheckTimer = setTimeout(() => {
     desktopUpdateCheckTimer = null;
     if (!desktopUpdateChecksAreActive()) return;
     void performDesktopUpdateCheck({ silent: true });
-  }, Math.max(1_000, desktopUpdateNextCheckAt - Date.now()));
+  }, Math.max(500, desktopUpdateNextCheckAt - Date.now()));
   desktopUpdateCheckTimer.unref?.();
 }
 
@@ -1365,6 +1365,11 @@ function initializeDesktopUpdates() {
       error: (message) => logToFile(`[update:client:error] ${String(message ?? '')}`),
       debug: (message) => logToFile(`[update:client:debug] ${String(message ?? '')}`),
     };
+    const { enhanceUpdaterDownloadPipeline } = require('./update-http-executor');
+    enhanceUpdaterDownloadPipeline(desktopAutoUpdater, {
+      updaterRequire,
+      logger: desktopAutoUpdater.logger,
+    });
 
     desktopAutoUpdater.on('checking-for-update', () => {
       if (desktopUpdateCheckSilent || desktopUpdateState.availableVersion) return;
@@ -1423,14 +1428,21 @@ function initializeDesktopUpdates() {
       desktopUpdateDownloadActivityAt = Date.now();
       const rawPercent = Number(progress?.percent);
       const percent = Math.max(0, Math.min(100, Number.isFinite(rawPercent) ? rawPercent : 0));
+      const transferred = Math.max(0, Number(progress?.transferred) || 0);
+      const total = Math.max(0, Number(progress?.total) || 0) || desktopUpdateState.total || 0;
+      const bytesPerSecond = Math.max(0, Number(progress?.bytesPerSecond) || 0);
       publishDesktopUpdateState({
         status: 'downloading',
         percent,
-        transferred: Math.max(0, Number(progress?.transferred) || 0),
-        total: Math.max(0, Number(progress?.total) || 0),
-        bytesPerSecond: Math.max(0, Number(progress?.bytesPerSecond) || 0),
+        transferred,
+        total,
+        bytesPerSecond,
         downloadReady: false,
-        message: percent >= 100 ? 'Download complete. Verifying the update package...' : `Downloading update - ${Math.round(percent)}%`,
+        message: percent >= 100
+          ? 'Download complete. Verifying the update package...'
+          : transferred > 0
+            ? `Downloading update - ${Math.round(percent)}%`
+            : `Connecting to release server${desktopUpdateState.availableVersion ? ` for EterX ${desktopUpdateState.availableVersion}` : ''}...`,
       });
     });
     desktopAutoUpdater.on('update-downloaded', (info) => {
@@ -4423,7 +4435,7 @@ ipcMain.handle('desktop-update-download', async () => {
       desktopUpdateDownloadActivityAt = Date.now();
       return;
     }
-    if (Date.now() - desktopUpdateDownloadActivityAt > 5 * 60_000) {
+    if (Date.now() - desktopUpdateDownloadActivityAt > 3 * 60_000) {
       stalled = true;
       clearDesktopUpdateDownloadWatchdog();
       desktopUpdateDownloadCancellation?.cancel();

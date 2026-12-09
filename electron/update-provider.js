@@ -18,29 +18,109 @@ function createDesktopUpdateProvider(updaterEntry) {
     }
 
     createRequestOptions(url, headers) {
-      return { ...super.createRequestOptions(url, headers), timeout: 20_000 };
+      return { ...super.createRequestOptions(url, headers), timeout: 15_000 };
     }
 
-    async withReleaseHighlights(info, parentCancellation) {
-      if (this.releaseHighlightsCache.has(info.tag)) {
-        return { ...info, releaseHighlights: this.releaseHighlightsCache.get(info.tag) };
+    async fetchReleaseHighlights(tag, version, parentCancellation) {
+      if (this.releaseHighlightsCache.has(tag)) {
+        return this.releaseHighlightsCache.get(tag);
       }
       const cancellation = new CancellationToken(parentCancellation);
       const deadline = setTimeout(() => cancellation.cancel(), 4_000);
       deadline.unref?.();
       try {
-        const url = new URL(this.getBaseDownloadPath(info.tag, 'release-notes.json'), this.baseUrl);
+        const url = new URL(this.getBaseDownloadPath(tag, 'release-notes.json'), this.baseUrl);
         const raw = await this.httpRequest(url, { Accept: 'application/octet-stream' }, cancellation);
-        if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_RELEASE_NOTES_BYTES) return info;
-        const releaseHighlights = normalizeReleaseNotes(JSON.parse(raw), info.version);
-        if (!releaseHighlights) return info;
+        if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_RELEASE_NOTES_BYTES) return null;
+        const releaseHighlights = normalizeReleaseNotes(JSON.parse(raw), version);
+        if (!releaseHighlights) return null;
         if (this.releaseHighlightsCache.size >= 4) this.releaseHighlightsCache.clear();
-        this.releaseHighlightsCache.set(info.tag, releaseHighlights);
-        return { ...info, releaseHighlights };
+        this.releaseHighlightsCache.set(tag, releaseHighlights);
+        return releaseHighlights;
       } catch {
         // Notes are optional for old releases. Missing/slow content must never
         // prevent a verified application update from becoming available.
-        return info;
+        return null;
+      } finally {
+        clearTimeout(deadline);
+        cancellation.dispose();
+      }
+    }
+
+    async withReleaseHighlights(info, parentCancellation, prestartedHighlights = null) {
+      const releaseHighlights = await (
+        prestartedHighlights || this.fetchReleaseHighlights(info.tag, info.version, parentCancellation)
+      );
+      return releaseHighlights ? { ...info, releaseHighlights } : info;
+    }
+
+    async resolveAssetSize(url, parentCancellation) {
+      if (typeof this.executor?.createRequest !== 'function') return undefined;
+      const cancellation = new CancellationToken(parentCancellation);
+      const deadline = setTimeout(() => cancellation.cancel(), 3_000);
+      deadline.unref?.();
+      try {
+        return await new Promise((resolve) => {
+          let settled = false;
+          let currentRequest = null;
+          const finish = (size) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(deadline);
+            resolve(size);
+          };
+          cancellation.onCancel?.(() => {
+            try { currentRequest?.abort?.(); } catch { }
+            finish(undefined);
+          });
+          const sendHead = (targetUrl, redirectsLeft) => {
+            if (cancellation.cancelled) return finish(undefined);
+            const requestOptions = this.createRequestOptions(targetUrl, { Accept: '*/*' });
+            requestOptions.method = 'HEAD';
+            requestOptions.redirect = 'manual';
+            requestOptions.timeout = 3_000;
+            let request;
+            try {
+              request = this.executor.createRequest(requestOptions, (response) => {
+                const code = Number(response?.statusCode || 0);
+                const location = response?.headers?.location;
+                if (code >= 300 && code < 400 && location && redirectsLeft > 0) {
+                  response.resume?.();
+                  try { request.abort?.(); } catch { }
+                  sendHead(new URL(Array.isArray(location) ? location[0] : location, targetUrl), redirectsLeft - 1);
+                  return;
+                }
+                response?.resume?.();
+                const rawLength = Array.isArray(response?.headers?.['content-length'])
+                  ? response.headers['content-length'][0]
+                  : response?.headers?.['content-length'];
+                const parsed = Number(rawLength);
+                finish(code >= 200 && code < 300 && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined);
+              });
+            } catch {
+              finish(undefined);
+              return;
+            }
+            if (!request) return finish(undefined);
+            currentRequest = request;
+            if (typeof request.on === 'function') {
+              request.on('redirect', (_code, _method, redirectUrl) => {
+                try { request.abort?.(); } catch { }
+                if (redirectsLeft <= 0) {
+                  finish(undefined);
+                  return;
+                }
+                sendHead(new URL(redirectUrl, targetUrl), redirectsLeft - 1);
+              });
+              request.on('error', () => finish(undefined));
+              request.on('abort', () => finish(undefined));
+            }
+            request.end?.();
+          };
+          sendHead(url, 5);
+        });
+      } catch {
+        return undefined;
       } finally {
         clearTimeout(deadline);
         cancellation.dispose();
@@ -62,6 +142,17 @@ function createDesktopUpdateProvider(updaterEntry) {
         if (!semver.gt(version, this.updater.currentVersion)) {
           return { tag, version, files: [] };
         }
+
+        // Start optional release-notes lookup concurrently with channel metadata
+        // so slow/404 notes never add sequential latency to update availability.
+        const releaseHighlightsPromise = this.fetchReleaseHighlights(tag, version, cancellation);
+        const attachFileSize = async (file) => {
+          if (Number.isFinite(Number(file.size)) && Number(file.size) > 0) {
+            return { ...file, size: Number(file.size) };
+          }
+          const resolvedSize = await this.resolveAssetSize(assetUrl(file.url), cancellation);
+          return resolvedSize ? { ...file, size: resolvedSize } : file;
+        };
 
         const platform = this.runtimeOptions.platform;
         const architecture = process.arch;
@@ -97,9 +188,11 @@ function createDesktopUpdateProvider(updaterEntry) {
             ? file.sha2.toLowerCase()
             : undefined;
           if (!sha512 && !sha2) throw pending();
+          const parsedSize = Number(file.size);
+          const size = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : undefined;
           // electron-updater prefers SHA-512 when present; never pass an invalid
           // value that would mask a valid SHA-256 checksum and break downloads.
-          return { ...file, url, sha512, sha2 };
+          return { ...file, url, sha512, sha2, ...(size ? { size } : {}) };
         };
         const pending = () => Object.assign(
           new Error(`EterX ${version} is published, but its verified ${os} ${architecture} update package is not ready yet. EterX will try again automatically.`),
@@ -124,7 +217,20 @@ function createDesktopUpdateProvider(updaterEntry) {
           const file = names.map(name => candidates.find(candidate => candidate.url === name)).find(Boolean);
           if (!file) throw pending();
           this.updater.disableDifferentialDownload = !file.sha512;
-          return await this.withReleaseHighlights({ ...metadata, tag, version, files: [file], path: file.url, sha512: file.sha512, sha2: file.sha2 }, cancellation);
+          const [sizedFile, releaseHighlights] = await Promise.all([
+            attachFileSize(file),
+            releaseHighlightsPromise,
+          ]);
+          const result = {
+            ...metadata,
+            tag,
+            version,
+            files: [sizedFile],
+            path: sizedFile.url,
+            sha512: sizedFile.sha512,
+            sha2: sizedFile.sha2,
+          };
+          return releaseHighlights ? { ...result, releaseHighlights } : result;
         }
 
         // Older releases may have native installers and the official manifest
@@ -146,7 +252,12 @@ function createDesktopUpdateProvider(updaterEntry) {
         const file = names.map(name => files.find(candidate => candidate.url === name)).find(Boolean);
         if (!file || files.some(candidate => candidate.url === file.url && candidate.sha2 !== file.sha2)) throw pending();
         this.updater.disableDifferentialDownload = true;
-        return await this.withReleaseHighlights({ tag, version, files: [file], releaseName: `EterX ${version}` }, cancellation);
+        const [sizedFile, releaseHighlights] = await Promise.all([
+          attachFileSize(file),
+          releaseHighlightsPromise,
+        ]);
+        const result = { tag, version, files: [sizedFile], releaseName: `EterX ${version}` };
+        return releaseHighlights ? { ...result, releaseHighlights } : result;
       } catch (error) {
         if (cancellation.cancelled) {
           throw Object.assign(new Error('The release host took too long to respond. Try again shortly.'), { code: 'ETIMEDOUT' });

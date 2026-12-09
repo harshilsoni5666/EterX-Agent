@@ -615,6 +615,20 @@ const formatUpdateBytes = (value?: number) => {
   return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${unit}`;
 };
 
+const formatUpdateEta = (transferred = 0, total = 0, bytesPerSecond = 0) => {
+  const remaining = Math.max(0, Number(total) - Number(transferred));
+  const rate = Number(bytesPerSecond) || 0;
+  if (remaining <= 0 || rate <= 0) return '';
+  const seconds = Math.max(1, Math.round(remaining / rate));
+  if (seconds < 60) return `${seconds}s left`;
+  const minutes = Math.floor(seconds / 60);
+  const remSeconds = seconds % 60;
+  if (minutes < 60) return remSeconds > 0 ? `${minutes}m ${remSeconds}s left` : `${minutes}m left`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0 ? `${hours}h ${remMinutes}m left` : `${hours}h left`;
+};
+
 type RuntimeSettingsSnapshot = {
   apiKeys: Record<string, string>;
   liveApiKeys?: Record<string, string>;
@@ -5541,6 +5555,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <span aria-hidden="true">|</span>
                               <span>{updateState.platform === 'win32' ? 'Windows' : updateState.platform === 'darwin' ? 'macOS' : updateState.platform === 'linux' ? 'Linux' : 'Desktop'} {updateState.architecture || ''}</span>
                               {updateState.packageType && <><span aria-hidden="true">|</span><span>{updateState.packageType}</span></>}
+                              {updateState.availableVersion && Number(updateState.total) > 0 && (
+                                <><span aria-hidden="true">|</span><span>{formatUpdateBytes(updateState.total)}</span></>
+                              )}
                               <span aria-hidden="true">|</span>
                               <span>{updateState.automaticChecks === false ? 'Manual checks' : 'Silent automatic checks'}</span>
                             </div>
@@ -5556,10 +5573,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]" role="progressbar" aria-label="Update download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(updateState.percent)}>
                                   <div className="h-full rounded-full bg-[#168eea] transition-[width] duration-300" style={{ width: `${Math.max(0, Math.min(100, updateState.percent))}%` }} />
                                 </div>
-                                {Boolean(updateState.transferred || updateState.total || updateState.bytesPerSecond) && (
+                                {Boolean(updateState.status === 'downloading' || updateState.transferred || updateState.total || updateState.bytesPerSecond) && (
                                   <div className="mt-2 flex justify-between text-[11px] text-[#5E5E5E]">
                                     <span>{formatUpdateBytes(updateState.transferred)}{updateState.total ? ` / ${formatUpdateBytes(updateState.total)}` : ''}</span>
-                                    <span>{updateState.bytesPerSecond ? `${formatUpdateBytes(updateState.bytesPerSecond)}/s` : updateState.status === 'ready' || updateState.status === 'installing' ? 'Download verified' : ''}</span>
+                                    <span>
+                                      {updateState.bytesPerSecond
+                                        ? [
+                                            `${formatUpdateBytes(updateState.bytesPerSecond)}/s`,
+                                            updateState.status === 'downloading' ? formatUpdateEta(updateState.transferred, updateState.total, updateState.bytesPerSecond) : '',
+                                          ].filter(Boolean).join(' · ')
+                                        : updateState.status === 'ready' || updateState.status === 'installing'
+                                          ? 'Download verified'
+                                          : updateState.status === 'downloading'
+                                            ? (updateState.percent >= 100 ? 'Verifying…' : 'Connecting…')
+                                            : ''}
+                                    </span>
                                   </div>
                                 )}
                               </div>
@@ -5579,7 +5607,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               updateState.status === 'error' && Boolean(updateState.availableVersion) && !updateState.downloadReady
                             ) ? (
                               <SoftButton disabled={Boolean(updateActionPending) || updateState.checking} onClick={() => void runUpdateAction('downloadUpdate')}>
-                                {updateState.status === 'error' ? 'Retry download' : `Download EterX ${updateState.availableVersion}`}
+                                {updateState.status === 'error'
+                                  ? 'Retry download'
+                                  : Number(updateState.total) > 0
+                                    ? `Download EterX ${updateState.availableVersion} (${formatUpdateBytes(updateState.total)})`
+                                    : `Download EterX ${updateState.availableVersion}`}
                               </SoftButton>
                             ) : (
                               <SoftButton
