@@ -210,6 +210,7 @@
     "compression": "normal",
     "asar": true,
     "asarUnpack": [
+      "desktop-runtime/assets/native/**/*",
       "runtime/assets/native/**/*"
     ],
     "npmRebuild": false,
@@ -270,8 +271,8 @@
         "to": "runtime/dependencies.asar"
       },
       {
-        "from": "desktop-runtime/dependencies.asar.unpacked",
-        "to": "runtime/dependencies.asar.unpacked"
+        "from": "desktop-runtime/dependencies.asar.unpacked/node_modules",
+        "to": "runtime/dependencies.asar.unpacked/node_modules"
       },
       {
         "from": "desktop-runtime/terminal",

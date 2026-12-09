@@ -268,6 +268,7 @@ const targetSpecs = targetSpec
   ? targetSpec.split(',').map((entry) => entry.trim()).filter(Boolean)
   : [''];
 if (targetSpecs.length === 0) targetSpecs.push('');
+const preparedTargetArchitectures = [];
 
 // Both installs use the same lockfile and disable install scripts. Move the
 // first tree into place, then add missing optional files from the other
@@ -286,6 +287,7 @@ for (const [index, spec] of targetSpecs.entries()) {
   );
   const ptyOs = targetOs || process.env.ETERX_RUNTIME_OS || process.platform;
   const ptyCpu = targetCpu || process.env.ETERX_RUNTIME_CPU || process.arch;
+  preparedTargetArchitectures.push({ os: ptyOs, cpu: ptyCpu });
   const targetLabel = `${ptyOs}/${ptyCpu}`;
   const installStarted = performance.now();
   installProductionDependencies(
@@ -462,7 +464,7 @@ const archiveStarted = performance.now();
 await createPackageWithOptions(stagingRoot, dependencyArchive, {
   dot: true,
   pattern: '/node_modules/**/*',
-  unpack: '{**/*.{node,dll,exe,so,dylib},**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*,**/@transcribe-cpp/**/*}',
+  unpack: '{**/*.{node,dll,exe,so,dylib},**/*.so.*,**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*,**/@transcribe-cpp/**/*}',
   // Match exclusions against the staging directory, which is outside the
   // checkout. The moved tree retains npm's install index and shims.
   globOptions: {
@@ -479,12 +481,22 @@ const required = [
   'server.js',
   'server-launcher.js',
   'dependencies.asar',
+  path.join('dependencies.asar.unpacked', 'node_modules'),
   path.join('terminal', 'node-pty', 'package.json'),
   path.join('terminal', 'node-pty', 'lib', 'index.js'),
   path.join('assets', 'skills'),
   path.join('.next', 'BUILD_ID'),
   path.join('.next', 'server', 'app-paths-manifest.json'),
 ];
+for (const { os: targetOs, cpu: targetCpu } of preparedTargetArchitectures) {
+  const speechProvider = transcribeProvider(targetOs, targetCpu);
+  const libraryName = transcribeLibraryName(targetOs);
+  required.push(
+    speechProvider
+      ? path.join('dependencies.asar.unpacked', 'node_modules', ...speechProvider.split('/'), libraryName)
+      : path.join('assets', 'native', 'transcribe', `${targetOs}-${targetCpu}`, libraryName),
+  );
+}
 for (const relativePath of required) {
   if (!fs.existsSync(path.join(stagingRoot, relativePath))) {
     throw new Error(`Desktop runtime is incomplete: ${relativePath} is missing.`);

@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 
+const require = createRequire(import.meta.url);
+const { TRANSCRIBE_VERSION, transcribeProvider, transcribeLibraryName } = require('../electron/transcribe-config');
 const searchRoot = path.resolve(process.argv[2] || 'dist');
 
 function findArchive(root) {
@@ -72,7 +76,7 @@ function reservePort() {
 function request(port, options = {}) {
   return new Promise((resolve) => {
     const body = options.body ? JSON.stringify(options.body) : '';
-    const request = http.request({
+    const req = http.request({
       hostname: '127.0.0.1',
       port,
       path: options.path || '/',
@@ -90,13 +94,13 @@ function request(port, options = {}) {
         body: responseBody,
       }));
     });
-    request.setTimeout(options.timeoutMs || 1500, () => {
-      request.destroy();
+    req.setTimeout(options.timeoutMs || 1500, () => {
+      req.destroy();
       resolve({ statusCode: 0, body: '' });
     });
-    request.once('error', () => resolve({ statusCode: 0, body: '' }));
-    if (body) request.write(body);
-    request.end();
+    req.once('error', () => resolve({ statusCode: 0, body: '' }));
+    if (body) req.write(body);
+    req.end();
   });
 }
 
@@ -186,3 +190,79 @@ if (pollResponse.statusCode === 0 || pollResponse.statusCode >= 500) {
   );
 }
 console.log(`[EterX release] Packaged UI and agent dependency graph passed on port ${port}.`);
+
+const resourcesRoot = path.dirname(archive);
+const speechBinding = path.join(resourcesRoot, 'runtime', 'dependencies.asar', 'node_modules', 'transcribe-cpp', 'dist', 'index.js');
+const speechProvider = transcribeProvider(process.platform, process.arch);
+const speechLibraryName = transcribeLibraryName(process.platform);
+const speechLibrary = speechProvider
+  ? path.join(resourcesRoot, 'runtime', 'dependencies.asar.unpacked', 'node_modules', ...speechProvider.split('/'), speechLibraryName)
+  : process.platform === 'win32' && process.arch === 'arm64'
+    ? path.join(resourcesRoot, 'app.asar.unpacked', 'runtime', 'assets', 'native', 'transcribe', 'win32-arm64', speechLibraryName)
+    : null;
+
+if (speechLibrary) {
+  if (!fs.existsSync(speechLibrary)) {
+    throw new Error(`Packaged speech library is missing for ${process.platform}/${process.arch}: ${speechLibrary}`);
+  }
+  const speechEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    ETERX_TRANSCRIBE_BINDING: pathToFileURL(speechBinding).href,
+    ETERX_TRANSCRIBE_EXPECTED_VERSION: TRANSCRIBE_VERSION,
+    TRANSCRIBE_LIBRARY: speechLibrary,
+    TRANSCRIBE_BACKENDS: 'cpu',
+  };
+  const libraryDir = path.dirname(speechLibrary);
+  if (process.platform === 'linux') {
+    speechEnv.LD_LIBRARY_PATH = [libraryDir, speechEnv.LD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
+  } else if (process.platform === 'darwin') {
+    speechEnv.DYLD_LIBRARY_PATH = [libraryDir, speechEnv.DYLD_LIBRARY_PATH].filter(Boolean).join(path.delimiter);
+  } else if (process.platform === 'win32') {
+    const pathKey = Object.keys(speechEnv).find((key) => key.toLowerCase() === 'path') || 'PATH';
+    speechEnv[pathKey] = [libraryDir, speechEnv[pathKey]].filter(Boolean).join(path.delimiter);
+  }
+
+  const speechCheck = await new Promise((resolve) => {
+    const childProcess = spawn(
+      electronBinary,
+      [
+        '--input-type=module',
+        '-e',
+        [
+          "const mod = await import(process.env.ETERX_TRANSCRIBE_BINDING);",
+          "const info = mod.version();",
+          "if (info.version !== process.env.ETERX_TRANSCRIBE_EXPECTED_VERSION) {",
+          "  throw new Error(`Unexpected transcribe.cpp version: ${info.version}`);",
+          "}",
+          "const backends = await mod.getAvailableBackendsAsync();",
+          "if (!Array.isArray(backends) || backends.length === 0) {",
+          "  throw new Error('transcribe.cpp reported no compute backends.');",
+          "}",
+          "console.log(JSON.stringify({ version: info.version, backends: backends.map((b) => b.name || b.kind) }));",
+        ].join('\n'),
+      ],
+      { env: speechEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      childProcess.kill();
+      resolve({ status: null, stdout, stderr: `${stderr}\nTimed out loading transcribe.cpp`.trim() });
+    }, 30000);
+    childProcess.stdout.on('data', (chunk) => { stdout += chunk; });
+    childProcess.stderr.on('data', (chunk) => { stderr += chunk; });
+    childProcess.once('exit', (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+
+  if (speechCheck.status !== 0) {
+    throw new Error(
+      `Packaged speech runtime smoke check failed (exit ${speechCheck.status ?? 'timeout'}).\n`
+      + `${speechCheck.stdout}\n${speechCheck.stderr}`,
+    );
+  }
+  console.log(`[EterX release] Packaged speech runtime passed: ${speechCheck.stdout.trim()}`);
+}
