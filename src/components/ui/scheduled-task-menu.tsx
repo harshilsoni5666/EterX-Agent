@@ -1,7 +1,7 @@
 'use client';
 
 import { AlarmClock, CalendarClock, ExternalLink, Play, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { runScheduledTaskNow, updateScheduledTask, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
 import { hasActiveTaskSchedule, parseScheduledDateTime, scheduledDateFields, type ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { AdaptiveMenu } from './adaptive-menu';
@@ -24,15 +24,11 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const dateInput = useRef<HTMLInputElement>(null);
-  const timer = useRef<number | undefined>(undefined);
-  const pinned = useRef(false);
   const saving = useRef(false);
   const visible = open && !disabled;
   const editing = draft !== null;
 
   const close = useCallback((restoreFocus = false) => {
-    window.clearTimeout(timer.current);
-    pinned.current = false;
     setOpen(false);
     setDraft(null);
     setError('');
@@ -42,7 +38,6 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
     }
   }, [onOpenChange]);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
   useEffect(() => { if (disabled && open) close(); }, [close, disabled, open]);
   useEffect(() => { if (editing) dateInput.current?.focus({ preventScroll: true }); }, [editing]);
   useEffect(() => {
@@ -53,29 +48,20 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
     };
     document.addEventListener('pointerdown', dismissOutside, true);
     document.addEventListener('focusin', dismissOutside, true);
+    const anchor = trigger.current;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry && !entry.isIntersecting) close();
+    });
+    if (anchor) observer.observe(anchor);
     return () => {
+      observer.disconnect();
       document.removeEventListener('pointerdown', dismissOutside, true);
       document.removeEventListener('focusin', dismissOutside, true);
     };
   }, [close, visible]);
 
-  const show = () => {
-    window.clearTimeout(timer.current);
-    setOpen(true);
-    onOpenChange?.(true);
-  };
-
-  const leave = (event: PointerEvent) => {
-    if (event.pointerType !== 'mouse') return;
-    window.clearTimeout(timer.current);
-    if (!pinned.current && !saving.current && !menu.current?.contains(document.activeElement)) {
-      timer.current = window.setTimeout(() => close(), 200);
-    }
-  };
-
   const save = async (change: () => Promise<unknown>) => {
     if (saving.current) return;
-    pinned.current = true;
     saving.current = true;
     setBusy(true);
     setError('');
@@ -91,7 +77,6 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
   };
 
   const editTime = () => {
-    pinned.current = true;
     const now = Date.now();
     const nextMinute = (Math.floor(now / 60_000) + 1) * 60_000;
     const { customDate, triggerTime } = scheduledDateFields(Math.max(nextMinute, task.scheduledTimestamp));
@@ -121,25 +106,18 @@ export function ScheduledTaskMenu({ task, children, className, label, disabled, 
         aria-expanded={visible} aria-controls={visible ? id : undefined} data-state={visible ? 'open' : 'closed'}
         onClick={event => {
           event.stopPropagation();
-          if (visible && pinned.current) { close(); return; }
-          pinned.current = true;
           if (visible) {
-            window.clearTimeout(timer.current);
-            menu.current?.querySelector<HTMLElement>('button:not(:disabled), input:not(:disabled)')?.focus({ preventScroll: true });
-          } else show();
-        }}
-        onPointerEnter={event => {
-          if (event.pointerType !== 'mouse' || disabled) return;
-          window.clearTimeout(timer.current);
-          if (!visible) timer.current = window.setTimeout(show, 220);
-        }}
-        onPointerLeave={leave}>
+            close();
+          } else {
+            setOpen(true);
+            onOpenChange?.(true);
+          }
+        }}>
         {children ?? <AlarmClock size={15} aria-hidden="true" />}
       </button>
       {visible && <AdaptiveMenu portalAnchorRef={trigger} menuRef={menu} heightLimit={300}
         id={id} role="dialog" aria-label={`${editing ? 'Change time for' : 'Scheduled work for'} ${task.title}`}
         className={`eterx-sidebar-action-menu ${styles.menu}`} data-schedule-controls
-        onPointerEnter={() => window.clearTimeout(timer.current)} onPointerLeave={leave}
         onClick={event => event.stopPropagation()}
         onKeyDown={event => {
           event.stopPropagation();

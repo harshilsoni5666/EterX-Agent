@@ -1,8 +1,54 @@
-.tasks {
-  display: grid;
-  gap: 2px;
+.heading {
+  margin: 0;
+  font: inherit;
 }
 
-.tasks .status[data-status='failed'] {
-  color: var(--destructive);
+.tasks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-block-size: 240px;
+  margin-block: 2px;
+  margin-inline-start: 16px;
+  padding-inline: 5px 3px;
+  border-inline-start: 1px solid var(--work-panel-divider);
+  overflow-y: auto;
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--work-panel-line) transparent;
+}
+
+.tasks .task {
+  padding-block: 6px;
+}
+
+.label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.title {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-weight: 550;
+}
+
+.details {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  color: var(--work-panel-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.details [data-status='failed'] {
+  color: var(--work-panel-removed);
+}
+
+.details [data-status='running'] {
+  color: var(--diff-default-added);
 }
