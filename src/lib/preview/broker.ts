@@ -47,6 +47,7 @@ export class PreviewAutomationBroker {
     profileName?: string;
     incognito?: boolean;
     open?: boolean;
+    signal?: AbortSignal;
   }): Promise<{ session: PreviewSessionSnapshot; pageWrapper: ServerBrowserPage }> {
     const manager = getPreviewManager();
     const browser = getServerBrowserService();
@@ -85,7 +86,11 @@ export class PreviewAutomationBroker {
       sourceTool: 'preview_open',
       agentSessionId: opts.agentSessionId,
       reveal: opts.open !== false,
-      guard: id => manager.control.assertAgentGeneration(id, opts.agentSessionId, control?.generation),
+      guard: id => {
+        opts.signal?.throwIfAborted();
+        manager.control.assertAgentGeneration(id, opts.agentSessionId, control?.generation);
+      },
+      signal: opts.signal,
     });
     this.leases.set(key, result.session.id);
     if (existing && opts.open !== false) manager.emitReveal(existing.id, 'agent opened preview');
@@ -103,7 +108,7 @@ export class PreviewAutomationBroker {
     return control;
   }
 
-  async resolveAgentTab(opts: PreviewAgentScope & { previewId?: string; requireWritable?: boolean }) {
+  async resolveAgentTab(opts: PreviewAgentScope & { previewId?: string; requireWritable?: boolean; agentOpenedOnly?: boolean; signal?: AbortSignal }) {
     const manager = getPreviewManager();
     const browser = getServerBrowserService();
     const key = this.leaseKey(opts);
@@ -112,16 +117,24 @@ export class PreviewAutomationBroker {
     if (!session || session.chatId !== opts.chatId || session.runtime !== 'server') {
       throw new PreviewUnavailableError('No matching preview tab is open in this chat. Call preview_open or use a tab from preview_status.');
     }
+    if (opts.agentOpenedOnly && session.openedBy !== 'agent') {
+      throw new PreviewUnavailableError('Close tabs you opened for this task.');
+    }
     const pageWrapper = await browser.getReadyTab(session.id);
+    opts.signal?.throwIfAborted();
     const control = opts.requireWritable === false ? undefined : this.claim(session.id, opts.agentSessionId);
     if (control) this.leases.set(key, session.id);
+    const takeover = control ? manager.control.signal(session.id) : undefined;
+    const signal = takeover && opts.signal ? AbortSignal.any([takeover, opts.signal]) : takeover ?? opts.signal;
     const guard = () => {
+      signal?.throwIfAborted();
       if (control) manager.control.assertAgentGeneration(session.id, opts.agentSessionId, control.generation);
     };
     return {
       session,
       pageWrapper,
       guard,
+      signal,
       run: <T>(operation: () => Promise<T>) => pageWrapper.runCommand(() => {
         guard();
         return operation();

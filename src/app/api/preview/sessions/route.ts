@@ -29,6 +29,7 @@ const actionSchema = z.discriminatedUnion('action', [
   tab.extend({ action: z.literal('navigate'), url }),
   tab.extend({ action: z.literal('goBack') }),
   tab.extend({ action: z.literal('goForward') }),
+  tab.extend({ action: z.literal('stop') }),
   tab.extend({ action: z.literal('reload'), hard: z.boolean().optional() }),
   tab.extend({ action: z.literal('resize'), preset: preset.optional(),
     width: z.number().int().min(320).max(2560).optional(), height: z.number().int().min(240).max(1600).optional(),
@@ -112,11 +113,16 @@ export async function POST(req: NextRequest) {
       const tab = await browser.getReadyTab(id);
       return NextResponse.json({ ok: true, ...await tab.annotate(body.start, body.end) });
     }
-    if (body.action === 'dialog') {
+    if (body.action === 'dialog' || body.action === 'stop') {
       const tab = await browser.getReadyTab(id);
       const control = manager.control.get(id);
       if (control.owner === 'human') manager.control.assertViewer(id, body.viewerId || '');
-      return NextResponse.json({ ok: true, ...await tab.respondToDialog(body.accept, body.promptText) });
+      if (body.action === 'dialog') {
+        return NextResponse.json({ ok: true, ...await tab.respondToDialog(body.accept, body.promptText) });
+      }
+      if (control.owner === 'agent') return jsonError('Take control before stopping the browser.', 409);
+      await tab.stopNavigation();
+      return NextResponse.json({ ok: true });
     }
 
     return await runPreviewUserCommand(id, body.viewerId, async tab => {

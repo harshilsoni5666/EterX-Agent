@@ -34,6 +34,7 @@ interface OpenTabOptions {
   agentSessionId?: string;
   reveal?: boolean;
   guard?: (previewId: string) => void;
+  signal?: AbortSignal;
 }
 
 const browserOptions = {
@@ -172,6 +173,13 @@ export class ServerBrowserService {
 
   async openOrEnsureTab(opts: OpenTabOptions): Promise<{ session: PreviewSessionSnapshot; pageWrapper: ServerBrowserPage }> {
     const manager = getPreviewManager();
+    const idleBefore = Date.now() - 30 * 60_000;
+    const expired = manager.listSessions().filter(session => session.runtime === 'server' &&
+      session.lastUpdatedAt < idleBefore && session.control.owner === 'unclaimed' && !session.recording &&
+      !this.streamSinks.has(session.id) && session.id !== opts.previewId);
+    // Close idle tabs before the registry enforces its capacity limit.
+    await Promise.allSettled(expired.map(session => this.closeTab(session.id)));
+    opts.signal?.throwIfAborted();
     const url = opts.url ? normalizePreviewUrl(opts.url) : undefined;
     const existing = opts.previewId ? manager.getSession(opts.previewId) : null;
     if (existing && (existing.chatId !== opts.chatId || existing.runtime !== 'server')) {
@@ -207,7 +215,11 @@ export class ServerBrowserService {
       opts.guard?.(session.id);
       if (existing && opts.viewport) await pageWrapper.setViewport({ ...existing.viewport, ...opts.viewport });
       if (existing && opts.viewport) manager.updateSession(session.id, { viewport: { ...existing.viewport, ...opts.viewport } }, 'resized');
-      if (url && pageWrapper.safeUrl() !== url) await pageWrapper.navigate(url);
+      if (url && pageWrapper.safeUrl() !== url) {
+        const takeover = opts.guard ? manager.control.signal(session.id) : undefined;
+        const signal = takeover && opts.signal ? AbortSignal.any([takeover, opts.signal]) : takeover ?? opts.signal;
+        await pageWrapper.navigate(url, undefined, signal);
+      }
     });
     return { session: manager.getSession(session.id) ?? session, pageWrapper };
   }

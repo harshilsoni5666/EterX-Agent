@@ -93,6 +93,7 @@ export class ServerBrowserPage {
   private touchActive = false;
   private navRevision = 0;
   private navigationError: string | undefined;
+  private stopping = false;
 
   private screencastSubscribers = 0;
   private screencastRunning = false;
@@ -420,21 +421,26 @@ export class ServerBrowserPage {
 
   private async navigateWith(action: string, operation: () => Promise<unknown>, detail?: string): Promise<void> {
     this.navigationError = undefined;
+    this.stopping = false;
     this.recordAction(action, detail);
     await this.emitCurrentNavState(true);
     try {
       await this.yieldOnDialog(() => operation().then(() => undefined), undefined);
     } catch (error) {
-      this.navigationError = error instanceof Error ? error.message : String(error);
-      throw error;
+      if (!this.stopping) {
+        this.navigationError = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
     } finally {
       if (!this.activeDialogObj) await this.emitCurrentNavState(false).catch(() => {});
       this.scheduleStillFrameRecovery();
     }
   }
 
-  async navigate(url: string, waitUntil: 'load' | 'domcontentloaded' | 'networkidle' = 'domcontentloaded'): Promise<void> {
-    await this.navigateWith('navigate', () => this.page.goto(url, { waitUntil, timeout: 20_000 }), url);
+  async navigate(
+    url: string, waitUntil: 'load' | 'domcontentloaded' | 'networkidle' = 'domcontentloaded', signal?: AbortSignal,
+  ): Promise<void> {
+    await this.navigateWith('navigate', () => this.page.goto(url, { waitUntil, timeout: 20_000, signal }), url);
   }
 
   async goBack(): Promise<void> {
@@ -443,6 +449,13 @@ export class ServerBrowserPage {
 
   async goForward(): Promise<void> {
     await this.navigateWith('goForward', () => this.page.goForward({ waitUntil: 'domcontentloaded', timeout: 15_000 }));
+  }
+
+  async stopNavigation(): Promise<void> {
+    this.stopping = true;
+    const cdp = await this.ensureCdp();
+    await cdp.send('Page.stopLoading');
+    await this.emitCurrentNavState(false);
   }
 
   async reload(hard = false): Promise<void> {
@@ -607,7 +620,8 @@ export class ServerBrowserPage {
     deltaX?: number;
     deltaY?: number;
     submit?: boolean;
-  }): Promise<{ ok: boolean; detail: string }> {
+  }, signal?: AbortSignal): Promise<{ ok: boolean; detail: string }> {
+    signal?.throwIfAborted();
     this.recordAction(action.kind, action.ref || action.selector || action.text || action.key || '');
     const needsLocator = Boolean(action.ref || action.selector || action.text);
 
@@ -616,7 +630,7 @@ export class ServerBrowserPage {
       const dy = action.deltaY ?? 480;
       if (action.ref || action.selector || action.text) {
         const { locator } = await this.resolveLocator(action);
-        await locator.scrollIntoViewIfNeeded({ timeout: 5000 });
+        await locator.scrollIntoViewIfNeeded({ timeout: 5000, signal });
         await this.pointAtLocator(locator, 'scroll', false);
       } else {
         await this.page.mouse.move(action.x ?? Math.round(this.viewport.width / 2), action.y ?? Math.round(this.viewport.height / 2));
@@ -644,6 +658,7 @@ export class ServerBrowserPage {
       if (action.kind === 'click' || action.kind === 'dblclick') {
         this.emitPointer(action.x, action.y, 'click', true);
         await this.page.mouse.move(action.x, action.y);
+        signal?.throwIfAborted();
         await this.page.mouse.click(action.x, action.y, { clickCount: action.kind === 'dblclick' ? 2 : 1 });
         this.scheduleStillFrameRecovery();
         return { ok: true, detail: `${action.kind} at (${action.x}, ${action.y})` };
@@ -651,9 +666,14 @@ export class ServerBrowserPage {
       if (action.kind === 'drag' && typeof action.toX === 'number' && typeof action.toY === 'number') {
         this.emitPointer(action.x, action.y, 'move', true);
         await this.page.mouse.move(action.x, action.y);
+        signal?.throwIfAborted();
         await this.page.mouse.down();
-        await this.page.mouse.move(action.toX, action.toY, { steps: 10 });
-        await this.page.mouse.up();
+        try {
+          await this.page.mouse.move(action.toX, action.toY, { steps: 10 });
+          signal?.throwIfAborted();
+        } finally {
+          await this.page.mouse.up();
+        }
         this.emitPointer(action.toX, action.toY, 'click', false);
         this.scheduleStillFrameRecovery();
         return { ok: true, detail: `Dragged (${action.x},${action.y}) -> (${action.toX},${action.toY})` };
@@ -661,22 +681,23 @@ export class ServerBrowserPage {
     }
 
     const { locator, targetInfo } = await this.resolveLocator(action);
-    await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await locator.scrollIntoViewIfNeeded({ timeout: 5000, signal }).catch(() => {});
 
+    signal?.throwIfAborted();
     switch (action.kind) {
       case 'hover': {
         await this.pointAtLocator(locator, 'hover', false, targetInfo?.name);
-        await locator.hover({ timeout: 10_000 });
+        await locator.hover({ timeout: 10000, signal });
         break;
       }
       case 'click': {
         await this.pointAtLocator(locator, 'click', true, targetInfo?.name);
-        await locator.click({ timeout: 10_000 });
+        await locator.click({ timeout: 10000, signal });
         break;
       }
       case 'dblclick': {
         await this.pointAtLocator(locator, 'click', true, targetInfo?.name);
-        await locator.dblclick({ timeout: 10_000 });
+        await locator.dblclick({ timeout: 10000, signal });
         break;
       }
       case 'fill':
@@ -684,35 +705,35 @@ export class ServerBrowserPage {
         const val = action.value ?? action.text ?? '';
         await this.pointAtLocator(locator, 'type', true, targetInfo?.name);
         if (action.kind === 'fill') {
-          await locator.fill(val, { timeout: 10_000 });
+          await locator.fill(val, { timeout: 10000, signal });
         } else {
-          await locator.pressSequentially(val, { timeout: 8000 });
+          await locator.pressSequentially(val, { timeout: 8000, signal });
         }
         if (action.submit) {
-          await locator.press('Enter', { timeout: 5000 });
+          await locator.press('Enter', { timeout: 5000, signal });
         }
         break;
       }
       case 'press': {
         const key = action.key || action.value || 'Enter';
         await this.pointAtLocator(locator, 'type', false, targetInfo?.name);
-        await locator.press(key, { timeout: 10_000 });
+        await locator.press(key, { timeout: 10000, signal });
         break;
       }
       case 'select': {
         const val = action.value ?? '';
         await this.pointAtLocator(locator, 'click', true, targetInfo?.name);
-        await locator.selectOption(val, { timeout: 10_000 });
+        await locator.selectOption(val, { timeout: 10000, signal });
         break;
       }
       case 'check': {
         await this.pointAtLocator(locator, 'click', true, targetInfo?.name);
-        await locator.check({ timeout: 10_000 });
+        await locator.check({ timeout: 10000, signal });
         break;
       }
       case 'uncheck': {
         await this.pointAtLocator(locator, 'click', true, targetInfo?.name);
-        await locator.uncheck({ timeout: 10_000 });
+        await locator.uncheck({ timeout: 10000, signal });
         break;
       }
       case 'drag': {
@@ -720,7 +741,7 @@ export class ServerBrowserPage {
           ? (await this.resolveLocator({ ref: action.toRef })).locator
           : null;
         if (!dest) throw new PreviewElementNotFoundError('Provide the destination element reference for this drag.');
-        await locator.dragTo(dest, { timeout: 12_000 });
+        await locator.dragTo(dest, { timeout: 12000, signal });
         break;
       }
     }

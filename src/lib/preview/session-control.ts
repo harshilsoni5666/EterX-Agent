@@ -3,12 +3,14 @@ import { PreviewControlOwner, PreviewControlState, PreviewOwnershipError } from 
 export class SessionControlRegistry {
   private readonly states = new Map<string, PreviewControlState>();
   private readonly viewers = new Map<string, string>();
+  private readonly changes = new Map<string, AbortController>();
 
   init(previewId: string, owner: PreviewControlOwner = 'unclaimed', agentSessionId: string | null = null): PreviewControlState {
     const existing = this.states.get(previewId);
     if (existing) return existing;
     const state = { owner, agentSessionId, generation: 1, sinceIso: new Date().toISOString() };
     this.states.set(previewId, state);
+    this.changes.set(previewId, new AbortController());
     return state;
   }
 
@@ -26,6 +28,8 @@ export class SessionControlRegistry {
       sinceIso: new Date().toISOString(),
     };
     this.states.set(previewId, next);
+    this.changes.get(previewId)?.abort(new PreviewOwnershipError('Control of the preview changed.'));
+    this.changes.set(previewId, new AbortController());
     return next;
   }
 
@@ -75,7 +79,14 @@ export class SessionControlRegistry {
     return this.change(previewId, 'unclaimed', null);
   }
 
+  signal(previewId: string): AbortSignal {
+    this.get(previewId);
+    return this.changes.get(previewId)!.signal;
+  }
+
   delete(previewId: string): void {
+    this.changes.get(previewId)?.abort(new PreviewOwnershipError('This preview tab closed.'));
+    this.changes.delete(previewId);
     this.states.delete(previewId);
     this.viewers.delete(previewId);
   }
