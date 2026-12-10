@@ -63,6 +63,7 @@ import { DevelopmentPageFallback } from '../components/chat/workspace-developmen
 import { issueWorkPrompt, type StartIssueWork } from '../lib/development/worktree-context';
 import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
+import { PreviewMiniPlayerHost } from '../components/chat/preview-mini-player-host';
 import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
 import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
@@ -14697,10 +14698,23 @@ function DeepWorkUI() {
   const attachBrowserCapture = async (capture: BrowserCapture, tabId: string) => {
     const blob = await (await fetch(capture.dataUrl)).blob();
     const owner = workspaceTabOwner(tabId);
-    if (!owner) throw new Error('The browser tab closed before the screenshot could be attached. The image is still copied to your clipboard.');
-    const attachment: ComposerAttachment = { id: crypto.randomUUID(), file: new File([blob], capture.filename, { type: 'image/png' }), name: capture.filename, preview: capture.dataUrl, mimeType: 'image/png', size: blob.size, localPath: capture.filePath, uploadStatus: 'done' };
-    if (owner === terminalOwnerRef.current) updateAttachments(current => [...current, attachment]);
-    else updateComposerStateAtKey(owner, current => ({ ...current, attachments: [...current.attachments, attachment] }));
+    if (!owner) throw new Error('The browser tab closed before the screenshot could be attached.');
+    const attachment: ComposerAttachment = {
+      id: crypto.randomUUID(), file: new File([blob], capture.filename, { type: 'image/png' }),
+      name: capture.filename, preview: capture.dataUrl, mimeType: 'image/png', size: blob.size,
+      localPath: capture.filePath || undefined, uploadStatus: 'done',
+    };
+    const note = capture.annotation ? capture.annotation + ' on ' + capture.url : '';
+    const appendNote = (text: string) => text.trim() ? text + '\n\n' + note : note;
+    if (owner === terminalOwnerRef.current) {
+      updateAttachments(current => [...current, attachment]);
+      if (note) updateInputValue(appendNote);
+    } else {
+      updateComposerStateAtKey(owner, current => ({
+        ...current, attachments: [...current.attachments, attachment],
+        inputValue: note ? appendNote(current.inputValue) : current.inputValue,
+      }));
+    }
   };
   const scheduledRunContextRef = useRef({ activeWorkspacePath, activeRunLocation });
   scheduledRunContextRef.current = { activeWorkspacePath, activeRunLocation };
@@ -17913,6 +17927,12 @@ function DeepWorkUI() {
                         </div>
                       </div>
                     )}
+                    <PreviewMiniPlayerHost
+                      chatId={terminalChatId}
+                      workspaceOwner={terminalChatId}
+                      workPanelOpen={workPanelOpen}
+                      containerRef={conversationPaneRef}
+                    />
                     </div>
                     </div>
                     {terminalState.open && terminalState.placement === 'bottom' && <ChatTerminalDock chatId={terminalChatId} cwd={activeWorkspacePath} />}

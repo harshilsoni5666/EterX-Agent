@@ -8,7 +8,7 @@ import { recordBrowserHistory } from './browser-history';
 
 export type WorkspaceKind = 'plan' | 'review' | 'changes' | 'terminal' | 'browser' | 'files' | 'chat' | 'subagents' | 'git';
 export type WorkspaceReviewState = { scope: 'chat' | 'working' | 'branch'; selected: string; filter: string; expanded: boolean; split: boolean; showTree: boolean; root: string; wrap?: boolean; loadFull?: boolean; richPreview?: boolean; ignoreWhitespace?: boolean; wordHighlights?: 'enabled' | 'disabled'; viewed?: string[]; hideViewed?: boolean; compactFolders?: boolean; baseRefs?: Record<string, string> };
-export type WorkspaceTab = { id: string; kind: WorkspaceKind; title: string; plan?: TaskTrackerState; planChatId?: string; url?: string; favicon?: string; browserNavigation?: { url: string }; path?: string; root?: string; chatId?: string; chatHistory?: string[]; chatPosition?: number; review?: WorkspaceReviewState; reviewPathRequest?: number; treeWidth?: number; changes?: TurnChanges; git?: { root: string; view: import('./git/types').GitView; drafts: Record<string, string> }; gitNavigation?: { view: import('./git/types').GitView; focusCommit?: boolean; item?: import('./development/links').DevelopmentLink } };
+export type WorkspaceTab = { id: string; kind: WorkspaceKind; title: string; plan?: TaskTrackerState; planChatId?: string; url?: string; favicon?: string; previewId?: string; browserRuntime?: 'desktop' | 'server'; browserProfile?: string; browserIncognito?: boolean; openedBy?: 'user' | 'agent'; browserNavigation?: { url: string }; path?: string; root?: string; chatId?: string; chatHistory?: string[]; chatPosition?: number; review?: WorkspaceReviewState; reviewPathRequest?: number; treeWidth?: number; changes?: TurnChanges; git?: { root: string; view: import('./git/types').GitView; drafts: Record<string, string> }; gitNavigation?: { view: import('./git/types').GitView; focusCommit?: boolean; item?: import('./development/links').DevelopmentLink } };
 // Keep the user's split relative to the workspace after the sidebar is laid
 // out. Pixel widths become stale when the sidebar or window changes size.
 type WorkspaceState = { open: boolean; widthRatio: number; expanded: boolean; tabs: WorkspaceTab[]; activeId: string | null; folders?: string[] };
@@ -86,6 +86,45 @@ export function useSideWorkspaceControls(owner: string) {
   }, () => emptyControls);
 }
 export function toggleWorkspace(owner: string) { updateWorkspace(owner, { open: !read(owner).open }); }
+export function setWorkspaceOpenState(owner: string, open: boolean) { updateWorkspace(owner, { open }); }
+export function ensureAgentPreviewWorkspaceTab(
+  owner: string,
+  details: {
+    previewId: string;
+    url: string;
+    title?: string;
+    favicon?: string;
+    runtime?: 'desktop' | 'server';
+    openedBy?: 'user' | 'agent';
+    focusTab?: boolean;
+    add?: boolean;
+  },
+): string | undefined {
+  const state = read(owner);
+  const existing = state.tabs.find(tab => tab.kind === 'browser' &&
+    (tab.previewId === details.previewId || tab.id === details.previewId));
+  if (!existing && details.add === false) return undefined;
+  const id = existing?.id ?? details.previewId;
+  const patch = {
+    url: details.url === 'about:blank' ? '' : details.url,
+    title: details.title || 'Browser',
+    favicon: details.favicon,
+    previewId: details.previewId,
+    browserRuntime: details.runtime || 'server',
+    openedBy: details.openedBy ?? existing?.openedBy ?? 'agent',
+  } as const;
+  const next = existing ? { ...existing, ...patch } : { id, kind: 'browser' as const, ...patch };
+  updateWorkspace(owner, {
+    tabs: existing ? state.tabs.map(tab => tab.id === id ? next : tab) : [...state.tabs, next],
+    ...((details.focusTab || !state.activeId) ? { activeId: id } : {}),
+  });
+  return id;
+}
+
+export function forgetPreviewWorkspaceTab(owner: string, id: string) {
+  const tab = read(owner).tabs.find(item => item.previewId === id);
+  if (tab) closeWorkspaceTab(owner, tab.id, false);
+}
 export function addWorkspaceTab(owner: string, kind: WorkspaceKind, details: Partial<WorkspaceTab> = {}) {
   if (kind === 'browser') observeBrowserTabs();
   const state = read(owner);
@@ -152,21 +191,49 @@ export function openWorkspaceDevelopment(owner: string, item: import('./developm
   const view = item.item.kind === 'issue' ? 'issues' : 'pull-requests';
   return addWorkspaceTab(owner, 'git', { root: item.scope.root, gitNavigation: { view, item } });
 }
-export function closeWorkspaceTab(owner: string, id: string) {
+export function closeWorkspaceTab(owner: string, id: string, closePreview = true) {
   recordedBrowserPages.delete(id);
   const state = read(owner);
   const index = state.tabs.findIndex(tab => tab.id === id);
-  if (state.tabs[index]?.kind === 'browser') void (window as any).electronAPI?.workspaceBrowserClose(id).catch(() => {});
+  const closedTab = state.tabs[index];
+  if (index < 0) return;
+  if (closedTab?.kind === 'browser' && closePreview) {
+    void (globalThis as any).window?.electronAPI?.workspaceBrowserClose?.(id).catch(() => {});
+    const previewId = closedTab.previewId;
+    if (previewId && typeof window !== 'undefined') {
+      void fetch('/api/preview/sessions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'close', previewId }),
+      }).catch(() => {});
+    }
+  }
   const tabs = state.tabs.filter(tab => tab.id !== id);
   updateWorkspace(owner, { tabs, activeId: state.activeId === id ? tabs[Math.min(index, tabs.length - 1)]?.id || null : state.activeId });
   releaseBrowserEvents();
 }
+const previewTransfers = new Map<string, Promise<void>>();
+
+export async function waitForWorkspacePreviewTransfer(owner: string): Promise<void> {
+  await previewTransfers.get(resolveWorkspaceOwner(owner));
+}
+
 export function transferWorkspace(from: string, to: string) {
   from = resolveWorkspaceOwner(from); to = resolveWorkspaceOwner(to);
   if (from === to) return;
   const state = states.get(from);
   transferredOwners.set(from, to);
   if (!state) return;
+  if (typeof window !== 'undefined' && from.startsWith('terminal-draft-') &&
+    state.tabs.some(tab => tab.kind === 'browser' && tab.previewId)) {
+    const pending = fetch('/api/preview/sessions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'transferDraft', fromChatId: from, chatId: to }),
+    }).then(() => undefined, () => undefined).finally(() => {
+      if (previewTransfers.get(to) === pending) previewTransfers.delete(to);
+    });
+    previewTransfers.set(to, pending);
+  }
   const target = states.get(to);
   states.delete(from); controls.delete(from);
   states.set(to, normalizeWorkspaceTabs(target ? { ...state, ...target, open: state.open || target.open, tabs: [...state.tabs, ...target.tabs.filter(tab => !state.tabs.some(item => item.id === tab.id))], activeId: target.activeId || state.activeId, folders: compactWorkspaceRoots([...(state.folders || []), ...(target.folders || [])]) } : state));
@@ -174,8 +241,8 @@ export function transferWorkspace(from: string, to: string) {
 }
 export function disposeWorkspace(owner: string) {
   owner = resolveWorkspaceOwner(owner);
+  for (const tab of read(owner).tabs) closeWorkspaceTab(owner, tab.id);
   disposedOwners.add(owner);
-  read(owner).tabs.forEach(tab => { recordedBrowserPages.delete(tab.id); if (tab.kind === 'browser') void (window as any).electronAPI?.workspaceBrowserClose(tab.id).catch(() => {}); });
   states.delete(owner); controls.delete(owner); listeners.get(owner)?.forEach(fn => fn());
   releaseBrowserEvents();
 }

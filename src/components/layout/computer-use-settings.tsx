@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
 import { ChevronRight, LockKeyhole, RefreshCw } from 'lucide-react';
 import styles from './computer-use-settings.module.css';
 
@@ -85,6 +86,8 @@ export function ComputerUseSettings({
   onRefresh,
 }: ComputerUseSettingsProps) {
   const [refreshing, setRefreshing] = useState(false);
+  const preview = usePreviewState();
+  useEffect(() => previewMiniPlayerStore.initialize(), []);
   const [desktopBusy, setDesktopBusy] = useState(false);
   const [desktopMessage, setDesktopMessage] = useState('');
   const [desktopRuntime, setDesktopRuntime] = useState<DesktopRuntimeStatus | null>(null);
@@ -179,6 +182,25 @@ export function ComputerUseSettings({
           enabled={settings.browserAccess}
           onChange={value => onSettingChange('browserAccess', value)}
         />
+        <AccessRow
+          id="computer-floating-preview"
+          title="Floating browser preview"
+          description="Show an agent’s browser preview over the chat when the side workspace is closed."
+          enabled={preview.autoShowFloatingPreview}
+          onChange={value => previewMiniPlayerStore.setAutoShowFloatingPreview(value)}
+        />
+        <div className={styles.session}>
+          <label htmlFor="computer-preview-runtime" className={styles.label}>Default browser for new tabs</label>
+          <p className={styles.description}>Shared agent previews use an isolated browser.</p>
+          <select id="computer-preview-runtime" className={styles.button} value={preview.defaultPreviewRuntime}
+            onChange={event => previewMiniPlayerStore.setDefaultPreviewRuntime(
+              event.target.value as typeof preview.defaultPreviewRuntime,
+            )}>
+            <option value="auto">Automatic</option>
+            <option value="desktop">Desktop browser</option>
+            <option value="server">Isolated browser</option>
+          </select>
+        </div>
         <div data-settings-search-target="browser-session" tabIndex={-1} className={styles.session}>
           <div className={styles.sessionHeading}>
             <span className={styles.label}>Browser session</span>

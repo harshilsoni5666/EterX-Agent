@@ -23,8 +23,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('workspace-files-event', listener);
   },
   workspaceBrowserCommand: (id, command, value) => ipcRenderer.invoke('workspace-browser-command', id, command, value),
-  workspaceBrowserBounds: (id, bounds) => ipcRenderer.send('workspace-browser-bounds', id, bounds),
+  workspaceBrowserBounds: (id, bounds, source) => ipcRenderer.send('workspace-browser-bounds', id, bounds, source),
   workspaceBrowserClose: (id) => ipcRenderer.invoke('workspace-browser-close', id),
+  workspaceBrowserPickElement: (id) => ipcRenderer.invoke('workspace-browser-pick-element', id),
+  workspaceBrowserPipOpen: (id, chatId) => ipcRenderer.invoke('workspace-browser-pip-open', id, chatId),
+  workspaceBrowserPipClose: (id) => ipcRenderer.invoke('workspace-browser-pip-close', id),
   onWorkspaceBrowserEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('workspace-browser-event', listener);

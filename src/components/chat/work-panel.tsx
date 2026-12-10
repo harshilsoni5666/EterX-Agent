@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Check, ChevronDown, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Pin, UsersRound, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Circle, CircleAlert, CircleDashed, CircleSlash, FileDiff, Files, FileText, FolderClosed, Gauge, GripVertical, History, ListChecks, Loader2, MoreHorizontal, Pin, Server, Square, UsersRound, X } from 'lucide-react';
 import type { readChatContextUsage } from '../../lib/chat-context-usage';
 import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
-import { addWorkspaceTab, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { usePreviewState } from '../../lib/preview-mini-player-store';
+import { previewJson } from '../../lib/preview-client';
 import { useTraceSelection } from '../../lib/use-trace-selection';
 import { useWorkspaceRoots } from '../../lib/use-workspace-roots';
 import { watchWorkspaceFolder } from '../../lib/workspace-file-events';
@@ -433,6 +435,9 @@ export function WorkPanel({
     });
   }, [hasAgents, revealAgents, panelScroll.scrollRef, reducedMotion]);
 
+  const preview = usePreviewState();
+  const localServers = preview.chatId === owner ? preview.servers.filter(server => server.chatId === chatId) : [];
+  const [serverError, setServerError] = useState('');
   const workspace = useSideWorkspace(owner);
   const openedPaths = useMemo(() => workspace.tabs.flatMap(tab => tab.kind === 'files' && tab.path ? [tab.path] : []), [workspace.tabs]);
   const rootState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, workspace.folders || emptyFolders);
@@ -629,6 +634,27 @@ export function WorkPanel({
         if (anchor.top < visible.top || anchor.bottom > visible.bottom) setOpenMenu(null);
       }}>
         <div ref={panelScroll.contentRef}>
+          {localServers.length > 0 && <section className="eterx-work-panel-section" aria-label="Local servers">
+            <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Local servers</span></div>
+            {localServers.map(server => <div key={server.url} className="eterx-work-panel-server">
+              <button type="button" className="eterx-work-panel-row" title={server.url}
+                onClick={event => {
+                  if (event.metaKey || event.ctrlKey) window.open(server.url, '_blank', 'noopener,noreferrer');
+                  else openWorkspaceBrowser(owner, server.url, { title: server.title || server.host + ':' + server.port });
+                }}>
+                <span className="eterx-work-panel-label">{server.title || server.host + ':' + server.port}</span>
+                <span className="eterx-work-panel-meta">{server.attribution === 'agent' ? 'Agent' : 'Terminal'}</span>
+              </button>
+              {server.canStop && <button type="button" className="eterx-work-panel-icon-button"
+                aria-label={'Stop server on port ' + server.port} onClick={() => {
+                  setServerError('');
+                  void previewJson('/api/preview/ports', {
+                    action: 'stop', chatId, port: server.port, host: server.host, pid: server.pid,
+                  }).catch(error => setServerError(error.message));
+                }}><Square size={11} /></button>}
+            </div>)}
+            {serverError && <p role="alert" className="eterx-work-panel-notice">{serverError}</p>}
+          </section>}
           <section className="eterx-work-panel-section" aria-label="Sources">
             <div ref={sourcesAnchor}>
               <button type="button" className="eterx-work-panel-row" aria-haspopup="dialog" aria-expanded={sourcesOpen} aria-controls={sourcesOpen ? sourcesId : undefined}

@@ -24,8 +24,9 @@ const browserScrollbarCSS = `
 
 // Remote pages have their own sandboxed renderer and no EterX preload/IPC.
 exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
-  const { WebContentsView, session, Menu, nativeTheme, clipboard, net } = require('electron');
+  const { WebContentsView, BaseWindow, BrowserWindow, session, Menu, nativeTheme, clipboard, net } = require('electron');
   const browsers = new Map();
+  const streamWindows = new Map();
   const suggestionRequests = new Map();
   const observedWindows = new WeakSet();
   let browserSession;
@@ -38,7 +39,9 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const value = String(input || '').trim();
     if (value === 'about:blank') return value;
     const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Enter an HTTP or HTTPS address.');
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('Enter a web address without login credentials.');
+    }
     return url.href;
   };
   const hide = entry => {
@@ -54,12 +57,31 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     if (!entry) return;
     suggestionRequests.get(entry.id)?.abort();
     suggestionRequests.delete(entry.id);
+    if (entry.pip && !entry.pip.isDestroyed()) entry.pip.close();
     hide(entry);
     browsers.delete(entry.id);
-    if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
+    if (!entry.view.webContents.isDestroyed()) {
+      try { if (entry.view.webContents.debugger.isAttached()) entry.view.webContents.debugger.detach(); } catch {}
+      entry.view.webContents.close();
+    }
+  };
+  const sendBrowserCommand = (entry, method, params = {}) => {
+    const tail = entry.debuggerTail || Promise.resolve();
+    const next = tail.then(async () => {
+      const contents = entry.view.webContents;
+      if (contents.isDestroyed()) throw new Error('This browser tab is closed.');
+      const debuggerApi = contents.debugger;
+      if (!debuggerApi.isAttached()) debuggerApi.attach('1.3');
+      return debuggerApi.sendCommand(method, params);
+    });
+    entry.debuggerTail = next.catch(() => {});
+    return next;
   };
   const cleanup = window => {
     for (const entry of browsers.values()) if (!window || entry.window === window) close(entry);
+    for (const item of streamWindows.values()) {
+      if ((!window || item.parent === window) && !item.window.isDestroyed()) item.window.close();
+    }
   };
   // Electron 30 exposes navigationHistory for inspecting entries only. The
   // navigation methods moved from webContents onto that object in later versions.
@@ -131,13 +153,13 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       if (params.linkURL) template.push({ label: 'Copy link address', click: () => clipboard.writeText(params.linkURL) });
       if (params.srcURL && params.mediaType === 'image') template.push({ label: 'Save image as…', click: () => { if (!wc.isDestroyed()) wc.downloadURL(params.srcURL); } });
       template.push({ label: 'Inspect element', click: () => wc.inspectElement(params.x, params.y) });
-      Menu.buildFromTemplate(template).popup({ window });
+      Menu.buildFromTemplate(template).popup({ window: entry.pip || window });
     });
     wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       const primary = process.platform === 'darwin' ? input.meta : input.control;
       const key = input.key.toLowerCase();
-      if (primary && !input.alt && key === 'l') {
+      if (primary && !input.alt && key === 'l' && !entry.pip) {
         event.preventDefault(); window.webContents.focus();
         window.webContents.send('workspace-browser-event', { id, focusAddress: true });
       } else if ((primary && !input.alt && key === 'r') || key === 'f5') {
@@ -152,7 +174,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     });
     return snapshot(entry);
   });
-  ipcMain.handle('workspace-browser-command', (event, id, command, value) => {
+  ipcMain.handle('workspace-browser-command', async (event, id, command, value) => {
     const entry = ownedBrowser(authorize(event), id);
     if (!entry || entry.view.webContents.isDestroyed()) throw new Error('This browser tab is closed.');
     const wc = entry.view.webContents;
@@ -165,18 +187,208 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     }
     else if (command === 'back' && history.canGoBack()) history.goBack();
     else if (command === 'forward' && history.canGoForward()) history.goForward();
-    else if (command === 'reload') { entry.error = ''; wc.reload(); }
+    else if (command === 'reload') {
+      entry.error = '';
+      if (value === true) wc.reloadIgnoringCache(); else wc.reload();
+    }
     else if (command === 'stop') wc.stop();
-    else if (command === 'inspect') wc.openDevTools({ mode: 'detach' });
+    else if (command === 'inspect') {
+      await entry.debuggerTail;
+      if (wc.debugger.isAttached()) wc.debugger.detach();
+      wc.openDevTools({ mode: 'detach' });
+    }
     else if (command === 'focus') wc.focus();
+    else if (command === 'zoom') wc.setZoomFactor(Math.max(0.25, Math.min(2.5, Number(value) || 1)));
+    else if (command === 'colorScheme' && ['light', 'dark', 'system'].includes(value)) {
+      await sendBrowserCommand(entry, 'Emulation.setEmulatedMedia', {
+        features: value === 'system' ? [] : [{ name: 'prefers-color-scheme', value }],
+      });
+    } else if (command === 'deviceMetrics') {
+      if (!value) await sendBrowserCommand(entry, 'Emulation.clearDeviceMetricsOverride');
+      else await sendBrowserCommand(entry, 'Emulation.setDeviceMetricsOverride', {
+        width: Math.max(320, Math.min(2560, Math.round(Number(value.width)) || 1280)),
+        height: Math.max(240, Math.min(1600, Math.round(Number(value.height)) || 800)),
+        deviceScaleFactor: Math.max(1, Math.min(3, Number(value.deviceScaleFactor) || 1)),
+        mobile: Boolean(value.mobile),
+      });
+    } else if (command === 'find' && typeof value === 'string' && value.trim()) {
+      const text = value.trim().slice(0, 500);
+      wc.findInPage(text, { findNext: text !== entry.findText });
+      entry.findText = text;
+    } else if (command === 'clearFind') {
+      wc.stopFindInPage('clearSelection');
+      entry.findText = undefined;
+    } else if (command === 'clearSiteData') {
+      const origin = new URL(wc.getURL()).origin;
+      if (origin !== 'null') {
+        await wc.session.clearData({ origins: [origin] });
+        wc.reloadIgnoringCache();
+      }
+    }
     return snapshot(entry);
   });
-  ipcMain.on('workspace-browser-bounds', (event, id, rect) => {
+
+  ipcMain.handle('workspace-browser-pick-element', async (event, id) => {
+    const entry = ownedBrowser(authorize(event), id);
+    const wc = entry?.view.webContents;
+    if (!wc || wc.isDestroyed()) throw new Error('Open a page before annotating.');
+    const url = wc.getURL();
+    wc.focus();
+    const picked = await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: `new Promise(resolve => {
+      window.__eterxCancelSelection?.();
+      const abort = new AbortController();
+      const options = { capture: true, signal: abort.signal };
+      const outline = document.createElement('div');
+      outline.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #34d3eb;background:#34d3eb28;border-radius:3px;';
+      document.documentElement.append(outline);
+      let start;
+      const mark = rect => Object.assign(outline.style, {
+        left: rect.x + 'px', top: rect.y + 'px', width: rect.width + 'px', height: rect.height + 'px',
+      });
+      const region = (a, b) => ({ x: Math.min(a.x,b.x), y: Math.min(a.y,b.y),
+        width: Math.abs(a.x-b.x), height: Math.abs(a.y-b.y) });
+      const point = event => ({ x: event.clientX, y: event.clientY });
+      const stop = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+      const finish = result => {
+        clearTimeout(timer);
+        abort.abort();
+        outline.remove();
+        window.__eterxCancelSelection = undefined;
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish(null), 45_000);
+      window.__eterxCancelSelection = () => finish(null);
+      window.addEventListener('pointermove', event => {
+        const element = document.elementFromPoint(event.clientX, event.clientY);
+        if (start) { stop(event); mark(region(start, point(event))); }
+        else if (element) mark(element.getBoundingClientRect());
+      }, options);
+      window.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || event.button !== 0) return;
+        stop(event);
+        start = point(event);
+      }, options);
+      window.addEventListener('pointerup', event => {
+        if (!start) return;
+        stop(event);
+        let bounds = region(start, point(event));
+        let annotation = 'Selected page region';
+        if (bounds.width < 5 || bounds.height < 5) {
+          const element = document.elementFromPoint(event.clientX, event.clientY);
+          if (!element) return finish(null);
+          bounds = element.getBoundingClientRect().toJSON();
+          const selector = element.id ? '#' + CSS.escape(element.id) : element.tagName.toLowerCase();
+          const label = (element.getAttribute('aria-label') || element.innerText || '').trim().slice(0, 100);
+          annotation = 'Selected ' + selector + (label ? ' (' + label + ')' : '');
+        }
+        window.addEventListener('click', stop, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', stop, true), 0);
+        finish({ bounds, annotation, width: window.innerWidth, height: window.innerHeight });
+      }, options);
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape') { stop(event); finish(null); }
+      }, options);
+    })` }]);
+    if (!picked || wc.isDestroyed() || wc.getURL() !== url) return null;
+    const image = await wc.capturePage();
+    const size = image.getSize();
+    const { bounds } = picked;
+    const sx = size.width / picked.width;
+    const sy = size.height / picked.height;
+    const x = Math.max(0, Math.floor(bounds.x * sx));
+    const y = Math.max(0, Math.floor(bounds.y * sy));
+    const width = Math.min(size.width, Math.ceil((bounds.x + bounds.width) * sx)) - x;
+    const height = Math.min(size.height, Math.ceil((bounds.y + bounds.height) * sy)) - y;
+    if (width < 1 || height < 1) throw new Error('Select a visible region of the page.');
+    const crop = image.crop({ x, y, width, height });
+    const dir = path.join(dataRoot(), 'browser-captures');
+    await fs.mkdir(dir, { recursive: true });
+    const filename = 'preview-selection-' + randomUUID() + '.png';
+    const filePath = path.join(dir, filename);
+    await fs.writeFile(filePath, crop.toPNG());
+    return { url, filename, filePath, dataUrl: crop.toDataURL(), annotation: picked.annotation };
+  });
+
+  ipcMain.handle('workspace-browser-pip-open', async (event, id, chatId) => {
+    const parent = authorize(event);
+    if (typeof id !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(id)) throw new Error('Invalid browser tab.');
+    if (chatId !== undefined) {
+      if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(chatId)) throw new Error('Invalid preview chat.');
+      const existing = streamWindows.get(id);
+      if (existing?.parent === parent && !existing.window.isDestroyed()) {
+        existing.window.focus();
+        return;
+      }
+      if (existing) throw new Error('This preview is open in another EterX window.');
+      const url = new URL('/preview-window', parent.webContents.getURL());
+      url.search = new URLSearchParams({ chatId, previewId: id });
+      const pip = new BrowserWindow({
+        width: 480, height: 360, minWidth: 290, minHeight: 210, alwaysOnTop: true,
+        autoHideMenuBar: true, title: 'EterX browser preview', show: false,
+        webPreferences: { session: parent.webContents.session, sandbox: true, contextIsolation: true, nodeIntegration: false },
+      });
+      streamWindows.set(id, { parent, window: pip });
+      pip.setMenuBarVisibility(false);
+      pip.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      pip.webContents.on('will-navigate', navigation => navigation.preventDefault());
+      pip.once('closed', () => {
+        streamWindows.delete(id);
+        if (!parent.isDestroyed()) parent.webContents.send('workspace-browser-event', { id, pipClosed: true });
+      });
+      try {
+        await pip.loadURL(url.href);
+        pip.show();
+      } catch (error) {
+        if (!pip.isDestroyed()) pip.close();
+        throw error;
+      }
+      return;
+    }
+
+    const entry = ownedBrowser(parent, id);
+    if (!entry || entry.view.webContents.isDestroyed()) throw new Error('This browser tab is closed.');
+    if (entry.pip && !entry.pip.isDestroyed()) {
+      entry.pip.focus();
+      return;
+    }
+    hide(entry);
+    const pip = new BaseWindow({
+      width: 480, height: 360, minWidth: 280, minHeight: 190,
+      alwaysOnTop: true, title: entry.view.webContents.getTitle() || 'Browser preview',
+    });
+    entry.pip = pip;
+    const layout = () => {
+      const [width, height] = pip.getContentSize();
+      entry.view.setBounds({ x: 0, y: 0, width, height });
+    };
+    pip.on('resize', layout);
+    pip.contentView.addChildView(entry.view);
+    layout();
+    pip.once('close', () => pip.contentView.removeChildView(entry.view));
+    pip.once('closed', () => {
+      entry.pip = undefined;
+      if (!parent.isDestroyed()) parent.webContents.send('workspace-browser-event', { id, pipClosed: true });
+    });
+    pip.show();
+  });
+  ipcMain.handle('workspace-browser-pip-close', (event, id) => {
+    const parent = authorize(event);
+    const entry = ownedBrowser(parent, id);
+    if (entry?.pip && !entry.pip.isDestroyed()) entry.pip.close();
+    const stream = streamWindows.get(id);
+    if (stream?.parent === parent && !stream.window.isDestroyed()) stream.window.close();
+  });
+
+  ipcMain.on('workspace-browser-bounds', (event, id, rect, source = 'panel') => {
     let window;
     try { window = authorize(event); } catch { return; }
     const entry = ownedBrowser(window, id);
-    if (!entry) return;
-    if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) { hide(entry); return; }
+    if (!entry || entry.pip || !['panel', 'mini'].includes(source)) return;
+    if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) {
+      if (entry.surface === source) hide(entry);
+      return;
+    }
+    entry.surface = source;
     const zoom = window.webContents.getZoomFactor();
     const [width, height] = window.getContentSize();
     // Round inward: the native page must not paint over the DOM divider at

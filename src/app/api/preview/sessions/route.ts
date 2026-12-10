@@ -25,6 +25,7 @@ const desktop = tab.extend({
 const point = z.object({ x: z.number().min(0).max(2560), y: z.number().min(0).max(1600) });
 const actionSchema = z.discriminatedUnion('action', [
   open, desktop,
+  z.object({ action: z.literal('transferDraft'), fromChatId: z.string().startsWith('terminal-draft-'), chatId: z.string() }),
   tab.extend({ action: z.literal('close') }),
   tab.extend({ action: z.literal('navigate'), url }),
   tab.extend({ action: z.literal('goBack') }),
@@ -68,6 +69,12 @@ export async function POST(req: NextRequest) {
   const manager = getPreviewManager();
   const browser = getServerBrowserService();
   try {
+    if (body.action === 'transferDraft') {
+      const rejected = previewChatAccess(access.owner, body.fromChatId) ?? previewChatAccess(access.owner, body.chatId);
+      if (rejected) return rejected;
+      if (body.fromChatId !== body.chatId) manager.transferDraft(body.fromChatId, body.chatId);
+      return NextResponse.json({ ok: true });
+    }
     if (body.action === 'open' || body.action === 'registerDesktopSession') {
       const rejected = previewChatAccess(access.owner, body.chatId);
       if (rejected) return rejected;

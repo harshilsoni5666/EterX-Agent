@@ -38,7 +38,7 @@ const DEFAULT_VIEWPORT: PreviewViewportSetting = {
 };
 
 /**
- * In-memory preview session registry with monotonic revision & SSE/WS pubsub.
+ * In-memory preview session registry with ordered events and chat-scoped snapshots.
  */
 export class PreviewManager {
   private readonly sessions = new Map<string, PreviewSessionSnapshot>();
@@ -226,6 +226,19 @@ export class PreviewManager {
       session,
       reason,
     });
+  }
+
+  transferDraft(fromChatId: string, toChatId: string): void {
+    const tabs = this.listSessions(fromChatId);
+    if (tabs.length + this.listSessions(toChatId).length > 12) {
+      throw new PreviewUnavailableError('Close unused browser tabs before moving this workspace.');
+    }
+    for (const current of tabs) {
+      const session = { ...current, chatId: toChatId };
+      this.sessions.set(session.id, session);
+      this.emit({ type: 'closed', revision: this.nextRevision(), sessionId: session.id, chatId: fromChatId });
+      this.emit({ type: 'opened', revision: this.nextRevision(), session, reveal: false });
+    }
   }
 
   closeSession(previewId: string): boolean {
