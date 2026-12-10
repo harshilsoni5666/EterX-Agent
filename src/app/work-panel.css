@@ -209,19 +209,21 @@
 .eterx-work-panel-development-label small { margin-block-start: 1px; color: var(--muted-foreground); font-size: 11px; }
 .eterx-work-panel-row.eterx-work-panel-development-row { padding-block: 6px; }
 .eterx-work-panel-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   flex: 0 0 auto;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--work-panel-tint);
-  color: var(--muted-foreground);
-  font-size: 10px;
-  font-weight: 550;
+  color: var(--work-panel-secondary);
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.eterx-work-panel-status[data-ready="true"] {
-  background: color-mix(in srgb, var(--diff-default-added) 11%, transparent);
-  color: var(--diff-default-added);
+.eterx-work-panel-status::before {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  border-radius: 50%;
+  background: var(--diff-default-added);
 }
 .eterx-work-panel-row {
   display: flex;
@@ -239,10 +241,18 @@
 
 button.eterx-work-panel-row,
 .eterx-work-panel-icon-button { background: transparent; transition: background-color 190ms var(--work-panel-ease), color 190ms var(--work-panel-ease); }
-button.eterx-work-panel-row:not(:disabled):is(:hover, [aria-current="true"], [aria-expanded="true"]),
-.eterx-work-panel-icon-button:is(:hover, [aria-expanded="true"]) { background: var(--work-panel-hover); }
-.eterx-work-panel-icon-button:is(:hover, [aria-expanded="true"]) { color: var(--foreground); }
-button.eterx-work-panel-row[aria-current="true"] { box-shadow: inset 0 0 0 1px var(--work-panel-line); }
+@media (hover: hover) {
+  button.eterx-work-panel-row:where(:not(:disabled)):hover,
+  .eterx-work-panel-icon-button:hover { background: var(--work-panel-tint); }
+  .eterx-work-panel-icon-button:hover { color: var(--foreground); }
+}
+button.eterx-work-panel-row:where(:not(:disabled))[aria-haspopup][aria-expanded="true"],
+.eterx-work-panel-icon-button[aria-expanded="true"] { background: var(--work-panel-tint); }
+.eterx-work-panel-icon-button[aria-expanded="true"] { color: var(--foreground); }
+button.eterx-work-panel-row[aria-current="true"] {
+  background: var(--work-panel-hover);
+  box-shadow: inset 0 0 0 1px var(--work-panel-line);
+}
 button.eterx-work-panel-row:focus-visible,
 .eterx-work-panel-icon-button:focus-visible { outline: 2px solid var(--sidebar-focus-ring, currentColor); outline-offset: -2px; }
 button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
@@ -292,11 +302,19 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
   overscroll-behavior-y: auto;
   scroll-padding-block: 16px;
 }
-.eterx-work-panel-agent { gap: 8px; min-block-size: 36px; }
+.eterx-work-panel-agent + .eterx-work-panel-agent-history { margin-block-start: 4px; }
+.eterx-work-panel-agent-history { color: var(--work-panel-secondary); }
+.eterx-work-panel-agent-history-list {
+  margin-block: 2px;
+  margin-inline-start: 16px;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--work-panel-divider);
+}
+.eterx-work-panel-agent { gap: 8px; min-block-size: 38px; }
+.eterx-work-panel-agent-label { flex: 1 1 auto; min-inline-size: 0; }
 .eterx-work-panel-agent-title {
   position: relative;
-  flex: 1 1 auto;
-  min-inline-size: 0;
+  display: block;
   overflow: hidden;
   white-space: nowrap;
   font-weight: 550;
@@ -310,9 +328,19 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
   transition: transform var(--work-agent-travel-time, 500ms) linear 300ms;
 }
 
-.eterx-work-panel-agent-meta { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; color: var(--muted-foreground); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.eterx-work-panel-agent-meta { display: flex; align-items: center; gap: 6px; color: var(--work-panel-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .eterx-work-panel-agent-meta:is([data-status="running"], [data-status="working"]) > .eterx-work-panel-agent-status { color: var(--diff-default-added); }
-.eterx-work-panel-agent-meta time { min-inline-size: 24px; text-align: end; }
+.eterx-work-panel-agent-meta:is([data-status="failed"], [data-status="error"]) > .eterx-work-panel-agent-status { color: var(--work-panel-removed); }
+.eterx-work-panel-agent-meta > time::before {
+  display: inline-block;
+  inline-size: 2px;
+  block-size: 2px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: middle;
+  content: "";
+}
 .eterx-work-panel-unread { color: #5e9eea; }
 
 .eterx-work-panel-context {

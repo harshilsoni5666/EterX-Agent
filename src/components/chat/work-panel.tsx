@@ -270,12 +270,15 @@ function AgentRow({ agent, assetIndexes, selected, onSelect }: {
   const label = statusLabels[status] || 'Ready';
   return <button type="button" className="eterx-work-panel-row eterx-work-panel-agent" aria-current={selected ? 'true' : undefined} title={agent.name}
     aria-label={[agent.name, label, elapsed, selected ? 'viewing' : '', agent.unreadCount ? agent.unreadCount + ' unread' : ''].filter(Boolean).join(', ')} onClick={() => onSelect(id)}>
-    <SubAgentIdentityIcon name={agent.name} status={status} size={26} assetIndex={assetIndex} />
-    <AgentTitle name={agent.name} />
-    <span className="eterx-work-panel-agent-meta" data-status={status}>
-      {agent.unreadCount ? <Circle size={6} fill="currentColor" className="eterx-work-panel-unread" aria-hidden="true" /> : null}
-      <span className="eterx-work-panel-agent-status">{label}</span>{elapsed && <time dateTime={'PT' + seconds + 'S'}>{elapsed}</time>}
+    <SubAgentIdentityIcon name={agent.name} status={status} size={22} assetIndex={assetIndex} />
+    <span className="eterx-work-panel-agent-label">
+      <AgentTitle name={agent.name} />
+      <span className="eterx-work-panel-agent-meta" data-status={status}>
+        <span className="eterx-work-panel-agent-status">{label}</span>
+        {elapsed && <time dateTime={'PT' + seconds + 'S'}>{elapsed}</time>}
+      </span>
     </span>
+    {agent.unreadCount ? <Circle size={6} fill="currentColor" className="eterx-work-panel-unread" aria-hidden="true" /> : null}
   </button>;
 }
 
@@ -744,7 +747,7 @@ export function WorkPanel({
             <div className="eterx-work-panel-agent-toolbar">
               <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
                 <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
-                {!showSwarm && <span className="eterx-work-panel-status" data-ready={running > 0}>{running} running</span>}
+                {running > 0 && <span className="eterx-work-panel-status">{running} running</span>}
                 <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
               </button>
               {!showSwarm && (
@@ -768,13 +771,15 @@ export function WorkPanel({
                     </button> : <>
                       {currentAgents.map(agentRow)}
                       {previousAgents.length > 0 && <>
-                        <button type="button" className="eterx-work-panel-row" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
+                        <button type="button" className="eterx-work-panel-row eterx-work-panel-agent-history" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
                           <History size={16} aria-hidden="true" />
                           <span className="eterx-work-panel-label">Previous agents</span>
                           {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
                           <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
                         </button>
-                        <ActivityDisclosure id={previousId} open={previousOpen}>{previousOpen && previousAgents.map(agentRow)}</ActivityDisclosure>
+                        <ActivityDisclosure id={previousId} open={previousOpen}>
+                          <div className="eterx-work-panel-agent-history-list">{previousAgents.map(agentRow)}</div>
+                        </ActivityDisclosure>
                       </>}
                     </>}
                   </div>
