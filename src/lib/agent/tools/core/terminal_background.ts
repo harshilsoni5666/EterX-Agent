@@ -17,6 +17,7 @@ import { getEterxWorkspaceDir } from '../../storage-paths';
 import { managedWorkspaces } from '../../workspace/managed';
 import { resolveTerminalOutputKind, terminalOutputPageChars, type TerminalOutputKind } from '../../source-read-policy';
 import { recordTelemetry, updateTelemetryTurn } from '../../../telemetry/runtime';
+import { registerProcessAttribution, unregisterProcessAttribution } from '../../../preview/process-attribution';
 
 type TerminalTaskStatus = 'running' | 'completed' | 'failed' | 'killed';
 
@@ -287,7 +288,14 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-      env: { PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', ...authorization.env },
+      env: {
+        PYTHONUNBUFFERED: '1',
+        PYTHONIOENCODING: 'utf-8',
+        PYTHONUTF8: '1',
+        ...authorization.env,
+        ...(task.ownerChatId ? { ETERX_CHAT_ID: task.ownerChatId } : {}),
+        ETERX_LAUNCH_SOURCE: 'agent',
+      },
       detached: process.platform !== 'win32',
     });
   } catch (error: any) {
@@ -305,6 +313,15 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
 
   task.process = child;
   task.pid = child.pid || undefined;
+  if (child.pid) {
+    registerProcessAttribution({
+      pid: child.pid,
+      chatId: task.ownerChatId,
+      source: 'agent',
+      parentPid: process.pid,
+      startedAt: task.startedAt,
+    });
+  }
   let reportedStart = false;
   child.once('spawn', () => {
     reportedStart = true;
@@ -343,6 +360,7 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
         task.exitCode = exitCode;
         task.signal = signal || null;
         task.completedAt = Date.now();
+        unregisterProcessAttribution(task.pid);
         if (reportedStart) {
           recordTelemetry('terminal.session.finished', {
             terminalKind: 'agent', terminalStatus: status === 'killed' ? 'cancelled' : status,

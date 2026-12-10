@@ -41,6 +41,20 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     session.telemetryFinished = true;
     onTelemetry({ kind: 'terminal-finished', status, durationMs: Math.round(performance.now() - session.startedAt) });
   };
+  const attributionDir = path.join(workspaceRoot(), 'temp', 'preview-processes');
+  const writeAttribution = session => {
+    if (!session.pty.pid) return;
+    try {
+      fs.mkdirSync(attributionDir, { recursive: true });
+      fs.writeFileSync(path.join(attributionDir, session.id + '.json'), JSON.stringify({
+        pid: session.pty.pid, parentPid: process.pid, chatId: session.chatId,
+        source: 'terminal', startedAt: session.launchTime,
+      }));
+    } catch { /* Keep the terminal available if discovery metadata cannot be written. */ }
+  };
+  const removeAttribution = session => {
+    try { fs.unlinkSync(path.join(attributionDir, session.id + '.json')); } catch {}
+  };
   const close = (id) => {
     const session = sessions.get(id);
     if (!session) return;
@@ -55,6 +69,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     if (session.exitCode === undefined) {
       try { session.pty.kill(); } catch {}
     }
+    removeAttribution(session);
     session.releaseWorkspace?.();
   };
   ipcMain.handle('chat-terminal-create', (event, options = {}) => {
@@ -68,7 +83,16 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     if (!isAbsoluteHostPath(cwd) || !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`The project folder is unavailable on this device: ${cwd}. Select its current location; the terminal was not opened elsewhere.`);
     const host = createHostEnvironment(process.env);
     const runtime = resolvePythonRuntime({ cwd, managedRoot: path.join(owned.base, 'runtime', 'python'), env: host });
-    const env = applyWorkspaceEnvironment(host, { cwd, runtime, overrides: { TERM: 'xterm-256color', COLORTERM: 'truecolor' } });
+    const env = applyWorkspaceEnvironment(host, {
+      cwd,
+      runtime,
+      overrides: {
+        TERM: 'xterm-256color',
+        COLORTERM: 'truecolor',
+        ETERX_CHAT_ID: options.chatId,
+        ETERX_LAUNCH_SOURCE: 'terminal',
+      },
+    });
     const shell = shellForPlatform(process.platform, env, options.terminalShell);
     if (/^wsl(?:\.exe)?$/i.test(path.basename(shell.file))) shell.args = ['--cd', cwd];
     // Git Bash otherwise changes to HOME from its login profile.
@@ -82,6 +106,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
       throw new Error(`Could not load the EterX terminal runtime on ${process.platform}/${process.arch}: ${error.message || error}`);
     }
     let pty;
+    const launchTime = Date.now();
     const releaseWorkspace = acquireWorkspaceLease(cwd);
     try {
       pty = ptyModule.spawn(shell.file, shell.args, { cwd, env, cols: 100, rows: 24, name: 'xterm-256color' });
@@ -91,7 +116,8 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
       throw new Error(`Could not start ${shell.label} on ${process.platform}/${process.arch}: ${error.message || error}`);
     }
     const id = randomUUID();
-    const session = { id, pty, releaseWorkspace, owner: event.sender, chatId: options.chatId, pending: '', outstanding: 0, timer: null, attached: false, visible: false, paused: false, cols: 100, rows: 24, startedAt: performance.now() };
+    const session = { id, pty, releaseWorkspace, owner: event.sender, chatId: options.chatId, pending: '', outstanding: 0, timer: null, attached: false, visible: false, paused: false, cols: 100, rows: 24, startedAt: performance.now(), launchTime };
+    writeAttribution(session);
     onTelemetry({ kind: 'terminal-started' });
     const send = (payload) => {
       if (session.owner.isDestroyed()) { close(id); return; }
@@ -117,6 +143,7 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     });
     session.exitListener = pty.onExit(({ exitCode }) => {
       session.exitCode = exitCode;
+      removeAttribution(session);
       finishTelemetry(session, exitCode === 0 ? 'completed' : 'failed');
       releaseWorkspace();
       flush();
@@ -139,7 +166,11 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
   ipcMain.handle('chat-terminal-transfer', (event, from, to) => {
     authorize(event);
     if (typeof from !== 'string' || typeof to !== 'string' || !to || to.length > 200) throw new Error('Invalid terminal owner');
-    for (const session of sessions.values()) if (session.owner === event.sender && session.chatId === from) session.chatId = to;
+    for (const session of sessions.values()) {
+      if (session.owner !== event.sender || session.chatId !== from) continue;
+      session.chatId = to;
+      if (session.exitCode === undefined) writeAttribution(session);
+    }
   });
   ipcMain.handle('chat-terminal-attach', (event, id) => {
     const session = get(event, id);
