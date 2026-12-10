@@ -372,6 +372,29 @@
   font-size: 12px;
 }
 
+.signInForm {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--settings-canvas);
+}
+
+.signInCode {
+  display: grid;
+  gap: 5px;
+}
+
+.signInCode .field {
+  width: 100%;
+  border: 1px solid color-mix(in srgb, var(--settings-text) 15%, transparent);
+}
+
+.signInQuietButton {
+  background: transparent;
+  color: var(--settings-muted);
+}
+
 :is(.provider, .button, .primary, .field, .cliDetails > summary):focus-visible {
   outline: 2px solid var(--settings-accent, var(--foreground));
   outline-offset: 1px;

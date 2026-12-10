@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, ChevronRight, Download, LoaderCircle, LogOut, RefreshCw, UserPlus } from 'lucide-react';
+import { Check, ChevronRight, Copy, Download, LoaderCircle, LogOut, RefreshCw, UserPlus } from 'lucide-react';
 import { useChatGptSubscription } from '../../lib/chatgpt-subscription-client';
 import { desktopAntigravity, requestAntigravity, useAntigravity } from '../../lib/antigravity-client';
 import type { AntigravityAction, AntigravityRequest } from '../../lib/antigravity-contract';
 import type { SubscriptionProvider } from '../../lib/agent/model-selector-store';
+import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { ProviderIconAsset } from '../ui/provider-icon';
+import { Tooltip } from '../ui/tooltip';
 import { SubscriptionSettings } from './subscription-settings';
 import { NativeSubscriptionSettings } from './native-subscription-settings';
 import { SubscriptionCliSetup } from './subscription-cli-setup';
@@ -19,22 +21,80 @@ const button = styles.button;
 const body = styles.bodyText;
 
 const activityText = {
-  'signing-in': 'Waiting for Google sign-in…',
+  'signing-in': 'Signing in to Antigravity…',
   refreshing: 'Refreshing models…',
   'signing-out': 'Signing out…',
   switching: 'Switching Antigravity accounts…',
   removing: 'Removing account…',
 };
 
+function AntigravitySignInForm({ authorizationUrl, disabled, onConnect, onCancel }: {
+  authorizationUrl: string;
+  disabled: boolean;
+  onConnect: (code: string) => void;
+  onCancel: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [linkError, setLinkError] = useState('');
+
+  async function openBrowser() {
+    setLinkError('');
+    const api = (window as Window & { electronAPI?: { openExternal?: (url: string) => Promise<void> } }).electronAPI;
+    try {
+      if (!api?.openExternal) throw new Error('Browser opening is unavailable.');
+      await api.openExternal(authorizationUrl);
+    } catch {
+      setLinkError('Could not open the browser. Copy the sign-in link to continue.');
+    }
+  }
+
+  async function copyLink() {
+    const success = await safeCopyTextToClipboard(authorizationUrl);
+    setCopied(success);
+    setLinkError(success ? '' : 'Could not copy the sign-in link. Try opening it in your browser.');
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const value = code.trim();
+    if (!disabled && value) onConnect(value);
+  }
+
+  return <form onSubmit={submit} aria-labelledby="antigravity-sign-in-title" className={styles.signInForm}>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className={styles.sectionCopy}>
+        <h5 id="antigravity-sign-in-title" className={styles.sectionTitle}>Account</h5>
+        <p className={styles.sectionDescription}>Sign in with Google, then paste your code below.</p>
+      </div>
+      <div className="ml-auto flex flex-wrap items-center gap-1.5">
+        <button type="button" className={button} disabled={disabled} onClick={openBrowser}>Open browser</button>
+        <Tooltip text={copied ? 'Link copied' : 'Copy sign-in link'} showOnFocus>
+          <button type="button" className={`${button} ${styles.iconButton} ${styles.signInQuietButton}`}
+            aria-label="Copy sign-in link" disabled={disabled} onClick={copyLink}>
+            {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+          </button>
+        </Tooltip>
+        <button type="button" className={`${button} ${styles.signInQuietButton}`} disabled={disabled} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+    <label className={styles.signInCode}>
+      <span className={styles.rowTitle}>Code from the Antigravity page</span>
+      <input value={code} onChange={event => setCode(event.target.value)} type="password" autoComplete="off"
+        spellCheck={false} maxLength={8192} disabled={disabled} className={styles.field} />
+    </label>
+    <button type="submit" className={`${button} justify-self-start`} disabled={disabled || !code.trim()}>Connect</button>
+    <span className="sr-only" role="status">{copied ? 'Sign-in link copied.' : ''}</span>
+    {linkError && <p className="text-xs text-[var(--settings-danger)]" role="alert">{linkError}</p>}
+  </form>;
+}
+
 function AntigravitySettings() {
   const state = useAntigravity();
   const available = Boolean(desktopAntigravity());
   const [action, setAction] = useState<AntigravityAction | null>(null);
-  const [code, setCode] = useState('');
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
-  const [browserAccount, setBrowserAccount] = useState<string | null>(null);
-  const openedUrl = useRef('');
   const checkedOnOpen = useRef(false);
   const [error, setError] = useState('');
   const busy = Boolean(state?.activity || action);
@@ -43,6 +103,8 @@ function AntigravitySettings() {
   const inUse = state?.accounts.some(account => account.runningTurns > 0);
   const checked = Boolean(state?.cliChecked || state?.error || error);
   const installing = state?.activity === 'installing';
+  const signInAccountId = state?.activity === 'signing-in' ? state.activityAccountId : null;
+  const authorizationUrl = signInAccountId ? state?.authorizationUrl : null;
 
   useEffect(() => {
     if (!state?.supported || state.version || state.activity || inUse || checkedOnOpen.current) return;
@@ -50,34 +112,18 @@ function AntigravitySettings() {
     void requestAntigravity('detect').catch(() => setError('Could not check for the installed Antigravity CLI.'));
   }, [inUse, state]);
 
-  useEffect(() => {
-    const url = state?.authorizationUrl;
-    if (!url || !browserAccount || state?.activityAccountId !== browserAccount || url === openedUrl.current) return;
-    const api = (window as Window & { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } }).electronAPI;
-    openedUrl.current = url;
-    void api?.openExternal?.(url).catch(() => undefined);
-  }, [browserAccount, state]);
-
   async function perform(next: AntigravityAction, options?: Omit<AntigravityRequest, 'action'>) {
     setAction(next);
     setError('');
     try {
-      const result = await requestAntigravity(next, options);
+      await requestAntigravity(next, options);
       if (next === 'sign-in') {
-        setCode('');
-        setBrowserAccount(result?.activity === 'signing-in' ? result.activityAccountId : null);
         setAdding(false);
         setLabel('');
       }
-      if (next === 'submit-code' || next === 'cancel') setCode('');
     } catch (reason) {
       setError(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '') : 'Antigravity could not complete the request.');
     } finally { setAction(null); }
-  }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (code.trim() && state?.activityAccountId) void perform('submit-code', { code, accountId: state.activityAccountId });
   }
 
   return <div className={styles.sections}>
@@ -122,21 +168,12 @@ function AntigravitySettings() {
               </div>
             </form>}
 
-            {state.authorizationUrl && <form onSubmit={submit} className="space-y-2 rounded-md bg-[var(--settings-canvas)] p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h5 className={styles.rowTitle}>Finish Antigravity sign-in</h5>
-                <a href={state.authorizationUrl} className={button} target="_blank" rel="noreferrer">Open Antigravity sign-in<ArrowUpRight size={14} aria-hidden="true" /></a>
-              </div>
-              <label htmlFor="antigravity-sign-in-code" className={`block ${body}`}>Paste the code from the Antigravity sign-in page.</label>
-              <div className="flex flex-wrap items-center gap-2">
-                <input id="antigravity-sign-in-code" value={code} onChange={event => setCode(event.target.value)} type="password"
-                  autoComplete="off" spellCheck={false} maxLength={8192} placeholder="Authorization code"
-                  className={`${styles.field} basis-40`} />
-                <button type="submit" className={button} disabled={Boolean(action) || !code.trim()}>Connect</button>
-              </div>
-            </form>}
+            {authorizationUrl && signInAccountId && <AntigravitySignInForm key={authorizationUrl}
+              authorizationUrl={authorizationUrl} disabled={Boolean(action)}
+              onConnect={code => void perform('submit-code', { accountId: signInAccountId, code })}
+              onCancel={() => void perform('cancel')} />}
 
-            {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && <div className="flex flex-wrap items-center justify-between gap-2">
+            {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && !authorizationUrl && <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={`flex items-center gap-2 ${body}`} role="status"><LoaderCircle size={14} className="animate-spin" aria-hidden="true" />{activityText[state.activity]}</p>
               {state.activity === 'signing-in' && <button type="button" className={button} disabled={Boolean(action)} onClick={() => void perform('cancel')}>Cancel</button>}
             </div>}
