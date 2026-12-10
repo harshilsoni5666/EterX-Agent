@@ -1,3 +1,4 @@
+import { LIVE_PREVIEW_TOOLS, PREVIEW_GUIDANCE, isPreviewTool } from '../preview/tool-names';
 import { createLiveSessionTelemetry, recordLiveUsage } from './live-usage';
 import { requestJson } from '../request-json';
 import { captureMicrophone } from '../microphone';
@@ -220,6 +221,7 @@ export class ProviderLiveSession implements LiveSession {
   private manualDisconnect = false;
   private lifecycleId = 0;
   private usageModel = '';
+  private previewSessionRequested = false;
   private desktopRunId = `live-${crypto.randomUUID()}`;
   private desktopSessionRequested = false;
   private connectPromise: Promise<void> | null = null;
@@ -429,6 +431,7 @@ export class ProviderLiveSession implements LiveSession {
       'You are EterX Live, a realtime voice agent and task coordinator. Speak naturally and keep ordinary replies short enough for a live conversation.',
       'For action requests, own the requested outcome: inspect the current state, use the available tools, inspect the result, recover safely when needed, and continue until the outcome is grounded or a precise blocker requires the user. A tool call succeeding does not by itself prove the whole task is complete.',
       'Use send_prompt_to_main_agent for substantial coding, research, creation, debugging, or long-running multi-step work. Remain available while that worker runs. Do not claim delegated work is complete merely because it started.',
+      PREVIEW_GUIDANCE,
       'Use browser_control and computer_control only for authorized actions. Observe before meaningful interaction and verify afterward. Never bypass approval, MFA, CAPTCHA, paywalls, safety warnings, or permissions.',
       'Never invent tool results. Lead final spoken updates with the grounded outcome or the exact input still needed.',
       buildLiveOperatingGuidance(
@@ -668,6 +671,9 @@ export class ProviderLiveSession implements LiveSession {
         max_chars: { type: 'number', description: 'Page size from 1000 to 12000 characters.' },
         ...uiFields,
       }, ['chat_id', 'action_verb', 'action_target']),
+      ...LIVE_PREVIEW_TOOLS.map(preview => tool(preview.name, preview.description, {
+        ...preview.fields, ...uiFields,
+      }, [...preview.required, 'action_verb', 'action_target'])),
       tool('browser_control', 'Observe and control the authorized EterX browser. Inspect before and after meaningful actions.', {
         action: { type: 'string' }, url: { type: 'string' }, ref: { type: 'number' }, selector: { type: 'string' },
         text: { type: 'string' }, key: { type: 'string' }, value: { type: 'string' }, direction: { type: 'string' },
@@ -1316,10 +1322,11 @@ export class ProviderLiveSession implements LiveSession {
     if (name === 'manage_terminal_task') {
       return manageLiveTerminalTask(this.chatId, args, signal);
     }
-    if (name === 'browser_control' || name === 'computer_control') {
+    if (name === 'browser_control' || name === 'computer_control' || isPreviewTool(name)) {
       if (name === 'computer_control' && this.provider.transport !== 'openai-webrtc') {
         throw new Error('This Live transport cannot receive desktop images. Computer use requires image input; desktop control was not started.');
       }
+      if (isPreviewTool(name)) this.previewSessionRequested = true;
       let computerUseEnabled = false;
       if (name === 'computer_control') this.desktopSessionRequested = true;
       let browserAccessEnabled = false;
@@ -1335,7 +1342,7 @@ export class ProviderLiveSession implements LiveSession {
         body: JSON.stringify({
           chatId: this.chatId,
           runId: this.desktopRunId,
-          toolName: name === 'computer_control' ? 'screen_agent' : 'browser_control',
+          toolName: name === 'computer_control' ? 'screen_agent' : name,
           computerUseEnabled,
           browserAccessEnabled,
           input: toolInput,
@@ -2214,6 +2221,11 @@ export class ProviderLiveSession implements LiveSession {
       body: JSON.stringify({ chatId: this.chatId, runId: closingDesktopRun, endDesktopRun: true, toolName: 'screen_agent', input: { action: 'session_stop' } }),
     }).catch(() => {});
     this.desktopSessionRequested = false;
+    if (this.previewSessionRequested && this.chatId) void fetch('/api/live/tool', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+      body: JSON.stringify({ chatId: this.chatId, runId: closingDesktopRun, toolName: 'preview_release' }),
+    }).catch(() => {});
+    this.previewSessionRequested = false;
     this.connectionController?.abort();
     this.connectionController = null;
     if (this.transportReadyTimer) clearTimeout(this.transportReadyTimer);

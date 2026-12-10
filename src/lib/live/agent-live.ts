@@ -1,3 +1,4 @@
+import { LIVE_PREVIEW_TOOLS, PREVIEW_GUIDANCE, isPreviewTool } from '../preview/tool-names';
 /**
  * Agent Live — Gemini native real-time WebSocket adapter
  * 
@@ -339,6 +340,7 @@ export class AgentLiveSession implements LiveSession {
   private playbackCharCount = 0;
 
   private chatId: string;
+  private previewSessionRequested = false;
   private desktopRunId = `live-${crypto.randomUUID()}`;
   private desktopSessionRequested = false;
 
@@ -1411,6 +1413,19 @@ export class AgentLiveSession implements LiveSession {
                     required: ['action_verb', 'action_target']
                   }
                 },
+                ...LIVE_PREVIEW_TOOLS.map(tool => ({
+                  name: tool.name, description: tool.description,
+                  parameters: {
+                    type: 'OBJECT',
+                    properties: {
+                      ...Object.fromEntries(Object.entries(tool.fields).map(([name, field]) => [
+                        name, { ...field, type: field.type.toUpperCase() },
+                      ])),
+                      action_verb: { type: 'STRING' }, action_target: { type: 'STRING' },
+                    },
+                    required: [...tool.required, 'action_verb', 'action_target'],
+                  },
+                })),
                 {
                   name: 'browser_control',
                   description: 'Control the existing EterX browser engine. Observe or snapshot before meaningful interaction, act once, then inspect the resulting state. Use for authorized browser workflows only.',
@@ -2409,9 +2424,10 @@ export class AgentLiveSession implements LiveSession {
                     response: { result: { ...this.interactionPolicy } },
                   };
                 }
-                if (fc.name === 'browser_control' || fc.name === 'computer_control') {
+                if (fc.name === 'browser_control' || fc.name === 'computer_control' || isPreviewTool(fc.name)) {
                   try {
-                    const toolName = fc.name === 'browser_control' ? 'browser_control' : 'screen_agent';
+                    const toolName = fc.name === 'computer_control' ? 'screen_agent' : fc.name;
+                    if (isPreviewTool(toolName)) this.previewSessionRequested = true;
                     const { action_verb: _verb, action_target: _target, ...toolInput } = fc.args || {};
                     let computerUseEnabled = false;
                     if (fc.name === 'computer_control') this.desktopSessionRequested = true;
@@ -2907,7 +2923,8 @@ PROFESSIONAL ANSWERS & VISUAL EXPLANATIONS:
     - Keep the spoken response and the rich response complementary: chat holds the precise detail; voice guides the user through the conclusion and the most important implication.
 
 BROWSER & COMPUTER CONTROL:
-    - browser_control and computer_control use the same stateful engines as Main. Orient first with observe/snapshot/see, perform one state-changing interaction, then inspect the returned state before choosing the next action.
+    - ${PREVIEW_GUIDANCE}
+    - Orient first with observe/snapshot/see, perform one state-changing interaction, then inspect the returned state before choosing the next action.
     - Prefer browser element refs and semantic targets over guessed coordinates. Use visual frames only when structured browser state is insufficient.
     - Pause for explicit confirmation immediately before purchases, bookings, payments, sending messages, submitting consequential forms, changing accounts/permissions, uploading personal files, deleting data, or entering sensitive information.
     - Never bypass CAPTCHA, MFA, paywalls, safety warnings, or a user's attempt to take control. Report the exact observed result or blocker.
@@ -3373,6 +3390,11 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
         body: JSON.stringify({ chatId: this.chatId, runId: closingDesktopRun, endDesktopRun: true, toolName: 'screen_agent', input: { action: 'session_stop' } }),
       }).catch(() => {});
       this.desktopSessionRequested = false;
+      if (this.previewSessionRequested && this.chatId) void fetch('/api/live/tool', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, keepalive: true,
+        body: JSON.stringify({ chatId: this.chatId, runId: closingDesktopRun, toolName: 'preview_release' }),
+      }).catch(() => {});
+      this.previewSessionRequested = false;
     }
     this.interactionStatus = null;
     this.isInterruptedThisTurn = false;

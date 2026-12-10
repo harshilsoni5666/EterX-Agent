@@ -5,6 +5,7 @@ import { globalToolRegistry } from '../../../../lib/agent/tools/registry';
 import { shouldExposeToolToRuntime } from '../../../../lib/agent/builder-agent';
 import { CODING_MODES, CODING_TOOL_DETAILS } from '../../../../lib/code/coding-modes';
 import { isBuiltinAgentId, type AgentToolSettingsResponse } from '../../../../lib/agent/builtin-agent-settings';
+import { isPreviewTool } from '../../../../lib/preview/tool-names';
 import { readStoredRuntimeSettings, updateStoredRuntimeSettings } from '../../../../lib/agent/runtime-settings-store';
 
 export const dynamic = 'force-dynamic';
@@ -43,7 +44,7 @@ function catalog(): AgentToolSettingsResponse {
     .map(tool => ({
       name: tool.name,
       label: TOOL_UI_COPY[tool.name]?.label || CODING_TOOL_DETAILS[tool.name]?.label || tool.name.split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' '),
-      description: TOOL_UI_COPY[tool.name]?.description || CODING_TOOL_DETAILS[tool.name]?.description || `${tool.category[0].toUpperCase()}${tool.category.slice(1)} tool for your agent.`,
+      description: TOOL_UI_COPY[tool.name]?.description || CODING_TOOL_DETAILS[tool.name]?.description || (isPreviewTool(tool.name) ? tool.description : '') || `${tool.category[0].toUpperCase()}${tool.category.slice(1)} tool for your agent.`,
       category: tool.category,
     })).sort((a, b) => a.label.localeCompare(b.label));
   return {

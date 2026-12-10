@@ -1,3 +1,5 @@
+import { PREVIEW_GUIDANCE, PREVIEW_TOOL_NAMES, isPreviewTool } from '../preview/tool-names';
+import { finishPreviewAgentTurn } from '../preview/broker';
 import { planModeForContext, planningDeclarations, PLAN_MODE_INSTRUCTION, AUTO_MODE_INSTRUCTION } from './plan-mode';
 import { beginRequestedImplementation, retireOpenPlan } from './tools/core/plan-persistence';
 import { desktopTraceOutcome, splitComputerToolResult } from './computer/tool-vision';
@@ -2345,6 +2347,18 @@ ${ message.text }
       web_search: { text: 'Researching', type: 'exploration', iconCategory: 'web_search', argKey: 'query' },
       workspace_edit_file: { text: 'Editing file', type: 'file_edit', iconCategory: 'file_edit', argKey: 'filename' },
       browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
+      preview_status: { text: 'Checking browser previews', type: 'browser', iconCategory: 'browser' },
+      preview_open: { text: 'Opening browser preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
+      preview_navigate: { text: 'Navigating preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
+      preview_snapshot: { text: 'Inspecting preview page', type: 'browser', iconCategory: 'browser' },
+      preview_act: { text: 'Interacting with preview', type: 'browser', iconCategory: 'browser', argKey: 'kind' },
+      preview_evaluate: { text: 'Evaluating in preview', type: 'browser', iconCategory: 'browser' },
+      preview_wait_for: { text: 'Waiting for preview', type: 'browser', iconCategory: 'browser' },
+      preview_resize: { text: 'Resizing preview viewport', type: 'browser', iconCategory: 'browser', argKey: 'preset' },
+      preview_set_appearance: { text: 'Updating preview appearance', type: 'browser', iconCategory: 'browser', argKey: 'colorScheme' },
+      preview_dialog: { text: 'Handling browser dialog', type: 'browser', iconCategory: 'browser' },
+      preview_recording: { text: 'Recording browser preview', type: 'browser', iconCategory: 'browser', argKey: 'action' },
+      preview_close: { text: 'Closing browser preview', type: 'browser', iconCategory: 'browser' },
       get_skill_guidelines: { text: 'Loading skill', type: 'exploration', iconCategory: 'skill', argKey: 'skill_name' },
       spawn_sub_agent: { text: 'Managing agent work', type: 'exploration', iconCategory: 'agent', argKey: 'mode' },
       task_decomposer: { text: 'Preparing plan', type: 'task_plan', iconCategory: 'plan', argKey: 'complexTask' },
@@ -2622,7 +2636,7 @@ ${ message.text }
     }
 
     const cacheScope = this.getToolCacheScope(context);
-    const cachedResult = sharedCacheDisabled || ['computer', 'screen_agent', 'task_decomposer', 'task_checkpoint'].includes(canonicalToolName) ? null : intelligentCache.get(canonicalToolName, effectiveArgs, cacheScope);
+    const cachedResult = sharedCacheDisabled || isPreviewTool(canonicalToolName) || ['computer', 'screen_agent', 'task_decomposer', 'task_checkpoint'].includes(canonicalToolName) ? null : intelligentCache.get(canonicalToolName, effectiveArgs, cacheScope);
     if (cachedResult) {
       const output = { ...cachedResult, _cached: true };
       this.emitMediaPreview(canonicalToolName, output, trace, onTrace, actionTraceId);
@@ -2658,7 +2672,7 @@ ${ message.text }
       // --- Emit tool_result_preview event for all other tools ---
       const EXCLUDED_PREVIEW_TOOLS = new Set([
         'skill_loader', 'screenshot_capture',
-        'browser_control', 'checkpoint', 'computer', 'screen_agent',
+        'browser_control', 'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
         'task_decomposer', 'task_checkpoint'
       ]);
       if (output !== undefined && output !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
@@ -2692,7 +2706,7 @@ ${ message.text }
       // Cache only the provider-facing value after Context Fabric has attached
       // its exact page reference. A cached digest without that pointer loses
       // the only route back to omitted tool evidence on the next invocation.
-      if (!sharedCacheDisabled && !['computer', 'screen_agent'].includes(canonicalToolName)) {
+      if (!sharedCacheDisabled && !isPreviewTool(canonicalToolName) && !['computer', 'screen_agent'].includes(canonicalToolName)) {
         intelligentCache.set(canonicalToolName, effectiveArgs, recordedOutput, cacheScope);
       }
       return recordedOutput;
@@ -4793,6 +4807,7 @@ ${ message.text }
       'video_generator',
       'terminal_access',
       'browser_control',
+      ...PREVIEW_TOOL_NAMES,
       'screen_agent',
       'screenshot_capture',
       'scheduled_tasks',
@@ -5347,6 +5362,9 @@ ${ message.text }
       ? workspacePath
       : workspacePath || scratchRoot || 'runtime-managed workspace';
     const parts: string[] = [];
+    if (['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'].every(
+      tool => enforceToolCapability(tool, undefined, context).allowed,
+    )) parts.push(PREVIEW_GUIDANCE);
     if (!context.planMode && !(context as any).isSubAgent && isRuntimeSwarmMode((context as any).ownerChatId || context.projectId, context.swarmMode === true)) parts.push(SWARM_MODE_INSTRUCTION);
     if (context.allowAgentSpawning && !(context as any).disableSubAgents) parts.push('Delegation is task-driven and recursive within shared budgets. Use spawn_sub_agent mode="graph" for bounded dependency/ownership snapshots, mode="join" only when child evidence is needed, and agent_communicate for targeted parent/peer coordination. Read usable evidence before synthesis; queued or completed lifecycle alone is not verification.');
     if ((context as any).chatMediaContext) parts.push((context as any).chatMediaContext);
@@ -5688,6 +5706,7 @@ OUTPUT CONTRACT
       return await this.executeMessageLoopInSession(runContext, message, history, onTrace, mediaFiles, imageBackupParts);
     } finally {
       askUserInbox.close();
+      finishPreviewAgentTurn(runContext);
       const { finishDesktopSession } = await import('./computer/desktop-session');
       // A larger workflow can invoke this agent again with the same run ID.
       // Close this loop's native resources without revoking its parent run.
@@ -6050,7 +6069,7 @@ OUTPUT CONTRACT
     // ask_user: always needs fresh interaction
     const neverDedupTools = ['workspace_edit_file', 'workspace_run_command', 'ask_user', 'task_decomposer', 'task_checkpoint', 'browser_control', 'spawn_sub_agent', 'scheduled_tasks', 'wait_timer'];
     const dedupToolName = normalizedSig.split(':')[0];
-    if (neverDedupTools.includes(dedupToolName)) return false;
+    if (isPreviewTool(dedupToolName) || neverDedupTools.includes(dedupToolName)) return false;
 
     // Exact match
     if (callHistory.has(normalizedSig)) return true;
@@ -8043,6 +8062,18 @@ OUTPUT CONTRACT
         channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKey: 'action' },
         connector_mcp: { text: 'Using connected service', type: 'communication', iconCategory: 'connector', argKey: 'connector_id' },
         browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
+        preview_status: { text: 'Checking browser previews', type: 'browser', iconCategory: 'browser' },
+        preview_open: { text: 'Opening browser preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
+        preview_navigate: { text: 'Navigating preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
+        preview_snapshot: { text: 'Inspecting preview page', type: 'browser', iconCategory: 'browser' },
+        preview_act: { text: 'Interacting with preview', type: 'browser', iconCategory: 'browser', argKey: 'kind' },
+        preview_evaluate: { text: 'Evaluating in preview', type: 'browser', iconCategory: 'browser' },
+        preview_wait_for: { text: 'Waiting for preview', type: 'browser', iconCategory: 'browser' },
+        preview_resize: { text: 'Resizing preview viewport', type: 'browser', iconCategory: 'browser', argKey: 'preset' },
+        preview_set_appearance: { text: 'Updating preview appearance', type: 'browser', iconCategory: 'browser', argKey: 'colorScheme' },
+        preview_dialog: { text: 'Handling browser dialog', type: 'browser', iconCategory: 'browser' },
+        preview_recording: { text: 'Recording browser preview', type: 'browser', iconCategory: 'browser', argKey: 'action' },
+        preview_close: { text: 'Closing browser preview', type: 'browser', iconCategory: 'browser' },
         // Next-Gen tools
         // Agent orchestration is never a shell command. Keeping it on the
         // exploration/action path prevents collect/status payloads from being
@@ -8476,7 +8507,7 @@ OUTPUT CONTRACT
         } else if (executeTool) {
           // === INTELLIGENT CACHE: Check for cached result first ===
           const cacheScope = this.getToolCacheScope(context);
-          const cachedResult = sharedCacheDisabled || ['computer', 'screen_agent', 'task_decomposer', 'task_checkpoint'].includes(canonicalToolName) ? null : intelligentCache.get(canonicalToolName, effectiveArgs, cacheScope);
+          const cachedResult = sharedCacheDisabled || isPreviewTool(canonicalToolName) || ['computer', 'screen_agent', 'task_decomposer', 'task_checkpoint'].includes(canonicalToolName) ? null : intelligentCache.get(canonicalToolName, effectiveArgs, cacheScope);
           if (cachedResult) {
             toolOutput = cachedResult;
             toolOutput._cached = true;
@@ -8527,7 +8558,7 @@ OUTPUT CONTRACT
 
               // Admit the result to cache only after Context Fabric attaches
               // the immutable exact-page pointer below.
-              if (!sharedCacheDisabled && !['computer', 'screen_agent'].includes(canonicalToolName)) pendingToolCacheScope = cacheScope;
+              if (!sharedCacheDisabled && !isPreviewTool(canonicalToolName) && !['computer', 'screen_agent'].includes(canonicalToolName)) pendingToolCacheScope = cacheScope;
 
               // Extract knowledge from results
               if (!longTermMemoryDisabled) {
@@ -8557,7 +8588,7 @@ OUTPUT CONTRACT
                 // --- Emit tool_result_preview event for all other tools ---
                 const EXCLUDED_PREVIEW_TOOLS = new Set([
                   'skill_loader', 'screenshot_capture',
-                  'browser_control', 'checkpoint', 'computer', 'screen_agent',
+                  'browser_control', 'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
                   'task_decomposer', 'task_checkpoint'
                 ]);
                 if (toolOutput !== undefined && toolOutput !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
@@ -8632,14 +8663,14 @@ OUTPUT CONTRACT
                 console.warn(`[GeminiClient] 🚫 Tool ${ call.name } has failed ${ toolFailCount } times — agent should use alternatives`);
               }
 
-              if (call.name === 'browser_control') {
+              if (call.name === 'browser_control' || call.name.startsWith('preview_')) {
                 toolOutput = {
                   success: false,
                   error: toolErrorMessage,
-                  recovery: 'Browser state may have changed. Use browser_control snapshot/read_page, then target a visible actionable ref.',
+                  recovery: 'Browser state may have changed. Take a fresh snapshot first, then target a visible actionable ref.',
                   nextAction: 'snapshot',
                   _retryFailed: true,
-                  _suggestion: 'Do not repeat the same browser_control action blindly; refresh browser state first.',
+                  _suggestion: 'Do not repeat the same browser action blindly; refresh snapshot state first.',
                 };
               } else if (this.isAutomaticRetrySafeToolCall(canonicalToolName)) {
                 // Read-only operations are safe to repeat after a transient

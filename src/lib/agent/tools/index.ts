@@ -14,6 +14,7 @@ import { imageAssetSearchTool } from './core/image_asset_search';
 import { taskDecomposerTool } from './core/task_decomposer';
 import { spawnSubAgentTool } from './core/spawn_sub_agent';
 import { browserControlTool } from './core/browser_control';
+import { PREVIEW_TOOLS } from './core/preview_tools';
 import { askUserTool } from './core/ask_user';
 import { checkpointTool } from './core/checkpoint';
 import { computerTool } from './core/computer';
@@ -81,6 +82,7 @@ const BUILTIN_TOOLS = [
   taskDecomposerTool,
   spawnSubAgentTool,
   browserControlTool,
+  ...PREVIEW_TOOLS,
   askUserTool,
   checkpointTool,
   waitTimerTool,

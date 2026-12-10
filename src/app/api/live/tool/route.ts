@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import '../../../../lib/agent/tools';
 import { globalToolRegistry } from '../../../../lib/agent/tools/registry';
+import { finishPreviewAgentTurn } from '../../../../lib/preview/broker';
+import { LIVE_PREVIEW_TOOLS } from '../../../../lib/preview/tool-names';
 import { finishDesktopSession } from '../../../../lib/agent/computer/desktop-session';
 import { telemetryClientContext } from '../../../../lib/telemetry/client-context';
 import { withTelemetryScope } from '../../../../lib/telemetry/runtime';
@@ -20,6 +22,8 @@ export const runtime = 'nodejs';
 
 const LIVE_CONTROL_TOOLS = new Set([
   'browser_control',
+  ...LIVE_PREVIEW_TOOLS.map(tool => tool.name),
+  'preview_release',
   'computer',
   'screen_agent',
   'screenshot_capture',
@@ -47,6 +51,11 @@ export async function POST(req: NextRequest) {
       return attachAgentApiSessionCookie(jsonError(`Live cannot invoke tool "${ toolName }".`, 403), session);
     }
 
+    const runId = cleanString(body.runId, 180) || `live-${session.sessionId}`;
+    if (toolName === 'preview_release') {
+      finishPreviewAgentTurn({ chatId, runId, agentId: 'live' });
+      return attachAgentApiSessionCookie(NextResponse.json({ success: true }), session);
+    }
     const tool = globalToolRegistry.getTool(toolName);
     if (!tool) {
       return attachAgentApiSessionCookie(jsonError(`Tool "${ toolName }" is unavailable.`, 404), session);
@@ -58,7 +67,6 @@ export async function POST(req: NextRequest) {
       }), session);
     }
 
-    const runId = cleanString(body.runId, 180) || `live-${session.sessionId}`;
     // Ending an owned desktop session is allowed even after access is revoked.
     // It does not grant input access or disconnect the browser.
     if (['screen_agent', 'computer'].includes(toolName) && (parsed.data as any).action === 'session_stop') {
@@ -72,6 +80,7 @@ export async function POST(req: NextRequest) {
       chatId,
       projectId: chatId,
       runId,
+      agentId: 'live',
       abortSignal: req.signal,
       agentSessionId: session!.sessionId,
       allowBrowserControl: browserAccessEnabled,

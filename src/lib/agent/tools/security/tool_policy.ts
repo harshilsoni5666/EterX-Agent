@@ -1,3 +1,4 @@
+import { isPreviewTool } from '../../../preview/tool-names';
 import type { ToolDefinition } from '../../schemas';
 import { isConfiguredToolAllowed, isComputerUseDisabled, isBrowserAccessDisabled } from '../../builtin-agent-tool-policy';
 import { swarmCoordinator, SWARM_LIMITS } from '../../swarm-coordinator';
@@ -103,7 +104,7 @@ export function enforceToolCapability(
       reason: `${toolName} is disabled for this agent in Settings > Agents. Use the currently enabled tools.`,
     };
   }
-  const capability = CAPABILITY_BY_TOOL[toolName] || inferCapability(toolName);
+  const capability = isPreviewTool(toolName) ? 'browser.control' : CAPABILITY_BY_TOOL[toolName] || inferCapability(toolName);
   if (capability === 'browser.control' && (isBrowserAccessDisabled() || context?.allowBrowserControl === false)) {
     return { allowed: false, capability, reason: 'Browser control is disabled. Desktop access does not enable browser control.' };
   }

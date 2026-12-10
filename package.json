@@ -180,6 +180,7 @@
     "test:sidebar-focus": "tsx tests/sidebar-focus-parity.integration.ts",
     "test:sidebar-navigation": "tsx tests/sidebar-navigation-layout.integration.ts",
     "test:side-workspace": "tsx tests/side-workspace-toggle.integration.ts",
+    "test:browser-preview": "tsx tests/preview-session.integration.ts && tsx tests/preview-ports-and-ui.integration.ts",
     "test:speech-dictation": "tsx tests/speech-dictation-runtime.integration.ts",
     "test:voice-bluetooth": "tsx tests/voice-bluetooth-settings.integration.tsx",
     "test:agent-builder-quality": "tsx tests/agent-builder-quality.integration.ts",

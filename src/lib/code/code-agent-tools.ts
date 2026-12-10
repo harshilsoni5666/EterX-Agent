@@ -1,7 +1,11 @@
+import { PREVIEW_GUIDANCE, PREVIEW_TOOL_NAMES } from '../preview/tool-names';
+
 /** Focused coding-agent tool surface — advanced Cursor-class primitives */
 export const CODE_AGENT_TOOLS = [
   'workspace_edit_file', 'workspace_run_command', 'scheduled_tasks', 'wait_timer',
-  'browser_control', 'computer', 'screen_agent', 'spawn_sub_agent', 'task_decomposer', 'task_checkpoint',
+  'browser_control',
+  ...PREVIEW_TOOL_NAMES,
+  'computer', 'screen_agent', 'spawn_sub_agent', 'task_decomposer', 'task_checkpoint',
   'get_skill_guidelines', 'context_memory', 'web_search', 'image_asset_search', 'image_generator', 'video_generator',
 ] as const;
 
@@ -43,6 +47,7 @@ export function partitionCodingToolCalls<T extends { name?: string; args?: any }
 
 export const CODE_AGENT_WORKFLOW = `
 CODING WORKFLOW
+- ${PREVIEW_GUIDANCE}
 - Use only this run's declared tools. Search and read with workspace_run_command using the current shell; batch independent known targets.
 - Author source/text changes with workspace_edit_file, grouping related targets. Use execution tools for builds, generators and binary artifacts.
 - Reuse current evidence. When authorized, verify the changed behavior with the narrowest relevant command; respect no-test/no-check instructions.

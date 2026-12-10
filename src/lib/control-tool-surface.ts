@@ -1,3 +1,5 @@
+import { isPreviewTool } from './preview/tool-names';
+
 export type ActivitySurface = 'browser' | 'computer';
 
 const browserTools = new Set([
@@ -16,7 +18,7 @@ export function getControlToolSurface(name: unknown): ActivitySurface | undefine
     .replace(/^.*\./, '')
     .replace(/[\s-]+/g, '_');
 
-  if (browserTools.has(tool) || qualifiedName.startsWith('mcp__playwright__browser_')) return 'browser';
+  if (browserTools.has(tool) || isPreviewTool(tool) || qualifiedName.startsWith('mcp__playwright__browser_')) return 'browser';
   if (computerTools.has(tool)) return 'computer';
   return undefined;
 }

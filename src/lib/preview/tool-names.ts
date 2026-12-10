@@ -1,0 +1,43 @@
+export const PREVIEW_TOOL_NAMES = [
+  'preview_status', 'preview_open', 'preview_navigate', 'preview_snapshot', 'preview_act',
+  'preview_evaluate', 'preview_wait_for', 'preview_resize', 'preview_set_appearance',
+  'preview_dialog', 'preview_recording', 'preview_close',
+] as const;
+
+const previewTools = new Set<string>(PREVIEW_TOOL_NAMES);
+export const isPreviewTool = (name: string): boolean => previewTools.has(name);
+
+export const PREVIEW_GUIDANCE =
+  'Use the shared browser only when the task calls for browsing or inspecting a running site. Call preview_status, open the target with preview_open, and use the current aria-ref from preview_snapshot for preview_act. Pass a localhost port directly for local development. Leave the tab open when the user needs it. Use open: false for background previews and close temporary tabs when finished.';
+
+type PreviewField = { type: 'string' | 'number' | 'boolean'; description?: string };
+const previewId: PreviewField = { type: 'string', description: 'Tab ID from preview_open or preview_status. Omit for the current tab.' };
+const url: PreviewField = { type: 'string', description: 'HTTP or HTTPS address.' };
+const port: PreviewField = { type: 'number', description: 'Localhost port instead of a URL.' };
+const text: PreviewField = { type: 'string' };
+const value: PreviewField = { type: 'string', description: 'Text to type or option to select.' };
+
+export const LIVE_PREVIEW_TOOLS: Array<{
+  name: (typeof PREVIEW_TOOL_NAMES)[number];
+  description: string;
+  fields: Record<string, PreviewField>;
+  required: string[];
+}> = [
+  { name: 'preview_status', description: 'List shared browser tabs and localhost servers.', fields: {}, required: [] },
+  { name: 'preview_open', description: 'Open a URL or localhost port in the browser shared with the user.',
+    fields: { url, port, path: text, previewId }, required: [] },
+  { name: 'preview_navigate', description: 'Navigate, go back or forward, or reload the current preview.',
+    fields: { previewId, url, port, path: text, action: { type: 'string', description: 'goto, back, forward, or reload.' } }, required: [] },
+  { name: 'preview_snapshot', description: 'Read the page and its current aria-ref locators.',
+    fields: { previewId }, required: [] },
+  { name: 'preview_act', description: 'Use a fresh locator to interact with a shared browser.',
+    fields: { previewId, ref: text, selector: text, text, value, key: text,
+      kind: { type: 'string', description: 'click, dblclick, hover, type, fill, press, select, scroll, drag, check, or uncheck.' },
+      deltaY: { type: 'number' } }, required: ['kind'] },
+  { name: 'preview_wait_for', description: 'Wait for a current locator or visible text to appear.',
+    fields: { previewId, ref: text, selector: text, text }, required: [] },
+  { name: 'preview_dialog', description: 'Accept or dismiss an open JavaScript dialog.',
+    fields: { previewId, accept: { type: 'boolean' }, promptText: text }, required: ['accept'] },
+  { name: 'preview_close', description: 'Close a temporary agent preview.',
+    fields: { previewId }, required: [] },
+];

@@ -1,7 +1,10 @@
+import { PREVIEW_TOOL_NAMES } from '../preview/tool-names';
+
 /** Client-safe catalog shared by the composer, prompt and runtime allowlist. */
 export const CODING_LITE_TOOLS = ['workspace_run_command', 'workspace_edit_file'] as const;
 export const CODING_HEAVY_TOOLS = [
   ...CODING_LITE_TOOLS,
+  ...PREVIEW_TOOL_NAMES,
   'browser_control', 'computer', 'screen_agent', 'web_search', 'ask_user', 'task_decomposer',
   'task_checkpoint', 'context_memory', 'scheduled_tasks', 'wait_timer', 'get_skill_guidelines', 'image_generator', 'video_generator',
 ] as const;

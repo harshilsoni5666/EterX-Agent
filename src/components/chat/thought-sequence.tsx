@@ -1,3 +1,5 @@
+import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
+import { ensureAgentPreviewWorkspaceTab, setWorkspaceOpenState } from '../../lib/side-workspace-store';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ActivityViewport } from './activity-viewport';
@@ -1188,10 +1190,32 @@ const AgentWorkResult = ({ result, flush }: { result: any; flush: boolean }) => 
 };
 
 // ─── Main component ────────────────────────────────────────────────────────
+function SharedPreviewResult({ previewId, title, url }: { previewId: string; title?: string; url?: string }) {
+  const { chatId, sessions } = usePreviewState();
+  const session = sessions.find(item => item.id === previewId);
+  const label = session?.title || title || url || 'Browser preview';
+  return <div className="eterx-preview-trace">
+    <span className="truncate" title={url}>{label}</span>
+    {session && <button type="button" onClick={() => {
+      ensureAgentPreviewWorkspaceTab(chatId, {
+        previewId, title: session.title, url: session.url, favicon: session.faviconUrl,
+        runtime: session.runtime, openedBy: session.openedBy, focusTab: true,
+      });
+      previewMiniPlayerStore.closeMiniPlayer(false);
+      setWorkspaceOpenState(chatId, true);
+    }}>Open preview</button>}
+  </div>;
+}
+
 const ToolResultPreview = React.memo(({ toolName, args, result, flush = false }: { toolName: string; args: any; result: any; flush?: boolean }) => {
   toolName = normalizeToolTraceName(toolName);
   result = parseToolResult(result);
   if (result?.__eterxContextDigest === true) return null;
+  if ((toolName === 'preview_open' || toolName === 'preview_navigate') && typeof result?.previewId === 'string') {
+    return <TrpCard flush={flush}>
+      <SharedPreviewResult previewId={result.previewId} url={result.url} title={result.title} />
+    </TrpCard>;
+  }
   if (toolName === 'spawn_sub_agent' && result && typeof result === 'object' && !Array.isArray(result)) {
     return <AgentWorkResult result={result} flush={flush} />;
   }
