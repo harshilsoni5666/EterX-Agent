@@ -88,8 +88,9 @@ export async function POST(req: NextRequest) {
     if (cleanId && agentRegistry.hasAcceptedSteering(chatId, cleanId, cleanRunId)) {
       return attachAgentApiSessionCookie(NextResponse.json({ success: true, id: cleanId, alreadyAccepted: true }), session);
     }
-    const currentRun = agentRegistry.getTraces(chatId, -1);
-    if (cleanId && (currentRun.status !== 'running' || (cleanRunId && cleanRunId !== currentRun.runId))) {
+    // A live admission only needs the owner, even in a very long conversation.
+    const activeRunId = agentRegistry.getActiveRunId(chatId);
+    if (cleanId && (!activeRunId || (cleanRunId && cleanRunId !== activeRunId))) {
       const saved = await taskStore.getTask(chatId);
       const accepted = saved?.traceLogs?.some((log: any) =>
         ['steering_received', 'steering_applied', 'steering_cancelled', 'user_action'].includes(log?.type) &&
@@ -98,7 +99,7 @@ export async function POST(req: NextRequest) {
         return attachAgentApiSessionCookie(NextResponse.json({ success: true, id: cleanId, alreadyAccepted: true }), session);
       }
     }
-    if (currentRun.status !== 'running' || !currentRun.runId) {
+    if (!activeRunId) {
       return attachAgentApiSessionCookie(jsonError(
         'No running agent found for this chat. The message was not queued.',
         409,
@@ -110,8 +111,8 @@ export async function POST(req: NextRequest) {
     // request. addSteeringMessage re-checks this identity synchronously, so a
     // finish/restart between the read above and admission cannot redirect the
     // message into a successor run.
-    const admissionRunId = cleanRunId || currentRun.runId;
-    if (currentRun.runId !== admissionRunId) {
+    const admissionRunId = cleanRunId || activeRunId;
+    if (activeRunId !== admissionRunId) {
       return attachAgentApiSessionCookie(jsonError(
         'The active run changed before this steering message could be delivered.',
         409,
@@ -133,7 +134,7 @@ export async function POST(req: NextRequest) {
     );
 
     if (!queued) {
-      const stillRunning = agentRegistry.isRunning(chatId);
+      const stillRunning = agentRegistry.getActiveRunId(chatId) === admissionRunId;
       return attachAgentApiSessionCookie(NextResponse.json(
         {
           success: false,

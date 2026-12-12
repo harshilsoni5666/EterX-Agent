@@ -10,6 +10,7 @@ import { agentRegistry } from '../src/lib/agent/agent-registry';
 import { enqueueProxyTask } from '../src/lib/agent/autonomy/proxy-control-plane';
 import { GET as getPoll, POST as postPoll } from '../src/app/api/agent/poll/route';
 import { POST as postSteer } from '../src/app/api/agent/steer/route';
+import { POST as postStop } from '../src/app/api/agent/stop/route';
 
 type ControlledRun = {
   chatId: string;
@@ -167,6 +168,38 @@ async function testDuplicateSteeringIdsAreIdempotent(): Promise<void> {
     assert.deepEqual(agentRegistry.peekSteeringQueue(run.chatId), [], 'an applied ID must remain idempotent');
     const queuedAfterRetry = agentRegistry.getTraces(run.chatId, -1).traces.filter(trace => trace.type === 'steering_queued');
     assert.equal(queuedAfterRetry.length, 1);
+  } finally {
+    await settle(run);
+  }
+}
+
+async function testQueuePromotionAndStopRace(): Promise<void> {
+  const run = await startControlledRun(`steering-queue-${Date.now()}`, `run-queue-${Date.now()}`);
+  const { chatId, runId } = run;
+  try {
+    agentRegistry.queueUserFollowUp(chatId, 'first', [], 'z-first', 100);
+    agentRegistry.queueUserFollowUp(chatId, 'second', [], 'a-second', 100);
+    assert.deepEqual(agentRegistry.getQueuedFollowUps(chatId).map(item => item.id), ['z-first', 'a-second']);
+    assert.equal(agentRegistry.hasPendingHumanSteering(chatId), false);
+    assert.equal(agentRegistry.steerQueuedFollowUp(chatId, 'a-second'), true);
+    assert.equal(agentRegistry.steerQueuedFollowUp(chatId, 'a-second'), true);
+    assert.equal(agentRegistry.hasPendingHumanSteering(chatId), true);
+    assert.deepEqual(agentRegistry.getQueuedFollowUps(chatId).map(item => item.id), ['z-first']);
+    const batch = agentRegistry.readSteeringBatch(chatId);
+    assert.deepEqual(batch.map(item => item.id), ['a-second']);
+    agentRegistry.addSteeringMessage(chatId, 'later correction', 'third', undefined, runId);
+    agentRegistry.acknowledgeSteeringBatch(chatId, batch.map(item => item.id));
+    assert.deepEqual(agentRegistry.readSteeringBatch(chatId).map(item => item.id), ['third']);
+    assert.equal(agentRegistry.getActiveRunId(chatId), runId);
+    const response = await postStop(new NextRequest('http://localhost/api/agent/stop', {
+      method: 'POST', body: JSON.stringify({ chatId, runId, pendingFollowUpIds: ['delayed'] }),
+    }));
+    assert.equal(response.status, 200);
+    assert.equal(agentRegistry.hasPendingHumanSteering(chatId), false);
+    assert.equal(agentRegistry.queueUserFollowUp(chatId, 'late retry', [], 'delayed').status, 'cancelled');
+    assert.deepEqual(agentRegistry.getQueuedFollowUps(chatId), []);
+    assert.ok((await response.json()).terminalState.traces.some((trace: any) =>
+      trace.type === 'steering_cancelled' && trace.steeringIds.includes('third')));
   } finally {
     await settle(run);
   }
@@ -335,6 +368,7 @@ async function main(): Promise<void> {
     await testRunOwnershipAndRuntimeAliasIsolation();
     await testRouteBindsLegacyAdmissionToCurrentRun();
     await testDuplicateSteeringIdsAreIdempotent();
+    await testQueuePromotionAndStopRace();
     await testStopDropsUndrainedGuidance();
     await testArchivedRunReleasesConversationPayloads();
     await testSlowQueueReadDoesNotHoldOtherLiveChats();

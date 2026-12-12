@@ -9,6 +9,7 @@ import {
   attachAgentApiSessionCookie,
   getOrCreateAgentApiSession,
   isSafeChatId,
+  isSafeRunId,
   jsonError,
   cleanString,
   readJsonObject,
@@ -61,6 +62,16 @@ export async function POST(req: NextRequest) {
           { success: false, status: 'run_changed', chatId, runId: beforeStop.runId },
         ), session);
       }
+      // Some sends may still be uploading or waiting for the start receipt.
+      // Retire their exact IDs before Stop so a late POST cannot restart work.
+      if (beforeStop.status === 'running' && Array.isArray(body.pendingFollowUpIds)) {
+        const pendingIds = new Set(body.pendingFollowUpIds.filter(isSafeRunId).slice(0, 100));
+        for (const id of pendingIds) {
+          if (!agentRegistry.hasAcceptedSteering(chatId, id, beforeStop.runId)) {
+            agentRegistry.removeQueuedFollowUp(chatId, id);
+          }
+        }
+      }
       // Per-chat stop
       const stopped = agentRegistry.stopAgent(
         chatId,
@@ -94,6 +105,7 @@ export async function POST(req: NextRequest) {
             // Include the answer snapshot as well as lifecycle markers. Stop
             // can beat the poll carrying the last tokens to the renderer.
             traces: afterStop.traces.filter(trace =>
+              trace.type === 'steering_cancelled' || trace.type === 'steering_received' ||
               (isTerminalWorkTrace(trace) || trace.type === 'context_usage' || trace.type === 'context_compaction'
                 || (trace.type === 'model_usage' && measuredRequests.has(trace.contextRequestId)) || trace.type === 'answer' &&
                 !trace.subAgent && !trace.subAgentId && !trace.subAgentChatId &&

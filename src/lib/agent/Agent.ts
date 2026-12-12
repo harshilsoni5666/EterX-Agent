@@ -1516,17 +1516,19 @@ export class GeminiAgentClient {
       registry?.acknowledgeSteeringBatch?.(projectId, messages.flatMap(item => item.id ? [item.id] : []));
   }
 
+  private hasPendingHumanSteering(context: ProjectContext): boolean {
+    if ((context as any).isSubAgent) return false;
+    const registry = (globalThis as any).__eterxAgentRegistry;
+    return registry?.hasPendingHumanSteering?.(context.projectId) ?? false;
+  }
+
   /** Never consume a correction just to decide whether a stale tool may start. */
   private deferToolForPendingHumanSteering(context: ProjectContext): Record<string, any> | null {
     if (context.askUserInbox?.hasReplies) return {
       success: false, deferred: true, executed: false,
       message: 'An Ask User reply is ready. Apply it at the next model boundary before choosing tools.',
     };
-    // Workers have their own direct-user mailbox; the parent queue is not theirs.
-    if ((context as any).isSubAgent) return null;
-    const registry = (globalThis as any).__eterxAgentRegistry;
-    const pending = registry?.readSteeringBatch?.(context.projectId) || [];
-    if (!pending.some((item: any) => item.metadata?._autonomyProxy !== true)) return null;
+    if (!this.hasPendingHumanSteering(context)) return null;
     return {
       success: false,
       deferred: true,
@@ -3006,7 +3008,7 @@ ${ message.text }
     };
 
     let lastObservedCompatibleContextModelKey = `${this.activeProvider}:${this.mistralModelName}`;
-    for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
+    compatibleTurn: for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
       let contextOverflowRecoveryAttempts = 0;
       cancelProvisionalAnswer();
       await awaitAgentControlBoundary(context);
@@ -3014,7 +3016,7 @@ ${ message.text }
 
       const questionReplies = context.askUserInbox?.takeReplies();
       if (questionReplies) messages.push({ role: 'user', content: questionReplies });
-      const liveSteering = this.drainLiveSteering(context.projectId);
+      const liveSteering = (context as any).isSubAgent ? [] : this.drainLiveSteering(context.projectId);
       let steeringAcknowledged = false;
       if (liveSteering.length > 0) {
         const guidance = await this.prepareLiveImageGuidance(context, liveSteering, 'compatible');
@@ -3272,6 +3274,13 @@ ${ message.text }
               this.acknowledgeLiveSteering(context.projectId, liveSteering, onTrace);
               steeringAcknowledged = true;
             }
+            // Leave only this speculative generation. Iterator cleanup closes
+            // the provider stream without cancelling the run or any tool.
+            if (!toolCallsAccumulated.size && interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) {
+              closeActiveThought();
+              cancelProvisionalAnswer();
+              continue compatibleTurn;
+            }
             if (chunk?.usage) lastUsage = mergeProviderUsageSnapshots(lastUsage, chunk.usage);
             if (chunk?.prompt_cache_diagnostics) lastCacheDiagnostics = chunk.prompt_cache_diagnostics;
             if (Array.isArray(chunk?.responses_output)) lastResponsesOutput = chunk.responses_output;
@@ -3520,6 +3529,7 @@ ${ message.text }
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
 
       if (toolCalls.length === 0) {
+        if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
         if (context.askUserInbox?.hasWork) {
           cancelProvisionalAnswer();
           const replies = await context.askUserInbox.waitForReply();
@@ -3557,10 +3567,8 @@ ${ message.text }
         // the model after it has naturally finished its answer.
         adaptiveHarness.observeCompletion(finalText);
         await settleAutonomousCompletion(conversationScopeId, finalText);
-        // Do not admit a newly arrived query after this provider cycle has
-        // already completed. The registry preserves undrained guidance and
-        // starts it as a successor run, giving both queries their own final
-        // answer and immutable action boundary.
+        // An update can also arrive while waiting for worker or proxy results.
+        if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
         const answerEvt = {
           type: 'answer',
           text: finalText,
@@ -3983,7 +3991,7 @@ ${ message.text }
     };
 
     let lastObservedAnthropicContextModel = this.mistralModelName;
-    for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
+    anthropicTurn: for (let interactions = 1; interactions <= maxLoopIterations; interactions++) {
       let contextOverflowRecoveryAttempts = 0;
       cancelProvisionalAnswer();
       await awaitAgentControlBoundary(context);
@@ -3991,7 +3999,7 @@ ${ message.text }
 
       const questionReplies = context.askUserInbox?.takeReplies();
       if (questionReplies) messages.push({ role: 'user', content: [{ type: 'text', text: questionReplies }] });
-      const liveSteering = this.drainLiveSteering(context.projectId);
+      const liveSteering = (context as any).isSubAgent ? [] : this.drainLiveSteering(context.projectId);
       let steeringAcknowledged = false;
       if (liveSteering.length > 0) {
         const guidance = await this.prepareLiveImageGuidance(context, liveSteering, 'anthropic');
@@ -4241,6 +4249,12 @@ ${ message.text }
               this.acknowledgeLiveSteering(context.projectId, liveSteering, onTrace);
               steeringAcknowledged = true;
             }
+            if (!hasToolUseBlock && interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) {
+              closeActiveThought();
+              cancelProvisionalAnswer();
+              runner.abort();
+              continue anthropicTurn;
+            }
             if (event.type === 'content_block_start' && (event as any).content_block?.type === 'tool_use') {
               hasToolUseBlock = true;
               closeActiveThought();
@@ -4394,6 +4408,7 @@ ${ message.text }
       if (toolUses.length > 0) cancelProvisionalAnswer(`anthropic_work_stream_${ interactions }`);
 
       if (toolUses.length === 0) {
+        if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
         if (context.askUserInbox?.hasWork) {
           cancelProvisionalAnswer();
           const replies = await context.askUserInbox.waitForReply();
@@ -4444,9 +4459,7 @@ ${ message.text }
         // verification belongs beside the work that produced the evidence.
         adaptiveHarness.observeCompletion(finalText);
         await settleAutonomousCompletion(conversationScopeId, finalText);
-        // Guidance that arrives after completion belongs to a successor run;
-        // consuming it here would hide this query's answer and mix the next
-        // query into the completed provider transcript.
+        if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
         const answerEvt = {
           type: 'answer',
           text: finalText,
@@ -7071,7 +7084,7 @@ OUTPUT CONTRACT
       });
     };
 
-    while (interactions < maxLoopIterations) {
+    geminiTurn: while (interactions < maxLoopIterations) {
       interactions++;
       await awaitAgentControlBoundary(context);
 
@@ -7151,7 +7164,7 @@ OUTPUT CONTRACT
         if (lastContent?.role === 'user' && Array.isArray(lastContent.parts)) lastContent.parts.push({ text: questionReplies });
         else contents.push({ role: 'user', parts: [{ text: questionReplies }] });
       }
-      const unifiedSteering = this.drainLiveSteering(context.projectId);
+      const unifiedSteering = (context as any).isSubAgent ? [] : this.drainLiveSteering(context.projectId);
       let steeringAcknowledged = false;
       if (unifiedSteering.length > 0) {
         const guidance = await this.prepareLiveImageGuidance(context, unifiedSteering, 'gemini');
@@ -7638,6 +7651,13 @@ OUTPUT CONTRACT
               this.acknowledgeLiveSteering(context.projectId, unifiedSteering, onTrace);
               steeringAcknowledged = true;
             }
+            if (!functionCalls.length && interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) {
+              closeActiveThought();
+              cancelProvisionalAnswer();
+              activeStreamAbortController?.abort();
+              void streamIterator.return(undefined).catch(() => {});
+              continue geminiTurn;
+            }
             if (chunk?.usageMetadata) {
             lastUsageMetadata = mergeProviderUsageSnapshots(lastUsageMetadata, chunk.usageMetadata);
             const reportedInputTokens = Number(
@@ -7831,6 +7851,7 @@ OUTPUT CONTRACT
 
       // If no function calls, we're done â€” emit final answer
       if (functionCalls.length === 0) {
+        if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
         if (context.askUserInbox?.hasWork) {
           cancelProvisionalAnswer();
           const replies = await context.askUserInbox.waitForReply();
@@ -7945,9 +7966,7 @@ OUTPUT CONTRACT
           } catch { /* silent â€” pattern detection is optional */ }
 
           await settleAutonomousCompletion(chatId, cleanText);
-          // A query arriving after this completion checkpoint is deliberately
-          // left in the registry queue. It will start as a clean successor
-          // instead of inheriting this turn's Gemini transcript and actions.
+          if (interactions < maxLoopIterations && this.hasPendingHumanSteering(context)) continue;
           loopAccumulatedText = cleanText;
           const answerEvt = {
             type: 'answer',

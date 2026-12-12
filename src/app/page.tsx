@@ -632,14 +632,16 @@ const buildAgentHistory = (logs: any[]) => {
   const excludedProxyTurnIndexes = new Set<number>();
   let excludeCurrentTurn = false;
   visibleLogs.forEach((log, index) => {
-    if (log?.type === 'user_action') excludeCurrentTurn = isInjectedProxyBoundary(log);
+    if (log?.type === 'user_action' || log?.type === 'steering_received') excludeCurrentTurn = isInjectedProxyBoundary(log);
     if (excludeCurrentTurn && (log?.type === 'user_action' || log?.type === 'answer')) {
       excludedProxyTurnIndexes.add(index);
     }
   });
   for (let index = visibleLogs.length - 1; index >= 0; index--) {
     const log = visibleLogs[index];
-    if (log?.type !== 'user_action' && log?.type !== 'answer') continue;
+    const userTurn = log?.type === 'user_action' || log?.type === 'steering_received';
+    if (!userTurn && log?.type !== 'answer') continue;
+    if (log._queuedFollowUp === true) continue;
     if (log?.subAgentId || log?.subAgentChatId || (log?.subAgent && log.subAgent !== 'Main')) continue;
     if (log?.type === 'answer' && (log?.isStreaming === true || log?.streamState === 'open' || log?.streamState === 'cancelled')) continue;
     if (excludedProxyTurnIndexes.has(index)) continue;
@@ -650,9 +652,9 @@ const buildAgentHistory = (logs: any[]) => {
     const eventId = String(log.answerId || log.id || turnId || '').trim();
     const contextTurnId = log.type === 'user_action' && runId && (!turnId || turnId === runId)
       ? `user-turn-${runId}`
-      : eventId ? `${log.type === 'user_action' ? 'user' : 'assistant'}:${runId}:${eventId}` : '';
+      : eventId ? `${userTurn ? 'user' : 'assistant'}:${runId}:${eventId}` : '';
     newestFirst.push({
-      role: log.type === 'user_action' ? 'user' : 'model',
+      role: userTurn ? 'user' : 'model',
       parts: [{ text }],
       ...(contextTurnId ? { contextTurnId } : {}),
     });
@@ -10007,6 +10009,7 @@ function DeepWorkUI() {
     } else {
       pollRunIdRef.current.delete(chatId);
     }
+    stoppingChatsRef.current.delete(chatId);
     activePollersRef.current.add(chatId);
 
     const normalizedInitialCursor = Number.isFinite(Number(initialCursor))
@@ -11451,6 +11454,10 @@ function DeepWorkUI() {
             chatId,
             runId: stopRunId || undefined,
             requestedAt: stopRequestedAt,
+            pendingFollowUpIds: [
+              ...queuedMessages.filter(item => !item.rendererOwned && !item.serverBacked).map(item => item.id),
+              ...steeringMessages.map(item => item.id),
+            ],
           }),
         });
         const payload = await response.json().catch(() => ({}));
@@ -11686,8 +11693,11 @@ function DeepWorkUI() {
     try {
       // Steering uses the active server run. Give it the committed selection
       // before it reads the chat again at the next model boundary.
+      const starting = runStartReadinessRef.current.get(targetChatId);
+      if (starting) await starting;
       const instructionWrite = instructionWritesRef.current.get(targetChatId);
       if (instructionWrite) await instructionWrite;
+      if (cancelledQueuedFollowUpsRef.current.has(queuedFollowUpKey(targetChatId, newSteering.id))) return true;
       const res = await fetch('/api/agent/steer', {
         method: 'POST',
         signal: AbortSignal.timeout(15_000),
@@ -11864,6 +11874,8 @@ function DeepWorkUI() {
     try {
       const instructionWrite = instructionWritesRef.current.get(targetChatId);
       if (instructionWrite) await instructionWrite;
+      const starting = runStartReadinessRef.current.get(targetChatId);
+      if (starting) await starting;
       const pendingStop = stopRequestsRef.current.get(targetChatId);
       if (pendingStop) {
         // Serialize Stop -> Send at the admission boundary. Otherwise the queue
@@ -11873,7 +11885,8 @@ function DeepWorkUI() {
         // settles, so the user's message never disappears from the composer.
         await pendingStop;
       }
-      if (cancelledQueuedFollowUpsRef.current.has(queuedFollowUpKey(targetChatId, queuedId))) return true;
+      const queueKey = queuedFollowUpKey(targetChatId, queuedId);
+      if (cancelledQueuedFollowUpsRef.current.has(queueKey) || retiredQueuedFollowUpsRef.current.has(queueKey)) return true;
       const response = await fetch('/api/agent/queue', {
         method: 'POST',
         signal: AbortSignal.timeout(15_000),
@@ -11938,13 +11951,15 @@ function DeepWorkUI() {
         ? payload.items.find((item: any) => String(item?.id || '') === queuedId) || payload?.item
         : payload?.item;
       const queuedRunId = String(acceptedItem?.runId || '').trim();
-      if (queuedRunId && payload?.handoffPending === true && !activePollersRef.current.has(targetChatId)) {
-        // This is the Stop -> Send handoff: the predecessor is terminal but is
-        // still releasing resources. Watch the reserved successor run now so
-        // its first work note/action appears immediately when cleanup finishes.
+      const stillQueued = payload?.items?.some((item: any) => item.id === queuedId);
+      if (queuedRunId && (stillQueued || payload?.handoffPending === true) &&
+        !activePollersRef.current.has(targetChatId) && !stopRequestsRef.current.has(targetChatId)) {
+        // The predecessor can finish before the queue receipt arrives. Follow
+        // the current owner until promotion, including any earlier queued runs.
         runningChatsRef.current = new Set(runningChatsRef.current).add(targetChatId);
         setRunningChats(previous => new Set(previous).add(targetChatId));
-        startPolling(targetChatId, -1, createdAt, queuedRunId);
+        if (stillQueued) startPolling(targetChatId, -1);
+        else startPolling(targetChatId, -1, createdAt, queuedRunId);
       }
       if (clearComposer) clearDraftComposerState(targetChatId);
       return true;

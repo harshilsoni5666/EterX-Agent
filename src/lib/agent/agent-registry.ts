@@ -2693,11 +2693,22 @@ class AgentRegistry {
     return this.getAndClearSteeringQueue(chatId);
   }
 
+  /** Stream checks must never read proxy settings from disk on every token. */
+  public hasPendingHumanSteering(projectId: string): boolean {
+    const execution = this.findExecution(projectId);
+    return Boolean(execution && execution.status === 'running' && !execution.settled &&
+      !execution.completedAt && !execution.abortController.signal.aborted &&
+      execution.steeringQueue.some(item => !item.metadata?._autonomyProxy));
+  }
+
   /** Snapshot a boundary without losing messages if context insertion fails. */
   public readSteeringBatch(chatId: string): SteeringMessage[] {
     const execution = this.findExecution(chatId);
     if (!execution || execution.status !== 'running' || execution.settled ||
       execution.completedAt || execution.abortController.signal.aborted) return [];
+    if (!execution.steeringQueue.some(item => item.metadata?._autonomyProxy)) {
+      return execution.steeringQueue.slice();
+    }
     const control = readProxyControl(chatId);
     return execution.steeringQueue.filter(item => !item.metadata?._autonomyProxy || (control.enabled && !control.paused));
   }
@@ -2801,6 +2812,11 @@ class AgentRegistry {
       }, fallback, fabric);
       return receipt;
     }, rawSettings);
+  }
+
+  public getActiveRunId(chatId: string): string | undefined {
+    const execution = this.executions.get(chatId);
+    return execution?.status === 'running' ? execution.runId : undefined;
   }
 
   public isRunning(chatId: string): boolean {
@@ -3002,7 +3018,7 @@ class AgentRegistry {
         // cursor -1 poll then recovers its full durable transcript.
         handoffPending: (!receiptStillQueued && receiptRunIsCurrent) || Boolean(
           currentExecution &&
-          (currentExecution.status === 'stopped' || currentExecution.cancelled)
+          receiptStillQueued && currentExecution.status !== 'running'
         ),
         message: 'Follow-up was already accepted.',
       };
@@ -3048,7 +3064,10 @@ class AgentRegistry {
     queue.push(item);
     // Network completion order is not user intent. Preserve the client-side
     // admission sequence across concurrent repeated sends.
-    queue.sort((left, right) => left.createdAt - right.createdAt || left.id.localeCompare(right.id));
+    // A correction already accepted by the active run goes before ordinary
+    // queued tasks. Equal timestamps retain their original admission order.
+    queue.sort((left, right) => Number(Boolean(right.steeringMessages?.length)) -
+      Number(Boolean(left.steeringMessages?.length)) || left.createdAt - right.createdAt);
     this.userFollowUpQueues.set(chatId, queue);
     this.notifyTraceWaiters(chatId);
 
@@ -3064,7 +3083,7 @@ class AgentRegistry {
       accepted: true,
       status: execution.settled ? 'starting' : 'queued',
       item: summary,
-      handoffPending: execution.status === 'stopped' || execution.cancelled,
+      handoffPending: execution.status !== 'running' || execution.cancelled,
       message: execution.settled ? 'Follow-up is starting.' : 'Follow-up queued after the active run.',
     };
   }
@@ -3197,6 +3216,14 @@ class AgentRegistry {
       const history = current ? [...current.launchSpec.history] : [];
       if (current) {
         history.push({ role: 'user', parts: [{ text: getVisibleRunPrompt(current.prompt) }], contextTurnId: `user-turn-${current.runId}` });
+        for (const { data } of current.traceBuffer) {
+          if (data?.type !== 'steering_received' || !data.text || data.subAgentId || data.subAgentChatId ||
+            (data.subAgent && data.subAgent !== 'Main') || data._autonomyProxy) continue;
+          history.push({
+            role: 'user', parts: [{ text: data.text }],
+            contextTurnId: `user:${current.runId}:${data.id || data.turnId}`,
+          });
+        }
         if (current.finalAnswer && current.status !== 'stopped') {
           history.push({ role: 'model', parts: [{ text: current.finalAnswer }] });
         }
