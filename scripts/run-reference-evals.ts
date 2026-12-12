@@ -48,6 +48,12 @@ function collectToolNames(): Set<string> {
   for (const match of codeToolText.matchAll(/['"]([a-zA-Z0-9_:-]+)['"]/g)) {
     if (match[1].includes('_') || match[1].includes('-')) names.add(match[1]);
   }
+  const previewToolText = readFileSync(path.join(repoRoot, 'src', 'lib', 'preview', 'tool-names.ts'), 'utf8');
+  const previewToolList = previewToolText.match(/PREVIEW_TOOL_NAMES\s*=\s*\[([\s\S]*?)\]\s*as const/);
+  assert.ok(previewToolList, 'shared preview tool registry must declare PREVIEW_TOOL_NAMES');
+  for (const match of previewToolList[1].matchAll(/['"]([a-zA-Z0-9_:-]+)['"]/g)) {
+    names.add(match[1]);
+  }
   return names;
 }
 
