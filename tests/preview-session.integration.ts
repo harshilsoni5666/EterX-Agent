@@ -82,7 +82,12 @@ async function run() {
 }
 
 async function checkChromium() {
-  const server = http.createServer((_req, res) => {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/slow') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.write('<!doctype html><html><head><title>Slow Preview</title></head><body>Loading');
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html>
       <html>
@@ -107,7 +112,12 @@ async function checkChromium() {
       agentSessionId: 'agent_live',
       target: { kind: 'environment-port', port },
     });
-
+    const service = getServerBrowserService();
+    const sibling = await service.openOrEnsureTab({
+      chatId: 'chat_live_test',
+      url: 'http://127.0.0.1:' + port + '/sibling',
+      openedBy: 'user',
+    });
     const snap = await pageWrapper.takeSnapshot();
     assert.equal(snap.title, 'Preview Fixture');
     const inputNode = snap.nodes.find((n) => n.role === 'textbox');
@@ -119,6 +129,12 @@ async function checkChromium() {
     await pageWrapper.act({ kind: 'click', ref: btnNode.ref });
     const outText = await pageWrapper.evaluate(`document.getElementById('out').textContent`);
     assert.equal(outText, 'Hi Harshil');
+    const stoppedNavigation = pageWrapper.navigate('http://127.0.0.1:' + port + '/slow').catch(() => {});
+    await pageWrapper.page.waitForURL('**/slow', { waitUntil: 'commit', timeout: 5000 });
+    await pageWrapper.stopNavigation();
+    await stoppedNavigation;
+    assert.equal(sibling.pageWrapper.page.isClosed(), false, 'Stopping one preview navigation must not stop its sibling tab');
+    assert.equal((await sibling.pageWrapper.takeSnapshot()).title, 'Preview Fixture');
 
     // Verify CDP screencast yields real JPEG bytes
     const frames: number[] = [];
@@ -126,10 +142,13 @@ async function checkChromium() {
       sendFrame: (jpeg: Buffer) => frames.push(jpeg.byteLength),
       sendEvent: () => {},
     };
-    await getServerBrowserService().attachSink(session.id, sink);
+    await service.attachSink(session.id, sink);
     assert.ok(frames.length >= 1 && frames[0] > 500, 'Expected non-empty JPEG screencast frame');
-    await getServerBrowserService().detachSink(session.id, sink);
-    await getServerBrowserService().closeTab(session.id);
+    await service.detachSink(session.id, sink);
+    await service.closeTab(session.id);
+    assert.equal(sibling.pageWrapper.page.isClosed(), false, 'Closing one preview must not stop its sibling tab');
+    assert.equal((await sibling.pageWrapper.takeSnapshot()).title, 'Preview Fixture');
+    await service.closeTab(sibling.session.id);
     console.log('Chromium preview checks passed');
   } catch (err: any) {
     if (err?.code === 'PREVIEW_UNAVAILABLE') {

@@ -3,6 +3,7 @@ const path = require('path');
 const os = require('os');
 const { randomUUID } = require('crypto');
 const { dataRoot } = require('./storage-layout');
+const { observeWorkspaceBrowserLifecycle } = require('./workspace-browser-lifecycle');
 
 // Applied once per document by Chromium. No page script, polling, or scroll
 // handlers are needed, and the media queries follow the native app theme.
@@ -110,6 +111,16 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       if ((!window || item.parent === window) && !item.window.isDestroyed()) item.window.close();
     }
   };
+  const suspend = window => {
+    for (const entry of browsers.values()) {
+      if (entry.window !== window) continue;
+      hide(entry);
+      if (entry.pip && !entry.pip.isDestroyed()) entry.pip.hide();
+    }
+    for (const item of streamWindows.values()) {
+      if (item.parent === window && !item.window.isDestroyed()) item.window.hide();
+    }
+  };
   // Electron 30 exposes navigationHistory for inspecting entries only. The
   // navigation methods moved from webContents onto that object in later versions.
   const navigation = wc => typeof wc.navigationHistory?.canGoBack === 'function' ? wc.navigationHistory : wc;
@@ -133,10 +144,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     }
     if (!observedWindows.has(window)) {
       observedWindows.add(window);
-      const release = () => cleanup(window);
-      window.webContents.once('destroyed', release);
-      window.webContents.on('render-process-gone', release);
-      window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) release(); });
+      observeWorkspaceBrowserLifecycle(window, { suspend, release: cleanup });
     }
     return browserSession;
   }
@@ -365,6 +373,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(chatId)) throw new Error('Invalid preview chat.');
       const existing = streamWindows.get(id);
       if (existing?.parent === parent && !existing.window.isDestroyed()) {
+        existing.window.show();
         existing.window.focus();
         return;
       }
@@ -397,6 +406,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const entry = ownedBrowser(parent, id);
     if (!entry || entry.view.webContents.isDestroyed()) throw new Error('This browser tab is closed.');
     if (entry.pip && !entry.pip.isDestroyed()) {
+      entry.pip.show();
       entry.pip.focus();
       return;
     }
