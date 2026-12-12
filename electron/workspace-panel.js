@@ -404,21 +404,6 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     if (!entry.attached) { window.contentView.addChildView(entry.view); entry.attached = true; }
   });
   ipcMain.handle('workspace-browser-close', (event, id) => close(ownedBrowser(authorize(event), id)));
-  ipcMain.handle('workspace-browser-menu', (event, id, anchor) => {
-    const window = authorize(event);
-    if (!ownedBrowser(window, id) || !anchor || ![anchor.x, anchor.y].every(Number.isFinite)) return null;
-    // Native menus are composited above WebContentsView; the live page can
-    // remain attached and continue drawing while the menu is open.
-    return new Promise(resolve => {
-      const items = [['chat', 'Side chat'], ['subagents', 'Sub-Agents'], ['files', 'Files'], ['review', 'Review'], ['terminal', 'Terminal'], ['browser', 'Browser']];
-      if (anchor.gitEnabled === true) items.splice(4, 0, ['git', 'Git']);
-      if (anchor.planAvailable === true) items.unshift(['plan', 'Plan']);
-      const popup = Menu.buildFromTemplate(items.map(([kind, label]) => ({ label, click: () => resolve(kind) })));
-      const zoom = window.webContents.getZoomFactor();
-      const [width, height] = window.getContentSize();
-      popup.popup({ window, x: Math.max(0, Math.min(width - 1, Math.round(anchor.x * zoom))), y: Math.max(0, Math.min(height - 1, Math.round(anchor.y * zoom))), callback: () => resolve(null) });
-    });
-  });
   ipcMain.on('native-theme-set', (event, theme) => {
     try { authorize(event); } catch { return; }
     nativeTheme.themeSource = theme === 'light' ? 'light' : 'dark';

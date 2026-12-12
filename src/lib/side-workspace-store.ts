@@ -29,7 +29,7 @@ function observeBrowserTabs() {
   browserEventsStop = api.onWorkspaceBrowserEvent((event: { id: string; url?: string; title?: string; favicon?: string; openUrl?: string; loading?: boolean; error?: string }) => {
     const owner = workspaceTabOwner(event.id);
     if (!owner) return;
-    if (event.openUrl) { addWorkspaceTab(owner, 'browser', { url: event.openUrl }); return; }
+    if (event.openUrl) { addWorkspaceTab(owner, 'browser', { url: event.openUrl, browserRuntime: 'desktop' }); return; }
     if (!event.url || event.url === 'about:blank') return;
     let hostname = event.url; try { hostname = new URL(event.url).hostname; } catch {}
     updateWorkspaceTab(owner, event.id, { url: event.url, title: event.title || hostname, favicon: event.favicon });
@@ -113,6 +113,8 @@ export function ensureAgentPreviewWorkspaceTab(
     browserRuntime: details.runtime || 'server',
     openedBy: details.openedBy ?? existing?.openedBy ?? 'agent',
   } as const;
+  if (existing && (!details.focusTab || state.activeId === id) &&
+      Object.entries(patch).every(([key, value]) => existing[key as keyof WorkspaceTab] === value)) return id;
   const next = existing ? { ...existing, ...patch } : { id, kind: 'browser' as const, ...patch };
   updateWorkspace(owner, {
     tabs: existing ? state.tabs.map(tab => tab.id === id ? next : tab) : [...state.tabs, next],
@@ -142,7 +144,7 @@ export function addWorkspaceTab(owner: string, kind: WorkspaceKind, details: Par
     updateWorkspace(owner, { open: true, activeId: existing.id, tabs: state.tabs.map(tab => tab.id === existing.id ? { ...tab, ...details, ...requestedReview, id: tab.id, kind, title: details.title || tab.title } : tab) });
     return existing.id;
   }
-  const placeholder = state.tabs.find(tab => tab.kind === kind && ((kind === 'files' && !tab.path) || (kind === 'browser' && !tab.url && !details.url) || (kind === 'chat' && !tab.chatId)));
+  const placeholder = state.tabs.find(tab => tab.kind === kind && ((kind === 'files' && !tab.path) || (kind === 'chat' && !tab.chatId)));
   if (placeholder) {
     updateWorkspace(owner, { open: true, activeId: placeholder.id, tabs: state.tabs.map(tab => tab.id === placeholder.id ? { ...tab, ...details, title: details.title || tab.title } : tab) });
     return placeholder.id;

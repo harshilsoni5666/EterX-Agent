@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
 import type { DiscoveredLocalServer, PreviewEvent, PreviewSessionSnapshot } from '../../lib/preview/contracts';
 import {
@@ -9,12 +9,11 @@ import {
 import { PreviewMiniPlayer } from './preview-mini-player';
 
 export function PreviewMiniPlayerHost({
-  chatId, workspaceOwner, containerRef, workPanelOpen,
+  chatId, workspaceOwner, workPanelOpen,
 }: {
   chatId: string;
   workspaceOwner: string;
   workPanelOpen: boolean;
-  containerRef: RefObject<HTMLDivElement | null>;
 }) {
   const workspace = useSideWorkspace(workspaceOwner);
   const { chatId: activeChat } = usePreviewState();
@@ -100,7 +99,7 @@ export function PreviewMiniPlayerHost({
   }, [chatId]);
 
   if (activeChat !== chatId) return null;
-  return <PreviewMiniPlayer containerRef={containerRef} onOpenInSidePanel={session => {
+  return <PreviewMiniPlayer onOpenInSidePanel={session => {
     ensureAgentPreviewWorkspaceTab(workspaceOwner, {
       previewId: session.id, url: session.url, title: session.title, favicon: session.faviconUrl,
       runtime: session.runtime, openedBy: session.openedBy, focusTab: true,

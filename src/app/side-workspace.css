@@ -960,8 +960,15 @@ html[data-theme="light"] .eterx-workspace-change-status.is-deleted,html[data-the
 
 /* Floating Small Screen Mini Player */
 .eterx-preview-mini-player {
-  position: absolute;
-  z-index: 65;
+  position: fixed;
+  z-index: 350;
+  -webkit-app-region: no-drag;
+  --ws-text: #e5e7eb;
+  --ws-muted: #adb4c2;
+  --ws-surface: #181b22;
+  --ws-border: #ffffff24;
+  --ws-hover: #ffffff14;
+  --ws-accent: #9abfff;
   display: flex;
   flex-direction: column;
   border-radius: 13px;
@@ -983,6 +990,7 @@ html[data-theme="light"] .eterx-workspace-change-status.is-deleted,html[data-the
   cursor: grab;
   user-select: none;
 }
+.eterx-preview-mini-header, .eterx-mini-resize { touch-action: none; }
 .eterx-preview-mini-header:active { cursor: grabbing; }
 .eterx-preview-mini-actions {
   display: inline-flex;

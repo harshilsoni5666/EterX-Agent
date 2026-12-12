@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Globe, PanelRightOpen, PictureInPicture2, X } from 'lucide-react';
 import {
   clampMiniPlayerGeometry,
@@ -13,7 +14,6 @@ import { DesktopPreviewSlot } from './desktop-preview-slot';
 import type { PreviewSessionSnapshot } from '../../lib/preview/contracts';
 
 interface PreviewMiniPlayerProps {
-  containerRef: React.RefObject<HTMLDivElement | null>;
   onOpenInSidePanel: (session: PreviewSessionSnapshot) => void;
 }
 
@@ -21,17 +21,14 @@ type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
 const RESIZE_HANDLES: ResizeDirection[] = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
 
-/**
- * Floating "small screen" preview window anchored inside the conversation pane.
- * Supports smooth drag, 8-edge resize, composer/side-panel obstacle avoidance, PiP pop-out, and side-panel handoff.
- */
-export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMiniPlayerProps) {
+export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps) {
   const snap = usePreviewState();
   const session = snap.sessions.find(item => item.id === snap.activePreviewId);
   const [error, setError] = useState('');
   const [hovered, setHovered] = useState(false);
   const [boundsReady, setBoundsReady] = useState(false);
   const dragStateRef = useRef<{
+    pointerId: number;
     mode: 'drag' | 'resize';
     dir?: ResizeDirection;
     startX: number;
@@ -40,13 +37,11 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
   } | null>(null);
 
   const readLayoutContext = useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return null;
-    const containerRect = el.getBoundingClientRect();
+    const containerRect = { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
     const obstacles: MiniPlayerObstacleRect[] = [];
     const selectorList = ['.eterx-chat-input-dock', '#eterx-chat-work-panel'];
     for (const sel of selectorList) {
-      const obsEl = el.querySelector(sel) || document.querySelector(sel);
+      const obsEl = document.querySelector(sel);
       if (!(obsEl instanceof HTMLElement)) continue;
       const r = obsEl.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
@@ -61,15 +56,15 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
       container: { width: containerRect.width, height: containerRect.height },
       obstacles,
     };
-  }, [containerRef]);
+  }, []);
 
   // Re-clamp geometry whenever container resizes or obstacles move
   const syncGeometry = useCallback(() => {
     const ctx = readLayoutContext();
-    if (!ctx || ctx.container.width < 320 || ctx.container.height < 220) return;
+    if (!ctx.container.width || !ctx.container.height) return;
     const current = previewMiniPlayerStore.getSnapshot().miniPlayerGeometry;
     const next = current
-      ? clampMiniPlayerGeometry(current, ctx.container, ctx.obstacles)
+      ? clampMiniPlayerGeometry(current, ctx.container)
       : computeDefaultMiniPlayerGeometry(ctx.container, ctx.obstacles);
     previewMiniPlayerStore.setMiniPlayerGeometry(next);
     setBoundsReady(true);
@@ -78,25 +73,17 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
   useEffect(() => {
     if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session) return;
     syncGeometry();
-    const el = containerRef.current;
-    const ro = el ? new ResizeObserver(syncGeometry) : null;
-    if (el && ro) {
-      ro.observe(el);
-      const layout = el.closest('.eterx-conversation-layout') || el;
-      for (const item of layout.querySelectorAll('.eterx-chat-input-dock, .eterx-work-panel')) ro.observe(item);
-    }
     window.addEventListener('resize', syncGeometry);
     return () => {
-      ro?.disconnect();
+      dragStateRef.current = null;
       window.removeEventListener('resize', syncGeometry);
     };
-  }, [snap.miniPlayerOpen, snap.sidePanelOpen, session?.id, containerRef, syncGeometry]);
+  }, [snap.miniPlayerOpen, snap.sidePanelOpen, session?.id, syncGeometry]);
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
-      const ctx = readLayoutContext();
-      if (!drag || !ctx) return;
+      if (!drag || drag.pointerId !== e.pointerId) return;
 
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
@@ -118,12 +105,12 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
         }
       }
 
-      const clamped = clampMiniPlayerGeometry(candidate, ctx.container, ctx.obstacles);
+      const clamped = clampMiniPlayerGeometry(candidate, { width: window.innerWidth, height: window.innerHeight });
       previewMiniPlayerStore.setMiniPlayerGeometry(clamped);
     };
 
-    const onUp = () => {
-      if (!dragStateRef.current) return;
+    const onUp = (event: PointerEvent) => {
+      if (dragStateRef.current?.pointerId !== event.pointerId) return;
       dragStateRef.current = null;
       const geo = previewMiniPlayerStore.getSnapshot().miniPlayerGeometry;
       if (geo) previewMiniPlayerStore.setMiniPlayerGeometry(geo, true);
@@ -164,7 +151,7 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
     }
   };
 
-  return (
+  return createPortal(
     <div
       className="eterx-preview-mini-player"
       style={{
@@ -183,7 +170,10 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
         className="eterx-preview-mini-header"
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest('button')) return;
+          if (e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
           dragStateRef.current = {
+            pointerId: e.pointerId,
             mode: 'drag',
             startX: e.clientX,
             startY: e.clientY,
@@ -246,7 +236,7 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
           control={session.control}
           pointer={snap.recentPointers[session.id] || session.lastPointer}
           compact
-        /> : <DesktopPreviewSlot tabId={session.id} width={geo.width + geo.x} height={geo.height + geo.y} />}
+        /> : <DesktopPreviewSlot tabId={session.id} x={geo.x} y={geo.y} />}
       </div>
 
       {RESIZE_HANDLES.map((dir) => (
@@ -256,7 +246,10 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (e.button !== 0 || !e.isPrimary) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
             dragStateRef.current = {
+              pointerId: e.pointerId,
               mode: 'resize',
               dir,
               startX: e.clientX,
@@ -266,6 +259,7 @@ export function PreviewMiniPlayer({ containerRef, onOpenInSidePanel }: PreviewMi
           }}
         />
       ))}
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -16817,6 +16817,11 @@ function DeepWorkUI() {
       {updateActionError && isSettingsOpen && settingsInitialTab === 'updates' && (
         <div role="alert" className="fixed bottom-5 left-1/2 z-[10000] -translate-x-1/2 rounded-xl bg-[#402020] px-5 py-3 text-sm text-white">{updateActionError}</div>
       )}
+      <PreviewMiniPlayerHost
+        chatId={terminalChatId}
+        workspaceOwner={terminalChatId}
+        workPanelOpen={workPanelOpen}
+      />
       <FloatingPetMonitor
         open={petWidgetOpen && !nativePetAvailable}
         isThinking={isThinking}
@@ -17927,12 +17932,6 @@ function DeepWorkUI() {
                         </div>
                       </div>
                     )}
-                    <PreviewMiniPlayerHost
-                      chatId={terminalChatId}
-                      workspaceOwner={terminalChatId}
-                      workPanelOpen={workPanelOpen}
-                      containerRef={conversationPaneRef}
-                    />
                     </div>
                     </div>
                     {terminalState.open && terminalState.placement === 'bottom' && <ChatTerminalDock chatId={terminalChatId} cwd={activeWorkspacePath} />}

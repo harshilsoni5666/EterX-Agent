@@ -73,7 +73,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const capture = useCallback((value: BrowserCapture, tabId: string) => captureRef.current(value, tabId), []);
   const terminal = useChatTerminalControls(owner);
   const [menu, setMenu] = useState(false);
-  const [nativeMenu, setNativeMenu] = useState(false);
+
   const panel = useRef<HTMLElement>(null);
   const restoreFocus = useRef(false);
   const [containerWidth, setContainerWidth] = useState(1000);
@@ -149,26 +149,12 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     addWorkspaceTab(owner, kind);
     if (kind === 'terminal') openTerminal();
   }, [owner, mainChatId, plan, openTerminal]);
-  const toggleMenu = async () => {
-    if (menu) { setMenu(false); return; }
-    const api = (window as any).electronAPI;
-    if (active?.kind === 'browser' && api?.workspaceBrowserMenu) {
-      const rect = menuRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      setNativeMenu(true); setMenu(true);
-      try {
-        const kind = await api.workspaceBrowserMenu(active.id, { x: rect.left, y: rect.bottom + 5, gitEnabled, planAvailable });
-        if (menuChoices.some(choice => choice.kind === kind)) choose(kind as WorkspaceKind);
-      } catch { /* A closed or restarting browser can dismiss its menu. */ }
-      finally { setMenu(false); setNativeMenu(false); }
-    } else { setNativeMenu(false); setMenu(true); }
-  };
   useEffect(() => {
-    if (!menu || nativeMenu) return;
+    if (!menu) return;
     const close = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(false); };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
-  }, [menu, nativeMenu]);
+  }, [menu]);
   const tabLabelsKey = useMemo(() => state.tabs.map(tab => {
     const label = resolveTabTitle(tab, chats);
     const spinning = tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) ? '1' : '0';
@@ -247,7 +233,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     const workspace = panel.current;
     const add = menuRef.current;
     const toolbar = add?.parentElement;
-    if (!menu || nativeMenu || !workspace || !add || !toolbar) return;
+    if (!menu || !workspace || !add || !toolbar) return;
     const positionMenu = () => {
       const bounds = workspace.getBoundingClientRect();
       const anchor = add.getBoundingClientRect();
@@ -267,7 +253,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       workspace.style.removeProperty('--workspace-menu-left');
       workspace.style.removeProperty('--workspace-menu-height');
     };
-  }, [menu, nativeMenu]);
+  }, [menu]);
   return <aside ref={panel} id="eterx-side-workspace" className="eterx-side-workspace" data-expanded={state.expanded}
     aria-label="Side workspace" inert={!present || undefined} aria-hidden={!present || undefined}
     onKeyDown={event => {
@@ -338,8 +324,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); const title = resolveTabTitle(tab, chats); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${title}`} onClick={() => closeWorkspaceTab(owner, tab.id)}><X size={13} /></button></div>; })}
       </div>
       {state.tabs.length > 0 && <div ref={menuRef} className="eterx-workspace-add">
-        <button type="button" aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => void toggleMenu()}><Plus size={18} /></button>
-        {menu && !nativeMenu && <div className="eterx-workspace-add-menu" role="menu" aria-label="Add workspace tab" onBlur={event => {
+        <button type="button" aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><Plus size={18} /></button>
+        {menu && <div className="eterx-workspace-add-menu" role="menu" aria-label="Add workspace tab" onBlur={event => {
           if (!menuRef.current?.contains(event.relatedTarget)) setMenu(false);
         }} onKeyDown={event => {
           if (event.key === 'Escape') {
@@ -384,7 +370,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
             running={active.planChatId && active.planChatId !== owner ? runningChats.has(active.planChatId)
               : planRunning && Boolean(plan && (!active.plan || planViewKey(active.plan) === planViewKey(plan)))}
             logs={active.planChatId && active.planChatId !== owner ? chats.find(chat => chat.id === active.planChatId)?.traceLogs || [] : traceLogs} />
-        : active.kind === 'browser' ? <Browser key={active.id} owner={owner} tab={active} occluded={menu && !nativeMenu} onCapture={capture} />
+        : active.kind === 'browser' ? <Browser key={active.id} owner={owner} tab={active} occluded={menu} onCapture={capture} />
         : active.kind === 'subagents' ? <WorkspaceSubAgents key={active.id} {...agentNavigation} onSelect={agentId => { agentNavigation.onSelect(agentId); if (state.expanded) updateWorkspace(owner, { expanded: false }); }} />
         : active.kind === 'chat' ? <SideChat key={active.id} owner={owner} tab={active} chats={chats} liveChatLedger={liveChatLedger} mainChatId={mainChatId} runningChats={runningChats} historyStatus={historyStatus} retryHistory={retryHistory} actions={actions} /> : null}
       {state.tabs.filter(tab => tab.kind === 'files' || tab.kind === 'review' || tab.kind === 'changes' || tab.kind === 'git').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>

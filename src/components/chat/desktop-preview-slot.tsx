@@ -3,8 +3,10 @@
 import { useLayoutEffect, useRef } from 'react';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
-export function DesktopPreviewSlot({ tabId, width, height }: { tabId: string; width: number; height: number }) {
+export function DesktopPreviewSlot({ tabId, x, y }: { tabId: string; x: number; y: number }) {
   const slot = useRef<HTMLDivElement>(null);
+  const schedule = useRef<() => void>(undefined);
+  useLayoutEffect(() => { schedule.current?.(); }, [x, y]);
   useLayoutEffect(() => {
     const api = (window as any).electronAPI;
     const node = slot.current;
@@ -18,6 +20,7 @@ export function DesktopPreviewSlot({ tabId, width, height }: { tabId: string; wi
           isAppVisible() && rect.width > 0 && rect.height > 0 ? rect.toJSON() : null, 'mini');
       });
     };
+    schedule.current = update;
     const observer = new ResizeObserver(update);
     observer.observe(node);
     const stopVisibility = subscribeAppVisibility(update);
@@ -25,11 +28,12 @@ export function DesktopPreviewSlot({ tabId, width, height }: { tabId: string; wi
     update();
     return () => {
       cancelAnimationFrame(pending);
+      schedule.current = undefined;
       observer.disconnect();
       stopVisibility();
       window.removeEventListener('resize', update);
       api.workspaceBrowserBounds(tabId, null, 'mini');
     };
-  }, [tabId, width, height]);
+  }, [tabId]);
   return <div ref={slot} className="eterx-preview-native-slot" aria-label="Desktop browser preview" />;
 }

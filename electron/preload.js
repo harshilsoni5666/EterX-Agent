@@ -8,7 +8,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workspaceFolderList: (path, offset, showHidden) => ipcRenderer.invoke('workspace-folder-list', path, offset, showHidden),
   workspaceBrowserCreate: (id, theme) => ipcRenderer.invoke('workspace-browser-create', id, theme),
   workspaceBrowserCapture: (id) => ipcRenderer.invoke('workspace-browser-capture', id),
-  workspaceBrowserMenu: (id, anchor) => ipcRenderer.invoke('workspace-browser-menu', id, anchor),
   workspaceBrowserPreview: (id) => ipcRenderer.invoke('workspace-browser-preview', id),
   workspaceBrowserSuggest: (id, query) => ipcRenderer.invoke('workspace-browser-suggest', id, query),
   workspaceFilesWatch: (id, path) => ipcRenderer.invoke('workspace-files-watch', id, path),

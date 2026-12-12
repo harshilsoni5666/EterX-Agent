@@ -61,11 +61,11 @@ export function clampMiniPlayerGeometry(
   container: MiniPlayerBounds,
   obstacles: MiniPlayerObstacleRect[] = [],
 ): PreviewMiniPlayerGeometry {
-  const maxW = Math.max(MINI_PLAYER_MIN_WIDTH, Math.min(MINI_PLAYER_MAX_WIDTH, container.width - MINI_PLAYER_MARGIN * 2));
-  const maxH = Math.max(MINI_PLAYER_MIN_HEIGHT, Math.min(MINI_PLAYER_MAX_HEIGHT, container.height - MINI_PLAYER_MARGIN * 2));
+  const maxW = Math.max(1, Math.min(MINI_PLAYER_MAX_WIDTH, container.width - MINI_PLAYER_MARGIN * 2));
+  const maxH = Math.max(1, Math.min(MINI_PLAYER_MAX_HEIGHT, container.height - MINI_PLAYER_MARGIN * 2));
 
-  const width = Math.max(MINI_PLAYER_MIN_WIDTH, Math.min(maxW, Math.round(geo.width)));
-  const height = Math.max(MINI_PLAYER_MIN_HEIGHT, Math.min(maxH, Math.round(geo.height)));
+  const width = Math.min(maxW, Math.max(MINI_PLAYER_MIN_WIDTH, Math.round(geo.width)));
+  const height = Math.min(maxH, Math.max(MINI_PLAYER_MIN_HEIGHT, Math.round(geo.height)));
 
   let x = Math.max(MINI_PLAYER_MARGIN, Math.min(container.width - width - MINI_PLAYER_MARGIN, Math.round(geo.x)));
   let y = Math.max(MINI_PLAYER_MARGIN, Math.min(container.height - height - MINI_PLAYER_MARGIN, Math.round(geo.y)));
