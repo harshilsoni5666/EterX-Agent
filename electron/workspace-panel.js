@@ -77,6 +77,33 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     entry.debuggerTail = next.catch(() => {});
     return next;
   };
+  // Keep the emulated CSS viewport stable while fitting its output into the panel or pop-out.
+  const layoutBrowser = (entry, bounds = entry.bounds) => {
+    if (!bounds) return Promise.resolve();
+    entry.bounds = bounds;
+    const metrics = entry.metrics;
+    if (!metrics) {
+      entry.view.setBounds(bounds);
+      return Promise.resolve();
+    }
+    const scale = Math.min(bounds.width / metrics.width, bounds.height / metrics.height, 1);
+    const width = Math.max(1, Math.round(metrics.width * scale));
+    const height = Math.max(1, Math.round(metrics.height * scale));
+    entry.view.setBounds({
+      x: bounds.x + Math.floor((bounds.width - width) / 2),
+      y: bounds.y + Math.floor((bounds.height - height) / 2), width, height,
+    });
+    if (entry.scale === scale) return Promise.resolve();
+    entry.scale = scale;
+    return sendBrowserCommand(entry, 'Emulation.setDeviceMetricsOverride', {
+      ...metrics, screenWidth: metrics.width, screenHeight: metrics.height, scale,
+    }).catch(error => { entry.scale = undefined; throw error; });
+  };
+  const resizeBrowser = (entry, bounds) => {
+    void layoutBrowser(entry, bounds).catch(() => {
+      if (!entry.view.webContents.isDestroyed()) emit(entry);
+    });
+  };
   const cleanup = window => {
     for (const entry of browsers.values()) if (!window || entry.window === window) close(entry);
     for (const item of streamWindows.values()) {
@@ -89,7 +116,8 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
   const snapshot = entry => {
     const wc = entry.view.webContents;
     const history = navigation(wc);
-    return { id: entry.id, url: wc.getURL(), title: wc.getTitle(), favicon: entry.favicon || '', loading: wc.isLoading(), canGoBack: history.canGoBack(), canGoForward: history.canGoForward(), error: entry.error || '' };
+    return { id: entry.id, zoom: wc.getZoomFactor(), colorScheme: entry.colorScheme || 'system',
+      preset: entry.preset || 'desktop', url: wc.getURL(), title: wc.getTitle(), favicon: entry.favicon || '', loading: wc.isLoading(), canGoBack: history.canGoBack(), canGoForward: history.canGoForward(), error: entry.error || '' };
   };
   const emit = entry => {
     const { window } = entry;
@@ -130,7 +158,9 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const wc = view.webContents;
     // Retain Chromium's real identity while removing the app-specific suffix.
     wc.setUserAgent(wc.getUserAgent().replace(/\s(?:Electron|eterx|EterX)\/[\w.-]+/g, ''));
-    wc.on('dom-ready', () => { void wc.insertCSS(browserScrollbarCSS, { cssOrigin: 'user' }).catch(() => {}); });
+    wc.on('dom-ready', () => {
+      if (entry.zoom) wc.setZoomFactor(entry.zoom);
+      void wc.insertCSS(browserScrollbarCSS, { cssOrigin: 'user' }).catch(() => {}); });
     for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(eventName, () => emit(entry));
     wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame) { entry.error = ''; if (!isInPlace) entry.favicon = ''; } });
     wc.on('page-favicon-updated', (_event, icons) => { entry.favicon = icons.find(icon => /^https?:\/\//i.test(icon)) || ''; emit(entry); });
@@ -198,19 +228,35 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       wc.openDevTools({ mode: 'detach' });
     }
     else if (command === 'focus') wc.focus();
-    else if (command === 'zoom') wc.setZoomFactor(Math.max(0.25, Math.min(2.5, Number(value) || 1)));
-    else if (command === 'colorScheme' && ['light', 'dark', 'system'].includes(value)) {
+    else if (command === 'zoom') {
+      entry.zoom = Math.max(0.25, Math.min(2.5, Number(value) || 1));
+      wc.setZoomFactor(entry.zoom);
+    } else if (command === 'colorScheme' && ['light', 'dark', 'system'].includes(value)) {
       await sendBrowserCommand(entry, 'Emulation.setEmulatedMedia', {
         features: value === 'system' ? [] : [{ name: 'prefers-color-scheme', value }],
       });
+      entry.colorScheme = value;
     } else if (command === 'deviceMetrics') {
-      if (!value) await sendBrowserCommand(entry, 'Emulation.clearDeviceMetricsOverride');
-      else await sendBrowserCommand(entry, 'Emulation.setDeviceMetricsOverride', {
+      const previous = entry.metrics;
+      entry.scale = undefined;
+      entry.metrics = value ? {
         width: Math.max(320, Math.min(2560, Math.round(Number(value.width)) || 1280)),
         height: Math.max(240, Math.min(1600, Math.round(Number(value.height)) || 800)),
         deviceScaleFactor: Math.max(1, Math.min(3, Number(value.deviceScaleFactor) || 1)),
         mobile: Boolean(value.mobile),
-      });
+      } : undefined;
+      try {
+        if (!value) await sendBrowserCommand(entry, 'Emulation.clearDeviceMetricsOverride');
+        await layoutBrowser(entry);
+        await sendBrowserCommand(entry, 'Emulation.setTouchEmulationEnabled', { enabled: Boolean(value?.mobile) });
+        entry.preset = value?.preset || 'desktop';
+      } catch (error) {
+        entry.metrics = previous;
+        entry.scale = undefined;
+        if (!previous) await sendBrowserCommand(entry, 'Emulation.clearDeviceMetricsOverride').catch(() => {});
+        await layoutBrowser(entry).catch(() => {});
+        throw error;
+      }
     } else if (command === 'find' && typeof value === 'string' && value.trim()) {
       const text = value.trim().slice(0, 500);
       wc.findInPage(text, { findNext: text !== entry.findText });
@@ -220,10 +266,9 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       entry.findText = undefined;
     } else if (command === 'clearSiteData') {
       const origin = new URL(wc.getURL()).origin;
-      if (origin !== 'null') {
-        await wc.session.clearData({ origins: [origin] });
-        wc.reloadIgnoringCache();
-      }
+      if (origin === 'null' || origin !== value) throw new Error('The site changed. Confirm the address again.');
+      await sendBrowserCommand(entry, 'Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+      if (new URL(wc.getURL()).origin === origin) wc.reloadIgnoringCache();
     }
     return snapshot(entry);
   });
@@ -359,7 +404,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     entry.pip = pip;
     const layout = () => {
       const [width, height] = pip.getContentSize();
-      entry.view.setBounds({ x: 0, y: 0, width, height });
+      resizeBrowser(entry, { x: 0, y: 0, width, height });
     };
     pip.on('resize', layout);
     pip.contentView.addChildView(entry.view);
@@ -400,7 +445,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const bounds = { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
     if (bounds.width < 1 || bounds.height < 1) { hide(entry); return; }
     for (const other of browsers.values()) if (other !== entry && other.window === window) hide(other);
-    entry.view.setBounds(bounds);
+    resizeBrowser(entry, bounds);
     if (!entry.attached) { window.contentView.addChildView(entry.view); entry.attached = true; }
   });
   ipcMain.handle('workspace-browser-close', (event, id) => close(ownedBrowser(authorize(event), id)));

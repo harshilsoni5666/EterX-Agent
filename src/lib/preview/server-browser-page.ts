@@ -251,6 +251,10 @@ export class ServerBrowserPage {
       }
     });
 
+    this.page.on('domcontentloaded', () => {
+      if (this.zoom !== 1) void this.applyDocumentZoom(this.zoom).catch(() => {});
+    });
+
     this.page.on('load', async () => {
       await this.emitCurrentNavState(false).catch(() => {});
     });
@@ -310,6 +314,10 @@ export class ServerBrowserPage {
       cdp.on('Page.screencastFrame', payload => {
         void cdp.send('Page.screencastFrameAck', { sessionId: payload.sessionId }).catch(() => {});
         if (this.closed) return;
+        if (this.stillRecoveryTimer) {
+          clearTimeout(this.stillRecoveryTimer);
+          this.stillRecoveryTimer = null;
+        }
         const bytes = Buffer.from(payload.data, 'base64');
         this.recording?.addFrame(bytes);
         if (this.lastFrameBuffer?.equals(bytes)) return;
@@ -353,7 +361,7 @@ export class ServerBrowserPage {
     await this.syncScreencast();
     if (!this.lastFrameBuffer) {
       const shot = await this.captureJpegSnapshot().catch(() => null);
-      if (shot) {
+      if (shot && !this.lastFrameBuffer) {
         this.lastFrameBuffer = shot;
         this.lastFrameWidth = this.viewport.width;
         this.lastFrameHeight = this.viewport.height;
@@ -470,19 +478,18 @@ export class ServerBrowserPage {
 
   async setViewport(viewport: PreviewViewportSetting): Promise<void> {
     if (this.recording) throw new Error('Stop recording before changing the viewport.');
-    await this.page.setViewportSize({ width: viewport.width, height: viewport.height });
     const cdp = await this.ensureCdp();
-    await cdp
-      .send('Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: viewport.deviceScaleFactor || 1,
-        mobile: Boolean(viewport.mobile),
-      })
-      .catch(() => {});
+    await this.page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: viewport.width, height: viewport.height,
+      screenWidth: viewport.width, screenHeight: viewport.height,
+      deviceScaleFactor: viewport.deviceScaleFactor, mobile: viewport.mobile,
+    });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: viewport.mobile });
     this.viewport = viewport;
+    this.invalidateReferences();
     this.lastFrameBuffer = null;
-    await this.syncScreencast(true);
+    // Chromium sends a fresh frame on resize. Restarting the cast here stalls fast device changes.
     this.scheduleStillFrameRecovery();
   }
 
@@ -493,15 +500,18 @@ export class ServerBrowserPage {
     this.scheduleStillFrameRecovery();
   }
 
+  private applyDocumentZoom(zoom: number): Promise<void> {
+    return this.page.evaluate(value => {
+      const style = document.documentElement.style;
+      if (value === 1) style.removeProperty('zoom');
+      else style.setProperty('zoom', String(value), 'important');
+    }, zoom);
+  }
+
   async setZoom(zoom: number): Promise<void> {
-    this.zoom = Math.min(2.5, Math.max(0.25, zoom));
-    await this.page
-      .evaluate((z: number) => {
-        if (document.documentElement) {
-          document.documentElement.style.zoom = String(z);
-        }
-      }, this.zoom)
-      .catch(() => {});
+    const next = Math.min(2.5, Math.max(0.25, zoom));
+    await this.applyDocumentZoom(next);
+    this.zoom = next;
     this.scheduleStillFrameRecovery();
   }
 
@@ -909,9 +919,9 @@ export class ServerBrowserPage {
     this.scheduleStillFrameRecovery();
   }
 
-  async clearSiteData(): Promise<void> {
+  async clearSiteData(origin: string): Promise<void> {
     const url = new URL(this.safeUrl());
-    if (!['http:', 'https:'].includes(url.protocol)) return;
+    if (!['http:', 'https:'].includes(url.protocol) || url.origin !== origin) throw new Error('The site changed. Confirm the address again.');
     const cdp = await this.ensureCdp();
     await cdp.send('Storage.clearDataForOrigin', { origin: url.origin, storageTypes: 'all' });
     await this.reload(true);

@@ -823,8 +823,11 @@ html[data-theme="light"] .eterx-workspace-change-status.is-deleted,html[data-the
   top: calc(100% + 6px);
   right: 0;
   z-index: 50;
-  width: 224px;
-  padding: 8px;
+  width: min(294px, calc(100cqw - 18px));
+  max-height: calc(100dvh - 142px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
   border-radius: 10px;
   background: var(--ws-surface);
   border: 1px solid var(--ws-border);
@@ -841,12 +844,25 @@ html[data-theme="light"] .eterx-workspace-change-status.is-deleted,html[data-the
   color: var(--ws-muted);
   padding: 2px 2px 0;
 }
+.eterx-browser-settings { display: grid; gap: 6px; min-width: 0; }
+.eterx-browser-device-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.eterx-browser-device-grid button { height: 42px; font-size: 12px; text-align: left; justify-content: start; gap: 9px; }
+.eterx-browser-device-grid small { display: block; font-size: 10px; font-variant-numeric: tabular-nums; color: var(--ws-muted); }
+.eterx-browser-more-menu button[aria-pressed="true"] { background: var(--ws-hover); box-shadow: inset 0 0 0 1px var(--ws-accent); color: var(--ws-text); }
+.eterx-browser-more-menu fieldset:disabled { opacity: .65; }
+@container eterx-workspace (max-width: 420px) {
+  .eterx-workspace-address { flex-wrap: wrap; }
+  .eterx-workspace-address > .eterx-workspace-url { order: -1; flex-basis: 100%; }
+  .eterx-workspace-address > .relative { margin-left: auto; }
+  .eterx-browser-more-menu { max-height: calc(100dvh - 185px); }
+}
 .eterx-browser-more-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
 }
 .eterx-browser-more-row button {
-  flex: 1;
+  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;

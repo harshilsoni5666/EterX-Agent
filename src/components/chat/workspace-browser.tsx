@@ -56,6 +56,9 @@ type BrowserState = {
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  zoom?: number;
+  colorScheme?: PreviewColorScheme;
+  preset?: PreviewViewportPreset;
   error: string;
 };
 
@@ -130,6 +133,33 @@ export function WorkspaceBrowser({
   const [captureError, setCaptureError] = useState('');
   const [pickingElement, setPickingElement] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const optionsRef = useRef<HTMLDivElement>(null);
+  const [changing, setChanging] = useState(false);
+  const [confirmOrigin, setConfirmOrigin] = useState('');
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!moreOpen) { setConfirmOrigin(''); return; }
+    const outside = (event: PointerEvent) => {
+      if (!optionsRef.current?.contains(event.target as Node)) setMoreOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setMoreOpen(false);
+      optionsRef.current?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [moreOpen]);
+  useEffect(() => { if (occluded) setMoreOpen(false); }, [occluded]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3500);
+    return () => clearTimeout(timer);
+  }, [notice]);
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [profile, setProfile] = useState('');
@@ -161,7 +191,12 @@ export function WorkspaceBrowser({
   }, []);
 
   useEffect(() => {
-    if (runtime !== 'server') return;
+    if (runtime === 'desktop') {
+      if (state.zoom !== undefined) setZoom(state.zoom);
+      if (state.colorScheme) setColorScheme(state.colorScheme);
+      if (state.preset) setViewportPreset(state.preset);
+      return;
+    }
     setReady(true);
     if (!serverSession) return;
     const url = serverSession.url === 'about:blank' ? '' : serverSession.url;
@@ -181,7 +216,7 @@ export function WorkspaceBrowser({
       lastHistoryUrl.current = url;
       void recordBrowserHistory({ url, title: serverSession.title, favicon: serverSession.faviconUrl, visitedAt: Date.now() });
     }
-  }, [runtime, serverSession]);
+  }, [runtime, serverSession, state.zoom, state.preset, state.colorScheme]);
 
   useEffect(() => {
     if (runtime !== 'server' || serverSession || !tab.url || tab.browserNavigation || previewSnap.chatId !== owner) return;
@@ -429,7 +464,8 @@ export function WorkspaceBrowser({
           if (!exists) {
             updateWorkspaceTab(owner, tab.id, { previewId: serverSessionId, browserRuntime: 'server' });
             const { session } = await callServerApi<{ session: PreviewSessionSnapshot }>({
-              action: 'open', url: payload, profileName: tab.browserProfile, incognito: tab.browserIncognito,
+              action: 'open', url: payload, zoom, colorScheme,
+              viewportPreset: viewportPreset === 'custom' ? undefined : viewportPreset, profileName: tab.browserProfile, incognito: tab.browserIncognito,
             });
             previewMiniPlayerStore.upsertSession(session);
           } else {
@@ -438,7 +474,8 @@ export function WorkspaceBrowser({
             } catch (error) {
               if (!serverSession || serverSession.navStatus !== 'error') throw error;
               const { session } = await callServerApi<{ session: PreviewSessionSnapshot }>({
-                action: 'open', url: payload, profileName: tab.browserProfile, incognito: tab.browserIncognito,
+                action: 'open', url: payload, zoom, colorScheme,
+              viewportPreset: viewportPreset === 'custom' ? undefined : viewportPreset, profileName: tab.browserProfile, incognito: tab.browserIncognito,
               });
               previewMiniPlayerStore.upsertSession(session);
             }
@@ -447,15 +484,12 @@ export function WorkspaceBrowser({
         else if (action === 'forward') await callServerApi({ action: 'goForward' });
         else if (action === 'reload') await callServerApi({ action: 'reload', hard: payload === true });
         else if (action === 'stop') await callServerApi({ action: 'stop' });
-        else if (action === 'zoom') await callServerApi({ action: 'setZoom', zoom: payload });
-        else if (action === 'colorScheme') await callServerApi({ action: 'setColorScheme', colorScheme: payload });
-        else if (action === 'clearSiteData') await callServerApi({ action: 'clearSiteData' });
         else if (action === 'find') {
           const result = await callServerApi<{ found: boolean }>({ action: 'find', text: payload });
           setCaptureError(result.found ? '' : 'No matching text on this page.');
         }
       } catch (error) {
-        if (action === 'navigate') setServerError((error as Error).message);
+        if (action === 'navigate' && !serverSession) setServerError((error as Error).message);
         else setCaptureError((error as Error).message);
       } finally {
         if (action === 'navigate') setServerOpening(false);
@@ -589,26 +623,41 @@ export function WorkspaceBrowser({
     setMoreOpen(false);
   };
 
-  const applyPreset = async (preset: Exclude<PreviewViewportPreset, 'custom'>) => {
-    setViewportPreset(preset);
-    setMoreOpen(false);
-    const dims = PREVIEW_VIEWPORT_PRESETS[preset];
-    if (runtime === 'server') {
-      await callServerApi({ action: 'resize', preset }).catch(error => setCaptureError(error.message));
-    } else {
-      await command('deviceMetrics', preset === 'desktop' ? null : dims);
+  const agentBusy = runtime === 'server' && serverSession?.control.owner === 'agent';
+  const changeSetting = async (action: 'deviceMetrics' | 'colorScheme' | 'zoom' | 'clearSiteData',
+    value: string | number) => {
+    if (changing) return;
+    setChanging(true);
+    setCaptureError('');
+    try {
+      const preset = value as keyof typeof PREVIEW_VIEWPORT_PRESETS;
+      if (runtime === 'desktop') {
+        const payload = action === 'deviceMetrics'
+          ? preset === 'desktop' ? null : { ...PREVIEW_VIEWPORT_PRESETS[preset], preset }
+          : value;
+        const result = await api.workspaceBrowserCommand(tab.id, action, payload);
+        setState(result);
+      } else if (serverSession) {
+        const request = action === 'deviceMetrics' ? { action: 'resize', preset }
+          : action === 'zoom' ? { action: 'setZoom', zoom: value }
+          : action === 'colorScheme' ? { action: 'setColorScheme', colorScheme: value }
+          : { action, origin: value };
+        const { session } = await callServerApi<{ session: PreviewSessionSnapshot }>(request);
+        previewMiniPlayerStore.upsertSession(session);
+      } else {
+        // Apply preferences selected on the new-tab screen during initial navigation.
+        if (action === 'deviceMetrics') setViewportPreset(preset);
+        if (action === 'zoom') setZoom(Number(value));
+        if (action === 'colorScheme') setColorScheme(value as PreviewColorScheme);
+      }
+      if (action === 'clearSiteData') setNotice('Cleared cookies and site data for ' + value);
+      setMoreOpen(false);
+    } catch (error) {
+      setMoreOpen(false);
+      setCaptureError((error as Error).message);
+    } finally {
+      setChanging(false);
     }
-  };
-
-  const applyColorScheme = async (scheme: PreviewColorScheme) => {
-    setColorScheme(scheme);
-    await command('colorScheme', scheme);
-  };
-
-  const adjustZoom = async (delta: number) => {
-    const next = Math.round(Math.max(0.5, Math.min(2, zoom + delta)) * 100) / 100;
-    setZoom(next);
-    await command('zoom', runtime === 'desktop' ? String(next) : next);
   };
 
   const handleStopLocalServer = async (server: DiscoveredLocalServer) => {
@@ -760,11 +809,11 @@ export function WorkspaceBrowser({
           </button>
         </Tooltip>
 
-        <div className="relative">
+        <div ref={optionsRef} className="relative">
           <Tooltip side="top" text="Viewport, runtime & options">
             <button
               type="button"
-              aria-label="Browser preview options"
+              aria-label="Browser preview options" aria-expanded={moreOpen}
               onClick={() => setMoreOpen((v) => !v)}
             >
               <MoreHorizontal size={16} />
@@ -786,42 +835,66 @@ export function WorkspaceBrowser({
                 </a>}
               </div>
 
-              <div className="eterx-browser-more-label">Viewport</div>
-              <div className="eterx-browser-more-row">
-                <button type="button" className={viewportPreset === 'desktop' ? 'is-active' : undefined} onClick={() => void applyPreset('desktop')}>
-                  <Monitor size={12} /> Desktop
-                </button>
-                <button type="button" className={viewportPreset === 'tablet' ? 'is-active' : undefined} onClick={() => void applyPreset('tablet')}>
-                  <Tablet size={12} /> Tablet
-                </button>
-                <button type="button" className={viewportPreset === 'mobile' ? 'is-active' : undefined} onClick={() => void applyPreset('mobile')}>
-                  <Smartphone size={12} /> Mobile
-                </button>
-              </div>
-
-              <div className="eterx-browser-more-label">Appearance & Zoom ({Math.round(zoom * 100)}%)</div>
-              <div className="eterx-browser-more-row">
-                <button type="button" className={colorScheme === 'system' ? 'is-active' : undefined} onClick={() => void applyColorScheme('system')}>Auto</button>
-                <button type="button" className={colorScheme === 'light' ? 'is-active' : undefined} onClick={() => void applyColorScheme('light')}>Light</button>
-                <button type="button" className={colorScheme === 'dark' ? 'is-active' : undefined} onClick={() => void applyColorScheme('dark')}>Dark</button>
-              </div>
-              <div className="eterx-browser-more-row">
-                <button type="button" onClick={() => void adjustZoom(-0.15)}>-</button>
-                <button type="button" onClick={() => void adjustZoom(1 - zoom)}>Reset</button>
-                <button type="button" onClick={() => void adjustZoom(0.15)}>+</button>
-              </div>
+              {agentBusy && <p className="text-xs">Take control below the page to change browser settings.</p>}
+              <fieldset disabled={changing || agentBusy || !ready || serverOpening} className="eterx-browser-settings">
+                <legend className="eterx-browser-more-label">Device</legend>
+                <div className="eterx-browser-device-grid">
+                  {([
+                    ['desktop', 'Desktop', Monitor], ['laptop', 'Laptop', Monitor],
+                    ['tablet', 'Tablet', Tablet], ['mobile', 'Mobile', Smartphone],
+                  ] as const).map(([preset, label, Icon]) => {
+                    const { width, height } = PREVIEW_VIEWPORT_PRESETS[preset];
+                    return <button type="button" key={preset} aria-pressed={viewportPreset === preset}
+                      disabled={Boolean(serverSession?.recording)}
+                      onClick={() => void changeSetting('deviceMetrics', preset)}>
+                      <Icon size={14} /><span>{label}<small>{runtime === 'desktop' && preset === 'desktop'
+                        ? 'Fit panel' : width + ' x ' + height}</small></span>
+                    </button>;
+                  })}
+                </div>
+                {serverSession?.recording && <p className="text-xs">Stop recording to change devices.</p>}
+                <div className="eterx-browser-more-label">Appearance</div>
+                <div className="eterx-browser-more-row">
+                  {(['system', 'light', 'dark'] as const).map(scheme => <button type="button" key={scheme}
+                    aria-pressed={colorScheme === scheme} onClick={() => void changeSetting('colorScheme', scheme)}>
+                    {scheme === 'system' ? 'Auto' : scheme === 'light' ? 'Light' : 'Dark'}
+                  </button>)}
+                </div>
+                <div className="eterx-browser-more-row">
+                  <button type="button" aria-label="Zoom out" disabled={zoom <= 0.25}
+                    onClick={() => void changeSetting('zoom', Math.max(25, Math.round(zoom * 100) - 10) / 100)}>-</button>
+                  <button type="button" title="Reset zoom" onClick={() => void changeSetting('zoom', 1)}>
+                    {Math.round(zoom * 100)}% &middot; Reset
+                  </button>
+                  <button type="button" aria-label="Zoom in" disabled={zoom >= 2.5}
+                    onClick={() => void changeSetting('zoom', Math.min(250, Math.round(zoom * 100) + 10) / 100)}>+</button>
+                </div>
+              </fieldset>
 
               <div className="eterx-browser-more-label">Page</div>
               <div className="eterx-browser-more-row">
                 <button type="button" disabled={!state.url} onClick={() => { void command('reload', true); setMoreOpen(false); }}>Hard reload</button>
                 <button type="button" disabled={!state.url} onClick={() => { setFindOpen(value => !value); setMoreOpen(false); }}>Find</button>
-                <button type="button" disabled={!state.url} onClick={() => { void command('clearSiteData'); setMoreOpen(false); }}>Clear site data</button>
                 {runtime === 'desktop' && <button type="button" onClick={() => { void command('inspect'); setMoreOpen(false); }}>DevTools</button>}
+              </div>
+              {confirmOrigin && <p className="text-xs break-all">Clear cookies and storage for {confirmOrigin}? You may need to sign in again.</p>}
+              <div className="eterx-browser-more-row">
+                <button type="button" disabled={!/^https?:/.test(state.url) || changing || agentBusy || state.loading}
+                  onClick={() => {
+                    const origin = new URL(state.url).origin;
+                    if (confirmOrigin === origin) void changeSetting('clearSiteData', origin);
+                    else setConfirmOrigin(origin);
+                  }}>{confirmOrigin ? 'Clear and reload' : 'Clear cookies and site data'}</button>
+                {confirmOrigin && <button type="button" onClick={() => setConfirmOrigin('')}>Cancel</button>}
               </div>
               <div className="eterx-browser-more-label">Isolated profiles</div>
               <div className="eterx-browser-more-row">
                 <input aria-label="Profile name" placeholder="Profile name" value={profile} maxLength={64}
-                  onChange={event => setProfile(event.target.value)} />
+                  onKeyDown={event => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    if (profile.trim()) openInRuntime('server', { browserProfile: profile.trim() });
+                  }} onChange={event => setProfile(event.target.value)} />
                 <button type="button" disabled={!profile.trim()} onClick={() => openInRuntime('server', { browserProfile: profile.trim() })}>Open</button>
                 <button type="button" onClick={() => openInRuntime('server', { browserIncognito: true })}>Private tab</button>
               </div>
@@ -839,9 +912,10 @@ export function WorkspaceBrowser({
         <input autoFocus placeholder="Find in page" aria-label="Find in page" value={findText}
           onChange={event => setFindText(event.target.value)} />
         <button type="submit">Find next</button>
-        <button type="button" aria-label="Close find" onClick={() => setFindOpen(false)}><X size={14} /></button>
+        <button type="button" aria-label="Close find" onClick={() => { setFindOpen(false); if (runtime === 'desktop') void command('clearFind'); }}><X size={14} /></button>
       </form>}
 
+      {notice && <div role="status" className="px-3 py-2 text-xs break-all">{notice}</div>}
       {captureError && (
         <div className="eterx-workspace-inline-error" role="alert">
           {captureError}

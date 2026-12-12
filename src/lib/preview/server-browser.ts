@@ -27,6 +27,7 @@ interface OpenTabOptions {
   title?: string;
   viewport?: Partial<PreviewViewportSetting>;
   colorScheme?: PreviewColorScheme;
+  zoom?: number;
   profileName?: string;
   incognito?: boolean;
   openedBy?: 'user' | 'agent';
@@ -201,6 +202,7 @@ export class ServerBrowserService {
         }
         const wrapper = this.attachPage(session, page);
         await wrapper.setViewport(session.viewport);
+        if (session.zoom !== 1) await wrapper.setZoom(session.zoom);
         if (session.colorScheme !== 'system') await wrapper.setColorScheme(session.colorScheme);
         return wrapper;
       })().catch(async error => {

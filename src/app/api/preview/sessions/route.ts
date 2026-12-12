@@ -17,7 +17,7 @@ const preset = z.enum(['desktop', 'laptop', 'tablet', 'mobile']);
 const url = z.string().min(1).max(8192);
 const open = tab.partial().extend({
   action: z.literal('open'), chatId: z.string(), url: url.optional(), profileName: z.string().trim().min(1).max(64).optional(),
-  viewportPreset: preset.optional(), incognito: z.boolean().optional(),
+  viewportPreset: preset.optional(), colorScheme: colorScheme.optional(), zoom: z.number().min(0.25).max(2.5).optional(), incognito: z.boolean().optional(),
 });
 const desktop = tab.extend({
   action: z.literal('registerDesktopSession'), chatId: z.string(), url, title: z.string().max(256), faviconUrl: url.optional(),
@@ -37,7 +37,7 @@ const actionSchema = z.discriminatedUnion('action', [
     deviceScaleFactor: z.number().min(1).max(3).optional(), mobile: z.boolean().optional() }),
   tab.extend({ action: z.literal('setZoom'), zoom: z.number().min(0.25).max(2.5) }),
   tab.extend({ action: z.literal('setColorScheme'), colorScheme }),
-  tab.extend({ action: z.literal('clearSiteData') }),
+  tab.extend({ action: z.literal('clearSiteData'), origin: url }),
   tab.extend({ action: z.literal('find'), text: z.string().min(1).max(500) }),
   tab.extend({ action: z.literal('capture'), clip: z.object({
     x: z.number().min(0).max(2560), y: z.number().min(0).max(2560), width: z.number().min(1).max(2560), height: z.number().min(1).max(1600),
@@ -96,6 +96,7 @@ export async function POST(req: NextRequest) {
         previewId: body.previewId,
         url: body.url,
         viewport: body.viewportPreset ? { ...PREVIEW_VIEWPORT_PRESETS[body.viewportPreset], preset: body.viewportPreset } : undefined,
+        colorScheme: body.colorScheme, zoom: body.zoom,
         profileName: body.profileName,
         incognito: body.incognito,
         reveal: false,
@@ -160,7 +161,7 @@ export async function POST(req: NextRequest) {
           manager.updateSession(id, { colorScheme: body.colorScheme });
           break;
         case 'clipboard': return NextResponse.json({ ok: true, text: await tab.copySelection(body.cut) });
-        case 'clearSiteData': await tab.clearSiteData(); break;
+        case 'clearSiteData': await tab.clearSiteData(body.origin); break;
         case 'find': return NextResponse.json({ ok: true, found: await tab.findText(body.text) });
         case 'recordingStart': {
           const recording = await tab.startRecording();
