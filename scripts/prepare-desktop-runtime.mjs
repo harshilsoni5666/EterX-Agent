@@ -401,11 +401,8 @@ fs.cpSync(
   path.join(assetsRoot, 'skills'),
   { recursive: true, force: true },
 );
-fs.cpSync(
-  path.join(repositoryRoot, 'src', 'lib', 'agent', 'browser', 'extension'),
-  path.join(assetsRoot, 'browser-extension'),
-  { recursive: true, force: true },
-);
+// The browser-control extension was retired when agent previews moved to the
+// shared browser runtime. Its former source directory no longer exists.
 
 const whisperRuntimeRoot = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'native', 'whisper');
 if (!fs.existsSync(whisperRuntimeRoot)) {
