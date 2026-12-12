@@ -251,12 +251,13 @@ export function WorkspaceBrowser({
     let disposed = false;
     const receive = (event: BrowserState & { id: string; openUrl?: string; focusAddress?: boolean }) => {
       if (event.id !== tab.id || disposed) return;
-      if (event.openUrl || (!('url' in event) && !event.focusAddress)) return;
+      if (event.openUrl) return;
       if (event.focusAddress) {
         input.current?.focus();
         input.current?.select();
         return;
       }
+      if (typeof event.url !== 'string') return;
       setState((previous) =>
         Object.keys(event).every((key) => key === 'id' || event[key as keyof BrowserState] === previous[key as keyof BrowserState])
           ? previous
