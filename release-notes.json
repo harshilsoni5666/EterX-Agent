@@ -1,22 +1,22 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.60",
-  "summary": "Added shared live browser previews, provider usage insights with recovery, and branch-aware Git workflows while improving imported chat settings, desktop updates, local speech, and workspace reliability.",
+  "version": "0.1.61",
+  "summary": "Added phone access to desktop chats and unified agent browser previews, while refining browser controls, queued steering, and provider request efficiency.",
   "sections": [
     {
       "kind": "new",
       "items": [
         {
-          "title": "Live browser previews for agents and workspaces",
-          "description": "Added shared browser preview sessions for agent and Live workflows, with automatic discovery of local development servers and interactive browser tabs in the side workspace. Previews support navigation, streaming, and recording, with clearer session handoff and lifecycle handling."
+          "title": "Phone access to EterX on your computer",
+          "description": "Added Remote Access settings for following chats, sending instructions, reviewing changes, and approving actions from a phone. Connect over a local network or VPN, or set up a Cloudflare HTTPS tunnel, then pair phones with a one-time QR code and manage or revoke paired devices from the desktop app."
         },
         {
-          "title": "Provider usage insights and limit recovery",
-          "description": "Added account usage checks for supported AI providers and a consolidated Usage view with quota levels, reset timing, usage pace, and pooled summaries. When a request reaches a provider limit, EterX explains the issue and can resume work after the account or session changes."
+          "title": "Unified browser previews for agents and Live",
+          "description": "Brought agent and Live browser previews into a shared workflow with interactive tabs in the side workspace. Local development servers can be discovered automatically, and previews support navigation, streaming, and recording."
         },
         {
-          "title": "Branch-aware Git workflows in the Work Panel",
-          "description": "Added branch metadata, branch selection, staged Git actions, and a streamlined commit workflow to the Work Panel. Stacked changes now show their branch context and can be managed without leaving the project workspace."
+          "title": "More efficient provider requests",
+          "description": "Reduced repeated provider requests and unnecessary conversation context while retaining stable prompt-cache support. This keeps agent interactions leaner and improves how retries and streamed responses are handled."
         }
       ]
     },
@@ -24,16 +24,12 @@
       "kind": "improved",
       "items": [
         {
-          "title": "Imported chats retain their model settings",
-          "description": "Imported conversations now preserve their selected model, reasoning level, and speed when available. New imported chats start with subscription-aware defaults, and each chat keeps its own speed preference."
+          "title": "Browser controls and workspace previews",
+          "description": "Improved browser address entry, zoom, site data controls, tab changes, and resizing. Floating previews now layer correctly above the sidebar, and browser controls remain available through window handoffs."
         },
         {
-          "title": "More dependable desktop updates and local speech",
-          "description": "Improved update download progress and restart-to-install behavior across Windows, macOS, and Linux. Desktop packages now include required native speech runtimes, while local transcription provides clearer diagnostics and more reliable microphone recovery after dictation."
-        },
-        {
-          "title": "Workspace, activity, and provider presentation",
-          "description": "Refined the Focus list, Work Panel scheduling and selection, side workspace controls, and compact activity indicators. Imported-chat source badges and provider icons now use consistent artwork, and agent work notes stay distinct from final responses."
+          "title": "Agent selection and follow-up workflows",
+          "description": "Updated the agent selector icon and made live steering and queued follow-ups more consistent across active turns, stop actions, and handoffs."
         }
       ]
     },
@@ -41,12 +37,12 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Agent permissions and sign-in behavior",
-          "description": "Fixed Antigravity permission handling and tool access, and stopped sign-in from opening a browser unexpectedly. Improved provider usage-limit reporting and recovery classification so account limits are presented more accurately."
+          "title": "Browser preview sizing and session handoff",
+          "description": "Fixed browser sizing, zoom persistence, failed-address handling, and preview responsiveness during resizing and tab changes. Corrected desktop browser event handling when a preview moves between windows."
         },
         {
-          "title": "Preview, update, and conversation reliability",
-          "description": "Fixed browser preview handoff and navigation lifecycle issues, desktop update size reporting and stalled downloads, restart-to-install behavior, and speech worker startup and microphone resumption. Corrected narrow chat action wrapping, loading indicators, activity shimmer, thought headings, and Work Panel hover and selection."
+          "title": "Steering and queued message reliability",
+          "description": "Fixed live steering and queued follow-up handoff so instructions are retained and delivered at the right turn boundary, including when a run is stopping or a successor is waiting. Reduced redundant provider requests and context during agent turns."
         }
       ]
     }
