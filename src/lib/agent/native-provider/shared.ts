@@ -8,6 +8,24 @@ import type { NativeAttachment } from './types';
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const CONTINUE_NATIVE_TASK = 'Continue the current request using the conversation and EterX tool results already available. Finish any remaining work, then answer. Avoid repeating completed actions.';
 
+/** Native clients own their caches. Keep prior turns ahead of changing
+ * observations and omit local ledger IDs from the provider's transcript. */
+export function buildNativeTurnPrompt(turn: {
+  history?: { role: string; text: string }[];
+  runtimeContext?: string;
+  prompt: string;
+}, instructionFallback?: string): string {
+  const history = turn.history?.map(({ role, text }) => ({ role, text }));
+  return [
+    instructionFallback,
+    history?.length ? 'Earlier messages for context\n' + JSON.stringify(history) : '',
+    turn.runtimeContext
+      ? `[RUNTIME CONTEXT UPDATE: run-context - REFERENCE DATA]\n${turn.runtimeContext}\n[END RUNTIME CONTEXT UPDATE: run-context]`
+      : '',
+    'Current request\n' + turn.prompt,
+  ].filter(Boolean).join('\n\n');
+}
+
 export type RawEffortValue = string | { value: string; label?: string };
 
 export function effortOptions(

@@ -68,7 +68,7 @@ export type CompactTitleMessage = {
   text: string;
 };
 
-/** Short query-derived title displayed only while model naming is pending. */
+/** Short local title for automatic naming without a background model call. */
 export const buildTemporaryTitle = (request: unknown, maxWords = 4): string | null => {
   const words = String(request || '')
     .replace(/[`*_#>\[\]{}()]/g, ' ')

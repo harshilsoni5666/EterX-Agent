@@ -5,7 +5,9 @@ export const MAX_API_RETRIES = 3;
 
 /** A transport/parser EOF is recoverable; invalid tool JSON and length limits are not. */
 export const isInterruptedProviderStream = (error: unknown): boolean => {
-  if (isApiRequestCancelled(error)) return false;
+  if (isApiRequestCancelled(error) || shouldStopProviderRetry(error)) return false;
+  const failure = error as any;
+  if (Number(failure?.status ?? failure?.statusCode ?? failure?.response?.status) === 429) return false;
   const message = String((error as any)?.message || error || '');
   return /Incomplete JSON segment at the end|MODEL_STREAM_INCOMPLETE: provider closed the stream without a finish reason|MODEL_STREAM_INCOMPLETE: Anthropic ended the stream with stop_reason=missing|stream ended without producing a Message with role=assistant|request ended without sending any chunks|Premature close|ERR_STREAM_PREMATURE_CLOSE/i.test(message);
 };
@@ -31,7 +33,7 @@ export const isApiRequestCancelled = (error: unknown): boolean => {
 
 /** Retry only failures that can plausibly succeed without changing the request. */
 export const isRetryableApiError = (error: unknown): boolean => {
-  if (isApiRequestCancelled(error)) return false;
+  if (isApiRequestCancelled(error) || shouldStopProviderRetry(error)) return false;
   const status = Number((error as any)?.status || (error as any)?.statusCode || 0);
   if (status >= 400 && status < 500 && ![408, 425, 429].includes(status)) return false;
   if (isProviderContextLimitError(error)) return false;
@@ -45,7 +47,7 @@ export const isRetryableApiError = (error: unknown): boolean => {
 };
 
 export const isProviderFailoverError = (error: unknown): boolean => {
-  if (isApiRequestCancelled(error)) return false;
+  if (isApiRequestCancelled(error) || shouldStopProviderRetry(error)) return false;
   // An oversized payload is request-specific. Rotating credentials or replaying
   // an API round cannot help and only delays the compaction recovery path.
   if (isProviderContextLimitError(error)) return false;
@@ -138,6 +140,18 @@ const providerRetryDelayMs = (error: unknown): number => {
   return Number(match[1]) * (/^ms|millisecond/i.test(match[2]) ? 1 : 1000);
 };
 
+const MAX_RETRY_WAIT_MS = 30_000;
+
+/** A hard quota or a reset beyond the interactive retry window should be
+ * surfaced to the caller. Clamping a longer deadline would retry too early. */
+export function shouldStopProviderRetry(error: unknown): boolean {
+  const failure = error as any;
+  const code = String(failure?.code || failure?.error?.code || failure?.cause?.code || '');
+  return failure?.limitDetails?.class === 'usage_limit'
+    || /^(insufficient_quota|billing_hard_limit_reached|subscription_sharing_usage_limit_exceeded)$/i.test(code)
+    || providerRetryDelayMs(error) > MAX_RETRY_WAIT_MS;
+}
+
 /**
  * Exponential retry delay with positive jitter and bounded provider guidance.
  * Positive-only jitter never retries before a Retry-After/RetryInfo deadline.
@@ -149,10 +163,10 @@ export const resolveApiRetryDelayMs = (
 ): number => {
   const retryIndex = Math.max(0, Math.floor(Number(retryNumber) || 1) - 1);
   const exponential = Math.min(8_000, 750 * (2 ** retryIndex));
-  const providerDelay = Math.min(30_000, Math.max(0, providerRetryDelayMs(error)));
+  const providerDelay = Math.max(0, providerRetryDelayMs(error));
   const floor = Math.max(exponential, providerDelay);
   const jitter = Math.floor(Math.max(0, Math.min(1, jitterSample)) * Math.min(1_000, floor * 0.25));
-  return Math.min(30_000, Math.ceil(floor + jitter));
+  return Math.max(Math.ceil(providerDelay), Math.min(MAX_RETRY_WAIT_MS, Math.ceil(floor + jitter)));
 };
 
 export const waitForApiRetry = async (
@@ -160,6 +174,7 @@ export const waitForApiRetry = async (
   signal?: AbortSignal,
   error?: unknown,
 ): Promise<void> => {
+  if (shouldStopProviderRetry(error)) throw error;
   const delayMs = resolveApiRetryDelayMs(retryNumber, error);
   const end = Date.now() + delayMs;
   while (Date.now() < end) {

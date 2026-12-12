@@ -153,7 +153,7 @@ import {
   hasOwnedComposerState,
   publishOwnedComposerState,
 } from '../lib/chat-composer-ownership';
-import { buildTemporaryTitle, cleanGeneratedTitle, compactTitleHistory, mergeChatTitleMetadata, TITLE_REQUEST_TIMEOUT_MS, TITLE_REFRESH_USER_TURNS, type ChatTitleMetadata } from '../lib/chat/title-generation';
+import { buildTemporaryTitle, mergeChatTitleMetadata, type ChatTitleMetadata } from '../lib/chat/title-generation';
 import { getCodingMode } from '../lib/code/coding-modes';
 import { ProxyChatActions } from '../components/chat/proxy-chat-actions';
 import { ProxyAgentControls } from '../components/chat/proxy-agent-controls';
@@ -3000,16 +3000,6 @@ function DeepWorkUI() {
   // Server-issued/client-provided run identity. Timestamp guards are not
   // precise enough when a stopped run and a replacement start within 1 second.
   const pollRunIdRef = useRef<Map<string, string>>(new Map());
-  const pendingTitleRequestsRef = useRef<Map<string, {
-    history: any[];
-    currentTitle: string;
-    mode: MainAgentMode;
-    selectedModel?: ModelSelectorEntry;
-  }>>(new Map());
-  const titleAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
-  // Owns the exact temporary title for an in-flight naming request. The
-  // generated result may replace only this value; manual renames revoke it.
-  const pendingTemporaryTitlesRef = useRef<Map<string, string>>(new Map());
   // Invalidates in-flight poll callbacks when a poller is restarted or stopped.
   const pollGenerationRef = useRef<Map<string, number>>(new Map());
   const canRecoverAgentPoll = (chatId: string, generation = pollGenerationRef.current.get(chatId) || 0) =>
@@ -8204,10 +8194,6 @@ function DeepWorkUI() {
     pendingDurableSnapshotWrite.current = false;
 
     idsToDelete.forEach(chatId => {
-      pendingTitleRequestsRef.current.delete(chatId);
-      titleAbortControllersRef.current.get(chatId)?.abort();
-      titleAbortControllersRef.current.delete(chatId);
-      pendingTemporaryTitlesRef.current.delete(chatId);
       const timeoutId = pollingIntervalsRef.current.get(chatId);
       if (timeoutId) clearTimeout(timeoutId);
       pollingIntervalsRef.current.delete(chatId);
@@ -8285,10 +8271,6 @@ function DeepWorkUI() {
   const renameChat = useCallback((id: string, newTitle: string) => {
     newTitle = newTitle.trim();
     if (!newTitle) return;
-    titleAbortControllersRef.current.get(id)?.abort();
-    titleAbortControllersRef.current.delete(id);
-    pendingTitleRequestsRef.current.delete(id);
-    pendingTemporaryTitlesRef.current.delete(id);
     setChats(prev => {
       const updated = prev.map(c =>
         c.id === id ? { ...c, title: newTitle, titleState: 'manual' as const, titleUpdatedAt: Math.max(Date.now(), Number(c.titleUpdatedAt || 0) + 1) } : c
@@ -8368,120 +8350,6 @@ function DeepWorkUI() {
     window.addEventListener(CHAT_GIT_COMMIT_EVENT, rememberWorkspaceCommit);
     return () => window.removeEventListener(CHAT_GIT_COMMIT_EVENT, rememberWorkspaceCommit);
   }, [rememberWorkspaceCommit]);
-
-  const fetchGeneratedTitle = async (
-    history: any[],
-    currentTitle?: string,
-    mode: MainAgentMode = agentMode,
-    selectedModel?: ModelSelectorEntry,
-    signal?: AbortSignal,
-  ): Promise<{ title: string; provider?: string; model?: string; usageId?: string; usage?: Record<string, number> } | null> => {
-    if (!selectedModel) return null;
-    const res = await fetch('/api/chat/title', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        history: compactTitleHistory(history),
-        currentTitle: currentTitle || DEFAULT_CHAT_TITLE,
-        mode,
-        selectedModel,
-      })
-    });
-
-    if (!res.ok) return null;
-
-    const data = await res.json();
-    if (data.provider !== selectedModel.provider || data.model !== selectedModel.modelId) return null;
-    const title = cleanGeneratedTitle(data.title);
-    return title && !isDefaultChatTitle(title) ? { ...data, title } : null;
-  };
-
-  const generateTitle = async (
-    chatId: string,
-    history: any[],
-    currentTitle?: string,
-    mode: MainAgentMode = agentMode,
-    selectedModel?: ModelSelectorEntry,
-  ) => {
-    const ownerChat = chatsRef.current.find(chat => chat.id === chatId);
-    if (!ownerChat || ownerChat.titleState === 'manual') return;
-    const titleModel = selectedModel || parseModelEntryKey(ownerChat.modelSelection);
-    if (!titleModel) return;
-    const userTurn = (ownerChat.traceLogs || []).filter(log => log.type === 'user_action').length;
-    if (!userTurn || Number(ownerChat.titleLastAttemptTurn || 0) >= userTurn) return;
-    // Claim this turn synchronously before starting I/O. Persist failures too:
-    // reopening a chat must not restart the same optional metadata request.
-    setChats(currentChats => {
-      const updated = currentChats.map(chat => chat.id === chatId
-        ? { ...chat, titleLastAttemptTurn: userTurn }
-        : chat);
-      void persistChats();
-      return updated;
-    });
-    titleAbortControllersRef.current.get(chatId)?.abort();
-    const controller = new AbortController();
-    // Local and reasoning models can need longer than a normal metadata call,
-    // especially while the first chat turn is running concurrently.
-    const timeout = window.setTimeout(() => controller.abort(), TITLE_REQUEST_TIMEOUT_MS + 5_000);
-    titleAbortControllersRef.current.set(chatId, controller);
-    try {
-      // Use passed title or fall back to finding in current state (for background updates)
-      const existingTitle = currentTitle || ownerChat.title || DEFAULT_CHAT_TITLE;
-      const existingTitleRevision = Number(ownerChat.titleUpdatedAt || 0);
-      const owningUser = (ownerChat.traceLogs || []).findLast((log: any) => log?.type === 'user_action');
-
-      const generated = await fetchGeneratedTitle(history, existingTitle, mode, titleModel, controller.signal);
-      // A later user turn may have replaced this naming request while the
-      // provider was responding. Never let the stale result win that race.
-      if (generated && !controller.signal.aborted && titleAbortControllersRef.current.get(chatId) === controller) {
-        setChats(prev => {
-          const updated = prev.map(c => {
-            if (c.id !== chatId) return c;
-            const totalTokens = Number(generated.usage?.totalTokens || 0);
-            const usageLog = totalTokens > 0 ? {
-              type: 'model_usage',
-              usageId: generated.usageId || `usage_title_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-              source: 'provider',
-              provider: generated.provider,
-              model: generated.model,
-              ...(generated.usage || {}),
-              phase: 'chat_title',
-              runId: owningUser?.runId || owningUser?.turnId,
-              turnId: owningUser?.turnId || owningUser?.runId,
-              timestamp: Date.now(),
-            } : null;
-            const ownedTemporaryTitle = pendingTemporaryTitlesRef.current.get(chatId);
-            const titleWasNotEdited = c.titleState !== 'manual' &&
-              c.titleLastAttemptTurn === userTurn &&
-              Number(c.titleUpdatedAt || 0) === existingTitleRevision && (c.title === existingTitle ||
-              c.title === ownedTemporaryTitle ||
-              isDefaultChatTitle(c.title));
-            if (titleWasNotEdited) pendingTemporaryTitlesRef.current.delete(chatId);
-            return {
-              ...c,
-              // Replace the complete string atomically. The temporary title
-              // is never concatenated with or retained beside the final one.
-              title: titleWasNotEdited ? generated.title : c.title,
-              titleState: titleWasNotEdited ? 'generated' as const : c.titleState,
-              titleUpdatedAt: titleWasNotEdited ? Math.max(Date.now(), existingTitleRevision + 1) : c.titleUpdatedAt,
-              traceLogs: usageLog ? [...(c.traceLogs || []), usageLog] : c.traceLogs,
-            };
-          });
-          const sorted = sortChats(updated);
-          void persistChats();
-          return sorted;
-        });
-      }
-    } catch (e) {
-      if (!controller.signal.aborted) console.warn('[Naming] Background naming failed:', e);
-    } finally {
-      window.clearTimeout(timeout);
-      if (titleAbortControllersRef.current.get(chatId) === controller) {
-        titleAbortControllersRef.current.delete(chatId);
-      }
-    }
-  };
 
   const scrollButtonIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedKey = JSON.stringify([activeChatId, activeSubAgentTab]);
@@ -8603,24 +8471,6 @@ function DeepWorkUI() {
     }
   };
 
-  const runPendingTitleGeneration = async (chatId: string) => {
-    const pendingTitle = pendingTitleRequestsRef.current.get(chatId);
-    if (!pendingTitle) return;
-    pendingTitleRequestsRef.current.delete(chatId);
-    await generateTitle(
-      chatId,
-      pendingTitle.history,
-      pendingTitle.currentTitle,
-      pendingTitle.mode,
-      pendingTitle.selectedModel,
-    );
-  };
-
-  // Naming runs only on admitted user turns, never on a timer or reconnect.
-  useEffect(() => () => {
-    titleAbortControllersRef.current.forEach(controller => controller.abort());
-    titleAbortControllersRef.current.clear();
-  }, []);
   const mergeTaskPlanLog = (logs: any[], trace: any) => {
     const identity = taskPlanTraceIdentity(trace);
     if (trace.retired && identity) {
@@ -11391,7 +11241,6 @@ function DeepWorkUI() {
       abortControllersRef.current.get(chatId)?.abort();
       abortControllersRef.current.delete(chatId);
       directChatRunsRef.current.delete(chatId);
-      pendingTitleRequestsRef.current.delete(chatId);
       removeRunningChat(chatId);
       setChatLogsById(chatId, previous => {
         const stoppedAt = Date.now();
@@ -13000,15 +12849,10 @@ function DeepWorkUI() {
       const initialTitle = hasRequestedInitialTitle
         ? requestedInitialTitle
         : buildTemporaryTitle(promptText, 4) || DEFAULT_CHAT_TITLE;
-      if (!hasRequestedInitialTitle && !isDefaultChatTitle(initialTitle)) {
-        pendingTemporaryTitlesRef.current.set(chatIdToUse, initialTitle);
-      } else {
-        pendingTemporaryTitlesRef.current.delete(chatIdToUse);
-      }
       const newChat: ChatSession = {
         id: chatIdToUse,
         title: initialTitle,
-        titleState: hasRequestedInitialTitle ? 'manual' : 'temporary',
+        titleState: hasRequestedInitialTitle ? 'manual' : isDefaultChatTitle(initialTitle) ? 'temporary' : 'generated',
         titleUpdatedAt: Date.now(),
         updatedAt: Date.now(),
         traceLogs: [userLog],
@@ -13028,52 +12872,26 @@ function DeepWorkUI() {
         return updated;
       });
       if (!runOptionsOverride?.backgroundChat) setTraceLogs([userLog]);
-
-      const titleChatId = chatIdToUse;
-      const initialTitleHistory = [{ role: 'user', parts: [{ text: promptText }] }];
-      if (!hasRequestedInitialTitle) pendingTitleRequestsRef.current.set(titleChatId, {
-        history: initialTitleHistory,
-        currentTitle: initialTitle,
-        mode: runAgentMode,
-        selectedModel: runModelEntry || undefined,
-      });
     } else {
       const updatedLogs = [...historySourceLogs, userLog];
       setChatLogsById(chatIdToUse, updatedLogs, { touchUpdatedAt: true });
 
-      // Name once initially, then only on every twentieth admitted user turn.
-      const userMessageCount = updatedLogs.filter(l => l.type === 'user_action').length;
+      // A blank or attachment-only first turn may not have supplied a title.
+      // Derive it once locally. Follow-ups never consume a second model call.
       const targetChat = chatsRef.current.find(chat => chat.id === chatIdToUse);
-      const needsInitialTitle = targetChat?.titleState === 'temporary' || isDefaultChatTitle(targetChat?.title);
-      const lastTitleAttempt = Number(targetChat?.titleLastAttemptTurn || 0);
-      const needsFirstAttempt = needsInitialTitle && lastTitleAttempt === 0;
-      const isRefreshTurn = userMessageCount > 1 && userMessageCount % TITLE_REFRESH_USER_TURNS === 0;
-      if (targetChat?.titleState !== 'manual' && lastTitleAttempt < userMessageCount && (needsFirstAttempt || isRefreshTurn)) {
-        if (needsInitialTitle) {
+      if (targetChat && targetChat.titleState !== 'manual' && isDefaultChatTitle(targetChat.title)) {
+        const title = buildTemporaryTitle(promptText);
+        if (title && !isDefaultChatTitle(title)) {
           setChats(currentChats => {
-            const updated = currentChats.map(chat => chat.id === chatIdToUse ? {
-              ...chat,
-              title: isDefaultChatTitle(chat.title) ? buildTemporaryTitle(promptText) || DEFAULT_CHAT_TITLE : chat.title,
-              titleState: 'temporary' as const,
-              titleUpdatedAt: Math.max(Date.now(), Number(chat.titleUpdatedAt || 0) + 1),
-            } : chat);
+            const updated = currentChats.map(chat =>
+              chat.id === chatIdToUse && chat.titleState !== 'manual' && isDefaultChatTitle(chat.title)
+                ? { ...chat, title, titleState: 'generated' as const,
+                    titleUpdatedAt: Math.max(Date.now(), Number(chat.titleUpdatedAt || 0) + 1) }
+                : chat);
             void persistChats();
             return updated;
           });
         }
-        const chatHistory = updatedLogs
-          .filter(log => log.type === 'user_action' || (log.type === 'answer' && !log.subAgentId && !log.subAgentChatId))
-          .slice(-80)
-          .map(log => ({
-            role: log.type === 'user_action' ? 'user' : 'model',
-            parts: [{ text: log.text }]
-          }));
-        pendingTitleRequestsRef.current.set(chatIdToUse, {
-          history: chatHistory,
-          currentTitle: chatsRef.current.find(chat => chat.id === chatIdToUse)?.title || DEFAULT_CHAT_TITLE,
-          mode: runAgentMode,
-          selectedModel: runModelEntry || undefined,
-        });
       }
     }
 
@@ -13112,9 +12930,6 @@ function DeepWorkUI() {
       setLastComposerSend({ chatId: chatIdToUse, runId: clientRunId, fromFreshComposer: sendTarget.fromFreshComposer });
     }
 
-    // Naming is independent metadata. Never hold agent startup, Send, Stop, or
-    // steering behind a slow title provider request.
-    void runPendingTitleGeneration(chatIdToUse!);
 
     // Build chat history for context
     const chatHistory = buildAgentHistory(historySourceLogs);
@@ -13288,7 +13103,6 @@ function DeepWorkUI() {
         if (controller.signal.aborted || !ownsDirectRun() || error?.name === 'AbortError') {
           return directRun.redirected === true;
         }
-        pendingTitleRequestsRef.current.delete(chatIdToUse!);
         const failedAt = Date.now();
         setChatLogsById(
           chatIdToUse!,
@@ -13940,7 +13754,6 @@ function DeepWorkUI() {
 
         if (errorPayload?.status === 'cancelled') {
           stopPolling(chatIdToUse!);
-          pendingTitleRequestsRef.current.delete(chatIdToUse!);
           removeRunningChat(chatIdToUse!);
           return false;
         }
@@ -13966,7 +13779,6 @@ function DeepWorkUI() {
             startPolling(chatIdToUse, -1, undefined, existingRunId);
           }
 
-          pendingTitleRequestsRef.current.delete(chatIdToUse);
           if (runOptionsOverride?.scheduledTaskId) {
             if (!existingRunId || previousRunIsShuttingDown) {
               stopPolling(chatIdToUse);
@@ -14023,7 +13835,6 @@ function DeepWorkUI() {
         }
 
         stopPolling(chatIdToUse!);
-        pendingTitleRequestsRef.current.delete(chatIdToUse!);
         removeRunningChat(chatIdToUse!);
         markChatUnreadIfBackground(chatIdToUse!, `run:${clientRunId}:start-error`);
         setChatLogsById(chatIdToUse!, prev => [
@@ -14103,7 +13914,6 @@ function DeepWorkUI() {
       if (error.name !== 'AbortError') {
         if (!serverAccepted) {
           stopPolling(chatIdToUse!);
-          pendingTitleRequestsRef.current.delete(chatIdToUse!);
           removeRunningChat(chatIdToUse!);
           markChatUnreadIfBackground(chatIdToUse!, `run:${clientRunId}:connection-error`);
           setChatLogsById(chatIdToUse!, prev => [

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { resolveApiRetryDelayMs, withApiKeyRounds } from '../src/lib/agent/api-retry';
+import { isInterruptedProviderStream, resolveApiRetryDelayMs, withApiKeyRounds } from '../src/lib/agent/api-retry';
 
 const alwaysFail = async (key: string, seen: string[]) => {
   seen.push(key);
@@ -7,6 +7,20 @@ const alwaysFail = async (key: string, seen: string[]) => {
 };
 
 const main = async () => {
+  for (const details of [
+    { status: 429, error: { code: 'insufficient_quota' } },
+    { status: 429, headers: { 'retry-after': '120' } },
+    { limitDetails: { class: 'usage_limit' } },
+  ]) {
+    const failure = Object.assign(new Error('Premature close'), details);
+    assert.equal(isInterruptedProviderStream(failure), false);
+    let calls = 0;
+    await assert.rejects(withApiKeyRounds(['key-1', 'key-2'], { apiRetries: 3 }, async () => {
+      calls++;
+      throw failure;
+    }), error => error === failure);
+    assert.equal(calls, 1, 'do not replay exhausted quota or long cooldowns');
+  }
   assert.equal(
     resolveApiRetryDelayMs(1, { headers: { 'retry-after': '2' } }, 0),
     2_000,

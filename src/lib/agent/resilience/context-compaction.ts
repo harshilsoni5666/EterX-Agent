@@ -1419,7 +1419,7 @@ const generateCapsulePartWithKey = async (
   if (model.provider === 'openai' && process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1') {
     applyOpenAIPromptCachePolicy(params, { model: model.modelId, staticPrompt: systemInstruction, tools: [], conversationScope });
   }
-  const stream = await createProviderChatStream(client, model.provider, params, abortSignal);
+  const stream = await createProviderChatStream(client, model.provider, params, abortSignal, [], conversationScope);
   const splitter = createCompatibleTaggedReasoningSplitter();
   let result = '';
   let finishReason = '';

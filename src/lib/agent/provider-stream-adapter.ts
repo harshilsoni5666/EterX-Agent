@@ -3,7 +3,7 @@ import { meterModelStream } from '../usage/ledger';
 import { providerAvailabilitySignal } from '../app-presentation/posthog';
 import { providerSupportsStreamUsage } from './provider-capabilities';
 import type { MainAgentProvider } from './model-routing';
-import { applyOpenAIResponsesCachePolicy, mergeProviderUsageSnapshots, withOpenAICacheFallback } from './provider-prompt-cache';
+import { applyOpenAIResponsesCachePolicy, mergeProviderUsageSnapshots, openAIPromptCacheKey, withOpenAICacheFallback } from './provider-prompt-cache';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import { getProviderProtocol } from './provider-protocol';
 import { streamMessagesBridge, streamGenerateContentBridge } from './provider-native-bridge';
@@ -37,7 +37,8 @@ function toResponsesContent(content: any): any {
         ? { file_id: file.file_id }
         : { file_data: file.file_data, filename: file.filename }) };
     }
-    return part;
+    // Cache breakpoints belong to this request, never the saved transcript.
+    return part?.type === 'input_text' ? { ...part } : part;
   });
 }
 
@@ -178,22 +179,19 @@ function codexResponsesError(error: unknown): unknown {
   });
 }
 
-async function* streamCodexResponses(client: OpenAI, params: Record<string, any>, signal?: AbortSignal, fastAccount?: string) {
-  try {
-    yield* streamProviderResponses(client, 'codex', params, signal, fastAccount);
-  } catch (error) {
-    throw codexResponsesError(error);
-  }
-}
+// A subscription may reject cache controls supported by the API-key endpoint.
+// Remember that decision for the rest of this client's tool loop only.
+const rejectedCodexCacheHints = new WeakMap<OpenAI, string>();
 
 async function* streamProviderResponses(
-  client: OpenAI, provider: MainAgentProvider, params: Record<string, any>, signal?: AbortSignal, fastAccount?: string,
+  client: OpenAI, provider: MainAgentProvider, body: Record<string, any>, signal?: AbortSignal, fastAccount?: string,
 ): AsyncGenerator<any> {
-  const body = responsesRequest(params, provider);
-  if (provider === 'openai') applyOpenAIResponsesCachePolicy(body, params.messages || []);
   const options = fastAccount ? { signal, headers: { 'x-eterx-codex-fast-profile': fastAccount } } : signal ? { signal } : undefined;
   const send = (request: Record<string, any>) => (client.responses.create as any)(request, options);
-  const codexResponse = provider === 'codex' ? await send(body).withResponse() : null;
+  const codexResponse = provider === 'codex' ? await withOpenAICacheFallback(body, async request => {
+    if (request !== body) rejectedCodexCacheHints.set(client, body.model);
+    return send(request).withResponse();
+  }) : null;
   const events: any = codexResponse ? codexResponse.data
     : await (provider === 'openai' ? withOpenAICacheFallback(body, send) : send(body));
   type Call = { index: number; id: string; name: string; arguments: string; emitted: boolean };
@@ -427,21 +425,38 @@ function createAvailableProviderChatStream(
   const model = String(params.model || '');
   const meter = (stream: AsyncIterable<any>, serviceTier = params.service_tier) =>
     meterModelStream(provider, model, stream, 'compatible', undefined, { signal, serviceTier });
+  const fastAccount = provider === 'codex' ? requestedCodexFastAccount(model, capabilities) : undefined;
   if (provider === 'codex') {
-    const fastAccount = requestedCodexFastAccount(model, capabilities);
-    const request = { ...params };
-    if (fastAccount) request.service_tier = FAST_TIER;
-    else delete request.service_tier;
-    return meter(streamCodexResponses(client, request, signal, fastAccount), request.service_tier);
+    params = { ...params };
+    if (fastAccount) params.service_tier = FAST_TIER;
+    else delete params.service_tier;
+    if (process.env.ETERX_DISABLE_CONTEXT_CACHE === '1' || rejectedCodexCacheHints.get(client) === model) {
+      delete params.prompt_cache_key;
+    } else {
+      // Only the stable developer prefix and tool declarations identify the
+      // route. Never include the evolving transcript or current user request.
+      const first = params.messages?.[0];
+      const prefix = first?.role === 'system' || first?.role === 'developer' ? first.content : '';
+      params.prompt_cache_key ??= openAIPromptCacheKey({
+        provider, model, conversationScope, tools: params.tools || [],
+        staticPrompt: typeof prefix === 'string' ? prefix : JSON.stringify(prefix ?? ''),
+      });
+    }
   }
   if (provider === 'openai' && isOpenAiFastModel(model) && isNativeOpenAiEndpoint(client.baseURL)
     && capabilities.includes(openAiFastRequest(model))) {
     params = { ...params, service_tier: FAST_TIER };
   }
   const protocol = getProviderProtocol(provider, model, capabilities);
+  const request = protocol === 'responses' ? responsesRequest(params, provider) : params;
   let stream: AsyncIterable<any>;
   switch (protocol) {
-    case 'responses': stream = streamProviderResponses(client, provider, params, signal); break;
+    case 'responses':
+      if (provider === 'openai' || (provider === 'codex' && request.prompt_cache_key)) {
+        applyOpenAIResponsesCachePolicy(request, params.messages || []);
+      }
+      stream = streamProviderResponses(client, provider, request, signal, fastAccount);
+      break;
     case 'messages': return meter(streamMessagesBridge(client, params, signal, conversationScope));
     case 'generateContent': return meter(streamGenerateContentBridge(client, params, signal, conversationScope));
     default: stream = streamCompatibleChat(client, provider, params, signal);
@@ -449,16 +464,20 @@ function createAvailableProviderChatStream(
   const observation = beginPromptCacheDiagnostics({
     provider, model: String(params.model || ''), scope: conversationScope,
     endpoint: client.baseURL, apiKey: client.apiKey ?? '',
-    request: protocol === 'responses' ? responsesRequest(params, provider) : params,
+    request,
   });
-  if (!observation) return meter(stream);
+  if (!observation && provider !== 'codex') return meter(stream);
   return meter((async function* () {
     let usage: any;
-    for await (const chunk of stream) {
-      if (chunk?.usage) usage = mergeProviderUsageSnapshots(usage, chunk.usage);
-      yield chunk?.usage ? { ...chunk, prompt_cache_diagnostics: observation.report } : chunk;
+    try {
+      for await (const chunk of stream) {
+        if (observation && chunk?.usage) usage = mergeProviderUsageSnapshots(usage, chunk.usage);
+        yield observation && chunk?.usage ? { ...chunk, prompt_cache_diagnostics: observation.report } : chunk;
+      }
+    } catch (error) {
+      throw provider === 'codex' ? codexResponsesError(error) : error;
     }
     // Failed or cancelled streams never replace a successful request baseline.
-    if (usage) observation.complete(usage);
+    if (usage) observation?.complete(usage);
   })());
 }

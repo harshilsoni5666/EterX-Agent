@@ -41,7 +41,7 @@ import {
   type RuntimeApiKeyProvider,
   type ScopedRuntimeSettings,
 } from './runtime-api-keys';
-import { getApiRetries, isInterruptedProviderStream, isProviderContextLimitError, isProviderFailoverError } from './api-retry';
+import { getApiRetries, isInterruptedProviderStream, isProviderContextLimitError, isProviderFailoverError, resolveApiRetryDelayMs, shouldStopProviderRetry } from './api-retry';
 import {
   intelligentCache, smartQueryRouter, knowledgeEngine,
   performanceAnalytics, initializeNextGenSystems
@@ -324,15 +324,10 @@ function optionalIterationLimit(name: string): number {
   return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : Number.POSITIVE_INFINITY;
 }
 
-async function waitBeforeProviderRetry(context: any, attempt: number, errorMsg: string): Promise<void> {
+async function waitBeforeProviderRetry(context: any, attempt: number, error: unknown): Promise<void> {
   if (isRunCancelled(context)) throw new Error('CANCELLED_BY_USER');
-  const lower = String(errorMsg || '').toLowerCase();
-  const baseMs = /429|quota|rate limit/.test(lower)
-    ? 900
-    : /5\d\d|unavailable|overload|demand/.test(lower)
-      ? 1_500
-      : 500;
-  const delayMs = Math.min(8_000, baseMs * Math.pow(2, Math.max(0, attempt - 1))) + Math.floor(Math.random() * 250);
+  if (shouldStopProviderRetry(error)) throw error;
+  const delayMs = resolveApiRetryDelayMs(attempt, error);
   const end = Date.now() + delayMs;
   while (Date.now() < end) {
     if (isRunCancelled(context)) throw new Error('CANCELLED_BY_USER');
@@ -904,6 +899,9 @@ export class GeminiAgentClient {
         if (attempt < maxAttempts - 1 && isProviderFailoverError(error) && /(429|quota|503|500|unavailable|timeout|network|fetch|api.key|forbidden|unauthorized)/i.test(errorMsg)) {
           this.rotateKeyForError(context, errorMsg);
           attempt += 1;
+          if (attempt % this.getProviderKeyCount('gemini') === 0) {
+            await waitBeforeProviderRetry(context, attempt, error);
+          }
           continue;
         }
         break;
@@ -2160,15 +2158,8 @@ ${ message.text }
       maxToolCalls,
     });
 
-    // The same event-derived decision surface seeds every provider adapter.
-    // Later turns receive a freshly compiled frontier as evidence changes.
-    dynamicContextParts.push(adaptiveHarness.compileContext());
-    // Context Fabric is a live frontier installed by each provider adapter.
-    // Do not freeze its first snapshot into the run's base prompt, where a
-    // later refreshed snapshot could coexist with stale pre-mutation evidence.
-    // Plan state is refreshed at each provider boundary. Freezing a copy here
-    // would keep obsolete steps in the base prompt after a correction.
-
+    // The adapters add live harness, plan and Context Fabric observations
+    // before each request. A second snapshot here would go stale after tools.
     const codingContextProfile = isCodingAgentProfile((context as any).agentProfile);
     const federated = federateDynamicContextParts(
       dynamicContextParts,
@@ -2756,7 +2747,8 @@ ${ message.text }
         return {
           instruction: [prompt.fullPrompt, agentContext.planMode ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION].join('\n\n'),
           pinnedInstructions: readInstructions(),
-          runtimeContext: [prompt.runtimeContext, this.buildTemporalContext(agentContext), workingSet,
+          runtimeContext: [prompt.runtimeContext, this.buildTemporalContext(agentContext),
+            infra.adaptiveHarness.compileContext(), workingSet,
             this.getActivePlanStateContext(conversationScopeId), infra.executionGovernor.buildGuidance()].filter(Boolean).join('\n\n'),
           tools: signal => {
             const runContext = agentContext as ProjectContext & { abortSignal?: AbortSignal; runAbortSignal?: AbortSignal };
@@ -3151,7 +3143,7 @@ ${ message.text }
       logRequestTokenBudget(
         this.activeProvider,
         requestTokenBudget,
-        this.activeProvider === 'openai' && contextCacheEnabled,
+        (this.activeProvider === 'openai' || usesCodexSubscription) && contextCacheEnabled,
       );
       if (
         this.activeProvider === 'openrouter'
@@ -3508,7 +3500,7 @@ ${ message.text }
             });
           }
           if (apiAttempts % this.getProviderKeyCount(this.activeProvider) === 0) {
-            await waitBeforeProviderRetry(context, apiAttempts, errorMsg);
+            await waitBeforeProviderRetry(context, apiAttempts, err);
           }
           keyInfo = this.getProviderKeyInfo(this.activeProvider);
           client = this.createMistralClientWithKey(keyInfo.apiKey, conversationScopeId);
@@ -4384,7 +4376,7 @@ ${ message.text }
             });
           }
           if (apiAttempts % this.getProviderKeyCount('anthropic') === 0) {
-            await waitBeforeProviderRetry(context, apiAttempts, errorMsg);
+            await waitBeforeProviderRetry(context, apiAttempts, err);
           }
           keyInfo = this.getProviderKeyInfo('anthropic');
           client = new Anthropic({ timeout: MODEL_REQUEST_TIMEOUT_MS,
@@ -5899,6 +5891,7 @@ OUTPUT CONTRACT
           console.log(`[GeminiClient] ðŸ”„ Survivor state captured: ${ survivorState!.interactions } iterations, ${ survivorState!.callHistory.size } calls, ${ survivorState!.toolResultDigest.length } tool results preserved`);
         }
 
+        if (shouldStopProviderRetry(error)) throw error;
         if (survivorState && isInterruptedProviderStream(error) && interruptedStreamRecoveries < 1) {
           interruptedStreamRecoveries++;
           onTrace?.({ type: 'progress', provider: 'gemini', text: 'Gemini stream was interrupted; retrying the incomplete response with completed work preserved.' });
@@ -5937,6 +5930,7 @@ OUTPUT CONTRACT
         ) {
           console.error(`[GeminiClient] ðŸ”¥ API/Network Error encountered: ${ errorMsg.substring(0, 200) }`);
 
+          if (attempts + 1 >= maxAttempts) throw error;
           const isCustom = !!(this.runtimeSettings?.apiKeys?.['gemini']?.length);
           const poolType = isCustom ? 'custom pool' : 'system pool';
           const traceMsg = this.formatTraceErrorMessage('gemini', error, this.currentKeyIndex, poolType);
@@ -5957,32 +5951,10 @@ OUTPUT CONTRACT
             throw error;
           }
 
-          if (errorMsg.includes('503') || errorMsg.includes('unavailable') || errorMsg.includes('demand') || errorMsg.includes('500')) {
-            // Server overload â€” NOT a key or model issue. Rotate key without penalizing health.
-            console.warn(`[GeminiClient] ðŸ›‘ Server overload (503/500). Rotating key without penalty and retrying.`);
-            this.rotateKeyForError(context, errorMsg);
-            attempts++;
-          } else if (errorMsg.includes('429') || errorMsg.includes('quota')) {
-            if (this.apiKeys.length === 1) {
-              console.warn(`[GeminiClient] ðŸš¦ Rate limited (1 key). Retrying immediately with preserved state. [${ survivorState ? survivorState.interactions + ' iters preserved' : 'fresh start' }]`);
-              const isCustom = !!(this.runtimeSettings?.apiKeys?.['gemini']?.length);
-              const poolType = isCustom ? 'custom pool' : 'provider api key';
-              const traceMsg = `Gemini API Key 1 (${poolType}) failed: Rate limit reached. Retrying immediately with preserved state...`;
-              console.warn(`[GeminiClient] ${traceMsg}`);
-              // The provider failure was already published through the
-              // normalized trace above. Emitting a second single-key variant
-              // creates two UI rows for one retry and replays both on restore.
-              attempts++;
-            } else {
-              this.rotateKeyForError(context, errorMsg);
-              attempts++;
-            }
-          } else {
-            this.rotateKeyForError(context, errorMsg);
-            attempts++;
-          }
+          if (this.apiKeys.length > 1) this.rotateKeyForError(context, errorMsg);
+          attempts++;
           if (attempts < maxAttempts && attempts % this.getProviderKeyCount('gemini') === 0) {
-            await waitBeforeProviderRetry(context, attempts, errorMsg);
+            await waitBeforeProviderRetry(context, attempts, error);
           }
         } else {
           console.error(`[GeminiClient] ðŸ’¥ Fatal API exception: ${ errorMsg }`);
@@ -6728,8 +6700,8 @@ OUTPUT CONTRACT
       console.warn('[GeminiClient] Cognitive Core prompt enhancement failed (non-blocking):', err.message);
     }
 
-    const initialPlanContext = this.getActivePlanStateContext(chatId);
-    if (initialPlanContext) dynamicContextParts.push(initialPlanContext);
+    // The first Gemini request already receives the live plan with working
+    // memory. A second copy here would remain stale after plan updates.
     const federatedDynamicContext = federateDynamicContextParts(
       dynamicContextParts,
       userVisibleMessage,
@@ -7595,7 +7567,9 @@ OUTPUT CONTRACT
 
           if (streamAttempts >= maxStreamAttempts) {
             // Attach survivor state to the error so executeMessageLoop can resume from here
-            const exhaustedErr: any = new Error(`All ${ maxStreamAttempts } API attempts failed. Last error: ${ errMsg.substring(0, 100) }`);
+            // Preserve the provider status, Retry-After and structured quota
+            // details when handing the request back to the outer loop.
+            const exhaustedErr = streamErr instanceof Error ? streamErr as any : Object.assign(new Error(errMsg), streamErr);
             exhaustedErr._survivorState = captureContextSurvivorState();
             throw exhaustedErr;
           }
@@ -7749,7 +7723,7 @@ OUTPUT CONTRACT
               : 'Stream interrupted; retrying',
           });
         }
-        const retryErr: any = new Error(errMsg);
+        const retryErr = streamReadErr instanceof Error ? streamReadErr as any : Object.assign(new Error(errMsg), streamReadErr);
         // Partial text/function arguments are not a completed model turn.
         // Preserve only prior completed work; no tool from this stream ran.
         retryErr._survivorState = captureContextSurvivorState();

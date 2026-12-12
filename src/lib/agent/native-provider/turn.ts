@@ -15,7 +15,7 @@ import { getEterxDataDir } from '../storage-paths';
 import { getRuntimeScratchRoot } from '../workspace/path_resolver';
 import { recordNativeLimit, recordNativeUsage, runWithNativeAccount, withNativeProfile } from './accounts';
 import { formatVisibleWorkNote } from '../work-note';
-import { waitForNative } from './shared';
+import { buildNativeTurnPrompt, waitForNative } from './shared';
 import { openNativeMcp, type NativeMcpTool } from './tools';
 import { NativeProviderSetupError, NativeProviderTurnFailure, type NativeAttachment } from './types';
 
@@ -113,10 +113,7 @@ async function runNativeTurn(provider: Exclude<NativeSessionProvider, 'antigravi
         ? 'Use the EterX tools to work in the selected workspace. The provider working directory is internal. ' + TOOL_DIRECTIONS[provider]
         : 'Use the conversation and supplied attachments to answer.',
       ].filter(Boolean).join('\n\n');
-      const prompt = [turn.runtimeContext,
-        turn.history?.length ? 'Earlier messages for context\n' + JSON.stringify(turn.history) : '',
-        'Current request\n' + turn.prompt,
-      ].filter(Boolean).join('\n\n');
+      const prompt = buildNativeTurnPrompt(turn);
       const { response, usageId } = await meterModelResponse(provider, model.id, () => adapter.run(account, {
         model, cwd, signal, context, tools, mcp, files: turn.attachments ?? [], prompt, systemPrompt, thinking: turn.thinking,
         onPromptAccepted: turn.onPromptAccepted && acceptPrompt,

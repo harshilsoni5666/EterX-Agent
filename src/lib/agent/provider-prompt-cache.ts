@@ -86,32 +86,40 @@ export function resolveProviderPromptCacheMode(
   if (!enabled) return 'disabled';
   if (provider === 'gemini') return explicitGeminiCacheActive ? 'explicit-remote' : 'implicit-prefix';
   if (provider === 'anthropic') return 'explicit-ephemeral';
-  if (provider === 'openai') return 'implicit-keyed';
+  if (provider === 'openai' || provider === 'codex') return 'implicit-keyed';
   if (provider === 'grok') return 'implicit-keyed';
   return 'implicit-prefix';
+}
+
+function supportsResponseBreakpoints(model: string): boolean {
+  const version = model.match(/(?:^|\/)gpt-(\d+)(?:\.(\d+))?/i);
+  return !!version && (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6));
+}
+
+export function openAIPromptCacheKey(input: PromptCacheIdentityInput & { conversationScope?: string }): string {
+  const identity = buildPromptCacheIdentity(input);
+  // Older OpenAI models can overflow a cache route when a swarm shares one
+  // hot key. Keep each conversation on a deterministic shard, while allowing
+  // conversations within that shard to share the common instruction prefix.
+  const configuredShards = Number.parseInt(process.env.OPENAI_PROMPT_CACHE_SHARDS || '8', 10);
+  const shards = Number.isFinite(configuredShards) ? Math.max(1, Math.min(64, configuredShards)) : 8;
+  if (!supportsResponseBreakpoints(input.model) && input.conversationScope && shards > 1) {
+    const shard = createHash('sha256').update(input.conversationScope).digest().readUInt32BE(0) % shards;
+    return `${identity}-s${shards}-${shard}`;
+  }
+  return identity;
 }
 
 export function applyOpenAIPromptCachePolicy(
   params: Record<string, any>,
   input: Omit<PromptCacheIdentityInput, 'provider'> & { conversationScope?: string },
 ): string {
-  const identity = buildPromptCacheIdentity({ provider: 'openai', ...input });
-  params.prompt_cache_key = identity;
+  params.prompt_cache_key = openAIPromptCacheKey({ provider: 'openai', ...input });
   // Caching is automatic. Let the model/account choose its supported default:
   // forcing a retention breaks models with different cache lifetime controls.
   delete params.prompt_cache_retention;
   const retention = process.env.OPENAI_PROMPT_CACHE_RETENTION?.trim().replace('-', '_');
-  const version = input.model.match(/(?:^|\/)gpt-(\d+)(?:\.(\d+))?/i);
-  const modernCache = version && (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6));
-  // Older OpenAI models can overflow a cache route when a swarm shares one
-  // hot key. Keep each conversation on a deterministic shard, while allowing
-  // conversations within that shard to share the common instruction prefix.
-  const configuredShards = Number.parseInt(process.env.OPENAI_PROMPT_CACHE_SHARDS || '8', 10);
-  const shards = Number.isFinite(configuredShards) ? Math.max(1, Math.min(64, configuredShards)) : 8;
-  if (!modernCache && input.conversationScope && shards > 1) {
-    const shard = createHash('sha256').update(input.conversationScope).digest().readUInt32BE(0) % shards;
-    params.prompt_cache_key = `${identity}-s${shards}-${shard}`;
-  }
+  const modernCache = supportsResponseBreakpoints(input.model);
   const extendedOnly = /(?:^|\/)gpt-5\.5(?:$|-)/i.test(input.model);
   if (!modernCache && (retention === '24h' || (retention === 'in_memory' && !extendedOnly))) {
     params.prompt_cache_retention = retention;
@@ -125,9 +133,7 @@ const openAIResponseCacheBoundaries = new WeakMap<any[], { item: number; field: 
 /** Modern Responses models accept explicit boundaries alongside implicit caching.
  * Earlier models and other vendors never receive these fields. */
 export function applyOpenAIResponsesCachePolicy(body: Record<string, any>, transcript: any[]): void {
-  const version = String(body.model || '').match(/(?:^|\/)gpt-(\d+)(?:\.(\d+))?/i);
-  if (process.env.ETERX_DISABLE_CONTEXT_CACHE === '1' || !version
-    || !(Number(version[1]) > 5 || Number(version[1]) === 5 && Number(version[2]) >= 6)) return;
+  if (process.env.ETERX_DISABLE_CONTEXT_CACHE === '1' || !supportsResponseBreakpoints(String(body.model || ''))) return;
   body.prompt_cache_options = { mode: 'implicit' };
   const input = body.input as any[];
   const blocksFor = (item: any, field: 'content' | 'output'): any[] => {

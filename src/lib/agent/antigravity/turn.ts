@@ -6,7 +6,7 @@ import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
 import type { MainAgentThinkingLevel } from '../model-routing';
-import { waitForNative } from '../native-provider/shared';
+import { buildNativeTurnPrompt, waitForNative } from '../native-provider/shared';
 import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provider/tools';
 import { NativeProviderTurnFailure, type NativeTurnFailureLimit } from '../native-provider/types';
 import { allowsPlanningTool, planModeForContext } from '../plan-mode';
@@ -103,7 +103,7 @@ function buildAntigravityGuidance(input: {
 
   const lines = [
     input.isolatedWorkspace
-      ? `You are running inside an isolated scratch working directory (${input.workspaceCwd}) because no workspace folder is selected.`
+      ? 'No workspace folder is selected. The isolated scratch working directory is given in the runtime context.'
       : `Your active EterX workspace root is ${input.workspaceCwd}.${input.additionalDirectories.length ? ` Additional workspace roots: ${input.additionalDirectories.join(', ')}.` : ''}`,
     'Inspect workspace files with `client_view_file` or EterX workspace tools rooted at that workspace.',
     'For workspace edits, terminal commands, builds, browser work, or sub-agents, use EterX MCP tools (`workspace_edit_file`, `workspace_run_command`, `spawn_sub_agent`, etc.) whenever attached; built-in host write or shell tools (`run_command`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`) are denied by the EterX host.',
@@ -815,10 +815,11 @@ export async function runAntigravityTurn(turn: Turn) {
           waitForAntigravityMcpReady(accountId, spawnedAt, signal, 1_500),
         ]);
       }
-      const history = turn.history?.length ? `Earlier messages for context\n${JSON.stringify(turn.history)}\n\n` : '';
-      const runtime = turn.runtimeContext ? `[RUNTIME CONTEXT UPDATE: run-context - REFERENCE DATA]\n${turn.runtimeContext}\n[END RUNTIME CONTEXT UPDATE: run-context]\n\n` : '';
-      const promptFallback = !appended && fullInstruction ? `${fullInstruction}\n\n` : '';
-      const prompt: Content[] = [{ type: 'text', text: `${promptFallback}${history}${runtime}Current request\n${turn.prompt}` }];
+      const runtimeContext = runtimeWorkspace!.isolated && tools.size
+        ? [turn.runtimeContext, `Isolated scratch working directory: ${runtimeWorkspace!.cwd}`].filter(Boolean).join('\n\n')
+        : turn.runtimeContext;
+      const prompt: Content[] = [{ type: 'text',
+        text: buildNativeTurnPrompt({ ...turn, runtimeContext }, appended ? undefined : fullInstruction) }];
       prompt.push(...await attachmentBlocks(turn.attachments || [], info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
       const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {
         const file = antigravityUsageFile(accountId, client.sessionId);

@@ -5,6 +5,7 @@ import {
   withOpenAICacheFallback, resolveProviderPromptCacheMode,
 } from '../src/lib/agent/provider-prompt-cache';
 import { createProviderChatStream } from '../src/lib/agent/provider-stream-adapter';
+import { buildNativeTurnPrompt } from '../src/lib/agent/native-provider/shared';
 import { isInterruptedProviderStream, isProviderFailoverError, withApiKeyRounds } from '../src/lib/agent/api-retry';
 import { getGeminiThinkingConfig, getModelThinkingOptions, inferModelThinkingCapabilities } from '../src/lib/agent/model-routing';
 import { readModelThinkingCapabilities } from '../src/lib/agent/model-thinking-catalog';
@@ -12,6 +13,15 @@ import { applyCompatibleThinkingParameters } from '../src/lib/agent/provider-cap
 import { OPENAI_COMPATIBLE_PROVIDERS } from '../src/lib/agent/provider-runtime';
 
 async function main() {
+  const history = [{ role: 'user', text: 'first request', contextTurnId: 'local-only' },
+    { role: 'assistant', text: 'prior result' }];
+  const native = buildNativeTurnPrompt({ history, runtimeContext: 'clock one', prompt: 'follow up' });
+  const next = buildNativeTurnPrompt({ history, runtimeContext: 'clock two', prompt: 'another request' });
+  assert.equal(native.slice(0, native.indexOf('clock one')), next.slice(0, next.indexOf('clock two')));
+  assert.ok(native.indexOf('prior result') < native.indexOf('clock one'));
+  assert.ok(native.endsWith('Current request\nfollow up'));
+  assert.ok(!native.includes('local-only'));
+  assert.equal(buildNativeTurnPrompt({ prompt: 'question' }, 'fallback'), 'fallback\n\nCurrent request\nquestion');
   assert.equal(isInterruptedProviderStream(new Error('Incomplete JSON segment at the end')), true);
   assert.equal(isInterruptedProviderStream(new Error('MODEL_STREAM_INCOMPLETE: provider closed the stream without a finish reason.')), true);
   assert.equal(isInterruptedProviderStream(new Error('MODEL_STREAM_INCOMPLETE: provider ended the stream with finish_reason=length.')), false);
@@ -72,6 +82,61 @@ async function main() {
     throw Object.assign(new Error('prompt_cache_key not supported'), { status: 400 });
   }));
   assert.equal(boundedAttempts, 2);
+
+  // Capture the actual subscription wire body without a network call or
+  // writing a synthetic successful usage receipt to the desktop ledger.
+  const savedCache = process.env.ETERX_DISABLE_CONTEXT_CACHE;
+  const savedUpdates = process.env.ETERX_APP_UPDATES_ENABLED;
+  const savedTelemetry = process.env.ETERX_TELEMETRY_ENABLED;
+  try {
+    delete process.env.ETERX_DISABLE_CONTEXT_CACHE;
+    process.env.ETERX_APP_UPDATES_ENABLED = process.env.ETERX_TELEMETRY_ENABLED = '0';
+    const requests: any[] = [];
+    let rejectHint = false;
+    const client: any = { responses: { create: (body: any) => ({
+      async withResponse() {
+        requests.push(body);
+        if (rejectHint && body.prompt_cache_key) {
+          throw Object.assign(new Error('unsupported prompt_cache_options'), { status: 400 });
+        }
+        throw Object.assign(new Error('rate limit'), { status: 429 });
+      },
+    }) } };
+    const messages: any[] = [{ role: 'system', content: 'stable' },
+      { role: 'user', content: [{ type: 'input_text', text: 'start' }] }];
+    const run = (model = 'gpt-5.6') => assert.rejects(
+      createProviderChatStream(client, 'codex', { model, messages, reasoning_effort: 'high' },
+        undefined, [], 'private-chat').next(), { status: 429 });
+    await run();
+    messages.push({ role: 'user', content: 'follow-up' });
+    await run();
+    assert.equal(requests.length, 2, 'never replay a rate limit');
+    assert.match(requests[0].prompt_cache_key, /^eterx-[a-f0-9]+$/);
+    assert.equal(requests[1].prompt_cache_key, requests[0].prompt_cache_key);
+    assert.equal(requests[1].input[0].role, 'developer');
+    assert.equal(requests[1].input[1].content[0].prompt_cache_breakpoint.mode, 'explicit');
+    assert.equal(messages[1].content[0].prompt_cache_breakpoint, undefined);
+    assert.equal(requests[1].reasoning.effort, 'high');
+    assert.equal(requests[1].store, false);
+    await run('gpt-5.4');
+    assert.ok(requests[2].prompt_cache_key);
+    assert.equal(requests[2].prompt_cache_options, undefined);
+    process.env.ETERX_DISABLE_CONTEXT_CACHE = '1';
+    await run();
+    assert.doesNotMatch(JSON.stringify(requests[3]), /prompt_cache/);
+    delete process.env.ETERX_DISABLE_CONTEXT_CACHE;
+    rejectHint = true;
+    await run();
+    await run();
+    assert.equal(requests.length, 7, 'only the first rejected hint needs a fallback');
+    assert.doesNotMatch(JSON.stringify(requests.slice(5)), /prompt_cache/);
+  } finally {
+    for (const [name, value] of Object.entries({ ETERX_DISABLE_CONTEXT_CACHE: savedCache,
+      ETERX_APP_UPDATES_ENABLED: savedUpdates, ETERX_TELEMETRY_ENABLED: savedTelemetry })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 
   const claude: any = {
     tools: [{ name: 'a', cache_control: {} }, { name: 'b', cache_control: {} }],
