@@ -3867,7 +3867,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2.5 pr-1' : 'max-w-[232px] pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' } ${ showAgentMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                        <activeAgentDisplay.Icon
+                        <Brain
                           className="eterx-agent-ui-icon eterx-selector-icon h-4 w-4 shrink-0"
                           strokeWidth={1.85}
                           aria-hidden="true"
