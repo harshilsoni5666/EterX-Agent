@@ -92,6 +92,7 @@ export class ServerBrowserPage {
   private readonly pressedButtons = new Set<'left' | 'right' | 'middle'>();
   private touchActive = false;
   private navRevision = 0;
+  private requestedUrl = '';
   private navigationError: string | undefined;
   private stopping = false;
 
@@ -172,7 +173,8 @@ export class ServerBrowserPage {
 
   safeUrl(): string {
     try {
-      return this.page.url?.() || 'about:blank';
+      const url = this.page.url?.() || 'about:blank';
+      return url.startsWith('chrome-error:') ? this.requestedUrl || 'about:blank' : url;
     } catch {
       return 'about:blank';
     }
@@ -208,6 +210,15 @@ export class ServerBrowserPage {
         text: err?.message || String(err),
         timestamp: Date.now(),
       });
+    });
+
+    // Chromium replaces failed main-frame URLs with chrome-error://chromewebdata/.
+    // Keep the real destination, including redirects and links followed inside the page.
+    this.page.on('request', request => {
+      if (!request.isNavigationRequest() || !/^https?:/.test(request.url())) return;
+      try {
+        if (request.frame() === this.page.mainFrame()) this.requestedUrl = request.url();
+      } catch { /* Some initial requests precede frame creation. */ }
     });
 
     this.page.on('requestfailed', (req: any) => {
@@ -406,7 +417,7 @@ export class ServerBrowserPage {
 
   async emitCurrentNavState(loading: boolean): Promise<void> {
     const revision = ++this.navRevision;
-    const url = this.safeUrl();
+    const url = loading && this.requestedUrl ? this.requestedUrl : this.safeUrl();
     const cdp = await this.ensureCdp();
     const [title, history, icon] = await Promise.all([
       this.safeTitle(),
@@ -448,6 +459,7 @@ export class ServerBrowserPage {
   async navigate(
     url: string, waitUntil: 'load' | 'domcontentloaded' | 'networkidle' = 'domcontentloaded', signal?: AbortSignal,
   ): Promise<void> {
+    this.requestedUrl = url;
     await this.navigateWith('navigate', () => this.page.goto(url, { waitUntil, timeout: 20_000, signal }), url);
   }
 
@@ -920,7 +932,7 @@ export class ServerBrowserPage {
   }
 
   async clearSiteData(origin: string): Promise<void> {
-    const url = new URL(this.safeUrl());
+    const url = new URL(this.page.url());
     if (!['http:', 'https:'].includes(url.protocol) || url.origin !== origin) throw new Error('The site changed. Confirm the address again.');
     const cdp = await this.ensureCdp();
     await cdp.send('Storage.clearDataForOrigin', { origin: url.origin, storageTypes: 'all' });

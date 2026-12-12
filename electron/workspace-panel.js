@@ -117,7 +117,7 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     const wc = entry.view.webContents;
     const history = navigation(wc);
     return { id: entry.id, zoom: wc.getZoomFactor(), colorScheme: entry.colorScheme || 'system',
-      preset: entry.preset || 'desktop', url: wc.getURL(), title: wc.getTitle(), favicon: entry.favicon || '', loading: wc.isLoading(), canGoBack: history.canGoBack(), canGoForward: history.canGoForward(), error: entry.error || '' };
+      preset: entry.preset || 'desktop', url: wc.getURL().startsWith('chrome-error:') ? entry.requestedUrl || '' : wc.getURL(), title: wc.getTitle(), favicon: entry.favicon || '', loading: wc.isLoading(), canGoBack: history.canGoBack(), canGoForward: history.canGoForward(), error: entry.error || '' };
   };
   const emit = entry => {
     const { window } = entry;
@@ -162,7 +162,11 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
       if (entry.zoom) wc.setZoomFactor(entry.zoom);
       void wc.insertCSS(browserScrollbarCSS, { cssOrigin: 'user' }).catch(() => {}); });
     for (const eventName of ['did-start-loading', 'did-stop-loading', 'did-navigate', 'did-navigate-in-page', 'page-title-updated']) wc.on(eventName, () => emit(entry));
-    wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame) { entry.error = ''; if (!isInPlace) entry.favicon = ''; } });
+    wc.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame) {
+      if (/^https?:/.test(_url)) entry.requestedUrl = _url;
+      entry.error = '';
+      if (!isInPlace) entry.favicon = '';
+    } });
     wc.on('page-favicon-updated', (_event, icons) => { entry.favicon = icons.find(icon => /^https?:\/\//i.test(icon)) || ''; emit(entry); });
     wc.on('did-fail-load', (_event, code, description, _url, mainFrame) => { if (mainFrame && code !== -3) { entry.error = description; emit(entry); } });
     wc.on('render-process-gone', () => { entry.error = 'This page stopped responding. Reload to recover.'; emit(entry); });

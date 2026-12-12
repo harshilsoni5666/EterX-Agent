@@ -4,6 +4,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ChevronRight,
+  CircleUserRound,
+  CodeXml,
+  Cookie,
+  Laptop,
+  LockKeyhole,
+  Minus,
+  Moon,
+  Plus,
+  Sun,
+  SunMoon,
+  ZoomIn,
   ArrowUpRight,
   Check,
   Crosshair,
@@ -135,10 +147,11 @@ export function WorkspaceBrowser({
   const [moreOpen, setMoreOpen] = useState(false);
   const optionsRef = useRef<HTMLDivElement>(null);
   const [changing, setChanging] = useState(false);
+  const [section, setSection] = useState<'main' | 'device' | 'profiles' | 'clear'>('main');
   const [confirmOrigin, setConfirmOrigin] = useState('');
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    if (!moreOpen) { setConfirmOrigin(''); return; }
+    if (!moreOpen) { setConfirmOrigin(''); setSection('main'); return; }
     const outside = (event: PointerEvent) => {
       if (!optionsRef.current?.contains(event.target as Node)) setMoreOpen(false);
     };
@@ -210,7 +223,7 @@ export function WorkspaceBrowser({
     setViewportPreset(serverSession.viewport.preset);
     if (lastURL.current !== url) {
       lastURL.current = url;
-      if (document.activeElement !== input.current && !serverSession.errorMessage) setValue(url);
+      if (document.activeElement !== input.current && url) setValue(url);
     }
     if (!serverSession.incognito && serverSession.navStatus === 'ready' && /^https?:\/\//i.test(url) && lastHistoryUrl.current !== url) {
       lastHistoryUrl.current = url;
@@ -238,7 +251,7 @@ export function WorkspaceBrowser({
     let disposed = false;
     const receive = (event: BrowserState & { id: string; openUrl?: string; focusAddress?: boolean }) => {
       if (event.id !== tab.id || disposed) return;
-      if (event.openUrl) return;
+      if (event.openUrl || (!('url' in event) && !event.focusAddress)) return;
       if (event.focusAddress) {
         input.current?.focus();
         input.current?.select();
@@ -623,6 +636,11 @@ export function WorkspaceBrowser({
     setMoreOpen(false);
   };
 
+  const devices = [
+    ['desktop', 'Desktop', Monitor], ['laptop', 'Laptop', Laptop],
+    ['tablet', 'Tablet', Tablet], ['mobile', 'Mobile', Smartphone],
+  ] as const;
+  const deviceName = devices.find(([key]) => key === viewportPreset)?.[1] || 'Custom';
   const agentBusy = runtime === 'server' && serverSession?.control.owner === 'agent';
   const changeSetting = async (action: 'deviceMetrics' | 'colorScheme' | 'zoom' | 'clearSiteData',
     value: string | number) => {
@@ -651,7 +669,7 @@ export function WorkspaceBrowser({
         if (action === 'colorScheme') setColorScheme(value as PreviewColorScheme);
       }
       if (action === 'clearSiteData') setNotice('Cleared cookies and site data for ' + value);
-      setMoreOpen(false);
+      if (action !== 'zoom' || runtime === 'desktop') setMoreOpen(false);
     } catch (error) {
       setMoreOpen(false);
       setCaptureError((error as Error).message);
@@ -810,7 +828,7 @@ export function WorkspaceBrowser({
         </Tooltip>
 
         <div ref={optionsRef} className="relative">
-          <Tooltip side="top" text="Viewport, runtime & options">
+          <Tooltip side="top" text="Browser options" disabled={moreOpen}>
             <button
               type="button"
               aria-label="Browser preview options" aria-expanded={moreOpen}
@@ -821,83 +839,100 @@ export function WorkspaceBrowser({
           </Tooltip>
 
           {moreOpen && (
-            <div className="eterx-browser-more-menu" onMouseDown={(e) => e.stopPropagation()}>
-              <div className="eterx-browser-more-label">Browser</div>
-              <div className="eterx-browser-more-row">
-                {hasDesktopRuntime && runtime !== 'desktop' && <button type="button" onClick={() => openInRuntime('desktop')}>
-                  <Monitor size={12} /> Desktop browser
-                </button>}
-                {runtime !== 'server' && <button type="button" onClick={() => openInRuntime('server')}>
-                  <Radio size={12} /> Isolated browser
-                </button>}
-                {state.url && <a href={state.url} target="_blank" rel="noreferrer" onClick={() => setMoreOpen(false)}>
-                  <ExternalLink size={12} /> System browser
-                </a>}
-              </div>
-
-              {agentBusy && <p className="text-xs">Take control below the page to change browser settings.</p>}
-              <fieldset disabled={changing || agentBusy || !ready || serverOpening} className="eterx-browser-settings">
-                <legend className="eterx-browser-more-label">Device</legend>
-                <div className="eterx-browser-device-grid">
-                  {([
-                    ['desktop', 'Desktop', Monitor], ['laptop', 'Laptop', Monitor],
-                    ['tablet', 'Tablet', Tablet], ['mobile', 'Mobile', Smartphone],
-                  ] as const).map(([preset, label, Icon]) => {
-                    const { width, height } = PREVIEW_VIEWPORT_PRESETS[preset];
-                    return <button type="button" key={preset} aria-pressed={viewportPreset === preset}
-                      disabled={Boolean(serverSession?.recording)}
-                      onClick={() => void changeSetting('deviceMetrics', preset)}>
-                      <Icon size={14} /><span>{label}<small>{runtime === 'desktop' && preset === 'desktop'
-                        ? 'Fit panel' : width + ' x ' + height}</small></span>
-                    </button>;
-                  })}
-                </div>
-                {serverSession?.recording && <p className="text-xs">Stop recording to change devices.</p>}
-                <div className="eterx-browser-more-label">Appearance</div>
+            <div className="eterx-browser-more-menu" role="group" aria-label="Browser options"
+              onBlur={event => {
+                if (event.relatedTarget && !optionsRef.current?.contains(event.relatedTarget)) setMoreOpen(false);
+              }}
+              onKeyDown={event => {
+                if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                if (event.target instanceof HTMLInputElement) return;
+                event.preventDefault();
+                const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, a[href], input'));
+                const index = items.indexOf(document.activeElement as HTMLElement);
+                items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+              }}>
+              {section !== 'main' && <>
+                <button type="button" className="option" onClick={() => setSection('main')}>
+                  <ArrowLeft />{section === 'device' ? 'Device size' : section === 'profiles' ? 'Browser profiles' : 'Clear site data'}
+                </button>
+                <hr />
+              </>}
+              {section === 'device' && devices.map(([preset, label, Icon]) => {
+                const { width, height } = PREVIEW_VIEWPORT_PRESETS[preset];
+                return <button type="button" className="option" key={preset} aria-pressed={viewportPreset === preset}
+                  disabled={changing || agentBusy || Boolean(serverSession?.recording)}
+                  onClick={() => void changeSetting('deviceMetrics', preset)}>
+                  <Icon />{label}
+                  <small>{runtime === 'desktop' && preset === 'desktop' ? 'Fit panel' : <>{width} &times; {height}</>}</small>
+                  {viewportPreset === preset ? <Check /> : <span className="check-space" />}
+                </button>;
+              })}
+              {section === 'profiles' && <>
+                <p>Reuse sign-ins and site data in a named profile for this chat.</p>
                 <div className="eterx-browser-more-row">
-                  {(['system', 'light', 'dark'] as const).map(scheme => <button type="button" key={scheme}
-                    aria-pressed={colorScheme === scheme} onClick={() => void changeSetting('colorScheme', scheme)}>
-                    {scheme === 'system' ? 'Auto' : scheme === 'light' ? 'Light' : 'Dark'}
-                  </button>)}
+                  <input autoFocus aria-label="Profile name" placeholder="Profile name" value={profile} maxLength={64}
+                    onKeyDown={event => {
+                      if (event.key !== 'Enter') return;
+                      event.preventDefault();
+                      if (profile.trim()) openInRuntime('server', { browserProfile: profile.trim() });
+                    }} onChange={event => setProfile(event.target.value)} />
+                  <button type="button" disabled={!profile.trim()} onClick={() => openInRuntime('server', { browserProfile: profile.trim() })}>Open</button>
                 </div>
+              </>}
+              {section === 'clear' && <>
+                <p>Clear cookies and storage for <strong>{confirmOrigin}</strong>? You may need to sign in again.</p>
                 <div className="eterx-browser-more-row">
-                  <button type="button" aria-label="Zoom out" disabled={zoom <= 0.25}
-                    onClick={() => void changeSetting('zoom', Math.max(25, Math.round(zoom * 100) - 10) / 100)}>-</button>
-                  <button type="button" title="Reset zoom" onClick={() => void changeSetting('zoom', 1)}>
-                    {Math.round(zoom * 100)}% &middot; Reset
+                  <button type="button" onClick={() => setSection('main')}>Cancel</button>
+                  <button type="button" disabled={agentBusy || changing || state.loading}
+                    onClick={() => void changeSetting('clearSiteData', confirmOrigin)}>Clear and reload</button>
+                </div>
+              </>}
+              {section === 'main' && <>
+                {agentBusy && <p>Take control below the page to change browser settings.</p>}
+                <fieldset disabled={changing || agentBusy || !ready || serverOpening}>
+                  <button type="button" className="option" disabled={Boolean(serverSession?.recording)} onClick={() => setSection('device')}>
+                    <Monitor /> Device <small>{deviceName}</small><ChevronRight />
                   </button>
-                  <button type="button" aria-label="Zoom in" disabled={zoom >= 2.5}
-                    onClick={() => void changeSetting('zoom', Math.min(250, Math.round(zoom * 100) + 10) / 100)}>+</button>
-                </div>
-              </fieldset>
-
-              <div className="eterx-browser-more-label">Page</div>
-              <div className="eterx-browser-more-row">
-                <button type="button" disabled={!state.url} onClick={() => { void command('reload', true); setMoreOpen(false); }}>Hard reload</button>
-                <button type="button" disabled={!state.url} onClick={() => { setFindOpen(value => !value); setMoreOpen(false); }}>Find</button>
-                {runtime === 'desktop' && <button type="button" onClick={() => { void command('inspect'); setMoreOpen(false); }}>DevTools</button>}
-              </div>
-              {confirmOrigin && <p className="text-xs break-all">Clear cookies and storage for {confirmOrigin}? You may need to sign in again.</p>}
-              <div className="eterx-browser-more-row">
-                <button type="button" disabled={!/^https?:/.test(state.url) || changing || agentBusy || state.loading}
-                  onClick={() => {
-                    const origin = new URL(state.url).origin;
-                    if (confirmOrigin === origin) void changeSetting('clearSiteData', origin);
-                    else setConfirmOrigin(origin);
-                  }}>{confirmOrigin ? 'Clear and reload' : 'Clear cookies and site data'}</button>
-                {confirmOrigin && <button type="button" onClick={() => setConfirmOrigin('')}>Cancel</button>}
-              </div>
-              <div className="eterx-browser-more-label">Isolated profiles</div>
-              <div className="eterx-browser-more-row">
-                <input aria-label="Profile name" placeholder="Profile name" value={profile} maxLength={64}
-                  onKeyDown={event => {
-                    if (event.key !== 'Enter') return;
-                    event.preventDefault();
-                    if (profile.trim()) openInRuntime('server', { browserProfile: profile.trim() });
-                  }} onChange={event => setProfile(event.target.value)} />
-                <button type="button" disabled={!profile.trim()} onClick={() => openInRuntime('server', { browserProfile: profile.trim() })}>Open</button>
-                <button type="button" onClick={() => openInRuntime('server', { browserIncognito: true })}>Private tab</button>
-              </div>
+                  {serverSession?.recording && <p>Stop recording to change devices.</p>}
+                  <div className="option">
+                    <ZoomIn /> Zoom
+                    <div className="segments">
+                      <button type="button" aria-label="Zoom out" disabled={zoom <= 0.25}
+                        onClick={() => void changeSetting('zoom', Math.max(25, Math.round(zoom * 100) - 10) / 100)}><Minus /></button>
+                      <button type="button" title="Reset zoom" onClick={() => void changeSetting('zoom', 1)}>{Math.round(zoom * 100)}%</button>
+                      <button type="button" aria-label="Zoom in" disabled={zoom >= 2.5}
+                        onClick={() => void changeSetting('zoom', Math.min(250, Math.round(zoom * 100) + 10) / 100)}><Plus /></button>
+                    </div>
+                  </div>
+                  <div className="option">
+                    <SunMoon /> Theme
+                    <div className="segments">
+                      {([['system', 'System', Monitor], ['light', 'Light', Sun], ['dark', 'Dark', Moon]] as const).map(([scheme, label, Icon]) =>
+                        <button type="button" key={scheme} title={label} aria-label={label} aria-pressed={colorScheme === scheme}
+                          onClick={() => void changeSetting('colorScheme', scheme)}><Icon /></button>)}
+                    </div>
+                  </div>
+                </fieldset>
+                <hr />
+                <button type="button" className="option" disabled={!state.url || agentBusy} onClick={() => { setFindOpen(true); setMoreOpen(false); }}><Search />Find in page</button>
+                <button type="button" className="option" disabled={!state.url || agentBusy} onClick={() => { void command('reload', true); setMoreOpen(false); }}><RotateCw />Hard reload</button>
+                {runtime === 'desktop' && <button type="button" className="option" onClick={() => { void command('inspect'); setMoreOpen(false); }}><CodeXml />Developer tools</button>}
+                <button type="button" className="option" disabled={!/^https?:/.test(state.url) || changing || agentBusy || state.loading}
+                  onClick={() => { setConfirmOrigin(new URL(state.url).origin); setSection('clear'); }}>
+                  <Cookie />Clear site data<small>Cookies</small><ChevronRight />
+                </button>
+                <hr />
+                {hasDesktopRuntime && (runtime === 'server'
+                  ? <button type="button" className="option" onClick={() => openInRuntime('desktop')}><Monitor />Open in desktop browser</button>
+                  : <button type="button" className="option" onClick={() => openInRuntime('server')}><Radio />Open in shared browser</button>)}
+                {/^https?:/.test(state.url) && <a className="option" href={state.url} target="_blank" rel="noreferrer" onClick={() => setMoreOpen(false)}>
+                  <ExternalLink />Open in system browser
+                </a>}
+                <button type="button" className="option" onClick={() => openInRuntime('server', { browserIncognito: true })}><LockKeyhole />Open private tab</button>
+                <button type="button" className="option" onClick={() => setSection('profiles')}>
+                  <CircleUserRound />Profiles<small>{serverSession?.incognito ? 'Private' : serverSession?.profileName}</small><ChevronRight />
+                </button>
+              </>}
             </div>
           )}
         </div>
@@ -935,7 +970,7 @@ export function WorkspaceBrowser({
           ) : (
             <PreviewEmptyState ready={ready && !serverOpening} error={serverError || state.error} servers={servers}
               history={history} onOpenUrl={url => navigate(url)} onStopServer={server => void handleStopLocalServer(server)}
-              onRetry={() => navigate(lastRequestedUrl.current || tab.url || value)} />
+              onRetry={() => navigate(lastRequestedUrl.current || value || tab.url)} />
           )
         ) : (
           <>
