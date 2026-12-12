@@ -1,0 +1,31 @@
+.root, .stack { display: flex; flex-direction: column; gap: 12px; min-width: 0; border: 0; margin: 0; padding: 0; }
+.root { font-size: 13px; line-height: 1.5; padding-bottom: 32px; }
+.root h2, .root h3, .root strong { font-weight: 550; }
+.root h2 { font-size: 17px; flex: 1; }
+.root h3 { margin-top: 12px; }
+.root p, .root small, .steps, .row > span { color: var(--settings-muted); }
+.root small { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.row, .item, .pair, .progress, .steps, .steps li { display: flex; align-items: center; gap: 10px; }
+.row, .pair { flex-wrap: wrap; }
+.steps { gap: 20px; font-size: 12px; margin: 10px 0 4px; flex-wrap: wrap; }
+.steps li { gap: 6px; }
+.steps span { width: 20px; height: 20px; border-radius: 50%; background: var(--settings-control); display: grid; place-items: center; }
+.steps [aria-current] { color: var(--settings-text); }
+.root button, .root select, .root input { padding: 8px 12px; border-radius: 9px; background: var(--settings-control); color: inherit; font: inherit; min-width: 0; }
+.root button { display: inline-flex; gap: 7px; align-items: center; justify-content: center; cursor: pointer; }
+.root button:hover { background: var(--settings-surface-hover); }
+.root button:disabled { opacity: .55; cursor: default; }
+.root input, .root select { flex: 1; }
+.root label select { display: block; margin-top: 6px; width: 100%; }
+.root .primary, .root .primary:hover, .steps [aria-current] span { background: var(--settings-primary); color: var(--settings-on-primary); }
+.group, .pair, .progress { border-radius: 13px; background: var(--settings-surface); overflow: hidden; }
+.item, .root .choice, .progress { padding: 15px; gap: 12px; }
+.root .choice { width: 100%; justify-content: flex-start; text-align: left; background: transparent; border-radius: 0; }
+.item + .item, .choice + .choice { border-top: 1px solid color-mix(in srgb, var(--settings-text) 8%, transparent); }
+.choice span, .item span, .pair > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pair { padding: 18px; gap: 20px; }
+.pair > div { min-width: 180px; }
+.pair > svg { border-radius: 8px; }
+.root .danger { color: var(--settings-danger); }
+.row .online { color: var(--settings-success); }
+.root summary { cursor: pointer; margin-bottom: 10px; }

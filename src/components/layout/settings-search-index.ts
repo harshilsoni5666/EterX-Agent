@@ -150,6 +150,9 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   connections: [
     { title: 'Service accounts', keywords: 'connectors github gitlab jira linear account API token credential pull request issues browse verify disconnect', target: 'service-accounts' },
   ],
+  remote: [
+    { title: 'Remote access', keywords: 'phone mobile android iphone qr pairing device revoke cloudflare tunnel local network vpn', target: 'remote-access' },
+  ],
   browser: [
     { title: 'Use built-in model search first', section: 'Web search', keywords: 'native web grounding browse prefer model builtin search priority' },
     { title: 'Live web intelligence', section: 'Web search', keywords: 'grounding web search enable deep research source reading internet lookup' },
@@ -195,7 +198,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
 export type SettingsSearchTab =
   | 'general' | 'profile' | 'voice' | 'appearance' | 'import' | 'configuration' | 'agents'
   | 'personalization' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
-  | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates';
+  | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates' | 'remote';
 
 export type SettingsSearchResult = Omit<Setting, 'keywords' | 'target'> & {
   tab: SettingsSearchTab;

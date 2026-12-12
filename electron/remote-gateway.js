@@ -1,0 +1,135 @@
+'use strict';
+const http = require('node:http');
+const https = require('node:https');
+const { createHash, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
+const os = require('node:os');
+
+const methods = {
+  GET: new Set(['chats', 'agent/active', 'agent/approval', 'agent/terminal', 'agent/proxy-manager',
+    'agents/list', 'settings/models', 'settings/agents', 'scheduled-tasks', 'live/models',
+    'connectors/status', 'skills', 'code/files', 'code/browse', 'git', 'usage', 'usage/limits',
+    'chat/media', 'preview']),
+  POST: new Set(['chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
+    'agent/steer', 'agent/queue', 'agent/answer', 'agent/approval', 'agent/compact', 'agent/plan-mode',
+    'agent/swarm-mode', 'agent/subagent-message', 'agent/proxy', 'agent/proxy-manager']),
+  PUT: new Set(['chats', 'agent/approval', 'settings/agents']),
+};
+const secret = () => randomBytes(32).toString('base64url');
+const hash = value => createHash('sha256').update(value).digest();
+function interfaces() {
+  return Object.entries(os.networkInterfaces()).flatMap(([name, addresses]) =>
+    (addresses || []).filter(a => !a.internal && a.family === 'IPv4' &&
+      /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a.address))
+      .map(a => ({ name, address: a.address })));
+}
+
+function reply(res, status, data) {
+  if (res.headersSent) return res.destroy();
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+function createGateway({ config, getSession, updateDevices, channels }) {
+  const sessions = new Map();
+  const instance = secret();
+  let pairing = null;
+  let enabled = true;
+  async function pair(req, res) {
+    if (!pairing || !req.headers['content-type']?.startsWith('application/json')) {
+      return reply(res, 403, { error: 'Request a new code on the computer.' });
+    }
+    let body = '';
+    req.setEncoding('utf8');
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 2048) return reply(res, 413, { error: 'Pairing request is too large.' });
+    }
+    let data;
+    try { data = JSON.parse(body); } catch { return reply(res, 400, { error: 'Invalid request.' }); }
+    if (!enabled || !pairing || pairing.expires <= Date.now() || typeof data?.code !== 'string' ||
+        !timingSafeEqual(hash(data.code), hash(pairing.code))) {
+      return reply(res, 403, { error: 'This code is invalid, expired or already used. Scan a new one.' });
+    }
+    pairing = null;
+    const token = secret();
+    const device = {
+      id: randomUUID(), name: String(data.name || 'Phone').replace(/[\x00-\x1f]/g, '').slice(0, 48),
+      digest: hash(token).toString('hex'), pairedAt: Date.now(), lastSeen: Date.now(),
+    };
+    await updateDevices(devices => [...devices, device]);
+    if (enabled) reply(res, 201, { token, deviceId: device.id, computerId: config.id });
+  }
+
+  async function handle(req, res) {
+    if (!enabled || req.headers.origin || !req.url.startsWith('/api/')) return reply(res, 404, {});
+    const route = req.url.split('?')[0].slice(5);
+    if (route === 'remote/health' && req.method === 'GET') return reply(res, 200, { instance });
+    if (route === 'remote/pair' && req.method === 'POST') return pair(req, res);
+    const bearer = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization || '');
+    const digest = bearer && hash(bearer[1]);
+    const device = digest && config.devices.find(d => timingSafeEqual(Buffer.from(d.digest, 'hex'), digest));
+    if (!device) return reply(res, 401, { error: 'Access expired or revoked. Pair this phone again.' });
+    if (route === 'remote/channels' && (req.method === 'GET' || req.method === 'PUT')) {
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const id = req.method === 'PUT' && params.get('platform');
+      if (req.method === 'PUT' && (!id || !['true', 'false'].includes(params.get('enabled')))) return reply(res, 400, {});
+      try {
+        const state = await channels(id, params.get('enabled') === 'true');
+        if (enabled && config.devices.includes(device)) return reply(res, 200, state);
+        return reply(res, 401, {});
+      } catch { return reply(res, 409, { error: 'Check channel configuration on the computer.' }); }
+    }
+    if (!Object.hasOwn(methods, req.method) || !methods[req.method].has(route)) return reply(res, 404, {});
+    // Forward only known paths to the current desktop runtime. Never trust client cookies or forwarding headers.
+    const { origin, cookie } = await getSession();
+    if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+    device.lastSeen = Date.now();
+    const headers = { cookie, 'x-eterx-client': 'mobile' };
+    for (const h of ['accept', 'content-type', 'content-length', 'prefer', 'range']) {
+      if (req.headers[h]) headers[h] = req.headers[h];
+    }
+    const request = (origin.startsWith('https:') ? https : http).request(origin + req.url, {
+      method: req.method, headers, timeout: 180000,
+    }, upstream => {
+      if (upstream.statusCode >= 300 && upstream.statusCode < 400) {
+        upstream.resume();
+        return reply(res, 502, { error: 'Unexpected desktop redirect.' });
+      }
+      res.setHeader('Cache-Control', 'private, no-store, no-transform');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'content-disposition']) {
+        if (upstream.headers[h]) res.setHeader(h, upstream.headers[h]);
+      }
+      res.writeHead(upstream.statusCode);
+      res.flushHeaders();
+      upstream.on('error', () => res.destroy()).pipe(res);
+    });
+    sessions.set(res, device.id);
+    res.on('close', () => { sessions.delete(res); request.destroy(); });
+    request.on('timeout', () => request.destroy());
+    request.on('error', () => reply(res, 502, { error: 'Desktop runtime is unavailable.' }));
+    req.on('error', () => request.destroy()).pipe(request);
+  }
+  const server = http.createServer({ headersTimeout: 15000, requestTimeout: 120000 }, (req, res) => {
+    handle(req, res).catch(() => reply(res, 503, { error: 'Unable to reach the desktop session.' }));
+  });
+  server.maxConnections = 96;
+  return {
+    instance,
+    listen: () => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(config.port || 0, config.address, () => resolve(server.address().port));
+    }),
+    issue() { pairing = { code: secret(), expires: Date.now() + 300000 }; },
+    cancel() { pairing = null; },
+    get pairing() {
+      if (!pairing || pairing.expires <= Date.now()) return null;
+      const query = new URLSearchParams({ host: config.url, name: os.hostname(), code: pairing.code });
+      return { uri: 'eterx://pair?' + query, expires: pairing.expires };
+    },
+    revoke(id) { for (const [res, owner] of sessions) if (owner === id) res.destroy(); },
+    close() { enabled = false; pairing = null; server.close(); server.closeAllConnections(); },
+  };
+}
+module.exports = { createGateway, interfaces };

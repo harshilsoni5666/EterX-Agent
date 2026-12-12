@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  remoteAccess: (input) => ipcRenderer.invoke('remote-access', input),
   openChatWindow: (chatId) => ipcRenderer.invoke('chat-window-open', chatId),
   terminalTransfer: (from, to) => ipcRenderer.invoke('chat-terminal-transfer', from, to),
   workspaceFolderRoot: (options) => ipcRenderer.invoke('workspace-folder-root', options),

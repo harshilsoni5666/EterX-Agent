@@ -343,6 +343,41 @@ function getWorkspaceWindow(event) {
 }
 require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: getWorkspaceWindow, onTelemetry: desktopTelemetry.record });
 require('./managed-workspaces').startWorkspaceCleanup();
+const remoteAccess = require('./remote-access')({
+  getWindow: getWorkspaceWindow,
+  async channels(platform, enabled) {
+    if (!gatewayDaemon) throw new Error('Channels are still starting.');
+    if (platform) {
+      if (!GATEWAY_PLATFORMS.includes(platform) || typeof enabled !== 'boolean') throw new Error('Unknown channel.');
+      const result = await saveGatewayConfig({ platforms: { [platform]: { enabled } } });
+      if (!result.ok) throw new Error('Configure this channel on the computer first.');
+    }
+    const config = gatewayDaemon.publicConfig();
+    const { running, host, port, eventCount, conversationCount, lastEventAt, mcpEndpoint, platforms } = gatewayDaemon.status();
+    return {
+      running, host, port, eventCount, conversationCount, lastEventAt, mcpEndpoint,
+      mcpBridgeEnabled: Boolean(mcpEndpoint),
+      platforms: GATEWAY_PLATFORMS.map(id => ({
+        id, label: id[0].toUpperCase() + id.slice(1), mode: config.platforms[id].mode,
+        configured: config.platforms[id].configured, enabled: platforms[id].enabled, state: platforms[id].state,
+      })),
+      bots: config.telegramBots.map(({ id, name, username, enabled, paired, model, agentName }) =>
+        ({ id, name, username, enabled, paired, model, agentName })),
+    };
+  },
+  async getSession() {
+    const url = new URL(getAppTarget());
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+        !['http:', 'https:'].includes(url.protocol) || !mainWindow || mainWindow.isDestroyed() ||
+        !isTrustedRenderer(mainWindow.webContents)) throw new Error('Open the local desktop workspace first.');
+    const name = 'eterx_agent_session';
+    const [cookie] = await mainWindow.webContents.session.cookies.get({ url: url.origin + '/', name });
+    if (!cookie?.value || !/^[a-zA-Z0-9_.:%-]{1,200}$/.test(cookie.value)) {
+      throw new Error('Reload the desktop workspace to establish a session.');
+    }
+    return { origin: url.origin, cookie: name + '=' + cookie.value };
+  },
+});
 require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: getWorkspaceWindow });
 let petWindow;
 let petWindowReadyPromise = null;
@@ -3857,6 +3892,7 @@ function createWindow() {
   mainWindow.webContents.on('dom-ready', publishMainWindowVisibility);
   mainWindow.webContents.on('did-finish-load', () => {
     if (mainWindow && isTrustedAppUrl(mainWindow.webContents.getURL())) {
+      void remoteAccess.resume();
       clearBootRetry();
       bootFailureCount = 0;
     }
@@ -4336,7 +4372,9 @@ ipcMain.handle('telegram-bot-remove', (_event, id) => serializeTelegramBotMutati
   } catch (error) { return { ok: false, error: error?.message || 'Could not disconnect bot.' }; }
 }));
 
-ipcMain.handle('gateway-save-config', (_event, raw) => serializeTelegramBotMutation(async () => {
+ipcMain.handle('gateway-save-config', (_event, raw) => saveGatewayConfig(raw));
+function saveGatewayConfig(raw) {
+  return serializeTelegramBotMutation(async () => {
   if (!gatewayDaemon) return { ok: false, error: 'Gateway daemon is not ready.' };
   try {
   const current = await readGatewaySettings();
@@ -4364,7 +4402,8 @@ ipcMain.handle('gateway-save-config', (_event, raw) => serializeTelegramBotMutat
   }
   return { ok: true, ...state };
   } catch (error) { return { ok: false, error: error?.message || 'Could not save gateway configuration.' }; }
-}));
+  });
+}
 
 ipcMain.handle('gateway-start', async () => gatewayDaemon?.start());
 ipcMain.handle('gateway-stop', async () => gatewayDaemon?.stop());
@@ -5006,6 +5045,7 @@ app.on('window-all-closed', function () {
 });
 
 app.on('before-quit', (event) => {
+  remoteAccess.shutdown();
   computerUseOverlay?.dispose();
   computerUseOverlay = null;
   clearBootRetry();

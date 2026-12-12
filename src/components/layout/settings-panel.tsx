@@ -30,6 +30,7 @@ import { ProviderIconAsset } from '../ui/provider-icon';
 import { AgentToolsSettings } from './agent-tools-settings';
 import { ComputerUseSettings } from './computer-use-settings';
 import { ConnectionsSettings } from './connections-settings';
+import { RemoteSettings } from './remote-settings';
 import { SpeechModelSettings } from './speech-model-settings';
 import { VoiceAudioSettings } from './voice-audio-settings';
 import { SettingsProfile } from './settings-profile';
@@ -102,6 +103,7 @@ import {
   Users,
   ArrowDownToLine,
   ArrowUp,
+  Smartphone,
   PanelRight,
   Sun,
   Moon,
@@ -589,6 +591,7 @@ const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'browser', label: 'External service', icon: Globe },
   { id: 'computer', label: 'Computer use', icon: LaptopMinimal },
   { id: 'updates', label: 'Updates', icon: RefreshCw },
+  { id: 'remote', label: 'Remote', icon: Smartphone },
 ];
 
 type LegacyTab = 'agent' | 'advanced' | 'account' | 'models';
@@ -886,6 +889,7 @@ const normalizeSettingsTab = (tab: any): Tab => {
     'browser',
     'computer',
     'updates',
+    'remote',
     'archives'
   ];
 
@@ -5293,6 +5297,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                       )}
 
                       {activeTab === 'connections' && <ConnectionsSettings />}
+                      {activeTab === 'remote' && <RemoteSettings />}
 
                       {activeTab === 'computer' && (
                         <ComputerUseSettings
