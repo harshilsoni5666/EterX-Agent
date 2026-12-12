@@ -23,6 +23,13 @@ export async function GET(req: NextRequest) {
     const viewerId = addPreviewViewer(access.owner, id);
     const encoder = new TextEncoder();
     let cleanup = () => {};
+    // Retain one frame while the reader is busy. A static page may never send a second one.
+    let pendingFrame: Buffer | undefined;
+    const flushFrame = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+      if (!pendingFrame || (controller.desiredSize ?? 0) <= 0) return;
+      controller.enqueue(previewStreamPacket('frame', pendingFrame));
+      pendingFrame = undefined;
+    };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
         let active = true;
@@ -34,9 +41,9 @@ export async function GET(req: NextRequest) {
         const sink: PreviewStreamSink = {
           sendEvent,
           sendFrame(jpeg) {
-            if (active && (controller.desiredSize ?? 0) > 0) {
-              controller.enqueue(previewStreamPacket('frame', jpeg));
-            }
+            if (!active) return;
+            pendingFrame = jpeg;
+            flushFrame(controller);
           },
         };
         const unsubscribe = getPreviewManager().subscribe(event => {
@@ -48,6 +55,7 @@ export async function GET(req: NextRequest) {
         cleanup = () => {
           if (!active) return;
           active = false;
+          pendingFrame = undefined;
           clearInterval(heartbeat);
           unsubscribe();
           req.signal.removeEventListener('abort', cleanup);
@@ -66,6 +74,7 @@ export async function GET(req: NextRequest) {
           cleanup();
         });
       },
+      pull: flushFrame,
       cancel() { cleanup(); },
     }, { highWaterMark: 1 });
     return new Response(stream, {

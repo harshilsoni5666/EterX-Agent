@@ -28,8 +28,10 @@ export function PreviewMiniPlayerHost({
   }, [chatId]);
 
   useLayoutEffect(() => {
-    if (workspace.open) lastOpenTab.current = activeTab?.kind === 'browser' ? activeTab.previewId : undefined;
-    previewMiniPlayerStore.setSidePanelOpen(workspace.open, lastOpenTab.current);
+    const showingBrowser = workspace.open && activeTab?.kind === 'browser';
+    // Keep the floating tab available alongside files, terminals and other workspace tools.
+    previewMiniPlayerStore.setSidePanelOpen(showingBrowser, lastOpenTab.current);
+    lastOpenTab.current = showingBrowser ? activeTab.previewId : undefined;
   }, [workspace.open, activeTab]);
 
   useEffect(() => {

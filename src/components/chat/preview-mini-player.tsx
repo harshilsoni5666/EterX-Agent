@@ -8,7 +8,7 @@ import {
   computeDefaultMiniPlayerGeometry,
   MiniPlayerObstacleRect,
 } from '../../lib/preview-mini-player-layout';
-import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
+import { previewMiniPlayerStore, usePreviewState, type PreviewMiniPlayerGeometry } from '../../lib/preview-mini-player-store';
 import { ServerBrowserSurface } from './server-browser-surface';
 import { DesktopPreviewSlot } from './desktop-preview-slot';
 import type { PreviewSessionSnapshot } from '../../lib/preview/contracts';
@@ -26,7 +26,8 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
   const session = snap.sessions.find(item => item.id === snap.activePreviewId);
   const [error, setError] = useState('');
   const [hovered, setHovered] = useState(false);
-  const [boundsReady, setBoundsReady] = useState(false);
+  const [geometry, setGeometry] = useState<PreviewMiniPlayerGeometry>();
+  const pendingGeometry = useRef<PreviewMiniPlayerGeometry>(undefined);
   const dragStateRef = useRef<{
     pointerId: number;
     mode: 'drag' | 'resize';
@@ -58,7 +59,7 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
     };
   }, []);
 
-  // Re-clamp geometry whenever container resizes or obstacles move
+  // Avoid the composer on first open, then respect the position chosen by the user.
   const syncGeometry = useCallback(() => {
     const ctx = readLayoutContext();
     if (!ctx.container.width || !ctx.container.height) return;
@@ -67,15 +68,17 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
       ? clampMiniPlayerGeometry(current, ctx.container)
       : computeDefaultMiniPlayerGeometry(ctx.container, ctx.obstacles);
     previewMiniPlayerStore.setMiniPlayerGeometry(next);
-    setBoundsReady(true);
+    setGeometry(next);
   }, [readLayoutContext]);
 
   useEffect(() => {
     if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session) return;
+    setError('');
     syncGeometry();
     window.addEventListener('resize', syncGeometry);
     return () => {
       dragStateRef.current = null;
+      pendingGeometry.current = undefined;
       window.removeEventListener('resize', syncGeometry);
     };
   }, [snap.miniPlayerOpen, snap.sidePanelOpen, session?.id, syncGeometry]);
@@ -106,13 +109,16 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
       }
 
       const clamped = clampMiniPlayerGeometry(candidate, { width: window.innerWidth, height: window.innerHeight });
-      previewMiniPlayerStore.setMiniPlayerGeometry(clamped);
+      // Keep pointer movement local so chat activities do not re-render during a drag.
+      pendingGeometry.current = clamped;
+      setGeometry(clamped);
     };
 
     const onUp = (event: PointerEvent) => {
       if (dragStateRef.current?.pointerId !== event.pointerId) return;
       dragStateRef.current = null;
-      const geo = previewMiniPlayerStore.getSnapshot().miniPlayerGeometry;
+      const geo = pendingGeometry.current;
+      pendingGeometry.current = undefined;
       if (geo) previewMiniPlayerStore.setMiniPlayerGeometry(geo, true);
     };
 
@@ -124,13 +130,13 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, [readLayoutContext]);
+  }, []);
 
-  if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session || !snap.miniPlayerGeometry || !boundsReady) {
+  if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session || !geometry) {
     return null;
   }
 
-  const geo = snap.miniPlayerGeometry;
+  const geo = geometry;
   let hostLabel = session.url;
   try {
     hostLabel = new URL(session.url).host || session.url;

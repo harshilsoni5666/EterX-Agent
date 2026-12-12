@@ -45,6 +45,7 @@ const browserOptions = {
 
 export class ServerBrowserService {
   private readonly pages = new Map<string, ServerBrowserPage>();
+  private readonly initialPages = new WeakMap<BrowserContext, Page>();
   private readonly pendingTabs = new Map<string, Promise<ServerBrowserPage>>();
   private readonly contextKeys = new Map<string, string>();
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
@@ -95,7 +96,10 @@ export class ServerBrowserService {
       }
       const dir = getEterxWorkspaceDir('preview_profiles', key);
       await fs.ensureDir(dir);
-      return chromium.launchPersistentContext(dir, { ...browserOptions, ...options, executablePath });
+      const context = await chromium.launchPersistentContext(dir, { ...browserOptions, ...options, executablePath });
+      const blank = context.pages().find(page => page.url() === 'about:blank');
+      if (blank) this.initialPages.set(context, blank);
+      return context;
     })().then(context => {
       context.once('close', () => { if (this.contexts.get(key) === pending) this.contexts.delete(key); });
       return context;
@@ -195,7 +199,10 @@ export class ServerBrowserService {
       pending = (async () => {
         const context = await this.getContext(session);
         if (!manager.getSession(session.id)) throw new PreviewUnavailableError('The preview closed during startup.');
-        const page = await context.newPage();
+        // Persistent Chromium contexts start with a blank page. Reuse it once.
+        const blank = this.initialPages.get(context);
+        this.initialPages.delete(context);
+        const page = blank && !blank.isClosed() ? blank : await context.newPage();
         if (!manager.getSession(session.id)) {
           await page.close();
           throw new PreviewUnavailableError('The preview closed during startup.');
@@ -217,7 +224,7 @@ export class ServerBrowserService {
       opts.guard?.(session.id);
       if (existing && opts.viewport) await pageWrapper.setViewport({ ...existing.viewport, ...opts.viewport });
       if (existing && opts.viewport) manager.updateSession(session.id, { viewport: { ...existing.viewport, ...opts.viewport } }, 'resized');
-      if (url && pageWrapper.safeUrl() !== url) {
+      if (url && (pageWrapper.safeUrl() !== url || existing?.navStatus === 'error')) {
         const takeover = opts.guard ? manager.control.signal(session.id) : undefined;
         const signal = takeover && opts.signal ? AbortSignal.any([takeover, opts.signal]) : takeover ?? opts.signal;
         await pageWrapper.navigate(url, undefined, signal);

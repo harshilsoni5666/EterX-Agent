@@ -204,6 +204,12 @@ export function ServerBrowserSurface({
     const previous = queue.current.at(-1);
     if (event.type === 'mouse' && event.action === 'move' && previous?.type === 'mouse' && previous.action === 'move') {
       queue.current[queue.current.length - 1] = event;
+    } else if (event.type === 'wheel' && previous?.type === 'wheel' &&
+      previous.x === event.x && previous.y === event.y &&
+      Math.abs(Number(previous.deltaX) + Number(event.deltaX)) <= 5000 &&
+      Math.abs(Number(previous.deltaY) + Number(event.deltaY)) <= 5000) {
+      previous.deltaX = Number(previous.deltaX) + Number(event.deltaX);
+      previous.deltaY = Number(previous.deltaY) + Number(event.deltaY);
     } else {
       queue.current.push(event);
     }

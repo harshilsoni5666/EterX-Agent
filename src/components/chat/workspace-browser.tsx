@@ -167,6 +167,14 @@ export function WorkspaceBrowser({
       document.removeEventListener('keydown', escape);
     };
   }, [moreOpen]);
+  useLayoutEffect(() => {
+    if (!moreOpen) return;
+    const menu = optionsRef.current?.querySelector<HTMLElement>('.eterx-browser-more-menu');
+    if (!menu) return;
+    menu.scrollTop = 0;
+    const initialFocus = menu.querySelector('input') || menu.querySelector<HTMLElement>('button:enabled');
+    initialFocus?.focus({ preventScroll: true });
+  }, [moreOpen, section]);
   useEffect(() => { if (occluded) setMoreOpen(false); }, [occluded]);
   useEffect(() => {
     if (!notice) return;
@@ -278,6 +286,8 @@ export function WorkspaceBrowser({
       }
     };
     const unsubscribe = api.onWorkspaceBrowserEvent(receive);
+    // A WebContentsView can only belong to one window. Dock it before reporting bounds.
+    void api.workspaceBrowserPipClose?.(tab.id).catch(() => {});
     api
       .workspaceBrowserCreate(tab.id, document.documentElement.dataset.theme)
       .then(async (current: BrowserState) => {
@@ -474,24 +484,24 @@ export function WorkspaceBrowser({
           setServerOpening(true);
           setServerError('');
           await waitForWorkspacePreviewTransfer(owner);
-          const exists = previewMiniPlayerStore.getSnapshot().sessions.some(session => session.id === serverSessionId);
-          if (!exists) {
-            updateWorkspaceTab(owner, tab.id, { previewId: serverSessionId, browserRuntime: 'server' });
+          const existing = previewMiniPlayerStore.getSnapshot().sessions.find(session => session.id === serverSessionId);
+          const openPage = async () => {
             const { session } = await callServerApi<{ session: PreviewSessionSnapshot }>({
               action: 'open', url: payload, zoom, colorScheme,
-              viewportPreset: viewportPreset === 'custom' ? undefined : viewportPreset, profileName: tab.browserProfile, incognito: tab.browserIncognito,
+              viewportPreset: viewportPreset === 'custom' ? undefined : viewportPreset,
+              profileName: tab.browserProfile, incognito: tab.browserIncognito,
             });
             previewMiniPlayerStore.upsertSession(session);
+          };
+          if (!existing) {
+            updateWorkspaceTab(owner, tab.id, { previewId: serverSessionId, browserRuntime: 'server' });
+            await openPage();
           } else {
             try {
               await callServerApi({ action: 'navigate', url: payload });
             } catch (error) {
-              if (!serverSession || serverSession.navStatus !== 'error') throw error;
-              const { session } = await callServerApi<{ session: PreviewSessionSnapshot }>({
-                action: 'open', url: payload, zoom, colorScheme,
-              viewportPreset: viewportPreset === 'custom' ? undefined : viewportPreset, profileName: tab.browserProfile, incognito: tab.browserIncognito,
-              });
-              previewMiniPlayerStore.upsertSession(session);
+              if (existing.navStatus !== 'error' || existing.control.owner !== 'unclaimed') throw error;
+              await openPage();
             }
           }
         } else if (action === 'back') await callServerApi({ action: 'goBack' });
@@ -708,7 +718,7 @@ export function WorkspaceBrowser({
           <button
             type="button"
             aria-label={state.loading ? 'Stop loading' : 'Reload'}
-            disabled={!ready}
+            disabled={!ready || !state.url}
             onClick={() => void command(state.loading ? 'stop' : 'reload')}
           >
             {state.loading ? <X size={16} /> : <RotateCw size={16} />}
