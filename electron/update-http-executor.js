@@ -135,8 +135,8 @@ class FastProgressTransform extends Transform {
     this.onProgress({
       total: finalTotal,
       delta: this.delta,
-      transferred: finalTotal,
-      percent: 100,
+      transferred: this.transferred,
+      percent: this.total ? this.computePercent(this.transferred) : 100,
       bytesPerSecond: this.computeRate(Date.now()),
     });
     this.delta = 0;
@@ -275,11 +275,11 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
       let upstream = null;
       let settled = false;
 
-      const callback = (error) => {
+      const callback = (error, result = destination) => {
         if (settled) return;
         settled = true;
         cancellationToken.removeListener('cancel', onCancel);
-        const settle = () => (error == null ? resolve(destination) : reject(error));
+        const settle = () => (error == null ? resolve(result) : reject(error));
         if (fileOut == null || fileOut.closed) {
           settle();
           return;
@@ -306,10 +306,14 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
           callback,
           responseHandler: (response) => {
             if (settled) return;
-            const resumed = offset > 0 && response.statusCode === 206;
+            const resumed = response.statusCode === 206;
             const contentRange = safeGetHeader(response, 'content-range');
-            if (resumed && (contentRange == null || !String(contentRange).startsWith(`bytes ${offset}-`))) {
+            const range = resumed && /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange || '');
+            if (resumed && (!range || Number(range[1]) !== offset ||
+              Number(range[2]) < offset || Number(range[2]) >= Number(range[3]) ||
+              (held.total && Number(range[3]) !== held.total))) {
               held.bytes = 0;
+              held.total = 0;
               response.resume?.();
               callback(Object.assign(
                 new Error(`Cannot resume download at byte ${offset}, got Content-Range ${contentRange}`),
@@ -329,9 +333,10 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
             const contentLengthHeader = contentEncoding ? null : safeGetHeader(response, 'content-length');
             const parsedLength = contentLengthHeader != null ? parseInt(String(contentLengthHeader), 10) : NaN;
             const expectedResponseBytes = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
-            const expectedTotal = expectedResponseBytes != null
+            const expectedTotal = resumed ? Number(range[3]) : expectedResponseBytes != null
               ? start + expectedResponseBytes
               : (Number(options.expectedTotal) || 0);
+            held.total = expectedTotal;
 
             if (options.onProgress != null && expectedTotal > 0) {
               options.onProgress({
@@ -362,7 +367,7 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
               responseBytesWritten += chunk.length;
             });
 
-            fileOut = fsImpl.createWriteStream(destination, { flags: resumed ? 'a' : 'w' });
+            fileOut = fsImpl.createWriteStream(destination, { flags: start > 0 ? 'a' : 'w' });
             fileOut.once('close', () => {
               held.bytes = start + fileOut.bytesWritten;
             });
@@ -377,11 +382,18 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
 
             fileOut.on('finish', () => {
               if (settled) return;
-              if (expectedResponseBytes != null && responseBytesWritten < expectedResponseBytes) {
+              if ((expectedResponseBytes != null && responseBytesWritten !== expectedResponseBytes) ||
+                (resumed && start + responseBytesWritten !== Number(range[2]) + 1)) {
                 callback(Object.assign(
                   new Error(`Download ended early after ${responseBytesWritten} of ${expectedResponseBytes} bytes`),
                   { code: 'ERR_INCOMPLETE_DOWNLOAD' },
                 ));
+                return;
+              }
+              // A complete range can still be only part of the package.
+              // Continue immediately, keeping network retries for failures.
+              if (resumed && start + responseBytesWritten < expectedTotal) {
+                callback(null, null);
                 return;
               }
               const finalizeDigest = () => {
@@ -418,12 +430,15 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
   }
 
   httpExecutor.download = async function downloadWithResume(url, destination, options) {
-    const held = { bytes: 0 };
+    const held = { bytes: 0, total: 0 };
     let resetFrom416 = false;
-    for (let attempt = 0; ; attempt += 1) {
+    let attempt = 0;
+    for (;;) {
       const offset = held.bytes;
       try {
-        return await downloadFromOffset(url, destination, options, held);
+        const completed = await downloadFromOffset(url, destination, options, held);
+        if (completed !== null) return completed;
+        if (held.bytes <= offset) throw new Error('The update download made no progress.');
       } catch (error) {
         if (options.cancellationToken?.cancelled || error instanceof CancellationError || error?.name === 'CancellationError') {
           throw error;
@@ -448,6 +463,7 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
           throw error;
         }
         const backoffMs = Math.min(8_000, 1_000 * (2 ** attempt));
+        attempt += 1;
         logger?.warn?.(`[update:client:warn] Download interrupted at ${formatByteCount(held.bytes)}; retrying in ${backoffMs}ms (${error.message || error})`);
         await options.cancellationToken.createPromise((resolve, _reject, onCancel) => {
           const timer = setTimeout(resolve, backoffMs);

@@ -133,6 +133,7 @@ async function testHttpExecutorIdleTimeoutAndRangeResume() {
 
   let assetRequestCount = 0;
   let sawRangeHeader = false;
+  let firstResumeOffset = 0;
   const server = http.createServer((req, res) => {
     if (req.url === '/redirect') {
       res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/asset.exe` });
@@ -156,6 +157,8 @@ async function testHttpExecutorIdleTimeoutAndRangeResume() {
       assert.ok(typeof range === 'string' && range.startsWith('bytes='));
       sawRangeHeader = true;
       const start = parseInt(range.slice('bytes='.length), 10);
+      firstResumeOffset = start;
+      assert.ok(start > 0 && start <= 100 * 1024);
       res.writeHead(206, {
         'Content-Length': String(payload.length - start),
         'Content-Range': `bytes ${start}-${payload.length - 1}/${payload.length}`,
@@ -163,9 +166,20 @@ async function testHttpExecutorIdleTimeoutAndRangeResume() {
       res.write(payload.subarray(start, start + 16 * 1024));
       return;
     }
-    // Attempt 3 completes the remainder.
+    // A socket reset can discard part of the first write. Resume from the
+    // bytes actually saved plus the chunk received before the stall.
     const start = range ? parseInt(range.slice('bytes='.length), 10) : 0;
-    assert.ok(start > 100 * 1024, `expected resumed offset > 100KB, got ${start}`);
+    if (assetRequestCount === 3) {
+      assert.equal(start, firstResumeOffset + 16 * 1024);
+      // Some proxies cap a range response before the end of the file.
+      res.writeHead(206, {
+        'Content-Length': 4096,
+        'Content-Range': `bytes ${start}-${start + 4095}/${payload.length}`,
+      });
+      res.end(payload.subarray(start, start + 4096));
+      return;
+    }
+    assert.equal(start, firstResumeOffset + 16 * 1024 + 4096);
     res.writeHead(206, {
       'Content-Length': String(payload.length - start),
       'Content-Range': `bytes ${start}-${payload.length - 1}/${payload.length}`,
@@ -196,7 +210,7 @@ async function testHttpExecutorIdleTimeoutAndRangeResume() {
       onProgress: (p) => progressEvents.push(p),
     });
 
-    assert.equal(assetRequestCount, 3);
+    assert.equal(assetRequestCount, 4);
     assert.equal(sawRangeHeader, true);
     assert.deepEqual(fs.readFileSync(dest), payload);
     assert.ok(progressEvents.length >= 2);
@@ -287,14 +301,14 @@ async function testDifferentialSkipAndThreshold() {
       true,
     );
 
-    // Sanity check FastProgressTransform directly.
+    // Ending a partial response must not display a completed download.
     const events = [];
     const tx = new FastProgressTransform(1000, new CancellationToken(), (e) => events.push(e), { initialTransferred: 250 });
     tx.write(Buffer.alloc(250));
     tx.end();
     await new Promise((r) => tx.on('finish', r));
-    assert.equal(events[events.length - 1].percent, 100);
-    assert.equal(events[events.length - 1].transferred, 1000);
+    assert.equal(events[events.length - 1].percent, 50);
+    assert.equal(events[events.length - 1].transferred, 500);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
