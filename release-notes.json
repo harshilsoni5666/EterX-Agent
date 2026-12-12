@@ -1,35 +1,18 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.61",
-  "summary": "Added phone access to desktop chats and unified agent browser previews, while refining browser controls, queued steering, and provider request efficiency.",
+  "version": "0.1.62",
+  "summary": "Kept browser previews available through EterX window reloads, clarified queued steering status, and tightened browser tab lifecycle handling.",
   "sections": [
-    {
-      "kind": "new",
-      "items": [
-        {
-          "title": "Phone access to EterX on your computer",
-          "description": "Added Remote Access settings for following chats, sending instructions, reviewing changes, and approving actions from a phone. Connect over a local network or VPN, or set up a Cloudflare HTTPS tunnel, then pair phones with a one-time QR code and manage or revoke paired devices from the desktop app."
-        },
-        {
-          "title": "Unified browser previews for agents and Live",
-          "description": "Brought agent and Live browser previews into a shared workflow with interactive tabs in the side workspace. Local development servers can be discovered automatically, and previews support navigation, streaming, and recording."
-        },
-        {
-          "title": "More efficient provider requests",
-          "description": "Reduced repeated provider requests and unnecessary conversation context while retaining stable prompt-cache support. This keeps agent interactions leaner and improves how retries and streamed responses are handled."
-        }
-      ]
-    },
     {
       "kind": "improved",
       "items": [
         {
-          "title": "Browser controls and workspace previews",
-          "description": "Improved browser address entry, zoom, site data controls, tab changes, and resizing. Floating previews now layer correctly above the sidebar, and browser controls remain available through window handoffs."
+          "title": "Browser previews persist through workspace reloads",
+          "description": "Preserved open browser tabs and floating previews when the EterX window navigates or reloads. Previews are hidden during the transition and can be shown again when the workspace returns."
         },
         {
-          "title": "Agent selection and follow-up workflows",
-          "description": "Updated the agent selector icon and made live steering and queued follow-ups more consistent across active turns, stop actions, and handoffs."
+          "title": "Clear status for queued steering messages",
+          "description": "Added a visible Waiting for steer label while a queued instruction is waiting for the active agent turn to reach its next handoff."
         }
       ]
     },
@@ -37,12 +20,8 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Browser preview sizing and session handoff",
-          "description": "Fixed browser sizing, zoom persistence, failed-address handling, and preview responsiveness during resizing and tab changes. Corrected desktop browser event handling when a preview moves between windows."
-        },
-        {
-          "title": "Steering and queued message reliability",
-          "description": "Fixed live steering and queued follow-up handoff so instructions are retained and delivered at the right turn boundary, including when a run is stopping or a successor is waiting. Reduced redundant provider requests and context during agent turns."
+          "title": "One preview no longer closes its sibling tabs",
+          "description": "Separated workspace navigation from browser cleanup so a page reload no longer destroys every preview owned by the window. Closing one tab or stopping its navigation leaves other open previews running; crashed or closed renderers still release their browser views."
         }
       ]
     }
