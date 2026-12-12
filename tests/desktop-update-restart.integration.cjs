@@ -2,13 +2,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const {
   MACOS_UPDATE_COMMAND,
   APPIMAGE_UPDATE_COMMAND,
   windowsUpdateInProgress,
   applyMacAdhocSignatureWithEntitlements,
   launchWindowsUpdateInstaller,
+  prepareAppImageUpdate,
   discardMacBundleUpdate,
   discardAppImageUpdate,
   stopAppImageZygotesBeforeExit,
@@ -223,6 +224,78 @@ async function testLinuxAppImageAndZygoteCleanup() {
 
 }
 
+function runUpdateShell(shell, root, command, args, expectedStatus) {
+  const result = spawnSync(shell, ['-c', command, 'update-test', '99999999', ...args], {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 15_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, expectedStatus, result.stdout + result.stderr);
+}
+
+async function testReplacementAndRollback() {
+  const shell = process.platform === 'win32'
+    ? path.join(process.env.ProgramFiles, 'Git', 'bin', 'sh.exe') : '/bin/sh';
+  if (!fs.existsSync(shell)) return;
+
+  // Exercise the actual rename and rollback logic with simulated macOS
+  // launch services. Inject a fault at each step of the bundle exchange.
+  for (const failure of ['first', 'second', 'open', 'none']) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-bundle-'));
+    try {
+      fs.mkdirSync(path.join(root, 'Installed App'));
+      fs.mkdirSync(path.join(root, 'txn', 'next.app'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'Installed App', 'version'), 'old');
+      fs.writeFileSync(path.join(root, 'txn', 'next.app', 'version'), 'new');
+      const script = `
+        mv() {
+          if [ "${failure}" = first ] && [ "$1" = 'Installed App' ]; then return 1; fi
+          if [ "${failure}" = second ] && [ "$1" = txn/next.app ]; then return 1; fi
+          command mv "$@"
+        }
+        open_bundle() {
+          version=$(cat "$2/version") || return 1
+          if [ "${failure}" = open ] && [ "$version" = new ]; then return 1; fi
+          printf '%s' "$version" >> launched
+        }
+      ` + MACOS_UPDATE_COMMAND.replaceAll('/usr/bin/open', 'open_bundle')
+        .replaceAll('/usr/bin/pgrep', failure === 'none' ? 'true' : 'false');
+      runUpdateShell(shell, root, script, [
+        'Installed App', 'txn/next.app', 'txn/previous.app', 'txn', 'test',
+      ], failure === 'none' ? 0 : 1);
+      const expected = failure === 'none' ? 'new' : 'old';
+      assert.equal(fs.readFileSync(path.join(root, 'Installed App', 'version'), 'utf8'), expected);
+      assert.equal(fs.readFileSync(path.join(root, 'launched'), 'utf8'), expected);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  // The AppImage command uses GNU mv -T, which is unavailable on macOS.
+  if (process.platform === 'darwin') return;
+  for (const failedLaunch of [false, true]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-image-'));
+    try {
+      const target = path.join(root, 'EterX AppImage');
+      const download = path.join(root, 'download');
+      fs.writeFileSync(target, '#!/bin/sh\necho "old $1" > launched\n', { mode: 0o755 });
+      fs.writeFileSync(download, failedLaunch ? '#!/bin/sh\nexit 1\n' : '#!/bin/sh\necho "new $1" > launched\n');
+      const prepared = await prepareAppImageUpdate(download, target);
+      const txn = path.basename(prepared.transactionRoot);
+      runUpdateShell(shell, root, APPIMAGE_UPDATE_COMMAND, [
+        './EterX AppImage', txn + '/next.AppImage', txn + '/previous.AppImage',
+        './EterX AppImage', txn, 'two words',
+      ], failedLaunch ? 1 : 0);
+      const marker = path.join(root, 'launched');
+      assert.ok(await waitForCondition(() => fs.existsSync(marker) && fs.statSync(marker).size > 0, 3000));
+      assert.equal(fs.readFileSync(marker, 'utf8').trim(), (failedLaunch ? 'old' : 'new') + ' two words');
+      if (!failedLaunch) await discardAppImageUpdate(prepared);
+      assert.equal(fs.existsSync(prepared.transactionRoot), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+}
+
 async function testMainLifecycleHooks() {
   const source = fs.readFileSync('electron/main.js', 'utf8');
   assert.ok(source.includes('function destroyDesktopWindowsForUpdate()'));
@@ -236,8 +309,9 @@ async function testMainLifecycleHooks() {
   await testWindowsRealDetachedUpdater();
   await testMacOsSigningAndUpdateScript();
   await testLinuxAppImageAndZygoteCleanup();
+  await testReplacementAndRollback();
   await testMainLifecycleHooks();
-  console.log('Desktop update restart tests passed: real Windows detached PowerShell launcher + handle wait + /D= quoting, macOS entitlements + non-blocking relaunch, Linux FD closure + zygote reaper.');
+  console.log('Desktop update restart tests passed.');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

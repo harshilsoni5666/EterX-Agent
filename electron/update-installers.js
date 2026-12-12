@@ -461,18 +461,19 @@ cleanup() {
       if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
         exit "$exit_code"
       fi
-      rm -rf -- "$target"
+      # Move only the replacement out of the way. A failed rename must
+      # leave both bundles available for recovery.
+      mv "$target" "$staging" || exit "$exit_code"
     fi
     if [ ! -e "$target" ]; then
       mv "$previous" "$target" || exit "$exit_code"
     fi
-    rm -rf -- "$staging"
     if [ "$parent_exited" -eq 1 ] && [ -d "$target" ]; then
       /usr/bin/open -n "$target" >/dev/null 2>&1 || true
     fi
-    exit "$exit_code"
   fi
   rm -rf -- "$staging"
+  rmdir -- "$transaction/archive" 2>/dev/null || true
   rmdir -- "$transaction" 2>/dev/null || true
   exit "$exit_code"
 }
@@ -486,11 +487,17 @@ if ! wait_for_app_exit "$app_pid"; then
 fi
 parent_exited=1
 
-mv "$target" "$previous"
+if ! mv "$target" "$previous"; then
+  printf '%s\n' 'Could not move the installed bundle. Reopening the current version.'
+  /usr/bin/open -n "$target" || true
+  exit 1
+fi
 previous_moved=1
-mv "$staging" "$target"
+if ! mv "$staging" "$target"; then
+  printf '%s\n' 'Could not install the new bundle. Restoring the previous version.'
+  exit 1
+fi
 replacement_installed=1
-/usr/bin/xattr -dr com.apple.quarantine "$target" >/dev/null 2>&1 || true
 printf 'Opening the updated bundle at %s\n' "$target"
 if ! /usr/bin/open -n "$target"; then
   printf '%s\n' 'macOS could not open the updated bundle. Restoring the previous version.'
@@ -555,13 +562,16 @@ async function prepareAppImageUpdate(archivePath, appImagePath) {
   try {
     // Copy across filesystems before touching the running image. Disk-full and
     // permissions failures leave the installed application intact.
-    await fs.promises.copyFile(archivePath, prepared.stagingPath, fs.constants.COPYFILE_EXCL);
+    // Request a copy-on-write clone when supported. Node falls back to a
+    // regular copy across devices and on filesystems without reflinks.
+    const copyFlags = fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE;
+    await fs.promises.copyFile(archivePath, prepared.stagingPath, copyFlags);
     await fs.promises.chmod(prepared.stagingPath, (targetStat.mode & 0o777) | 0o700);
     try {
       await fs.promises.link(targetPath, prepared.previousPath);
     } catch {
       // Removable filesystems may not support hard links.
-      await fs.promises.copyFile(targetPath, prepared.previousPath, fs.constants.COPYFILE_EXCL);
+      await fs.promises.copyFile(targetPath, prepared.previousPath, copyFlags);
     }
     return prepared;
   } catch (error) {
