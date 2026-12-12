@@ -2121,7 +2121,8 @@ const ChatFeedMessageGroup = React.memo(({
   const chatMedia = React.useContext(ChatMediaContext);
   const first = group[0];
   if (isHiddenRecoveredUserBoundary(first)) return null;
-  if (first?.type === 'user_action' || first?.type === 'steering_received') {
+  const waitingForSteer = first?.type === 'steering_queued';
+  if (waitingForSteer || first?.type === 'user_action' || first?.type === 'steering_received') {
     const userText = getVisibleUserBoundaryText(first);
     // Sparse boundary placeholders own ordering, but must not reserve a
     // message-sized gap before their text or attachments arrive.
@@ -2147,10 +2148,12 @@ const ChatFeedMessageGroup = React.memo(({
               </div>
             )}
 
-            {!delegatedSource && isSteeredUserMessage(first) && (
+            {!delegatedSource && (waitingForSteer || isSteeredUserMessage(first)) && (
               <span className="eterx-user-steer-label -mb-1 inline-flex items-center gap-1 pr-1 text-xs leading-4 text-[var(--muted-foreground)]">
-                <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                Steer
+                {waitingForSteer
+                  ? <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+                  : <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                {waitingForSteer ? 'Waiting for steer' : 'Steer'}
               </span>
             )}
 
@@ -3702,7 +3705,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
             {steeringDelivery.pending.map((message, index) => (
               <ChatFeedMessageGroup
                 key={`waiting-${message.steeringId || message.id}`}
-                group={[{ ...message, type: 'steering_received' }]}
+                group={[message]}
                 groupIdx={-1 - index}
                 arrivingFromComposer={Boolean(arrivingFollowUpId && message.steeringId === arrivingFollowUpId)}
                 isThinkingTurn={false}
