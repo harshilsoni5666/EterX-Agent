@@ -260,7 +260,7 @@
       },
       {
         "from": "desktop-runtime/assets/native/whisper/models/ggml-large-v3-q5_0.bin",
-        "to": "runtime/assets/native/whisper/models/ggml-large-v3-q5_0.bin"
+        "to": "runtime/assets/native/whisper/ggml-large-v3-q5_0.ggml"
       },
       {
         "from": "public/icon.ico",
@@ -314,6 +314,7 @@
       "runAfterFinish": false,
       "deleteAppDataOnUninstall": false,
       "differentialPackage": true,
+      "preCompressedFileExtensions": [".ggml"],
       "installerIcon": "public/icon.ico",
       "uninstallerIcon": "public/icon.ico",
       "installerHeaderIcon": "public/icon.ico"

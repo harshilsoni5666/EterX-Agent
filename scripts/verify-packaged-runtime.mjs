@@ -138,7 +138,7 @@ for (const archive of archives) {
       throw new Error(`${resourcesRoot} is missing unpacked app file: ${unpackedAppEntry}`);
     }
   }
-  const whisperModelPath = path.join(resourcesRoot, 'runtime', 'assets', 'native', 'whisper', 'models', 'ggml-large-v3-q5_0.bin');
+  const whisperModelPath = path.join(resourcesRoot, 'runtime', 'assets', 'native', 'whisper', 'ggml-large-v3-q5_0.ggml');
   if (!fs.existsSync(whisperModelPath)) {
     throw new Error(`${resourcesRoot} is missing the bundled Whisper model: ${whisperModelPath}`);
   }

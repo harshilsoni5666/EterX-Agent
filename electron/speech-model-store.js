@@ -31,6 +31,9 @@ class SpeechModelStore {
     if (model.engine !== 'whisper.cpp') return [];
     const relative = path.join('runtime', 'assets', 'native', 'whisper', 'models', model.file);
     return this.app.isPackaged ? [
+      // NSIS writes the large model directly to its destination. A distinct
+      // extension keeps Electron's own .bin snapshots in the main archive.
+      path.join(process.resourcesPath, 'runtime', 'assets', 'native', 'whisper', path.parse(model.file).name + '.ggml'),
       path.join(process.resourcesPath, relative),
       path.join(process.resourcesPath, 'app.asar.unpacked', relative),
       path.join(this.app.getAppPath(), relative),

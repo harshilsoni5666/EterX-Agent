@@ -114,6 +114,19 @@ async function testElectronBuilderCopiesUnpackedRuntime() {
 
     assert.ok(matchers && matchers.length > 0, 'Expected extraResources FileMatchers');
     await copyFiles(matchers);
+    const { SpeechModelStore } = require('../electron/speech-model-store');
+    const store = new SpeechModelStore({ app: makeFakeApp(true, appDir) });
+    const previousResources = (process as any).resourcesPath;
+    try {
+      (process as any).resourcesPath = outDir;
+      const [bundled] = store.bundledPaths(store.model('large-v3-q5_0'));
+      assert.equal(path.extname(bundled), '.ggml');
+      assert.ok(fs.existsSync(bundled), 'The packaged model must be discoverable without a download');
+    } finally {
+      (process as any).resourcesPath = previousResources;
+    }
+    assert.ok(pkg.build.nsis.preCompressedFileExtensions.includes('.ggml'));
+    assert.ok(!pkg.build.nsis.preCompressedFileExtensions.includes('.bin'));
 
     const asarUnpackMatchers = getFileMatchers(pkg.build, 'asarUnpack', appDir, {
       defaultSrc: appDir,
