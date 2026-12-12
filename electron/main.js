@@ -15,6 +15,16 @@ function logToFile(msg) {
 const http = require('http');
 const https = require('https');
 const { app, BrowserWindow, ipcMain, dialog, shell, screen, desktopCapturer, Menu, nativeImage, nativeTheme, safeStorage, systemPreferences, Tray, clipboard, utilityProcess, powerMonitor, net: electronNet } = require('electron');
+const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
+const { windowsUpdateInProgress } = require('./update-installers');
+
+// A shortcut can reopen the old executable while NSIS is replacing files.
+// Leave the single relaunch to the installer before loading packaged modules.
+if (app.isPackaged && process.platform === 'win32' &&
+    windowsUpdateInProgress(process.execPath, path.join(installedProfileRoot(), 'update-install.log'))) {
+  app.exit(0);
+  return;
+}
 
 // The gateway daemon is loaded by Electron's main process before the packaged
 // Next runtime is started. Its production dependencies live in the companion
@@ -43,7 +53,6 @@ const { normalizeTelegramToken, verifyTelegramToken, setTelegramTransport, safeT
   ? '../runtime/assets/gateways/telegram-api.cjs'
   : '../src/lib/agent/gateways/telegram-api.cjs');
 setTelegramTransport((url, options) => electronNet.fetch(url, options));
-const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
 const { createHostEnvironment } = require('./host-environment');
 const { SpeechDictation } = require('./speech-dictation');
 const {

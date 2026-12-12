@@ -6,7 +6,7 @@ const { spawn } = require('node:child_process');
 const {
   MACOS_UPDATE_COMMAND,
   APPIMAGE_UPDATE_COMMAND,
-  WINDOWS_UPDATE_SCRIPT,
+  windowsUpdateInProgress,
   applyMacAdhocSignatureWithEntitlements,
   launchWindowsUpdateInstaller,
   discardMacBundleUpdate,
@@ -54,7 +54,7 @@ async function testWindowsRealDetachedUpdater() {
 
   // Spawn a separate parent Node process that launches the Windows updater and exits immediately.
   const childRunner = `
-    const { launchWindowsUpdateInstaller } = require(${JSON.stringify(require.resolve('../electron/update-installers'))});
+    const { launchWindowsUpdateInstaller, windowsUpdateInProgress } = require(${JSON.stringify(require.resolve('../electron/update-installers'))});
     (async () => {
       await launchWindowsUpdateInstaller(
         {
@@ -67,8 +67,12 @@ async function testWindowsRealDetachedUpdater() {
         {
           appPath: ${JSON.stringify(appCmd)},
           installLog: ${JSON.stringify(installLog)},
+          showProgress: false,
         }
       );
+      if (!windowsUpdateInProgress(${JSON.stringify(appCmd)}, ${JSON.stringify(installLog)})) {
+        throw new Error('The helper did not acquire the update lock before handoff.');
+      }
       process.exit(0);
     })().catch((err) => { console.error(err); process.exit(1); });
   `;
@@ -98,6 +102,7 @@ async function testWindowsRealDetachedUpdater() {
 
     const relaunchCwd = fs.readFileSync(relaunchedMarker, 'utf8').trim();
     assert.equal(relaunchCwd.toLowerCase(), appDir.toLowerCase());
+    assert.equal(windowsUpdateInProgress(appCmd, installLog), false);
 
     const logText = fs.readFileSync(installLog, 'utf8');
     assert.ok(logText.includes('Windows updater started for pid'));
@@ -105,7 +110,7 @@ async function testWindowsRealDetachedUpdater() {
     assert.ok(logText.includes(`Relaunching EterX from ${appCmd}`));
 
     // Confirm temporary update work directory was cleaned up automatically.
-    await waitForCondition(
+    const cleaned = await waitForCondition(
       () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('eterx-win-update-') && (() => {
         try {
           const cfg = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), name, 'config.json'), 'utf8'));
@@ -116,8 +121,17 @@ async function testWindowsRealDetachedUpdater() {
       })()).length === 0,
       3_000,
     );
+    assert.ok(cleaned, 'The Windows helper left its temporary files behind.');
+    await assert.rejects(
+      launchWindowsUpdateInstaller({ installerPath: path.join(dlDir, 'missing.exe') }, {
+        appPath: appCmd, installLog, showProgress: false,
+      }),
+      /could not prepare the update/,
+    );
+    assert.equal(windowsUpdateInProgress(appCmd, installLog), false);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    // PowerShell releases its working directory as the helper exits.
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 });
   }
 }
 
@@ -207,9 +221,6 @@ async function testLinuxAppImageAndZygoteCleanup() {
     fs.rmSync(root, { recursive: true, force: true });
   }
 
-  // Ensure WINDOWS_UPDATE_SCRIPT cleans up helper processes inside appDir.
-  assert.ok(WINDOWS_UPDATE_SCRIPT.includes('Get-ProcessesInsideAppDir'));
-  assert.ok(WINDOWS_UPDATE_SCRIPT.includes('Stop-Process -Id $stalePid -Force'));
 }
 
 async function testMainLifecycleHooks() {

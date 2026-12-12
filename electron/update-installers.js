@@ -39,32 +39,20 @@ async function spawnInstaller(executable, args, { cwd, env, installLog }) {
   }
 }
 
-async function spawnAndConfirm(executable, args, { cwd, env, windowsHide = true } = {}) {
-  return await new Promise((resolve, reject) => {
-    let settled = false;
-    const child = spawn(executable, args, {
-      cwd,
-      env,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide,
-    });
-    child.once('error', (error) => {
-      if (settled) return;
-      settled = true;
-      reject(error);
-    });
-    child.once('exit', (code, signal) => {
-      if (settled) return;
-      settled = true;
-      if (code === 0) {
-        resolve({ code, signal });
-      } else {
-        reject(new Error(`${path.basename(executable)} exited with code ${code ?? signal ?? 'unknown'}.`));
-      }
-    });
-    child.unref();
-  });
+function windowsUpdateLockPath(appPath, installLog) {
+  const key = require('crypto').createHash('sha256').update(path.resolve(appPath).toLowerCase()).digest('hex');
+  return path.join(path.dirname(installLog), `update-${key}.lock`);
+}
+
+function windowsUpdateInProgress(appPath, installLog) {
+  // The updater holds an exclusive, delete-on-close handle. An abandoned
+  // file alone is never evidence that the installer is still alive.
+  try {
+    fs.closeSync(fs.openSync(windowsUpdateLockPath(appPath, installLog), 'r'));
+    return false;
+  } catch (error) {
+    return error.code === 'EBUSY';
+  }
 }
 
 // Wait only for this running instance so unrelated copies stay untouched.
@@ -91,7 +79,6 @@ param([Parameter(Mandatory = $true)][string]$ConfigPath)
 
 $ErrorActionPreference = 'Stop'
 $config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$scriptDir = [string]$config.workDir
 $logPath = [string]$config.installLog
 $appPid = [int]$config.appPid
 $appPath = [string]$config.appPath
@@ -123,73 +110,72 @@ function Write-UpdateLog([string]$Message) {
   }
 }
 
-function Get-ProcessesInsideAppDir([string]$NormalizedDir, [string]$ExcludedPath) {
-  $matches = New-Object System.Collections.Generic.List[int]
-  try {
-    $all = Get-CimInstance Win32_Process -ErrorAction Stop
-    foreach ($proc in $all) {
-      if ($proc.ProcessId -eq $PID) { continue }
-      $exe = [string]$proc.ExecutablePath
-      if (-not $exe) { continue }
-      if ($ExcludedPath -and $exe.Equals($ExcludedPath, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-      if ($exe.StartsWith($NormalizedDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-        $matches.Add([int]$proc.ProcessId)
-      }
-    }
-    return ,$matches.ToArray()
-  } catch {
-    try {
-      foreach ($proc in (Get-Process -ErrorAction SilentlyContinue)) {
-        if ($proc.Id -eq $PID) { continue }
-        try {
-          $exe = [string]$proc.Path
-          if ($exe -and $exe.StartsWith($NormalizedDir, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $matches.Add([int]$proc.Id)
-          }
-        } catch { }
-      }
-    } catch { }
-    return ,$matches.ToArray()
-  }
+function Show-UpdateProgress {
+  Add-Type -AssemblyName System.Windows.Forms
+  [Windows.Forms.Application]::EnableVisualStyles()
+  $script:window = [Windows.Forms.Form]::new()
+  $window.Text = 'EterX Update'
+  $window.AutoScaleMode = 'Dpi'
+  $window.StartPosition = 'CenterScreen'
+  $window.FormBorderStyle = 'FixedDialog'
+  $window.ControlBox = $false
+  $window.ClientSize = [Drawing.Size]::new(442, 128)
+  $window.BackColor = [Drawing.Color]::White
+  $script:heading = [Windows.Forms.Label]::new()
+  $heading.Font = [Drawing.Font]::new('Segoe UI', 12, [Drawing.FontStyle]::Bold)
+  $heading.SetBounds(22, 18, 400, 28)
+  $heading.Text = 'Installing the EterX update'
+  $detail = [Windows.Forms.Label]::new()
+  $detail.Font = [Drawing.Font]::new('Segoe UI', 10)
+  $detail.SetBounds(22, 51, 400, 28)
+  $detail.Text = 'This can take a few minutes. EterX will reopen automatically.'
+  $progress = [Windows.Forms.ProgressBar]::new()
+  $progress.SetBounds(22, 91, 396, 7)
+  $progress.Style = 'Marquee'
+  $window.Controls.AddRange(@($heading, $detail, $progress))
+  $window.Show()
+  [Windows.Forms.Application]::DoEvents()
 }
 
-Write-UpdateLog "Windows updater started for pid $appPid installing $installerPath into $appDir"
-
+$lock = $null
+$window = $null
+$reopen = $false
+$installed = $false
 try {
-  $appProcess = Get-Process -Id $appPid -ErrorAction SilentlyContinue
-  if ($appProcess) {
-    try {
-      if (-not $appProcess.WaitForExit(30000)) {
-        Write-UpdateLog 'EterX main process did not exit within 30s. Leaving the current installation untouched.'
-        exit 1
-      }
-    } catch {
-      if (Get-Process -Id $appPid -ErrorAction SilentlyContinue) { throw }
-    }
+  $lock = [IO.FileStream]::new($config.lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+  $appProcess = Get-Process -Id $appPid
+  if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'Missing downloaded installer.' }
+  Write-UpdateLog "Windows updater started for pid $appPid installing $installerPath into $appDir"
+  $readyPath = Join-Path $PSScriptRoot 'ready'
+  [IO.File]::WriteAllText($readyPath, '')
+  $deadline = [DateTime]::UtcNow.AddSeconds(20)
+  while (-not [IO.File]::Exists((Join-Path $PSScriptRoot 'install'))) {
+    if ([DateTime]::UtcNow -ge $deadline) { throw 'The application cancelled the handoff.' }
+    Start-Sleep -Milliseconds 50
+  }
+  if (-not $appProcess.WaitForExit(30000)) {
+    throw 'EterX did not exit within 30 seconds. The installation was left untouched.'
+  }
+  $reopen = $true
+  if ($config.showProgress) {
+    try { Show-UpdateProgress } catch { Write-UpdateLog "Could not show update progress: $($_.Exception.Message)" }
   }
 
+  # Inspect helpers once and wait on process handles, without repeated WMI
+  # queries. Never terminate a process solely because it lives under appDir.
   $normalizedAppDir = $appDir.TrimEnd('\', '/') + '\'
-  $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
-  if ($lingeringPids.Length -gt 0) {
-    Write-UpdateLog "Waiting for $($lingeringPids.Length) helper process(es) inside $appDir to release handles..."
-    for ($waitStep = 0; $waitStep -lt 24; $waitStep++) {
-      Start-Sleep -Milliseconds 250
-      $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
-      if ($lingeringPids.Length -eq 0) { break }
-    }
-    if ($lingeringPids.Length -gt 0) {
-      Write-UpdateLog "Stopping lingering process(es) in app directory: $($lingeringPids -join ', ')"
-      foreach ($stalePid in $lingeringPids) {
-        try { Stop-Process -Id $stalePid -Force -ErrorAction SilentlyContinue } catch { }
+  $helpers = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($normalizedAppDir, [StringComparison]::OrdinalIgnoreCase)
+  })
+  $grace = [Diagnostics.Stopwatch]::StartNew()
+  foreach ($helper in $helpers) {
+    try {
+      while (-not $helper.WaitForExit(100)) {
+        if ($window) { [Windows.Forms.Application]::DoEvents() }
+        if ($grace.ElapsedMilliseconds -ge 2000) { break }
       }
-      for ($waitStep = 0; $waitStep -lt 8; $waitStep++) {
-        Start-Sleep -Milliseconds 250
-        $lingeringPids = Get-ProcessesInsideAppDir $normalizedAppDir $installerPath
-        if ($lingeringPids.Length -eq 0) { break }
-      }
-    }
+    } catch { }
   }
-  Start-Sleep -Milliseconds 350
 
   # NSIS reads the final /D= argument as a raw path including spaces, unquoted.
   $argTokens = New-Object System.Collections.Generic.List[string]
@@ -205,7 +191,6 @@ try {
     FilePath = $installerPath
     ArgumentList = $argString
     WorkingDirectory = [IO.Path]::GetDirectoryName($installerPath)
-    Wait = $true
     PassThru = $true
     WindowStyle = 'Hidden'
   }
@@ -213,6 +198,7 @@ try {
     $installerOptions['Verb'] = 'RunAs'
   }
 
+  Write-UpdateLog 'Starting Windows installer.'
   $installer = $null
   try {
     $installer = Start-Process @installerOptions
@@ -224,36 +210,56 @@ try {
     $installer = Start-Process @installerOptions -Verb RunAs
   }
 
-  $exitCode = if ($installer -and $null -ne $installer.ExitCode) { [int]$installer.ExitCode } else { -1 }
+  # Start-Process -Wait can block on unrelated descendants after NSIS exits.
+  if (-not $installer) { throw 'Windows did not return an installer process.' }
+  $null = $installer.Handle
+  while (-not $installer.WaitForExit(150)) {
+    if ($window) { [Windows.Forms.Application]::DoEvents() }
+  }
+  $exitCode = $installer.ExitCode
+  $installed = $exitCode -eq 0
   Write-UpdateLog "Windows update installer exited with code $exitCode."
 } catch {
   Write-UpdateLog "Windows update installer failed: $($_.Exception.Message)"
 } finally {
+  if ($lock) { $lock.Dispose() }
   try {
-    if (Test-Path -LiteralPath $appPath) {
+    if ($reopen -and (Test-Path -LiteralPath $appPath)) {
+      if ($window -and $heading) {
+        $heading.Text = if ($installed) { 'Opening EterX' } else { 'Update failed. Reopening EterX' }
+        $window.Refresh()
+      }
       Write-UpdateLog "Relaunching EterX from $appPath"
       Start-Process -FilePath $appPath -WorkingDirectory $appDir | Out-Null
-    } else {
-      Write-UpdateLog "Updated executable not found at $appPath; automatic relaunch skipped."
+    } elseif ($reopen) {
+      throw "Updated executable not found at $appPath."
     }
   } catch {
     Write-UpdateLog "Could not relaunch EterX: $($_.Exception.Message)"
+    if ($config.showProgress) {
+      Add-Type -AssemblyName System.Windows.Forms
+      [Windows.Forms.MessageBox]::Show('EterX could not reopen. Open EterX from the Start menu. If it is missing, reinstall it from the official release.', 'EterX Update') | Out-Null
+    }
   }
-  if ($scriptDir -and (Test-Path -LiteralPath $scriptDir)) {
-    try { Remove-Item -LiteralPath $scriptDir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+  if ($window) { $window.Dispose() }
+  foreach ($name in 'config.json', 'eterx-update.ps1', 'launch.vbs', 'ready', 'install') {
+    Remove-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Force -ErrorAction SilentlyContinue
   }
+  [IO.Directory]::Delete($PSScriptRoot)
 }
 `;
 
+// Windows Script Host keeps the hidden console independent of Electron's
+// lifetime. Passing paths as arguments also avoids cmd.exe expansion.
 const WINDOWS_VBS_LAUNCHER = String.raw`
 Option Explicit
 Dim shell, cmd
 Set shell = CreateObject("WScript.Shell")
-cmd = """" & WScript.Arguments(0) & """ -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & WScript.Arguments(1) & """ """ & WScript.Arguments(2) & """"
-shell.Run cmd, 0, False
+cmd = """" & WScript.Arguments(0) & """ -NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & WScript.Arguments(1) & """ """ & WScript.Arguments(2) & """"
+WScript.Quit shell.Run(cmd, 0, False)
 `;
 
-async function launchWindowsUpdateInstaller(updater, { appPath, installLog, spawnImpl } = {}) {
+async function launchWindowsUpdateInstaller(updater, { appPath, installLog, showProgress = true } = {}) {
   const installerPath = updater.downloadedUpdateHelper?.file || updater.installerPath;
   if (!installerPath) throw new Error('The downloaded Windows installer is no longer available.');
 
@@ -268,15 +274,14 @@ async function launchWindowsUpdateInstaller(updater, { appPath, installLog, spaw
     'powershell.exe',
   );
   const wscript = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
-  const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-
   const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'eterx-win-update-'));
+  const vbsPath = path.join(workDir, 'launch.vbs');
   const scriptPath = path.join(workDir, 'eterx-update.ps1');
   const configPath = path.join(workDir, 'config.json');
-  const vbsPath = path.join(workDir, 'launch.vbs');
 
   try {
     await Promise.all([
+      fs.promises.writeFile(vbsPath, WINDOWS_VBS_LAUNCHER, { mode: 0o600 }),
       fs.promises.writeFile(scriptPath, WINDOWS_UPDATE_SCRIPT, { encoding: 'utf8', mode: 0o600 }),
       fs.promises.writeFile(configPath, JSON.stringify({
         appPid: process.pid,
@@ -286,47 +291,34 @@ async function launchWindowsUpdateInstaller(updater, { appPath, installLog, spaw
         packageFile,
         installLog,
         requireAdmin,
-        workDir,
+        lockPath: windowsUpdateLockPath(appPath, installLog),
+        showProgress,
       }), { encoding: 'utf8', mode: 0o600 }),
-      fs.promises.writeFile(vbsPath, WINDOWS_VBS_LAUNCHER, { encoding: 'utf8', mode: 0o600 }),
     ]);
 
-    const cwd = path.dirname(installerPath);
-    if (typeof spawnImpl === 'function') {
-      await spawnImpl(wscript, ['//B', '//Nologo', vbsPath, powershell, scriptPath, configPath], { cwd, workDir, scriptPath, configPath });
-      return;
+    // Keep the helper's working directory outside the update cache so the
+    // installer can rotate or remove the pending download on Windows.
+    const cwd = os.tmpdir();
+    await run(wscript, ['//B', '//Nologo', vbsPath, powershell, scriptPath, configPath], {
+      cwd, windowsHide: true, timeout: 10_000,
+    }).catch(async () => {
+      // Windows Script Host can be disabled by policy. Launch a separate
+      // hidden PowerShell process without embedding paths in shell code.
+      const args = '-NoLogo -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -WindowStyle Hidden ' +
+        `-File "${scriptPath}" "${configPath}"`;
+      await run(powershell, [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'Start-Process -FilePath "$PSHOME\\powershell.exe" -ArgumentList $env:ETERX_UPDATE_ARGS -WindowStyle Hidden -ErrorAction Stop',
+      ], { cwd, windowsHide: true, timeout: 10_000, env: { ...process.env, ETERX_UPDATE_ARGS: args } });
+    });
+    const deadline = Date.now() + 15_000;
+    while (!fs.existsSync(path.join(workDir, 'ready'))) {
+      if (!fs.existsSync(configPath) || Date.now() >= deadline) {
+        throw new Error('Windows could not prepare the update. Check for another installation and try again.');
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
-
-    // PowerShell ConsoleHost aborts silently under Node's `detached: true`
-    // (DETACHED_PROCESS) on Windows. Launch it via WScript (GUI subsystem)
-    // and await the 30ms WScript handoff so we know the updater actually started
-    // before quitting EterX. Fall back to a minimized `cmd /c start` if WSH is disabled.
-    try {
-      await spawnAndConfirm(wscript, ['//B', '//Nologo', vbsPath, powershell, scriptPath, configPath], {
-        cwd,
-        windowsHide: true,
-      });
-    } catch (wscriptError) {
-      await new Promise((resolve, reject) => {
-        const psArgs = [
-          '/d', '/c', 'start', '""', '/min',
-          powershell, '-NoLogo', '-NoProfile', '-NonInteractive',
-          '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
-          '-File', scriptPath, configPath,
-        ];
-        const fallback = spawn(cmd, psArgs, {
-          cwd,
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-        });
-        fallback.once('error', () => reject(wscriptError));
-        fallback.once('spawn', () => {
-          fallback.unref();
-          resolve();
-        });
-      });
-    }
+    await fs.promises.writeFile(path.join(workDir, 'install'), '', { flag: 'wx' });
   } catch (error) {
     await fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => { });
     throw error;
@@ -767,7 +759,7 @@ module.exports = {
   MACOS_UPDATE_COMMAND,
   APPIMAGE_UPDATE_COMMAND,
   WINDOWS_UPDATE_SCRIPT,
-  WINDOWS_VBS_LAUNCHER,
+  windowsUpdateInProgress,
   applyMacAdhocSignatureWithEntitlements,
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature,
