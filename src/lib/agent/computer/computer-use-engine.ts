@@ -423,28 +423,12 @@ export async function autoScreenshotAfterAction(
 ): Promise<VisionScreenshot | null> {
   // Only screenshot-worthy tools
   const isDesktopTool = toolName === 'screen_agent' || toolName === 'computer' || toolName === 'screenshot_capture';
-  const isBrowserTool = toolName === 'browser_control';
-  
-  if (!isDesktopTool && !isBrowserTool) return null;
-  
+  if (!isDesktopTool) return null;
+
   // Rate-limit screenshots
   const now = Date.now();
   if (now - _lastScreenshotTs < MIN_SCREENSHOT_INTERVAL_MS) return null;
   _lastScreenshotTs = now;
-
-  // For browser_control: check if toolOutput has a screenshot path
-  if (isBrowserTool && toolOutput?.screenshotPath) {
-    try {
-      const buf = await fs.readFile(toolOutput.screenshotPath);
-      const base64 = buf.toString('base64');
-      monitorEmitter.browserScreenshot(base64, toolOutput.screenshotPath, chatId);
-      return {
-        inlineData: { data: base64, mimeType: 'image/png' },
-        path: toolOutput.screenshotPath,
-        ts: Date.now(),
-      };
-    } catch { }
-  }
 
   // For computer tools: if the result contains a screenshot path, use it.
   if (isDesktopTool && toolOutput?.screenshotPath) {

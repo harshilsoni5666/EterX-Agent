@@ -180,7 +180,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   ],
   computer: [
     { title: 'Allow browser control', section: 'Browser control', keywords: 'automation access browser tabs websites navigation', target: 'computer-browser-access' },
-    { title: 'Browser session', section: 'Browser control', keywords: 'connect existing signed in chrome edge brave browser launch isolated managed session', target: 'browser-session' },
+    { title: 'Browser session', section: 'Browser control', keywords: 'shared isolated browser preview floating player tabs profiles take control', target: 'browser-session' },
     { title: 'Allow computer actions', section: 'Desktop control', keywords: 'desktop access control screen screenshot mouse keyboard native apps computer use', target: 'computer-desktop-access' },
     { title: 'Connection details', section: 'Desktop control', keywords: 'runtime status desktop driver service screen input provider setup macos permissions', target: 'computer-connection-details' },
     { title: 'Permission review', section: 'Safety & permissions', keywords: 'approve sensitive desktop actions auto review access permissions', target: 'computer-permission-review' },

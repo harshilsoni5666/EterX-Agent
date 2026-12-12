@@ -79,32 +79,6 @@ const ARTIFACT_TOOLS = new Set([
   'video_generator',
 ]);
 
-const BROWSER_OBSERVATION_ACTIONS = new Set([
-  'see',
-  'inspect',
-  'snapshot',
-  'screenshot',
-  'capture',
-  'get',
-  'read',
-  'status',
-]);
-
-const BROWSER_MUTATION_ACTIONS = new Set([
-  'click',
-  'double_click',
-  'drag',
-  'drop',
-  'fill',
-  'input',
-  'key',
-  'press',
-  'select',
-  'submit',
-  'type',
-  'upload',
-]);
-
 const DESKTOP_OBSERVATION_ACTIONS = new Set([
   'see', 'see_window', 'see_region', 'read', 'read_text', 'find', 'find_app',
   'get_controls', 'get_active', 'get_stats', 'list_apps', 'get_cursor',
@@ -277,15 +251,16 @@ export function classifyToolSemantics(toolName: string, args: Record<string, any
     };
   }
 
-  if (name === 'browser_control' || name === 'screen_agent' || name === 'computer' || name === 'screenshot_capture') {
+  if (name.startsWith('preview_') || name === 'screen_agent' || name === 'computer' || name === 'screenshot_capture') {
     const action = normalizeAction(args);
     const desktop = name === 'computer' || name === 'screen_agent';
     if (desktop && ['session_stop', 'stream_stop'].includes(action)) {
       return { effect: 'coordination', isMutation: false, isVerification: false,
         isExternalSideEffect: false, isRefreshSensitive: false, materialOnSuccess: false };
     }
-    const observes = name === 'screenshot_capture' || (desktop ? DESKTOP_OBSERVATION_ACTIONS : BROWSER_OBSERVATION_ACTIONS).has(action);
-    const mutates = desktop ? !observes : BROWSER_MUTATION_ACTIONS.has(action);
+    const observes = name === 'screenshot_capture' || (desktop ? DESKTOP_OBSERVATION_ACTIONS.has(action)
+      : ['preview_status', 'preview_snapshot', 'preview_wait_for'].includes(name));
+    const mutates = !observes;
     return {
       effect: observes ? 'observation' : mutates ? 'external_action' : 'observation',
       isMutation: false,

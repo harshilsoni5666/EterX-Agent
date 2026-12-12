@@ -117,7 +117,7 @@ export class ToolResultCompactor {
           compacted = this.compactEditResult(result);
           break;
         
-        case 'browser_control':
+        case 'preview_snapshot':
           compacted = this.compactBrowserResult(args, result);
           break;
 
@@ -485,13 +485,10 @@ export class ToolResultCompactor {
       return result.substring(0, 28_000) + '\n...[browser output compacted]';
     }
     
-    // For snapshot/read_page results, keep the DOM structure summary
-    if (result?.pageContent && typeof result.pageContent === 'string' && result.pageContent.length > COMPACT_THRESHOLD) {
-      return {
-        ...result,
-        pageContent: result.pageContent.substring(0, 28_000) + '\n...[page content compacted]',
-        _compacted: true,
-      };
+    // treeText already includes the labels and actionable refs in the structured node list.
+    if (typeof result?.treeText === 'string') {
+      const { nodes, ...snapshot } = result;
+      return { ...snapshot, visibleText: String(result.visibleText || '').slice(0, 4000), _compacted: true };
     }
 
     return this.compactGeneric(result);

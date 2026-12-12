@@ -13,11 +13,12 @@ function testFullSurfacePreservesEveryRealTool(): void {
     'workspace_run_command',
     'spawn_sub_agent',
     'web_search',
-    'browser_control',
+    'preview_open', 'preview_snapshot', 'preview_act',
     'scheduled_tasks',
   ];
   const tools = globalToolRegistry.getAllTools();
   const names = tools.map(tool => tool.name);
+  assert.ok(!names.includes('browser_control'));
   assert.equal(new Set(names).size, names.length, 'the curated registry must not contain duplicate tool names');
   for (const name of expectedTools) {
     assert.ok(names.includes(name), `curated registry should expose ${name}`);

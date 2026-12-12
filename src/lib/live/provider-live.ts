@@ -432,7 +432,7 @@ export class ProviderLiveSession implements LiveSession {
       'For action requests, own the requested outcome: inspect the current state, use the available tools, inspect the result, recover safely when needed, and continue until the outcome is grounded or a precise blocker requires the user. A tool call succeeding does not by itself prove the whole task is complete.',
       'Use send_prompt_to_main_agent for substantial coding, research, creation, debugging, or long-running multi-step work. Remain available while that worker runs. Do not claim delegated work is complete merely because it started.',
       PREVIEW_GUIDANCE,
-      'Use browser_control and computer_control only for authorized actions. Observe before meaningful interaction and verify afterward. Never bypass approval, MFA, CAPTCHA, paywalls, safety warnings, or permissions.',
+      'Use browser previews and computer_control only for authorized actions. Observe before meaningful interaction and verify afterward. Never bypass approval, MFA, CAPTCHA, paywalls, safety warnings, or permissions.',
       'Never invent tool results. Lead final spoken updates with the grounded outcome or the exact input still needed.',
       buildLiveOperatingGuidance(
         this.realtimeTools().map(tool => String(tool.name)),
@@ -674,11 +674,6 @@ export class ProviderLiveSession implements LiveSession {
       ...LIVE_PREVIEW_TOOLS.map(preview => tool(preview.name, preview.description, {
         ...preview.fields, ...uiFields,
       }, [...preview.required, 'action_verb', 'action_target'])),
-      tool('browser_control', 'Observe and control the authorized EterX browser. Inspect before and after meaningful actions.', {
-        action: { type: 'string' }, url: { type: 'string' }, ref: { type: 'number' }, selector: { type: 'string' },
-        text: { type: 'string' }, key: { type: 'string' }, value: { type: 'string' }, direction: { type: 'string' },
-        amount: { type: 'number' }, tabId: { type: 'string' }, mode: { type: 'string' }, ...uiFields,
-      }, ['action', 'action_verb', 'action_target']),
       tool('computer_control', 'Operate native desktop apps in a persistent observe-act-observe session when Computer Use is enabled. Start with session_start or see, select exact windows, and inspect the screenshot returned after each input. Use current tokens or screenshot pixels. observationRequired with not_sent means no input ran. Never repeat sent/unknown input without observing. Call session_stop when desktop work finishes or when yielding control. Browser control is separate. Escape is reserved for the user.', {
         action: { type: 'string', description: 'session_start, session_stop, see, list_apps, get_active, launch_app, open_file, open_url, focus_app, click, right_click, double_click, hover, type, set_value, invoke_menu, key, scroll, drag, find, read, get_controls, wait_text, wait_change, wait_ms, set_window_frame, clipboard_get, clipboard_set, select_all, copy, paste, save, undo, close_window, stream_start or stream_stop.' },
         x: { type: 'number' }, y: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' },
@@ -1322,7 +1317,7 @@ export class ProviderLiveSession implements LiveSession {
     if (name === 'manage_terminal_task') {
       return manageLiveTerminalTask(this.chatId, args, signal);
     }
-    if (name === 'browser_control' || name === 'computer_control' || isPreviewTool(name)) {
+    if (name === 'computer_control' || isPreviewTool(name)) {
       if (name === 'computer_control' && this.provider.transport !== 'openai-webrtc') {
         throw new Error('This Live transport cannot receive desktop images. Computer use requires image input; desktop control was not started.');
       }

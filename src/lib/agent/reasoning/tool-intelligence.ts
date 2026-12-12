@@ -79,7 +79,7 @@ const INTENT_TOOL_MAP: Array<{ pattern: RegExp; tools: string[]; priority: numbe
   // Charts/data viz
   // Git operations
   // Browser
-  { pattern: /\b(browse|website|url|navigate|click|screenshot|open\s*link)\b/i, tools: ['browser_control'], priority: 1 },
+  { pattern: /\b(browse|website|url|navigate|click|screenshot|open\s*link)\b/i, tools: ['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'], priority: 1 },
 ];
 
 // ─── Core Engine ──────────────────────────────────────────────────────────────

@@ -40,7 +40,7 @@ export class PreviewAutomationBroker {
   }
 
   async openOrReuseForAgent(opts: PreviewAgentScope & {
-    target: BrowserNavigationTarget;
+    target?: BrowserNavigationTarget;
     previewId?: string;
     reuseExistingTab?: boolean;
     viewportPreset?: keyof typeof PREVIEW_VIEWPORT_PRESETS;
@@ -56,6 +56,8 @@ export class PreviewAutomationBroker {
     if (opts.previewId && (!existing || existing.chatId !== opts.chatId || existing.runtime !== 'server')) {
       throw new PreviewUnavailableError('This preview tab is unavailable in the current chat.');
     }
+    if (!opts.target && !existing) throw new PreviewUnavailableError('Pass a URL, localhost port or existing previewId.');
+    const url = opts.target ? resolveNavigationTargetUrl(opts.target) : undefined;
     if (!existing && opts.reuseExistingTab !== false) {
       const candidate = this.leases.get(key);
       const isMain = opts.agentSessionId.startsWith('["main",');
@@ -65,7 +67,8 @@ export class PreviewAutomationBroker {
         (opts.profileName === undefined || session.profileName === opts.profileName) &&
         (opts.incognito === undefined || session.incognito === opts.incognito)
       );
-      existing = available.find(session => session.id === candidate)
+      existing = available.find(session => session.url === url)
+        ?? available.find(session => session.id === candidate)
         ?? available.find(session => session.control.agentSessionId === opts.agentSessionId)
         ?? (isMain ? available.find(session => session.agentSessionId?.startsWith('["main",')) : null)
         ?? null;
@@ -78,7 +81,7 @@ export class PreviewAutomationBroker {
     const result = await browser.openOrEnsureTab({
       previewId: existing?.id,
       chatId: opts.chatId,
-      url: resolveNavigationTargetUrl(opts.target),
+      url,
       viewport,
       profileName: opts.profileName,
       incognito: opts.incognito,
@@ -102,7 +105,8 @@ export class PreviewAutomationBroker {
     const previous = manager.control.get(id);
     const control = manager.control.claimForAgent(id, agentSessionId);
     if (control !== previous) {
-      getServerBrowserService().invalidateReferences(id);
+      // Release, takeover and navigation already invalidate old refs. A snapshot taken
+      // on an idle tab must still be actionable when this agent first claims it.
       manager.setControl(id, control);
     }
     return control;
@@ -123,7 +127,7 @@ export class PreviewAutomationBroker {
     const pageWrapper = await browser.getReadyTab(session.id);
     opts.signal?.throwIfAborted();
     const control = opts.requireWritable === false ? undefined : this.claim(session.id, opts.agentSessionId);
-    if (control) this.leases.set(key, session.id);
+    this.leases.set(key, session.id);
     const takeover = control ? manager.control.signal(session.id) : undefined;
     const signal = takeover && opts.signal ? AbortSignal.any([takeover, opts.signal]) : takeover ?? opts.signal;
     const guard = () => {

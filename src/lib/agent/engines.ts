@@ -355,10 +355,10 @@ export class AgentReflectionEngine {
     const isUITask = /\\b(ui|frontend|html|css|design|layout|dashboard|landing|page|component|react|vue|svelte)\\b/i.test(goalLower);
     const wroteUICode = toolsUsed.some(t => t === 'workspace_edit_file') && 
                         (outputLower.includes('.html') || outputLower.includes('.css') || outputLower.includes('.tsx') || outputLower.includes('.jsx'));
-    const didVisualVerify = toolsUsed.some(t => t === 'browser_control' || t === 'screenshot_capture');
+    const didVisualVerify = toolsUsed.some(t => t === 'preview_snapshot' || t === 'screenshot_capture');
     if (isUITask && wroteUICode && !didVisualVerify) {
       suggestions.push('UI code written but never visually verified — consider browser preview');
-      improvementActions.push({ tool: 'browser_control', reason: 'Visual verification of UI output' });
+      improvementActions.push({ tool: 'preview_snapshot', reason: 'Visual verification of UI output' });
     }
 
     // 12. Terminal commands with reported errors

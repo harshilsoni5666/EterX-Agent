@@ -5,18 +5,7 @@ import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-
 import { ChevronRight, LockKeyhole, RefreshCw } from 'lucide-react';
 import styles from './computer-use-settings.module.css';
 
-type BrowserAction = 'connect_signed' | 'launch_managed';
 type AccessSetting = 'browserAccess' | 'computerUse' | 'autoReview';
-
-interface RuntimeStatus {
-  success?: boolean;
-  platform?: string;
-  signedBrowser?: boolean;
-  managedBrowser?: boolean;
-  signedBrowserAvailable?: boolean;
-  signedBrowserReason?: string;
-  browser?: { mode?: string };
-}
 
 interface DesktopRuntimeStatus {
   platform?: string;
@@ -29,14 +18,10 @@ interface DesktopRuntimeStatus {
 
 interface ComputerUseSettingsProps {
   settings: Record<AccessSetting, boolean>;
-  runtime: RuntimeStatus | null;
-  runtimeBusy: boolean;
   runtimeMessage: string;
   accessError?: string;
   platform: string;
   onSettingChange: (key: AccessSetting, value: boolean) => void;
-  onBrowserAction: (action: BrowserAction) => Promise<void>;
-  onRefresh: () => Promise<void>;
 }
 
 function AccessRow({
@@ -76,14 +61,10 @@ function AccessRow({
 
 export function ComputerUseSettings({
   settings,
-  runtime,
-  runtimeBusy,
   runtimeMessage,
   accessError,
   platform,
   onSettingChange,
-  onBrowserAction,
-  onRefresh,
 }: ComputerUseSettingsProps) {
   const [refreshing, setRefreshing] = useState(false);
   const preview = usePreviewState();
@@ -92,15 +73,14 @@ export function ComputerUseSettings({
   const [desktopMessage, setDesktopMessage] = useState('');
   const [desktopRuntime, setDesktopRuntime] = useState<DesktopRuntimeStatus | null>(null);
   const driver = desktopRuntime?.driver;
-  const browserConnected = Boolean(runtime?.signedBrowser || runtime?.managedBrowser);
-  const platformId = desktopRuntime?.platform || runtime?.platform || platform;
+  const sharedCount = preview.sessions.filter(session => session.runtime === 'server').length;
+  const platformId = desktopRuntime?.platform || platform;
   const platformLabel: Record<string, string> = {
     win32: 'Windows', windows: 'Windows', darwin: 'macOS', mac: 'macOS', linux: 'Linux', unknown: 'Detecting…',
   };
-  const browserState = runtimeBusy ? 'Connecting…' : runtime?.success === false ? 'Unavailable' : browserConnected ? 'Connected' : runtime ? 'Not connected' : 'Checking…';
+  const browserState = !settings.browserAccess ? 'Off' : sharedCount ? 'Active' : 'On';
   const checkingDesktop = !driver || driver.overall === 'checking';
   const desktopState = !settings.computerUse ? 'Off' : desktopBusy ? 'Starting…' : checkingDesktop ? 'Checking…' : driver?.healthy ? 'Ready' : driver?.daemonRunning ? 'Needs attention' : driver?.installed ? 'Stopped' : 'Setup required';
-  const browserSession = runtime?.signedBrowser ? 'Existing browser' : runtime?.managedBrowser ? 'Isolated browser' : 'No active session';
   const driverState = checkingDesktop ? 'Checking…' : driver?.healthy ? (driver.version ? `Cua ${driver.version}` : 'Ready') : driver?.daemonRunning ? 'Needs attention' : driver?.installed ? 'Stopped' : 'Not installed';
 
   const refreshDesktop = useCallback(async (force = false, signal?: AbortSignal) => {
@@ -152,7 +132,7 @@ export function ComputerUseSettings({
     setRefreshing(true);
     try {
       setDesktopMessage('');
-      await Promise.all([refreshDesktop(true), onRefresh()]);
+      await refreshDesktop(true);
     } catch {
       setDesktopMessage('Could not refresh desktop status. Try Refresh again.');
     } finally {
@@ -164,7 +144,7 @@ export function ComputerUseSettings({
     <div className={styles.root}>
       <div className={styles.intro}>
         <p>Manage browser and desktop access on this device.</p>
-        <button type="button" className={styles.refreshButton} onClick={() => void refresh()} disabled={refreshing || runtimeBusy}>
+        <button type="button" className={styles.refreshButton} onClick={() => void refresh()} disabled={refreshing}>
           <RefreshCw size={13} aria-hidden="true" />
           {refreshing ? 'Refreshing…' : 'Refresh status'}
         </button>
@@ -173,7 +153,7 @@ export function ComputerUseSettings({
       <section className={styles.section} aria-labelledby="computer-browser-heading">
         <div className={styles.sectionHeader}>
           <h4 id="computer-browser-heading">Browser control</h4>
-          <span className={styles.status} data-ready={browserConnected && !runtimeBusy && runtime?.success !== false}>{browserState}</span>
+          <span className={styles.status} data-ready={settings.browserAccess}>{browserState}</span>
         </div>
         <AccessRow
           id="computer-browser-access"
@@ -185,13 +165,13 @@ export function ComputerUseSettings({
         <AccessRow
           id="computer-floating-preview"
           title="Floating browser preview"
-          description="Show an agent’s browser preview over the chat when the side workspace is closed."
+          description="Show an agent’s browser preview anywhere in the app when the side workspace is closed."
           enabled={preview.autoShowFloatingPreview}
           onChange={value => previewMiniPlayerStore.setAutoShowFloatingPreview(value)}
         />
         <div className={styles.session}>
           <label htmlFor="computer-preview-runtime" className={styles.label}>Default browser for new tabs</label>
-          <p className={styles.description}>Shared agent previews use an isolated browser.</p>
+          <p className={styles.description}>Agents use shared, isolated tabs. This setting applies to tabs you open manually.</p>
           <select id="computer-preview-runtime" className={styles.button} value={preview.defaultPreviewRuntime}
             onChange={event => previewMiniPlayerStore.setDefaultPreviewRuntime(
               event.target.value as typeof preview.defaultPreviewRuntime,
@@ -202,34 +182,9 @@ export function ComputerUseSettings({
           </select>
         </div>
         <div data-settings-search-target="browser-session" tabIndex={-1} className={styles.session}>
-          <div className={styles.sessionHeading}>
-            <span className={styles.label}>Browser session</span>
-            {browserConnected && <span className={styles.sessionType}>{browserSession}</span>}
-          </div>
-          <p className={styles.description}>Connect your signed-in browser or start a separate, isolated session.</p>
-          <div className={styles.actions} aria-busy={runtimeBusy}>
-            <button
-              type="button"
-              className={`${styles.button} ${styles.primaryButton}`}
-              disabled={runtimeBusy || refreshing || runtime?.signedBrowserAvailable === false}
-              onClick={() => void onBrowserAction('connect_signed')}
-            >
-              Connect existing browser
-            </button>
-            <button
-              type="button"
-              className={styles.button}
-              disabled={runtimeBusy || refreshing}
-              onClick={() => void onBrowserAction('launch_managed')}
-            >
-              Launch isolated browser
-            </button>
-          </div>
-          <p className={styles.hint}>Existing sessions use your Chrome, Edge, or Brave profile. Close the browser before reconnecting.</p>
-          <p className={styles.runtimeMessage} role="status">{runtimeMessage}</p>
-          {runtime?.signedBrowserAvailable === false && (
-            <p className={styles.notice}>Existing browser unavailable{runtime.signedBrowserReason ? `: ${runtime.signedBrowserReason}` : '.'}</p>
-          )}
+          <span className={styles.label}>Shared browser</span>
+          <p className={styles.description}>The browser starts when an agent opens a page. Use Take control in the preview to interact, then release it to continue.</p>
+          <p className={styles.runtimeMessage} role="status">{runtimeMessage || (sharedCount ? sharedCount + ' shared tabs in this chat' : 'No shared tabs open')}</p>
         </div>
       </section>
 
@@ -271,8 +226,7 @@ export function ComputerUseSettings({
           <dl className={styles.metadata}>
             {[
               ['Operating system', platformLabel[platformId] || platformId],
-              ['Browser session', browserSession],
-              ['Browser mode', browserConnected ? runtime?.browser?.mode || browserSession : 'Not connected'],
+              ['Shared browser', browserState],
               ['Desktop driver', driverState],
               ['Service', checkingDesktop ? 'Checking…' : driver?.daemonRunning ? 'Running' : 'Stopped'],
               ['Screen provider', driver?.installed ? 'Cua Driver' : desktopRuntime ? 'Not configured' : 'Checking…'],

@@ -16,7 +16,6 @@ const TOOL_UI_COPY: Record<string, { label: string; description: string }> = {
   workspace_run_command: { label: 'Terminal', description: 'Run commands, inspect project files and manage processes.' },
   workspace_edit_file: { label: 'File editing', description: 'Create, edit or remove project files.' },
   web_search: { label: 'Web search', description: 'Find current information on the web.' },
-  browser_control: { label: 'Browser', description: 'Open websites and interact with browser pages.' },
   ask_user: { label: 'Ask a question', description: 'Request missing information from you.' },
   task_decomposer: { label: 'Task planning', description: 'Create a step tracker or propose a detailed implementation plan for review.' },
   task_checkpoint: { label: 'Plan updates', description: 'Revise a proposal, start implementation and record step outcomes.' },

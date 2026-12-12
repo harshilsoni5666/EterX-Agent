@@ -33,7 +33,6 @@ const CAPABILITY_BY_TOOL: Record<string, string> = {
   workspace_run_command: 'command.workspace',
   spawn_sub_agent: 'agent.spawn',
 
-  browser_control: 'browser.control',
   screen_agent: 'host.control',
   computer: 'host.control',
   screenshot_capture: 'host.screenshot',

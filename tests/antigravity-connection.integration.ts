@@ -339,8 +339,8 @@ async function main() {
       assert.ok(Array.isArray(compact.matches[0].parameterNames), 'oversized schema should downgrade to parameterNames');
       assert.ok((compact.matches[0].parameterNames as string[]).includes('field_0'));
 
-      // All heavy core tools (browser_control, spawn_sub_agent, screen_agent) keep full inputSchema under default budget.
-      for (const heavyTool of ['browser_control', 'spawn_sub_agent', 'screen_agent']) {
+      // All heavy core tools (preview_act, spawn_sub_agent, screen_agent) keep full inputSchema under default budget.
+      for (const heavyTool of ['preview_act', 'spawn_sub_agent', 'screen_agent']) {
         const res = searchNativeMcpTools(coreMcpTools, { query: heavyTool, limit: 1 });
         assert.equal(res.matches[0]?.name, heavyTool);
         assert.ok(res.matches[0]?.inputSchema, `${heavyTool} should include full inputSchema without downgrading`);

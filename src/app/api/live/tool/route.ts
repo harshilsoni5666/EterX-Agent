@@ -21,7 +21,6 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const LIVE_CONTROL_TOOLS = new Set([
-  'browser_control',
   ...LIVE_PREVIEW_TOOLS.map(tool => tool.name),
   'preview_release',
   'computer',

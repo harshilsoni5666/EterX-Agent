@@ -55,7 +55,6 @@ export function buildCodingAgentRootPrompt(options: CodingRootPromptOptions): st
   const support = [
     available.has('computer') || available.has('screen_agent') ? 'Use computer and screen_agent for authorized native app work, including desktop UI evidence. Select an exact window, prefer fresh accessibility tokens, and inspect the returned state after input. Use workspace tools for code changes. Computer Use settings still apply; tool availability does not grant host access.' : '',
     available.has('preview_open') ? PREVIEW_GUIDANCE : '',
-    available.has('browser_control') ? 'Use browser_control when the task calls for an external Chromium session.' : '',
     available.has('web_search') ? 'Use web_search for changing external facts or documentation that local evidence cannot settle.' : '',
     available.has('image_generator') ? 'Use image_generator for requested raster assets. Follow the current image route and use the saved paths it returns when integrating assets into the project.' : '',
     available.has('video_generator') ? 'Use video_generator for requested motion assets. Follow the active video route, resume pending provider jobs, and use the saved file in the project.' : '',

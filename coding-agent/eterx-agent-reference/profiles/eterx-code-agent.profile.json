@@ -33,7 +33,7 @@
     {"toolName":"workspace_run_command","purpose":"Run finite project commands.","whenToUse":"For tests, builds, and diagnostics.","attachedAt":"2026-08-04T00:00:00.000Z"},
     {"toolName":"workspace_verify_code","purpose":"Run lint, build, or test checks.","whenToUse":"After code changes.","attachedAt":"2026-08-04T00:00:00.000Z"},
     {"toolName":"realtime_verify","purpose":"Perform targeted proof checks.","whenToUse":"For direct evidence checks.","attachedAt":"2026-08-04T00:00:00.000Z"},
-    {"toolName":"browser_control","purpose":"Verify browser UI.","whenToUse":"After frontend changes.","attachedAt":"2026-08-04T00:00:00.000Z"},
+    {"toolName":"preview_snapshot","purpose":"Verify browser UI.","whenToUse":"After frontend changes.","attachedAt":"2026-08-04T00:00:00.000Z"},
     {"toolName":"process_manager","purpose":"Run long-lived processes safely.","whenToUse":"For dev servers and watchers.","attachedAt":"2026-08-04T00:00:00.000Z"},
     {"toolName":"task_decomposer","purpose":"Create task ledgers for complex work.","whenToUse":"For broad or long tasks.","attachedAt":"2026-08-04T00:00:00.000Z"},
     {"toolName":"task_checkpoint","purpose":"Persist progress on long tasks.","whenToUse":"During interruption-prone work.","attachedAt":"2026-08-04T00:00:00.000Z"},

@@ -67,7 +67,7 @@ export type TaskPlanningOptions = {
 const BASE_PLANNER_TOOLS = new Set([
   'workspace_run_command',
   'workspace_edit_file',
-  'browser_control',
+  'preview_status', 'preview_open', 'preview_snapshot', 'preview_act',
   'computer',
   'screen_agent',
   'web_search',
@@ -450,7 +450,7 @@ function inferTools(type: PlannerStepType, task: string, context = ''): string[]
     case 'run':
       return ['workspace_run_command'];
     case 'verify':
-      if (profile.explicitBrowser) return ['workspace_run_command', 'browser_control'];
+      if (profile.explicitBrowser) return ['workspace_run_command', 'preview_status', 'preview_open', 'preview_snapshot', 'preview_act'];
       return ['workspace_run_command'];
     case 'communicate':
       // Communication is an execution lane, not a request for permission.

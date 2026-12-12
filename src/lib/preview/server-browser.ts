@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'fs-extra';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { getEterxWorkspaceDir } from '../agent/storage-paths';
-import { browserEngine } from '../agent/browser/engine';
+import { findPreviewChromium } from './chromium-path';
 import {
   PREVIEW_VIEWPORT_PRESETS,
   PreviewColorScheme,
@@ -57,7 +57,7 @@ export class ServerBrowserService {
     this.browserExecutable ??= (async () => {
       const configured = process.env.ETERX_BROWSER_EXECUTABLE_PATH?.trim();
       if (configured && await fs.pathExists(configured)) return configured;
-      const system = await browserEngine.findChromePath(false).catch(() => undefined);
+      const system = await findPreviewChromium();
       const bundled = chromium.executablePath();
       if (system) return system;
       if (await fs.pathExists(bundled)) return bundled;

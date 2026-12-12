@@ -2346,7 +2346,6 @@ ${ message.text }
       scheduled_tasks: { text: 'Managing scheduled task', type: 'command', iconCategory: 'clock', argKey: 'title' },
       web_search: { text: 'Researching', type: 'exploration', iconCategory: 'web_search', argKey: 'query' },
       workspace_edit_file: { text: 'Editing file', type: 'file_edit', iconCategory: 'file_edit', argKey: 'filename' },
-      browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
       preview_status: { text: 'Checking browser previews', type: 'browser', iconCategory: 'browser' },
       preview_open: { text: 'Opening browser preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
       preview_navigate: { text: 'Navigating preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
@@ -2672,7 +2671,7 @@ ${ message.text }
       // --- Emit tool_result_preview event for all other tools ---
       const EXCLUDED_PREVIEW_TOOLS = new Set([
         'skill_loader', 'screenshot_capture',
-        'browser_control', 'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
+        'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
         'task_decomposer', 'task_checkpoint'
       ]);
       if (output !== undefined && output !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
@@ -4806,7 +4805,6 @@ ${ message.text }
       'image_generator',
       'video_generator',
       'terminal_access',
-      'browser_control',
       ...PREVIEW_TOOL_NAMES,
       'screen_agent',
       'screenshot_capture',
@@ -5068,7 +5066,7 @@ ${ message.text }
         if (stepType === 'configure') return /run_command|shell|write|patch|edit/.test(name);
         if (stepType === 'edit') return /patch|replace|edit|write/.test(name);
         if (stepType === 'create') return /write|generator|builder|artifact|image/.test(name);
-        if (stepType === 'verify') return /verify|run_command|shell|browser|screenshot|realtime/.test(name);
+        if (stepType === 'verify') return /verify|run_command|shell|browser|preview_|screenshot|realtime/.test(name);
         if (stepType === 'research') return /search|scraper|research|pdf|youtube|rss/.test(name);
         if (stepType === 'run') return /run_command|shell|execute/.test(name);
         if (stepType === 'communicate') return /ask_user|slack|telegram|whatsapp|email/.test(name);
@@ -5203,14 +5201,10 @@ ${ message.text }
         mark('notify');
         mark('delivery');
         break;
-      case 'browser_control':
-        const browserAction = String(args?.action || '').toLowerCase();
-        if (browserAction === 'launch' || browserAction === 'connect') mark('browser', 'start');
-        else if (browserAction === 'goto' || browserAction === 'navigate') mark('navigate', 'start');
-        else if (browserAction === 'click' || browserAction === 'fill' || browserAction === 'type') mark('interact', 'start');
-        else if (browserAction === 'snapshot' || browserAction === 'show_refs' || browserAction === 'observe') mark('capture');
-        else mark('browse');
-        break;
+      case 'preview_open': mark('browser', 'start'); break;
+      case 'preview_navigate': mark('navigate', 'start'); break;
+      case 'preview_act': mark('interact', 'start'); break;
+      case 'preview_snapshot': mark('capture'); break;
       default:
         mark(toolName, 'start');
         break;
@@ -6067,7 +6061,7 @@ OUTPUT CONTRACT
     // The edit tool is side-effecting, and terminal reads/checks may
     // legitimately repeat after the workspace changes.
     // ask_user: always needs fresh interaction
-    const neverDedupTools = ['workspace_edit_file', 'workspace_run_command', 'ask_user', 'task_decomposer', 'task_checkpoint', 'browser_control', 'spawn_sub_agent', 'scheduled_tasks', 'wait_timer'];
+    const neverDedupTools = ['workspace_edit_file', 'workspace_run_command', 'ask_user', 'task_decomposer', 'task_checkpoint', 'spawn_sub_agent', 'scheduled_tasks', 'wait_timer'];
     const dedupToolName = normalizedSig.split(':')[0];
     if (isPreviewTool(dedupToolName) || neverDedupTools.includes(dedupToolName)) return false;
 
@@ -8061,7 +8055,6 @@ OUTPUT CONTRACT
         gateway_bridge: { text: 'Using Gateway channel', type: 'communication', iconCategory: 'connector', argKey: 'platform' },
         channel_agent: { text: 'Using channel agent', type: 'communication', iconCategory: 'connector', argKey: 'action' },
         connector_mcp: { text: 'Using connected service', type: 'communication', iconCategory: 'connector', argKey: 'connector_id' },
-        browser_control: { text: 'Using browser', type: 'browser', iconCategory: 'browser', argKey: 'action' },
         preview_status: { text: 'Checking browser previews', type: 'browser', iconCategory: 'browser' },
         preview_open: { text: 'Opening browser preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
         preview_navigate: { text: 'Navigating preview', type: 'browser', iconCategory: 'browser', argKey: 'url' },
@@ -8094,7 +8087,6 @@ OUTPUT CONTRACT
         'task_checkpoint',
       ]);
 
-      const firstBrowserControlIndex = functionCalls.findIndex((call: any) => call.name === 'browser_control');
       const batchToolReservations = new Set<string>();
 
       // Process tools with EterX Cognitive Core Parallel-Sequential hybrid scheduler
@@ -8184,23 +8176,6 @@ OUTPUT CONTRACT
           }
           // Reserve before trace emission and before any parallel execution.
           loadedSkills.add(decision.skillId);
-        }
-
-        if (firstBrowserControlIndex >= 0 && callIndex !== firstBrowserControlIndex) {
-          return {
-            functionResponse: {
-              name: call.name,
-              response: {
-                output: {
-                  success: false,
-                  error: 'Browser control is stateful. Other tool calls were deferred until the browser result is processed.',
-                  recovery: 'Read the browser result first, then choose the next browser_control or non-browser action in the next turn.',
-                  nextAction: 'continue_after_previous_browser_result',
-                }
-              },
-              ...(call.id ? { id: call.id } : {})
-            }
-          };
         }
 
         if (this.isSemanticallyDuplicate(normalizedSig, callHistory)) {
@@ -8588,7 +8563,7 @@ OUTPUT CONTRACT
                 // --- Emit tool_result_preview event for all other tools ---
                 const EXCLUDED_PREVIEW_TOOLS = new Set([
                   'skill_loader', 'screenshot_capture',
-                  'browser_control', 'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
+                  'preview_snapshot', 'preview_act', 'checkpoint', 'computer', 'screen_agent',
                   'task_decomposer', 'task_checkpoint'
                 ]);
                 if (toolOutput !== undefined && toolOutput !== null && !EXCLUDED_PREVIEW_TOOLS.has(canonicalToolName)) {
@@ -8620,8 +8595,12 @@ OUTPUT CONTRACT
                   const _out = typeof toolOutput === 'string' ? toolOutput : (toolOutput?.output || toolOutput?.stdout || '');
                   if (_out) monitorEmitter.terminalOutput(String(_out).substring(0, 2000), String(args.command || ''), _mChatId);
                 }
-                if ((call.name === 'browser_navigate' || call.name === 'browser_goto' || call.name === 'browser_open') && args?.url) monitorEmitter.browserNav(String(args.url || ''), _mChatId);
-                if (call.name === 'browser_screenshot' && typeof toolOutput === 'string' && toolOutput.length > 100) monitorEmitter.browserScreenshot(toolOutput, undefined, _mChatId);
+                if ((call.name === 'preview_navigate' || call.name === 'preview_open') && rawToolOutput?.url) {
+                  monitorEmitter.browserNav(String(rawToolOutput.url), _mChatId);
+                }
+                if (call.name === 'preview_snapshot' && rawToolOutput?.vision?.inlineData?.data) {
+                  monitorEmitter.browserScreenshot(rawToolOutput.vision.inlineData.data, undefined, _mChatId);
+                }
               } catch { /* never block agent */ }
               this.emitMediaPreview(canonicalToolName, rawToolOutput, trace, onTrace, actionTraceId);
 
@@ -8663,14 +8642,15 @@ OUTPUT CONTRACT
                 console.warn(`[GeminiClient] 🚫 Tool ${ call.name } has failed ${ toolFailCount } times — agent should use alternatives`);
               }
 
-              if (call.name === 'browser_control' || call.name.startsWith('preview_')) {
+              if (isPreviewTool(call.name)) {
+                const blocked = /disabled|permission|user has control|control of this preview changed/i.test(toolErrorMessage);
+                const inspect = ['preview_act', 'preview_wait_for'].includes(call.name);
                 toolOutput = {
-                  success: false,
-                  error: toolErrorMessage,
-                  recovery: 'Browser state may have changed. Take a fresh snapshot first, then target a visible actionable ref.',
-                  nextAction: 'snapshot',
-                  _retryFailed: true,
-                  _suggestion: 'Do not repeat the same browser action blindly; refresh snapshot state first.',
+                  success: false, error: toolErrorMessage,
+                  recovery: blocked ? 'Respect the current permissions and wait for control to be released.'
+                    : inspect ? 'Use preview_snapshot to check the page before attempting another action.'
+                    : 'Check preview_status for an available tab and its current address before continuing.',
+                  nextAction: blocked ? 'wait_for_user' : inspect ? 'preview_snapshot' : 'preview_status',
                 };
               } else if (this.isAutomaticRetrySafeToolCall(canonicalToolName)) {
                 // Read-only operations are safe to repeat after a transient
@@ -9009,7 +8989,7 @@ OUTPUT CONTRACT
 
       // Detect if this was a work task vs a question
       const wasWorkTask = toolsUsed.some(t =>
-        ['workspace_edit_file', 'workspace_run_command', 'browser_control',
+        ['workspace_edit_file', 'workspace_run_command', ...PREVIEW_TOOL_NAMES,
           'image_generator', 'video_generator'].includes(t)
       );
 

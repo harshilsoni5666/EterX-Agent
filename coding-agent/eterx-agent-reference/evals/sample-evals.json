@@ -29,7 +29,7 @@
     "expectedTools": [
       "workspace_run_command",
       "workspace_edit_file",
-      "browser_control"
+      "preview_snapshot"
     ],
     "mustVerify": [
       "lint or build runs",

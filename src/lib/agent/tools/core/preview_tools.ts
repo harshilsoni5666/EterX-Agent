@@ -76,8 +76,8 @@ export const PREVIEW_TOOLS = [
       if (args.scanPorts !== false) await ports.scanOnce();
       return {
         success: true,
-        sessions: getPreviewManager().listSessions(scope.chatId).map(session => ({
-          id: session.id, title: session.title, url: session.url, runtime: session.runtime,
+        sessions: getPreviewManager().listSessions(scope.chatId).filter(session => session.runtime === 'server').map(session => ({
+          id: session.id, previewId: session.id, openedBy: session.openedBy, title: session.title, url: session.url, runtime: session.runtime,
           navStatus: session.navStatus, control: session.control.owner, viewport: session.viewport,
           activeDialog: session.activeDialog,
         })),
@@ -86,7 +86,7 @@ export const PREVIEW_TOOLS = [
         })),
       };
     }),
-  define('preview_open', 'Open or focus a shared browser tab for a URL or localhost port. The tab appears in EterX when open is true.',
+  define('preview_open', 'Open a URL or localhost port in the shared browser. Pass just previewId to focus an existing tab without navigating. Visible by default.',
     tab.extend(target.shape).extend({
       reuseExistingTab: z.boolean().optional().describe('Set false for a fresh tab.'),
       open: z.boolean().optional().describe('Set false to work without showing a floating preview or selecting a side-panel tab.'),
@@ -95,7 +95,9 @@ export const PREVIEW_TOOLS = [
       incognito: z.boolean().optional(),
     }), async (args, scope) => {
       const { session, pageWrapper } = await getPreviewAutomationBroker()
-        .openOrReuseForAgent({ ...scope, ...args, target: navigationTarget(args) });
+        .openOrReuseForAgent({ ...scope, ...args,
+          target: args.target || args.url || args.port ? navigationTarget(args) : undefined,
+        });
       return {
         success: true, previewId: session.id, url: pageWrapper.safeUrl(), title: session.title,
         viewport: session.viewport, activeDialog: session.activeDialog,
@@ -109,7 +111,10 @@ export const PREVIEW_TOOLS = [
       if (args.action === 'back') await pageWrapper.goBack();
       else if (args.action === 'forward') await pageWrapper.goForward();
       else if (args.action === 'reload') await pageWrapper.reload();
-      else await pageWrapper.navigate(resolveNavigationTargetUrl(navigationTarget(args)), args.waitUntil, signal);
+      else {
+        if (!args.target && !args.url && !args.port) throw new PreviewUnavailableError('Choose a URL or localhost port to navigate.');
+        await pageWrapper.navigate(resolveNavigationTargetUrl(navigationTarget(args)), args.waitUntil, signal);
+      }
       const latest = getPreviewManager().getSession(session.id);
       return { url: pageWrapper.safeUrl(), title: latest?.title, activeDialog: latest?.activeDialog };
     }),

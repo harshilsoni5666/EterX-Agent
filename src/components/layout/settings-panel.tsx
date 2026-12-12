@@ -2187,13 +2187,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   useEffect(() => {
     if (isOpen) setSubscriptionProvider(initialSubscriptionProvider);
   }, [initialSubscriptionProvider, isOpen]);
-  const [browserRuntimeStatus, setBrowserRuntimeStatus] = useState<any>(null);
-  const [browserRuntimeBusy, setBrowserRuntimeBusy] = useState(false);
-  const browserRuntimeBusyRef = useRef(false);
-  const browserRuntimeRequestRef = useRef(0);
-  const browserRuntimeErrorRef = useRef(false);
   const [searchProbe, setSearchProbe] = useState<{ provider: SearchProvider; status: 'idle' | 'testing' | 'success' | 'failed'; message: string }>({ provider: 'tavily', status: 'idle', message: '' });
-  const [browserRuntimeMessage, setBrowserRuntimeMessage] = useState('Checking browser runtime…');
+  const [browserRuntimeMessage, setBrowserRuntimeMessage] = useState('');
   const [availableTerminalShells, setAvailableTerminalShells] = useState<string[]>([]);
   const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
   const [searchSettings, setSearchSettings] = useState<SearchSettings>(DEFAULT_SEARCH_SETTINGS);
@@ -2291,80 +2286,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const selectedSearchMeta = SEARCH_PROVIDER_META[editedSearchProvider];
   const selectedSearchServices = searchSettings.enabledServices[editedSearchProvider] || [...SEARCH_SERVICE_IDS];
 
-  const refreshBrowserRuntimeStatus = useCallback(async () => {
-    if (browserRuntimeBusyRef.current) return;
-    const requestId = ++browserRuntimeRequestRef.current;
-    try {
-      const response = await fetch('/api/browser/status', { cache: 'no-store', signal: AbortSignal.timeout(12000) });
-      const payload = await response.json();
-      if (requestId !== browserRuntimeRequestRef.current || browserRuntimeBusyRef.current) return;
-      setBrowserRuntimeStatus(payload);
-      if (!response.ok || !payload?.success) setBrowserRuntimeMessage(payload?.error || 'Browser status unavailable.');
-      else if (!browserRuntimeErrorRef.current) setBrowserRuntimeMessage(payload?.browserAccess === false ? 'Browser control is disabled.' : payload?.signedBrowser ? 'Signed-in browser control is ready.' : payload?.managedBrowser ? 'Isolated browser control is ready.' : payload?.remoteBrowser ? 'Remote browser control is ready.' : payload?.preferredMode === 'managed' ? 'Isolated browser selected. It will open when the agent needs it.' : payload?.signedBrowserReason || 'Choose a browser mode.');
-    } catch (error: any) {
-      if (requestId !== browserRuntimeRequestRef.current || browserRuntimeBusyRef.current || browserRuntimeErrorRef.current) return;
-      setBrowserRuntimeMessage(error?.name === 'TimeoutError' ? 'Browser status check timed out.' : 'Could not reach the browser runtime.');
-    }
-  }, []);
-
-  const runBrowserRuntimeAction = useCallback(async (action: 'connect_signed' | 'launch_managed' | 'disconnect') => {
-    if (browserRuntimeBusyRef.current) return;
-    if (action !== 'disconnect' && !settingsRef.current.browserAccess) {
-      browserRuntimeErrorRef.current = true;
-      setBrowserRuntimeMessage('Enable browser control before connecting a browser.');
-      return;
-    }
-    browserRuntimeBusyRef.current = true;
-    browserRuntimeErrorRef.current = false;
-    ++browserRuntimeRequestRef.current;
-    setBrowserRuntimeBusy(true);
-    setBrowserRuntimeMessage(action === 'connect_signed' ? 'Connecting to signed-in browser…' : action === 'launch_managed' ? 'Starting managed browser…' : 'Disconnecting browser…');
-    try {
-      // Complete a pending access-setting write before asking the server to launch.
-      await runtimeSettingsWriteRef.current;
-      const response = await fetch('/api/browser/status', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
-        signal: AbortSignal.timeout(65000),
-      });
-      const payload = await response.json();
-      setBrowserRuntimeStatus(payload);
-      browserRuntimeErrorRef.current = !response.ok || !payload?.success;
-      setBrowserRuntimeMessage(!browserRuntimeErrorRef.current ? payload.message || 'Browser action completed.' : payload?.error || 'Browser action failed.');
-    } catch (error: any) {
-      browserRuntimeErrorRef.current = true;
-      setBrowserRuntimeMessage(error?.name === 'TimeoutError'
-        ? 'Browser connection timed out. Refresh status before retrying.'
-        : 'Browser action could not be completed.');
-    } finally {
-      browserRuntimeBusyRef.current = false;
-      setBrowserRuntimeBusy(false);
-      void refreshBrowserRuntimeStatus();
-    }
-  }, [refreshBrowserRuntimeStatus]);
-
   useEffect(() => {
     applyUiDensity(settings.fontSize);
   }, [settings.fontSize]);
 
-
-  useEffect(() => {
-    if (!isOpen || (activeTab !== 'browser' && activeTab !== 'computer')) return;
-    let inFlight = false;
-    const refreshVisibleStatus = async () => {
-      if (!isAppVisible() || inFlight) return;
-      inFlight = true;
-      try { await refreshBrowserRuntimeStatus(); } finally { inFlight = false; }
-    };
-    void refreshVisibleStatus();
-    const timer = window.setInterval(refreshVisibleStatus, 8000);
-    const unsubscribeVisibility = subscribeAppVisibility(refreshVisibleStatus);
-    return () => {
-      window.clearInterval(timer);
-      unsubscribeVisibility();
-    };
-  }, [activeTab, isOpen, refreshBrowserRuntimeStatus]);
 
   useEffect(() => {
     const userAgent = `${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
@@ -3478,13 +3403,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
             });
             if (!response.ok) throw new Error('Browser access could not be saved.');
             if (settingsRef.current.browserAccess === browserAccess) {
-              browserRuntimeErrorRef.current = false;
               setBrowserRuntimeMessage(browserAccess ? 'Browser control enabled.' : 'Browser control disabled.');
             }
             return true;
           } catch {
             if (settingsRef.current.browserAccess === browserAccess) {
-              browserRuntimeErrorRef.current = true;
               setBrowserRuntimeMessage('Browser access could not be saved. Save settings again before continuing.');
             }
             return false;
@@ -5374,14 +5297,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                       {activeTab === 'computer' && (
                         <ComputerUseSettings
                           settings={settings}
-                          runtime={browserRuntimeStatus}
-                          runtimeBusy={browserRuntimeBusy}
                           runtimeMessage={browserRuntimeMessage}
                           accessError={computerAccessError}
                           platform={terminalPlatform}
                           onSettingChange={updateSetting}
-                          onBrowserAction={runBrowserRuntimeAction}
-                          onRefresh={refreshBrowserRuntimeStatus}
                         />
                       )}
 

@@ -498,7 +498,7 @@ export class AgentLiveSession implements LiveSession {
       manage_custom_agents: 'Custom agents',
       list_available_models: 'Models',
       present_rich_response: 'Response',
-      browser_control: 'Browser',
+      preview_open: 'Browser',
       computer_control: 'Computer',
     };
     return labels[toolName] || 'Action';
@@ -741,9 +741,7 @@ export class AgentLiveSession implements LiveSession {
     }
 
     const action = String(args?.action || '').toLowerCase();
-    if (toolName === 'browser_control') {
-      return ['observe', 'snapshot', 'read_page', 'list_tabs'].includes(action);
-    }
+    if (isPreviewTool(toolName)) return ['preview_status', 'preview_snapshot', 'preview_wait_for'].includes(toolName);
     if (toolName === 'computer_control') {
       return ['see', 'find', 'read', 'wait_change', 'list_apps'].includes(action);
     }
@@ -1426,29 +1424,6 @@ export class AgentLiveSession implements LiveSession {
                     required: [...tool.required, 'action_verb', 'action_target'],
                   },
                 })),
-                {
-                  name: 'browser_control',
-                  description: 'Control the existing EterX browser engine. Observe or snapshot before meaningful interaction, act once, then inspect the resulting state. Use for authorized browser workflows only.',
-                  parameters: {
-                    type: 'OBJECT',
-                    properties: {
-                      action: { type: 'STRING', description: 'Browser action such as launch, goto, observe, snapshot, read_page, click, fill, type, press, scroll, list_tabs, switch_tab, or close_tab.' },
-                      url: { type: 'STRING', description: 'URL for navigation.' },
-                      ref: { type: 'NUMBER', description: 'Element reference from the latest snapshot.' },
-                      selector: { type: 'STRING', description: 'Optional CSS selector.' },
-                      text: { type: 'STRING', description: 'Visible target text or text to enter.' },
-                      key: { type: 'STRING', description: 'Keyboard key or shortcut.' },
-                      value: { type: 'STRING', description: 'Selection or field value.' },
-                      direction: { type: 'STRING', description: 'Scroll direction.' },
-                      amount: { type: 'NUMBER', description: 'Scroll amount or wait duration.' },
-                      tabId: { type: 'STRING', description: 'Tab identifier from list_tabs.' },
-                      mode: { type: 'STRING', description: 'Browser mode: managed, cdp, or remote.' },
-                      action_verb: { type: 'STRING', description: 'Short UI verb such as "Browsing" or "Clicking"' },
-                      action_target: { type: 'STRING', description: 'Short UI target such as a site or control' }
-                    },
-                    required: ['action', 'action_verb', 'action_target']
-                  }
-                },
                 {
                   name: 'computer_control',
                   description: 'Operate native desktop apps in a persistent observe-act-observe session when Computer Use is enabled. Start with session_start or see, select exact windows, and inspect the screenshot returned after each input. Use current tokens or screenshot pixels. observationRequired with not_sent means no input ran. Never repeat sent/unknown input without observing. Call session_stop when desktop work finishes or when yielding control. Browser control is separate. Escape is reserved for the user.',
@@ -2424,7 +2399,7 @@ export class AgentLiveSession implements LiveSession {
                     response: { result: { ...this.interactionPolicy } },
                   };
                 }
-                if (fc.name === 'browser_control' || fc.name === 'computer_control' || isPreviewTool(fc.name)) {
+                if (fc.name === 'computer_control' || isPreviewTool(fc.name)) {
                   try {
                     const toolName = fc.name === 'computer_control' ? 'screen_agent' : fc.name;
                     if (isPreviewTool(toolName)) this.previewSessionRequested = true;
@@ -2870,7 +2845,7 @@ NATIVE REASONING:
     - Keep every visible thought summary to one short action phrase without Markdown headings or first-person deliberation. The activity UI shows only the latest few meaningful steps.
 
 VISION:
-    - Choose the correct visual source intelligently. camera_control is for the user, surroundings, objects, documents, or physical equipment. screen_share_control is for the user's current desktop, app UI, visible error, presentation, code editor, or “this thing on my screen.” browser_control is for a browser page you must inspect or operate; computer_control observes and operates native desktop apps when Computer Use is enabled. Select exact windows, use fresh screenshots and tokens, and inspect the result after input. Escape stops native computer use.
+    - Choose the correct visual source intelligently. camera_control is for the user, surroundings, objects, documents, or physical equipment. screen_share_control is for the user's current desktop, app UI, visible error, presentation, code editor, or “this thing on my screen.” Use the shared preview tools for web pages. computer_control observes and operates native desktop apps when Computer Use is enabled. Select exact windows, use fresh screenshots and tokens, and inspect the result after input. Escape stops native computer use.
     - If screen sharing is already active, treat incoming frames as current evidence without requiring the user to repeatedly say “look at my screen.” When the user's language refers to something visible but the screen is not shared, ask them once to approve screen sharing or use screen_share_control start so the visible system picker can appear.
     - Camera and shared-screen activation are visible and permission-controlled. Never imply that you can see either source before a frame is actually available.
     - Do not activate visual capture for tasks that conversation, existing context, or a less invasive tool can complete. Stop the active visual source after the visual portion of the task unless the user asks to keep sharing.

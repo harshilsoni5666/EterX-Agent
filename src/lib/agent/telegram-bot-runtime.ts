@@ -23,7 +23,7 @@ const runtimeGlobal = globalThis as typeof globalThis & { __eterxBotRuntime?: Te
 // outputs, internal reasoning, or model-generated claims of completion.
 function toolActivity(name: string): string {
   if (/web_search|search_web/.test(name)) return 'Searching the web for your task.';
-  if (/browser/.test(name)) return 'Working in the browser.';
+  if (/browser|^preview_/.test(name)) return 'Working in the browser.';
   if (/screenshot|computer|desktop/.test(name)) return 'Working with the connected computer.';
   if (/gateway_bridge/.test(name)) return 'Working with the Telegram connection.';
   if (/scheduled_tasks/.test(name)) return 'Working on the requested schedule.';
