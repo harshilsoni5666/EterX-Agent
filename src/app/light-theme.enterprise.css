@@ -2617,14 +2617,10 @@
 
 :root[data-theme="dark"] .eterx-chat-feed-user-bubble,
 :root[data-theme="dark"] .eterx-steering-bubble {
-  background: #1F1F1F !important;
+  background: #1E1E1E !important;
   border-color: transparent !important;
-  color: #F4F2EE !important;
+  color: #ECECEC !important;
   box-shadow: none !important;
-}
-
-:root[data-theme="dark"] .eterx-chat-feed-user-bubble {
-  background: #0C0C0C !important;
 }
 
 :root[data-theme="light"] .eterx-assistant-answer-body,

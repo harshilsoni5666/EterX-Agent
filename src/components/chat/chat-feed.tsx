@@ -2229,7 +2229,7 @@ const ChatFeedMessageGroup = React.memo(({
                 })}
               </div>
             )}
-            {userText && <div data-delegated={delegatedSource ? 'true' : undefined} className="eterx-user-message-bubble eterx-chat-feed-user-bubble relative min-w-0 max-w-full rounded-[22px] bg-[#2D2D2D] px-4 py-2.5 text-[13.5px] leading-[1.5] text-[#F4F2EE] select-text">
+            {userText && <div data-delegated={delegatedSource ? 'true' : undefined} className="eterx-user-message-bubble eterx-chat-feed-user-bubble relative min-w-0 max-w-full rounded-[22px] bg-[#1E1E1E] px-4 py-2.5 text-[13.5px] leading-[1.5] text-[#ECECEC] select-text">
               <UserMessageText text={userText} />
             </div>}
           </div>

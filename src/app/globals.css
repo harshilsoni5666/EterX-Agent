@@ -2437,7 +2437,7 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-user-msg-fade {
-  background: linear-gradient(to top, #20201F 0%, transparent 100%);
+  background: linear-gradient(to top, #1E1E1E 0%, transparent 100%);
 }
 
 .eterx-user-message-action-fade {
