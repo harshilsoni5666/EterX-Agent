@@ -56,13 +56,7 @@ export const ScheduledWork = memo(function ScheduledWork({ chatId, disabled, onV
               <li key={task.id}>
                 <ScheduledTaskMenu task={task} className={`eterx-work-panel-row ${styles.task}`}
                   disabled={disabled} onViewTask={onViewTask} label={label}>
-                  <span className={styles.label}>
-                    <strong className={styles.title} title={task.title}>{task.title}</strong>
-                    {(statusLabel || time) && <span className={styles.details}>
-                      {statusLabel && <span title={task.lastError} data-status={status}>{statusLabel}</span>}
-                      {time && <time dateTime={date.toISOString()}>{time}</time>}
-                    </span>}
-                  </span>
+                  <span className="eterx-work-panel-label" title={[task.title, statusLabel, time, status === 'failed' && task.lastError].filter(Boolean).join('\n')}>{task.title}</span>
                   <MoreHorizontal size={16} aria-hidden="true" />
                 </ScheduledTaskMenu>
               </li>

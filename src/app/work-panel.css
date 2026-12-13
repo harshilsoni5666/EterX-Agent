@@ -16,7 +16,7 @@
   --work-panel-row-height: 32px;
   --work-panel-shadow: var(--light-menu-shadow, 0 2px 5px rgb(0 0 0 / 16%), 0 12px 28px rgb(0 0 0 / 24%));
   position: absolute;
-  inset-block-start: 50%;
+  inset-block-start: 12px;
   inset-inline-end: calc(10px + var(--eterx-chat-scrollbar-space, var(--eterx-sb-size, 9px)));
   z-index: 65;
   display: flex;
@@ -24,7 +24,6 @@
   inline-size: 320px;
   max-inline-size: calc(100% - 22px);
   max-block-size: calc(100% - 24px);
-  translate: 0 -50%;
   border: 1px solid var(--work-panel-line);
   border-radius: var(--work-panel-radius);
   background: var(--work-panel-surface);
@@ -36,7 +35,6 @@
 }
 
 .eterx-work-panel[data-placement="header"] {
-  translate: none;
   background: var(--frosted-background);
   -webkit-backdrop-filter: var(--frosted-filter);
   backdrop-filter: var(--frosted-filter);

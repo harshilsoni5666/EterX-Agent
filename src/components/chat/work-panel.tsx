@@ -85,11 +85,11 @@ function useWorkingTreeSummary(roots: string[], enabled: boolean, autoDetect: bo
     return () => controller.abort();
   }, [enabled, rootKey, visible, revision]);
 
-  const watched = JSON.stringify([...new Set([
+  const watched = useMemo(() => JSON.stringify([...new Set([
     ...roots,
     ...(summary?.projects || []).map(project => project.gitDirectory),
     ...(summary?.files || []).map(file => workspaceParent(file.filepath)),
-  ].filter(Boolean))].slice(0, 40));
+  ].filter(Boolean))].slice(0, 40)), [roots, summary]);
   useEffect(() => {
     if (!enabled || !visible || !roots.length) return;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -154,13 +154,16 @@ function usePanelBounds(card: RefObject<HTMLElement | null>, chat: RefObject<HTM
   return bounds;
 }
 
-function usePanelLayout(card: RefObject<HTMLElement | null>, chat: RefObject<HTMLElement | null>, attached: boolean) {
+function usePanelLayout(card: RefObject<HTMLElement | null>, chat: RefObject<HTMLElement | null>, attached: boolean, width: number, right: number) {
+  useLayoutEffect(() => {
+    const pane = chat.current;
+    return () => { pane?.style.removeProperty('--eterx-work-panel-inset'); };
+  }, [attached, chat]);
+
   useLayoutEffect(() => {
     const panel = card.current;
     const pane = chat.current;
     if (attached || !panel || !pane) return;
-    let frame = 0;
-
     const insetFor = (container: HTMLElement, content: HTMLElement, cardLeft: number) => {
       const rect = container.getBoundingClientRect();
       const scale = rect.width / container.offsetWidth || 1;
@@ -170,12 +173,14 @@ function usePanelLayout(card: RefObject<HTMLElement | null>, chat: RefObject<HTM
       const maxWidth = getComputedStyle(content).maxWidth;
       const max = maxWidth.endsWith('px') ? parseFloat(maxWidth) : width;
       const limit = (cardLeft - rect.left) / scale - handleClearance;
-      if (limit - start < minChatWidth - 1 || content.getBoundingClientRect().right <= cardLeft - handleClearance * scale) return 0;
+      if (limit - start < minChatWidth - 1) return 0;
       // A centered max-width column can move into its left gutter before it needs to get narrower.
       return Math.max(0, Math.ceil(Math.min(width - limit, width + start + max - 2 * limit)));
     };
+    let lastWidth = -1;
     const measure = () => {
-      pane.style.removeProperty('--eterx-work-panel-inset');
+      if (pane.clientWidth === lastWidth) return;
+      lastWidth = pane.clientWidth;
       const left = panel.getBoundingClientRect().left;
       const feed = pane.querySelector<HTMLElement>('.eterx-chat-feed-scroll');
       const feedColumn = feed?.querySelector<HTMLElement>('.eterx-chat-feed-content');
@@ -185,21 +190,17 @@ function usePanelLayout(card: RefObject<HTMLElement | null>, chat: RefObject<HTM
         feed && feedColumn ? insetFor(feed, feedColumn, left) : 0,
         composer && composerColumn ? insetFor(composer, composerColumn, left) : 0,
       );
-      if (needed) pane.style.setProperty('--eterx-work-panel-inset', needed + 'px');
+      const inset = needed ? needed + 'px' : '';
+      if (pane.style.getPropertyValue('--eterx-work-panel-inset') !== inset) {
+        pane.style.setProperty('--eterx-work-panel-inset', inset);
+      }
     };
-    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(measure); };
-    const observer = new ResizeObserver(schedule);
+    // Only horizontal changes affect the transcript. Expanding a list must never reflow it.
+    const observer = new ResizeObserver(measure);
     observer.observe(pane);
-    observer.observe(panel);
-    window.addEventListener('resize', schedule);
     measure();
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener('resize', schedule);
-      pane.style.removeProperty('--eterx-work-panel-inset');
-    };
-  }, [attached, card, chat]);
+    return () => observer.disconnect();
+  }, [attached, card, chat, width, right]);
 }
 
 function usePanelScrollEdges(enabled = true) {
@@ -335,12 +336,12 @@ export function WorkPanel({
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
   const bounds = usePanelBounds(cardRef, chatRef, triggerRef, attached);
-  usePanelLayout(cardRef, chatRef, attached);
   const [requestedWidth, setRequestedWidth] = useState(() => widthPreference.current ?? defaultPanelWidth);
   const [resizing, setResizing] = useState(false);
-  const drag = useRef<{ pointerId: number; startX: number; startWidth: number; scale: number; previousWidth: number; nextWidth?: number }>(null);
+  const drag = useRef<{ pointerId: number; startX: number; startWidth: number; scale: number; frame: number; nextWidth?: number }>(null);
   const clampWidth = (width: number) => Math.round(Math.min(bounds.maximum, Math.max(bounds.minimum, width)));
   const width = clampWidth(requestedWidth);
+  usePanelLayout(cardRef, chatRef, attached, width, bounds.right);
   const canResize = bounds.maximum > bounds.minimum;
   const rememberWidth = (nextWidth: number) => {
     widthPreference.current = nextWidth;
@@ -351,9 +352,16 @@ export function WorkPanel({
     if (!active || active.pointerId !== pointerId) return;
     drag.current = null;
     setResizing(false);
-    if (cancel) setRequestedWidth(active.previousWidth);
-    else if (active.nextWidth !== undefined) widthPreference.current = active.nextWidth;
-  }, [widthPreference]);
+    cancelAnimationFrame(active.frame);
+    cardRef.current?.style.removeProperty('--work-panel-preview-width');
+    if (!cancel && active.nextWidth !== undefined) {
+      widthPreference.current = active.nextWidth;
+      setRequestedWidth(active.nextWidth);
+    }
+  }, [cardRef, widthPreference]);
+  useLayoutEffect(() => () => {
+    if (drag.current) cancelAnimationFrame(drag.current.frame);
+  }, []);
   useLayoutEffect(() => {
     if (attached && drag.current) finishResize(drag.current.pointerId, true);
   }, [attached, finishResize]);
@@ -550,15 +558,15 @@ export function WorkPanel({
       onSelect={onSelectAgent} />
   );
 
-  const offset = attached ? -8 : 8;
+  const offset = -8;
   return <motion.aside ref={cardRef} id={panelId} className={attached ? 'eterx-work-panel eterx-frosted-overlay' : 'eterx-work-panel'} aria-label="Work Panel"
     aria-hidden={!present || undefined} inert={!present || undefined}
     initial={reducedMotion ? false : { opacity: 0, y: offset }}
     animate={{ opacity: 1, y: 0 }}
     exit={{ opacity: 0, y: reducedMotion ? 0 : offset }}
     transition={{ duration: reducedMotion ? 0 : present ? 0.32 : 0.24, ease: [0.22, 0.8, 0.3, 1] }}
-    data-placement={attached ? 'header' : 'center'} data-resizing={resizing}
-    style={{ inlineSize: width, insetInlineEnd: bounds.right, ...(attached ? { insetBlockStart: bounds.top, maxBlockSize: `calc(100% - ${bounds.top + 12}px)` } : {}) }}
+    data-placement={attached ? 'header' : 'top'} data-resizing={resizing}
+    style={{ inlineSize: `var(--work-panel-preview-width, ${width}px)`, insetInlineEnd: bounds.right, ...(attached ? { insetBlockStart: bounds.top, maxBlockSize: `calc(100% - ${bounds.top + 12}px)` } : {}) }}
     onKeyDown={event => {
       if (event.key !== 'Escape') return;
       event.stopPropagation();
@@ -582,7 +590,7 @@ export function WorkPanel({
         event.currentTarget.setPointerCapture(event.pointerId);
         const startWidth = panel.offsetWidth;
         const scale = panel.getBoundingClientRect().width / startWidth || 1;
-        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, scale, previousWidth: requestedWidth };
+        drag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth, scale, frame: 0 };
         setResizing(true);
       }}
       onPointerMove={event => {
@@ -590,8 +598,14 @@ export function WorkPanel({
         if (!active || active.pointerId !== event.pointerId) return;
         const delta = (active.startX - event.clientX) / active.scale;
         if (active.nextWidth === undefined && Math.abs(delta) < 1) return;
-        active.nextWidth = clampWidth(active.startWidth + delta);
-        setRequestedWidth(active.nextWidth);
+        const next = clampWidth(active.startWidth + delta);
+        if (next === active.nextWidth) return;
+        active.nextWidth = next;
+        // Preview on the card only. Commit the chat width once on release.
+        if (!active.frame) active.frame = requestAnimationFrame(() => {
+          active.frame = 0;
+          cardRef.current?.style.setProperty('--work-panel-preview-width', active.nextWidth + 'px');
+        });
       }}
       onPointerUp={event => finishResize(event.pointerId)}
       onPointerCancel={event => finishResize(event.pointerId, true)}
