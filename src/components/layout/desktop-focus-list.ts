@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import type { FocusGroup } from '../../lib/chat-focus';
 import {
   createSidebarListMotion, createSidebarShiftGuard, observeSidebarFocusRecovery,
@@ -168,6 +168,7 @@ export function useDesktopFocusList(
   const motion = useRef<SidebarListMotion | null>(null);
   const focusedKey = useRef<string | null>(null);
   const lastScope = useRef(scopeKey);
+  const lastLayout = useRef(layoutKey);
   const suspendMotionRef = useRef(suspendMotion);
   suspendMotionRef.current = suspendMotion;
   useLayoutEffect(() => {
@@ -189,6 +190,9 @@ export function useDesktopFocusList(
       if (!(event.target instanceof HTMLElement) || !event.target.matches(SCROLLPORT)) return;
       updateFocusScrollEdges(event.target);
       shiftGuard.current?.recordInput();
+      // The drag owns row positions until release. Snapshotting every scroll
+      // would measure the entire list twice and capture temporary offsets.
+      if (suspendMotionRef.current) return;
       shiftGuard.current?.recordLayout();
       motion.current?.capture();
     };
@@ -211,21 +215,24 @@ export function useDesktopFocusList(
     const list = listRef.current;
     if (!enabled || !list) return;
     const changedScope = lastScope.current !== scopeKey;
+    const changedLayout = lastLayout.current !== layoutKey;
     lastScope.current = scopeKey;
+    lastLayout.current = layoutKey;
     if (changedScope) shiftGuard.current?.reset();
-    shiftGuard.current?.recordLayout();
-    if (suspendMotionRef.current) {
+    if (suspendMotion) {
       motion.current?.cancel();
-      motion.current?.capture();
     } else {
-      motion.current?.play(changedScope);
+      // Refresh the resting positions after cancellation or a drop in place.
+      shiftGuard.current?.recordLayout();
+      if (changedLayout || changedScope) motion.current?.play(changedScope);
+      else motion.current?.capture();
     }
     const updateEdges = () => list.querySelectorAll<HTMLElement>(SCROLLPORT).forEach(updateFocusScrollEdges);
     updateEdges();
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateEdges);
     list.querySelectorAll(SCROLLPORT).forEach(port => observer?.observe(port));
     return () => observer?.disconnect();
-  }, [enabled, layoutKey, listRef, scopeKey]);
+  }, [enabled, layoutKey, listRef, scopeKey, suspendMotion]);
 
   const prepareForDrop = useEventCallback(() => {
     shiftGuard.current?.recordInput();
@@ -340,16 +347,27 @@ export interface FocusDragPlacementInput {
  * over the Pinned/Active divider or shelf boundaries never oscillates.
  */
 export function resolveFocusDragPlacement(input: FocusDragPlacementInput): FocusDragTarget | null {
+  return resolveSiblingPlacement({ ...input, ...getSiblingSlots(input, input.dragIds) });
+}
+
+function getSiblingSlots(
+  slots: Pick<FocusDragPlacementInput, 'pinnedSlots' | 'attentionSlots'>,
+  dragIds: readonly string[],
+) {
+  const dragged = new Set(dragIds);
+  return {
+    pinnedSlots: slots.pinnedSlots.filter(slot => !dragged.has(slot.id)),
+    attentionSlots: slots.attentionSlots.filter(slot => !dragged.has(slot.id)),
+  };
+}
+
+function resolveSiblingPlacement(input: Omit<FocusDragPlacementInput, 'dragIds' | 'activeId'>): FocusDragTarget | null {
   const {
-    pointerY, pointerDeltaY, sourceGroup, dragIds, canSettle, canSnooze, previousTarget,
-    pinnedBoundary, activeBoundary, pinnedSlots, attentionSlots, attentionPlaceholder,
+    pointerY, pointerDeltaY, sourceGroup, canSettle, canSnooze, previousTarget,
+    pinnedBoundary, activeBoundary, pinnedSlots: siblingPinned, attentionSlots: siblingAttention, attentionPlaceholder,
     workingRange, snoozedRange, settledRange, folderTargets, groupByProject,
   } = input;
   if (sourceGroup === 'working') return null;
-
-  const dragSet = new Set(dragIds);
-  const siblingPinned = pinnedSlots.filter(slot => !dragSet.has(slot.id));
-  const siblingAttention = attentionSlots.filter(slot => !dragSet.has(slot.id));
 
   if (settledRange && pointerY >= settledRange.top) {
     return canSettle ? { kind: 'shelf', group: 'settled' } : null;
@@ -515,10 +533,8 @@ export interface FocusDragUiState {
   activeId: string;
   dragIds: string[];
   sourceGroup: FocusGroup;
-  target: FocusDragTarget | null;
+  target: Omit<FocusDragTarget, 'insertIndex'> | null;
   dropVerb: FocusDropVerb | null;
-  rowShifts: ReadonlyMap<string, number>;
-  boundaryShift: number;
 }
 
 export interface FocusDragCommit {
@@ -532,6 +548,9 @@ const AUTO_SCROLL_EDGE_PX = 38;
 const AUTO_SCROLL_MAX_STEP_PX = 10;
 
 interface DragMeasurementCache {
+  siblings: ReturnType<typeof getSiblingSlots>;
+  rows: Map<string, HTMLElement>;
+  divider: HTMLElement | null;
   pinnedBoundary: FocusDragSectionRange | null;
   activeBoundary: FocusDragSectionRange | null;
   pinnedSlots: FocusDragSlotRect[];
@@ -542,6 +561,29 @@ interface DragMeasurementCache {
   settledRange: FocusDragSectionRange | null;
   folderTargets: Array<{ key: string; top: number; bottom: number }>;
   rowGap: number;
+}
+
+// Keep insertion indices out of React. Crossing one row only changes that
+// row's transform, even when the rest of the list is very long.
+function projectDragOffsets(
+  layout: DragMeasurementCache,
+  previous: ReadonlyMap<string, number>,
+  next: ReadonlyMap<string, number>,
+  boundaryShift: number,
+) {
+  for (const id of previous.keys()) {
+    if (next.has(id)) continue;
+    const row = layout.rows.get(id);
+    if (row) row.style.transform = '';
+  }
+  for (const [id, shift] of next) {
+    if (previous.get(id) === shift) continue;
+    const row = layout.rows.get(id);
+    if (row) row.style.transform = `translate3d(0, ${shift}px, 0)`;
+  }
+  if (layout.divider) {
+    layout.divider.style.transform = boundaryShift ? `translate3d(0, ${boundaryShift}px, 0)` : '';
+  }
 }
 
 /**
@@ -579,10 +621,12 @@ export function useDesktopFocusDrag(options: {
     canSettle: boolean;
     canSnooze: boolean;
     pointerId: number;
-    startClientX: number;
+    scrollEl: HTMLElement;
+    rowShifts: ReadonlyMap<string, number>;
     startClientY: number;
     lastClientY: number;
     pointerClientY: number;
+    activeRow: HTMLElement;
     startViewportTopBeforeMarkers: number;
     cardHeight: number;
     startScrollTop: number;
@@ -602,34 +646,37 @@ export function useDesktopFocusDrag(options: {
     startX: number;
     startY: number;
     startViewportTop: number;
+    activeRow: HTMLElement;
     cardHeight: number;
   } | null>(null);
 
   const getScrollEl = useEventCallback((): HTMLElement | null =>
     listRef.current?.querySelector<HTMLElement>(SCROLLPORT) ?? null);
 
-  const measureElements = useEventCallback((scrollEl: HTMLElement): DragMeasurementCache => {
+  const measureElements = useEventCallback((scrollEl: HTMLElement, dragIds: readonly string[]): DragMeasurementCache => {
     const scrollRect = scrollEl.getBoundingClientRect();
     const scrollTop = scrollEl.scrollTop;
-    const toRange = (el: Element | null, appliedShift = 0): FocusDragSectionRange | null => {
+    const toRange = (el: Element | null): FocusDragSectionRange | null => {
       if (!(el instanceof HTMLElement)) return null;
       const r = el.getBoundingClientRect();
       if (r.height <= 0 && el.dataset.focusDragBoundary !== 'attention') return null;
-      const top = r.top - appliedShift - scrollRect.top + scrollTop;
+      const top = r.top - scrollRect.top + scrollTop;
       return { top, bottom: top + Math.max(1, r.height) };
     };
+    const { pinnedIds, attentionIds } = latestDataRef.current;
+    const sortableIds = new Set([...pinnedIds, ...attentionIds]);
+    const rows = new Map<string, HTMLElement>();
     const rowById = new Map<string, FocusDragSlotRect>();
     for (const el of scrollEl.querySelectorAll<HTMLElement>(FOCUS_ROW)) {
       const id = el.dataset.chatId;
-      if (!id) continue;
+      if (!id || !sortableIds.has(id)) continue;
       const r = el.getBoundingClientRect();
       if (r.height <= 0) continue;
-      const appliedShift = Number(el.dataset.dragShiftY || '0') || 0;
-      const top = r.top - appliedShift - scrollRect.top + scrollTop;
+      rows.set(id, el);
+      const top = r.top - scrollRect.top + scrollTop;
       const bottom = top + r.height;
       rowById.set(id, { id, top, bottom, height: r.height, midY: (top + bottom) / 2 });
     }
-    const { pinnedIds, attentionIds } = latestDataRef.current;
     const pinnedSlots = pinnedIds.map(id => rowById.get(id)).filter((s): s is FocusDragSlotRect => Boolean(s));
     const attentionSlots = attentionIds.map(id => rowById.get(id)).filter((s): s is FocusDragSlotRect => Boolean(s));
     let rowGap = 4;
@@ -642,9 +689,8 @@ export function useDesktopFocusDrag(options: {
     }
 
     const activeBoundaryEl = scrollEl.querySelector<HTMLElement>('[data-focus-drag-boundary="attention"]');
-    const boundaryShiftApplied = Number(activeBoundaryEl?.dataset.dragShiftY || '0') || 0;
     const pinnedBoundary = toRange(scrollEl.querySelector('[data-focus-drag-boundary="pinned"]'));
-    const activeBoundary = toRange(activeBoundaryEl, boundaryShiftApplied);
+    const activeBoundary = toRange(activeBoundaryEl);
     const attentionPlaceholder = toRange(scrollEl.querySelector('[data-focus-section-placeholder="attention"]'));
     const workingRange = toRange(scrollEl.querySelector('[data-focus-shelf="working"]'));
     const snoozedRange = toRange(scrollEl.querySelector('[data-focus-shelf="snoozed"]'));
@@ -658,6 +704,8 @@ export function useDesktopFocusDrag(options: {
       folderTargets.push({ key, top, bottom: top + r.height });
     }
     return {
+      rows, divider: activeBoundaryEl,
+      siblings: getSiblingSlots({ pinnedSlots, attentionSlots }, dragIds),
       pinnedBoundary, activeBoundary, pinnedSlots, attentionSlots, attentionPlaceholder,
       workingRange, snoozedRange, settledRange, folderTargets, rowGap,
     };
@@ -666,8 +714,8 @@ export function useDesktopFocusDrag(options: {
   const applyFloatingTransform = useEventCallback((scrollEl: HTMLElement) => {
     const session = sessionRef.current;
     if (!session) return;
-    const rowEl = scrollEl.querySelector<HTMLElement>(`${FOCUS_ROW}[data-chat-id="${CSS.escape(session.activeId)}"]`);
-    if (!rowEl) return;
+    const rowEl = session.activeRow;
+    if (!rowEl.isConnected) return;
     const scrollDiff = scrollEl.scrollTop - session.startScrollTop;
     const rawDeltaY = (session.pointerClientY - session.startClientY) + scrollDiff + session.pickupOffsetY;
     const m = session.measurements;
@@ -681,34 +729,31 @@ export function useDesktopFocusDrag(options: {
     rowEl.style.transform = `translate3d(0, ${Math.round(clampedDelta)}px, 0)`;
   });
 
-  const evaluateTarget = useEventCallback((clientY: number) => {
+  const evaluateTarget = useEventCallback((clientY: number, scrollRect: DOMRect) => {
     const session = sessionRef.current;
-    const scrollEl = getScrollEl();
-    if (!session || !scrollEl) return;
+    if (!session) return;
+    const { scrollEl } = session;
     session.pointerClientY = clientY;
-    const m = session.measurements ?? measureElements(scrollEl);
+    const m = session.measurements ?? measureElements(scrollEl, session.dragIds);
     session.measurements = m;
-    const scrollRect = scrollEl.getBoundingClientRect();
-    const pointerScrollY = clientY - scrollRect.top + scrollEl.scrollTop;
-    const pointerDeltaY = (clientY - session.lastClientY) + (scrollEl.scrollTop - session.lastScrollTop);
+    const scrollTop = scrollEl.scrollTop;
+    const pointerScrollY = clientY - scrollRect.top + scrollTop;
+    const pointerDeltaY = (clientY - session.lastClientY) + (scrollTop - session.lastScrollTop);
     session.lastClientY = clientY;
-    session.lastScrollTop = scrollEl.scrollTop;
+    session.lastScrollTop = scrollTop;
 
     applyFloatingTransform(scrollEl);
 
-    const nextTarget = resolveFocusDragPlacement({
+    const nextTarget = resolveSiblingPlacement({
       pointerY: pointerScrollY,
       pointerDeltaY,
       sourceGroup: session.sourceGroup,
-      activeId: session.activeId,
-      dragIds: session.dragIds,
       canSettle: session.canSettle,
       canSnooze: session.canSnooze,
       previousTarget: session.target,
       pinnedBoundary: m.pinnedBoundary,
       activeBoundary: m.activeBoundary,
-      pinnedSlots: m.pinnedSlots,
-      attentionSlots: m.attentionSlots,
+      ...m.siblings,
       attentionPlaceholder: m.attentionPlaceholder,
       workingRange: m.workingRange,
       snoozedRange: m.snoozedRange,
@@ -717,25 +762,27 @@ export function useDesktopFocusDrag(options: {
       groupByProject: latestDataRef.current.groupByProject,
     });
 
-    const unchanged =
+    const sameDestination =
       nextTarget?.kind === session.target?.kind &&
       nextTarget?.group === session.target?.group &&
-      nextTarget?.insertIndex === session.target?.insertIndex &&
       nextTarget?.folderKey === session.target?.folderKey;
-    if (unchanged) return;
+    if (sameDestination && nextTarget?.insertIndex === session.target?.insertIndex) return;
 
     session.target = nextTarget;
-    const shifts = latestDataRef.current.groupByProject
-      ? { rowShifts: new Map<string, number>(), boundaryShift: 0 }
-      : computeFocusRowShifts({
-          pinnedSlots: m.pinnedSlots,
-          attentionSlots: m.attentionSlots,
-          activeBoundary: m.activeBoundary,
-          activeId: session.activeId,
-          dragIds: session.dragIds,
-          target: nextTarget,
-          rowGap: m.rowGap,
-        });
+    if (!latestDataRef.current.groupByProject) {
+      const { rowShifts, boundaryShift } = computeFocusRowShifts({
+        pinnedSlots: m.pinnedSlots,
+        attentionSlots: m.attentionSlots,
+        activeBoundary: m.activeBoundary,
+        activeId: session.activeId,
+        dragIds: session.dragIds,
+        target: nextTarget,
+        rowGap: m.rowGap,
+      });
+      projectDragOffsets(m, session.rowShifts, rowShifts, boundaryShift);
+      session.rowShifts = rowShifts;
+    }
+    if (sameDestination) return;
     const dropVerb = nextTarget
       ? resolveFocusDropVerb(session.sourceGroup, nextTarget.group, nextTarget.kind === 'folder')
       : null;
@@ -746,112 +793,86 @@ export function useDesktopFocusDrag(options: {
       sourceGroup: session.sourceGroup,
       target: nextTarget,
       dropVerb,
-      rowShifts: shifts.rowShifts,
-      boundaryShift: shifts.boundaryShift,
     });
   });
 
   useLayoutEffect(() => {
-    const scrollEl = getScrollEl();
-    if (!dragUi) {
-      if (scrollEl) {
-        for (const el of scrollEl.querySelectorAll<HTMLElement>(`${FOCUS_ROW}, [data-focus-drag-boundary]`)) {
-          if (el.dataset.dragging !== 'true' && !el.dataset.dragShiftY) {
-            el.style.transform = '';
-          }
-        }
-      }
-      return;
-    }
     const session = sessionRef.current;
-    if (!session || !scrollEl) return;
-    if (!session.pickupCompensated) {
-      session.pickupCompensated = true;
-      const rowEl = scrollEl.querySelector<HTMLElement>(`${FOCUS_ROW}[data-chat-id="${CSS.escape(session.activeId)}"]`);
-      if (rowEl) {
-        const currentRect = rowEl.getBoundingClientRect();
-        const layoutShiftFromBoundaries = currentRect.top - session.startViewportTopBeforeMarkers;
-        if (Math.abs(layoutShiftFromBoundaries) >= 1) {
-          const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-          const targetScroll = Math.max(0, Math.min(maxScroll, scrollEl.scrollTop + layoutShiftFromBoundaries));
-          const actualScrollDelta = targetScroll - scrollEl.scrollTop;
-          if (Math.abs(actualScrollDelta) >= 1) {
-            scrollEl.scrollTop = targetScroll;
-          }
-          const remainingShift = (rowEl.getBoundingClientRect().top) - session.startViewportTopBeforeMarkers;
-          session.pickupOffsetY = -remainingShift;
-          session.startScrollTop = scrollEl.scrollTop;
-          session.lastScrollTop = scrollEl.scrollTop;
-        }
-        session.activeRestTop = (rowEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top) + scrollEl.scrollTop;
-      }
-      session.measurements = measureElements(scrollEl);
-      applyFloatingTransform(scrollEl);
-    } else {
-      applyFloatingTransform(scrollEl);
-    }
-  });
+    if (!dragUi || !session || session.pickupCompensated) return;
+    const { scrollEl, activeRow } = session;
+    session.pickupCompensated = true;
+    // Measure once after the drag markers appear and selected siblings hide.
+    const rowTop = activeRow.getBoundingClientRect().top;
+    const layoutShift = rowTop - session.startViewportTopBeforeMarkers;
+    const before = scrollEl.scrollTop;
+    if (Math.abs(layoutShift) >= 1) scrollEl.scrollTop = before + layoutShift;
+    session.startScrollTop = scrollEl.scrollTop;
+    session.lastScrollTop = session.startScrollTop;
+    session.pickupOffsetY = session.startScrollTop - before - layoutShift;
+    session.activeRestTop = rowTop - scrollEl.getBoundingClientRect().top + before;
+    session.measurements = measureElements(scrollEl, session.dragIds);
+    applyFloatingTransform(scrollEl);
+  }, [applyFloatingTransform, dragUi, measureElements]);
 
   useLayoutEffect(() => {
-    if (!enabled) {
-      pendingRef.current = null;
-      if (sessionRef.current) {
-        if (sessionRef.current.rafId !== null) cancelAnimationFrame(sessionRef.current.rafId);
-        sessionRef.current = null;
-        setDragUi(null);
-      }
-      return;
-    }
+    if (!enabled) return;
 
     const stopSession = () => {
       pendingRef.current = null;
       const session = sessionRef.current;
-      if (session) {
-        if (session.rafId !== null) cancelAnimationFrame(session.rafId);
-        const scrollEl = getScrollEl();
-        if (scrollEl) {
-          for (const el of scrollEl.querySelectorAll<HTMLElement>(FOCUS_ROW)) {
-            el.style.transform = '';
-          }
-        }
-        sessionRef.current = null;
-        setDragUi(null);
+      if (!session) return;
+      if (session.rafId !== null) cancelAnimationFrame(session.rafId);
+      session.scrollEl.removeEventListener('scroll', scheduleDragFrame);
+      session.activeRow.style.transform = '';
+      if (session.measurements) {
+        projectDragOffsets(session.measurements, session.rowShifts, new Map(), 0);
       }
+      sessionRef.current = null;
+      setDragUi(null);
     };
 
-    const startAutoScrollLoop = () => {
-      const step = () => {
-        const session = sessionRef.current;
-        const scrollEl = getScrollEl();
-        if (!session || !scrollEl) return;
+    const scheduleDragFrame = () => {
+      const session = sessionRef.current;
+      if (!session || session.rafId !== null) return;
+      session.rafId = requestAnimationFrame(() => {
+        if (sessionRef.current !== session) return;
+        session.rafId = null;
+        const { scrollEl, activeRow } = session;
+        if (!scrollEl.isConnected || !activeRow.isConnected) {
+          stopSession();
+          return;
+        }
+        if (!session.pickupCompensated) {
+          scheduleDragFrame();
+          return;
+        }
+
         const rect = scrollEl.getBoundingClientRect();
         const y = session.pointerClientY;
+        const before = scrollEl.scrollTop;
         let speed = 0;
-        if (y < rect.top + AUTO_SCROLL_EDGE_PX && scrollEl.scrollTop > 0) {
+        if (y < rect.top + AUTO_SCROLL_EDGE_PX && before > 0) {
           const ratio = Math.min(1, Math.max(0, (rect.top + AUTO_SCROLL_EDGE_PX - y) / AUTO_SCROLL_EDGE_PX));
           speed = -Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX_STEP_PX));
         } else if (y > rect.bottom - AUTO_SCROLL_EDGE_PX) {
           const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
-          if (scrollEl.scrollTop < maxScrollTop) {
+          if (before < maxScrollTop) {
             const ratio = Math.min(1, Math.max(0, (y - (rect.bottom - AUTO_SCROLL_EDGE_PX)) / AUTO_SCROLL_EDGE_PX));
             speed = Math.max(2, Math.round(ratio * AUTO_SCROLL_MAX_STEP_PX));
           }
         }
-        if (speed !== 0) {
-          scrollEl.scrollTop += speed;
-          evaluateTarget(session.pointerClientY);
-        }
-        session.rafId = requestAnimationFrame(step);
-      };
-      if (sessionRef.current) {
-        sessionRef.current.rafId = requestAnimationFrame(step);
-      }
+        if (speed !== 0) scrollEl.scrollTop = before + speed;
+        evaluateTarget(y, rect);
+        if (session.lastScrollTop !== before) scheduleDragFrame();
+      });
     };
 
     const onPointerMove = (event: globalThis.PointerEvent) => {
       const activeSession = sessionRef.current;
       if (activeSession && activeSession.pointerId === event.pointerId) {
-        evaluateTarget(event.clientY);
+        if (activeSession.pointerClientY === event.clientY) return;
+        activeSession.pointerClientY = event.clientY;
+        scheduleDragFrame();
         return;
       }
       const pending = pendingRef.current;
@@ -873,12 +894,15 @@ export function useDesktopFocusDrag(options: {
       }
       const canSettle = dragIds.some(id => settleEligibleIds.has(id));
       const canSnooze = dragIds.some(id => snoozeEligibleIds.has(id));
-      const measurementsBefore = measureElements(scrollEl);
-      const activeIdx = pending.sourceGroup === 'pinned'
-        ? Math.max(0, measurementsBefore.pinnedSlots.filter(s => !dragIds.includes(s.id) || s.id === pending.chatId).findIndex(s => s.id === pending.chatId))
-        : pending.sourceGroup === 'attention'
-          ? Math.max(0, measurementsBefore.attentionSlots.filter(s => !dragIds.includes(s.id) || s.id === pending.chatId).findIndex(s => s.id === pending.chatId))
-          : 0;
+      const { activeRow } = pending;
+      if (!scrollEl.contains(activeRow)) {
+        pendingRef.current = null;
+        return;
+      }
+      const { pinnedIds, attentionIds } = latestDataRef.current;
+      const sourceIds = pending.sourceGroup === 'pinned' ? pinnedIds : attentionIds;
+      const moving = new Set(dragIds);
+      const activeIdx = Math.max(0, sourceIds.filter(id => id === pending.chatId || !moving.has(id)).indexOf(pending.chatId));
       const initialTarget: FocusDragTarget | null =
         pending.sourceGroup === 'pinned' || pending.sourceGroup === 'attention'
           ? { kind: 'order', group: pending.sourceGroup, insertIndex: activeIdx }
@@ -892,10 +916,12 @@ export function useDesktopFocusDrag(options: {
         canSettle,
         canSnooze,
         pointerId: pending.pointerId,
-        startClientX: pending.startX,
+        scrollEl,
+        rowShifts: new Map(),
         startClientY: pending.startY,
-        lastClientY: event.clientY,
+        lastClientY: pending.startY,
         pointerClientY: event.clientY,
+        activeRow,
         startViewportTopBeforeMarkers: pending.startViewportTop,
         cardHeight: pending.cardHeight,
         startScrollTop: scrollEl.scrollTop,
@@ -913,10 +939,9 @@ export function useDesktopFocusDrag(options: {
         sourceGroup: pending.sourceGroup,
         target: initialTarget,
         dropVerb: null,
-        rowShifts: new Map(),
-        boundaryShift: 0,
       });
-      startAutoScrollLoop();
+      scrollEl.addEventListener('scroll', scheduleDragFrame, { passive: true });
+      scheduleDragFrame();
     };
 
     const onPointerUp = (event: globalThis.PointerEvent) => {
@@ -925,6 +950,12 @@ export function useDesktopFocusDrag(options: {
       }
       const session = sessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
+      if (!session.activeRow.isConnected || !session.scrollEl.isConnected) {
+        stopSession();
+        return;
+      }
+      // The release can arrive before the last scheduled frame.
+      evaluateTarget(event.clientY, session.scrollEl.getBoundingClientRect());
       skipClickUntilRef.current = performance.now() + 200;
       const commitTarget = session.target;
       const commitIds = session.dragIds;
@@ -969,7 +1000,7 @@ export function useDesktopFocusDrag(options: {
       window.removeEventListener('blur', onWindowBlur);
       stopSession();
     };
-  }, [enabled, evaluateTarget, getScrollEl, groupByProject, listRef, measureElements, onBeforeCommitRef, onCommitRef]);
+  }, [enabled, evaluateTarget, getScrollEl, groupByProject, listRef, onBeforeCommitRef, onCommitRef]);
 
   const start = (event: ReactPointerEvent<HTMLElement>, chatId: string, sourceGroup: FocusGroup | undefined) => {
     if (!enabled || !sourceGroup || sourceGroup === 'working') return;
@@ -985,6 +1016,7 @@ export function useDesktopFocusDrag(options: {
       startX: event.clientX,
       startY: event.clientY,
       startViewportTop: rect.top,
+      activeRow: event.currentTarget,
       cardHeight: rect.height,
     };
   };
@@ -995,27 +1027,7 @@ export function useDesktopFocusDrag(options: {
     return true;
   };
 
-  const getRowShift = (chatId: string): number => dragUi?.rowShifts.get(chatId) ?? 0;
-
-  const getRowDragStyle = (chatId: string): CSSProperties | undefined => {
-    if (!dragUi || dragUi.activeId === chatId) return undefined;
-    const shift = dragUi.rowShifts.get(chatId);
-    return shift ? { transform: `translate3d(0, ${shift}px, 0)` } : undefined;
-  };
-
-  const getBoundaryDragStyle = (): CSSProperties | undefined => {
-    if (!dragUi || !dragUi.boundaryShift) return undefined;
-    return { transform: `translate3d(0, ${dragUi.boundaryShift}px, 0)` };
-  };
-
-  return {
-    ui: enabled ? dragUi : null,
-    start,
-    suppressClick,
-    getRowShift,
-    getRowDragStyle,
-    getBoundaryDragStyle,
-  };
+  return { ui: enabled ? dragUi : null, start, suppressClick };
 }
 
 export type FocusSweepAction = 'settle' | 'unsettle' | 'unsnooze';

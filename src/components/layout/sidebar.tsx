@@ -519,11 +519,13 @@ const lightweightSidebarCss = `
   .eterx-sidebar-focus-scroll[data-focus-dragging="true"] {
     cursor: grabbing;
     user-select: none;
+    overflow-anchor: none;
+    --focus-slide: transform 125ms cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
   .eterx-sidebar-focus-scroll[data-focus-dragging="true"] .eterx-sidebar-focus-row {
     content-visibility: visible;
-    transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease;
+    transition: var(--focus-slide), opacity 140ms ease;
   }
 
   .eterx-sidebar-focus-scroll[data-focus-dragging="true"] .eterx-sidebar-focus-row:not([data-dragging="true"]):hover {
@@ -569,7 +571,7 @@ const lightweightSidebarCss = `
     letter-spacing: 0.02em;
     color: color-mix(in srgb, var(--sidebar-muted-text) 78%, transparent);
     user-select: none;
-    transition: transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), color 120ms ease;
+    transition: var(--focus-slide, transform 0s), color 120ms ease;
   }
 
   .eterx-focus-drag-boundary::after {
@@ -3857,8 +3859,6 @@ export const Sidebar = React.memo<SidebarProps>(
             data-visible={isFocusDragging ? 'true' : undefined}
             data-pinned-divider={!isFocusDragging && showPinnedDivider ? 'true' : undefined}
             data-drop-active={isFocusDragging && focusDrag.ui?.target?.kind === 'order' && focusDrag.ui.target.group === 'attention' ? 'true' : undefined}
-            data-drag-shift-y={isFocusDragging && focusDrag.ui?.boundaryShift ? focusDrag.ui.boundaryShift : undefined}
-            style={isFocusDragging ? focusDrag.getBoundaryDragStyle() : undefined}
           >
             {isFocusDragging && <span>Active</span>}
           </div>
@@ -4221,7 +4221,6 @@ export const Sidebar = React.memo<SidebarProps>(
                     const isFocusMultiSelected = desktopFocus && !isSelectMode && focusSelectedIds.has(chat.id);
                     const isDraggedLead = desktopFocus && focusDrag.ui?.activeId === chat.id;
                     const isDraggedSecondary = desktopFocus && Boolean(focusDrag.ui && focusDrag.ui.activeId !== chat.id && focusDrag.ui.dragIds.includes(chat.id));
-                    const rowShiftY = desktopFocus ? focusDrag.getRowShift(chat.id) : 0;
                     const rowDropPosition = desktopFocus && focusFileDropId === chat.id ? 'inside' : undefined;
                     const row = (
                       <div
@@ -4231,7 +4230,6 @@ export const Sidebar = React.memo<SidebarProps>(
                         aria-label={`Open chat ${ chat.title }${ focusChat?.status ? ', ' + focusChat.status : isWorking ? ', working' : hasUnread ? ', unread agent update' : '' }`}
                         aria-describedby={!focusMode && !isSelectMode ? statusId : undefined}
                         aria-pressed={isSelectMode ? isSelected : undefined}
-                        style={desktopFocus ? focusDrag.getRowDragStyle(chat.id) : undefined}
                         onPointerDown={(e) => {
                           if (isSelectMode) {
                             e.preventDefault();
@@ -4303,7 +4301,6 @@ export const Sidebar = React.memo<SidebarProps>(
                         data-multi-selected={isFocusMultiSelected ? 'true' : undefined}
                         data-dragging={isDraggedLead ? 'true' : undefined}
                         data-drag-secondary={isDraggedSecondary ? 'true' : undefined}
-                        data-drag-shift-y={rowShiftY ? rowShiftY : undefined}
                         data-drop-position={rowDropPosition}
                         data-focus-status={focusStatus}
                         data-title-pending={desktopFocus && isWorking && chat.titleState === 'temporary' || undefined}
