@@ -374,7 +374,7 @@
     margin-left: 0 !important;
     padding-left: 8px !important;
     padding-right: 0 !important;
-    padding-bottom: 0 !important;
+    padding-bottom: 1px !important;
   }
 
   @media (min-width: 960px) {
@@ -524,6 +524,7 @@
     height: var(--eterx-main-header-height);
     background: color-mix(in srgb, var(--background) 96%, var(--sidebar-bg) 4%);
     border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
     color: var(--foreground);
   }
 
@@ -7959,10 +7960,10 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   transform: translateZ(0);
 }
 
-/* Main panel — isolated paint boundary */
+/* Main panel — keep layout/style isolation without forcing a separate GPU
+   transform layer so fractional-DPI rounding stays aligned with the shell. */
 .eterx-main-panel {
   contain: layout style;
-  transform: translateZ(0);
 }
 
 /* Composer surface — isolated so typing doesn't repaint the feed */
@@ -12077,12 +12078,19 @@ body.eterx-gateway-view section.mt-8 > main {
      row, which otherwise masks the border only beneath the caption buttons
      and leaves the broken line visible in the renderer-owned area. */
   padding-top: calc(var(--eterx-shell-topbar-height) + 1px);
+  padding-bottom: 1px;
+  /* Let each child panel own its overflow clip so subpixel rounding on the
+     right shell boundary cannot shave off the right-side border. */
+  overflow: visible;
 }
 
 .eterx-workspace-shell > .eterx-main-panel {
-  border-top: 1px solid var(--eterx-main-panel-border) !important;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--eterx-main-panel-border) !important;
   border-radius: var(--eterx-main-panel-left-radius) var(--eterx-main-panel-radius)
     var(--eterx-main-panel-radius) var(--eterx-main-panel-left-radius);
+  background-clip: padding-box;
 }
 
 .eterx-workspace-shell > .eterx-main-panel::after {
