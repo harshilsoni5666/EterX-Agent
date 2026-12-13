@@ -103,7 +103,7 @@ import {
   Users,
   ArrowDownToLine,
   ArrowUp,
-  Smartphone,
+  MonitorSmartphone,
   PanelRight,
   Sun,
   Moon,
@@ -591,7 +591,7 @@ const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'browser', label: 'External service', icon: Globe },
   { id: 'computer', label: 'Computer use', icon: LaptopMinimal },
   { id: 'updates', label: 'Updates', icon: RefreshCw },
-  { id: 'remote', label: 'Remote', icon: Smartphone },
+  { id: 'remote', label: 'Remote', icon: MonitorSmartphone },
 ];
 
 type LegacyTab = 'agent' | 'advanced' | 'account' | 'models';

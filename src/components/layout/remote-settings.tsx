@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Check, Cloud, ExternalLink, LoaderCircle, Network, QrCode, Smartphone } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import * as Select from '@radix-ui/react-select';
+import { Check, ChevronRight, Cloud, ExternalLink, Globe, LoaderCircle, Network, QrCode, Smartphone, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import styles from './remote-settings.module.css';
+import panel from './settings-panel.module.css';
 
 type Zone = { id: string; name: string };
 type State = {
@@ -19,6 +21,87 @@ type Bridge = {
 };
 const desktop = () => (window as unknown as { electronAPI?: Bridge }).electronAPI;
 const explain = (e: unknown) => e instanceof Error ? e.message.replace(/^Error invoking remote method .*?Error: /, '') : 'Could not reach the desktop.';
+
+function RemoteSelect({ label, value, options, disabled, placeholder, onChange }: {
+  label: string;
+  value: string;
+  options: { value: string; name: string; address?: string }[];
+  disabled: boolean;
+  placeholder?: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return <div className={styles.field}>
+    <label htmlFor={id} className={label === 'Domain' ? 'sr-only' : undefined}>{label}</label>
+    <Select.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
+      <Select.Trigger id={id} className={`${panel.selectTrigger} ${styles.trigger}`}>
+        <Select.Value placeholder={placeholder} />
+        <Select.Icon asChild><ChevronRight className={panel.selectChevron} /></Select.Icon>
+      </Select.Trigger>
+      <Select.Content position="popper" sideOffset={6} collisionPadding={12} className={`${panel.menuSurface} ${styles.menu}`}>
+        <Select.Viewport className={styles.viewport}>
+          {options.map(option => {
+            const Icon = !option.address ? Globe : /wi-?fi|wlan/i.test(option.name) ? Wifi : Network;
+            return <Select.Item key={option.value} value={option.value} data-active={option.value === value}
+              className={`${panel.selectOption} ${styles.option}`}>
+              <Select.ItemText>
+                <span className={styles.value}>
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{option.name}</span>
+                  {option.address && <span className={styles.address}>{option.address}</span>}
+                </span>
+              </Select.ItemText>
+              <Select.ItemIndicator asChild><Check className={panel.selectCheck} /></Select.ItemIndicator>
+            </Select.Item>;
+          })}
+        </Select.Viewport>
+      </Select.Content>
+    </Select.Root>
+  </div>;
+}
+
+function PairPhone({ pairing, onAction }: {
+  pairing: NonNullable<State['pairing']>;
+  onAction: (action: 'pair' | 'cancel') => void;
+}) {
+  const [copied, setCopied] = useState('');
+  const [failed, setFailed] = useState(false);
+  const params = new URL(pairing.uri).searchParams;
+  const address = params.get('host') ?? '';
+  const code = params.get('code') ?? '';
+  const seconds = Math.max(0, Math.ceil((pairing.expires - Date.now()) / 1000));
+  async function copy(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+      setFailed(false);
+    } catch { setFailed(true); }
+  }
+  const copyButton = (label: string, value: string) => (
+    <button disabled={!seconds || !value} onClick={() => void copy(label, value)}>
+      {copied === label ? <><Check size={14}/>Copied {label}</> : 'Copy ' + label}
+    </button>
+  );
+  return <div className={styles.pair}>
+    <QRCodeSVG value={pairing.uri} size={184} marginSize={4} level="M" title="One-time EterX pairing code"/>
+    <div className={styles.stack}>
+      <strong>Pair your phone</strong>
+      <p>In EterX Remote, tap Add computer, then Tap to scan. Check that the address matches before you pair.</p>
+      <small>Single use · expires in {Math.floor(seconds / 60)}m {seconds % 60}s</small>
+      {copyButton('pairing link', pairing.uri)}
+      <details>
+        <summary>Enter the address and code manually</summary>
+        <div className={styles.stack}>
+          <div>Address<code>{address}</code></div>
+          <div>One-time code<code>{code}</code></div>
+          <div className={styles.row}>{copyButton('address', address)}{copyButton('code', code)}</div>
+        </div>
+      </details>
+      {failed && <p role="alert" className={styles.danger}>Clipboard unavailable. Scan the QR code or enter the details above.</p>}
+      <div className={styles.row}><button onClick={() => onAction('pair')}>New code</button><button onClick={() => onAction('cancel')}>Cancel</button></div>
+    </div>
+  </div>;
+}
 
 export function RemoteSettings() {
   const [state, setState] = useState<State>();
@@ -58,13 +141,13 @@ export function RemoteSettings() {
     try {
       const next = await call({ action, ...fields });
       setState(next);
-      if (next.zones) { setZones(next.zones); setZone(next.zones[0].id); }
+      if (next.zones) { setZones(next.zones); setZone(next.zones[0]?.id ?? ''); }
       if (action === 'enable' || action === 'disable' || action === 'cancel') setZones([]);
       setToken('');
     } catch (e) { setFailure(explain(e)); }
     finally { pending.current++; setBusy(''); }
   }
-  const network = address || state?.interfaces[0]?.address || '';
+  const network = (address ? state?.interfaces.find(n => n.address === address) : state?.interfaces[0])?.address ?? '';
   const cloud = method === 'cloudflare';
   const locked = !!busy || !!state?.stage;
   const phase = state?.online ? 2 : locked || state?.configured || zones.length ? 1 : 0;
@@ -101,21 +184,17 @@ export function RemoteSettings() {
         </button>)}
       </div>
       {!cloud ? <>
-        <label>Network
-          <select value={network} onChange={e => setAddress(e.target.value)}>
-            {!network && <option value="">Join a private network first</option>}
-            {state.interfaces.map(n => <option key={n.address} value={n.address}>{n.name} · {n.address}</option>)}
-          </select>
-        </label>
+        <RemoteSelect label="Network" value={network} onChange={setAddress} disabled={locked}
+          placeholder={state.interfaces.length ? 'Choose a network' : 'Join a private network first'}
+          options={state.interfaces.map(n => ({ ...n, value: n.address }))} />
         <p>Local mode uses HTTP. Choose an encrypted VPN for privacy on shared networks.</p>
       </> : !zones.length ? tokenInput : <>
         <label>Hostname</label>
         <div className={styles.row}>
           <input aria-label="Subdomain" value={prefix} maxLength={63} onChange={e => setPrefix(e.target.value)}/>
           <span>.</span>
-          <select aria-label="Domain" value={zone} onChange={e => setZone(e.target.value)}>
-            {zones.map(z => <option key={z.id} value={z.id}>{z.name}</option>)}
-          </select>
+          <RemoteSelect label="Domain" value={zone} onChange={setZone} disabled={locked}
+            options={zones.map(z => ({ name: z.name, value: z.id }))} />
           <button onClick={() => void act('cancel')}>Change account</button>
         </div>
         <p>EterX will install cloudflared on this computer and create a tunnel and DNS record in your account.</p>
@@ -139,16 +218,7 @@ export function RemoteSettings() {
         {state.method === 'cloudflare' && <details><summary>Replace Cloudflare token</summary>{tokenInput}</details>}
         <button onClick={() => void act('retry', { token })}>{state.disabling ? 'Retry cleanup' : 'Reconnect'}</button>
       </div>}
-      {state.pairing && <div className={styles.pair}>
-        <QRCodeSVG value={state.pairing.uri} size={184} marginSize={4} level="M" title="One-time pairing code"/>
-        <div className={styles.stack}>
-          <strong>Pair your phone</strong>
-          <p>Open EterX Remote, choose Add computer, then Scan QR. Confirm the address on your phone.</p>
-          <small>Single use · expires in {Math.max(0, Math.ceil((state.pairing.expires - Date.now()) / 1000))}s</small>
-          <button onClick={() => void navigator.clipboard.writeText(state.pairing!.uri).catch(() => setFailure('Could not copy the pairing link. Scan the QR code instead.'))}>Copy pairing link</button>
-          <div className={styles.row}><button onClick={() => void act('pair')}>New code</button><button onClick={() => void act('cancel')}>Cancel</button></div>
-        </div>
-      </div>}
+      {state.pairing && <PairPhone key={state.pairing.expires} pairing={state.pairing} onAction={action => void act(action)}/>}
       <h3>Paired phones</h3>
       {!state.devices.length && <p>No phones paired yet.</p>}
       <div className={styles.group}>{state.devices.map(d => <div key={d.id} className={styles.item}>
