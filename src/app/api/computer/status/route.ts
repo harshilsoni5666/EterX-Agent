@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     if (body?.action === 'start') {
       const status = await ensureCuaDriverDaemon(true);
-      if (!status.daemonRunning) return NextResponse.json({ success: false, error: status.message, driver: status }, { status: 409, headers });
+      if (!status.daemonRunning) return NextResponse.json({ success: false, error: status.message, platform: process.platform, driver: status }, { status: 409, headers });
     } else if (body?.action === 'permissions' && process.platform === 'darwin') {
       // Only this explicit settings button asks the OS to show permission UI.
       await runCua(['permissions', 'grant'], 15_000);
@@ -28,7 +28,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unknown desktop setup action.' }, { status: 400, headers });
     }
     const driver = await getCuaDriverStatus(true);
-    return NextResponse.json({ success: true, driver, message: body.action === 'permissions'
+    return NextResponse.json({ success: true, platform: process.platform, driver, message: body.action === 'permissions'
       ? 'Enable CuaDriver in macOS Accessibility and Screen Recording, then refresh status.'
       : driver.message }, { headers });
   } catch (error: any) {
