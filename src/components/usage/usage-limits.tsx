@@ -397,33 +397,40 @@ function AntigravityAccountUsage({
   );
 }
 
+export function connectedAntigravityAccounts(
+  desktop: RemoteLimitsPayload['antigravity'],
+  remote: RemoteLimitsPayload['antigravity'],
+) {
+  // The desktop connection owns sign-in state. A slower usage response can only
+  // contribute a newer reading for the same connected profile.
+  const source = desktop ?? remote;
+  if (!source?.version) return [];
+  return source.accounts.filter(account => account.connected).map(account => {
+    const limits = remote?.accounts.find(candidate => candidate.connected && candidate.id === account.id)?.limits;
+    return limits && (!account.limits || limits.checkedAt > account.limits.checkedAt)
+      ? { ...account, limits }
+      : account;
+  }).sort((a, b) => Number(b.id === source.activeAccountId) - Number(a.id === source.activeAccountId));
+}
+
 function AntigravityLimits({
-  remoteAccounts,
+  accounts,
+  activeAccountId,
   mode,
   now,
   refreshing,
   onRefreshAll,
   onManage,
 }: {
-  remoteAccounts?: AntigravityAccount[];
+  accounts: AntigravityAccount[];
+  activeAccountId: string | null;
   mode: QuotaDisplayMode;
   now: number;
   refreshing: boolean;
   onRefreshAll: () => void;
   onManage: () => void;
 }) {
-  const state = useAntigravity();
   const [accountRefreshing, setAccountRefreshing] = useState<string | null>(null);
-  const accounts = useMemo(() => {
-    const base = state?.version ? state.accounts.filter(account => account.connected) : [];
-    const fallback = (remoteAccounts ?? []).filter(account => account.connected);
-    const list = base.length ? base : fallback;
-    return list.map(account => {
-      if (account.limits) return account;
-      const matched = fallback.find(candidate => candidate.id === account.id);
-      return matched?.limits ? { ...account, limits: matched.limits, limit: account.limit ?? matched.limit } : account;
-    });
-  }, [remoteAccounts, state]);
 
   return (
     <section className={styles.limitPanel} aria-label="Antigravity account limits">
@@ -464,15 +471,16 @@ function AntigravityLimits({
             <AntigravityAccountUsage
               key={account.id}
               account={account}
-              active={account.id === (state?.activeAccountId ?? null)}
+              active={account.id === activeAccountId}
               mode={mode}
               now={now}
               refreshing={refreshing || accountRefreshing === account.id}
               onRefresh={() => {
                 setAccountRefreshing(account.id);
-                void requestAntigravity('refresh-usage', { accountId: account.id }).finally(() =>
-                  setAccountRefreshing(current => (current === account.id ? null : current)),
-                );
+                void requestAntigravity('refresh-usage', { accountId: account.id })
+                  .catch(() => null)
+                  .then(result => { if (!result) onRefreshAll(); })
+                  .finally(() => setAccountRefreshing(current => (current === account.id ? null : current)));
               }}
             />
           ))}
@@ -652,6 +660,10 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
   const [mode, setMode] = useState<QuotaDisplayMode>('remaining');
   const [remote, setRemote] = useState<RemoteLimitsPayload | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const antigravityAccounts = useMemo(
+    () => connectedAntigravityAccounts(antigravity, remote?.antigravity ?? null),
+    [antigravity, remote?.antigravity],
+  );
 
   const loadRemoteLimits = useCallback(async (force = false) => {
     try {
@@ -661,7 +673,7 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
       });
       if (!response.ok) return;
       const data = (await response.json()) as RemoteLimitsPayload;
-      setRemote(data);
+      setRemote(previous => previous && previous.updatedAt > data.updatedAt ? previous : data);
       setNow(Date.now());
     } catch {
       // Keep last known local state on transient read failure.
@@ -731,32 +743,33 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
         if (window.resetsAt && window.resetsAt > now) timestamps.push(window.resetsAt);
       }
     }
-    for (const account of antigravity?.accounts ?? []) {
+    for (const account of antigravityAccounts) {
       if (account.limit?.retryAt && account.limit.retryAt > now) timestamps.push(account.limit.retryAt);
       for (const window of account.limits?.windows ?? []) {
         if (window.resetsAt && window.resetsAt > now) timestamps.push(window.resetsAt);
       }
     }
     return timestamps.length ? Math.min(...timestamps) : Infinity;
-  }, [antigravity?.accounts, now, rows]);
+  }, [antigravityAccounts, now, rows]);
 
   useEffect(() => {
     const hasResetCountdown = Number.isFinite(nextTickAt);
     const delayMs = hasResetCountdown
       ? Math.min(30_000, Math.max(1_000, nextTickAt - Date.now() + 150))
       : 60_000;
-    const timeout = window.setTimeout(() => setNow(Date.now()), delayMs);
+    const timeout = window.setTimeout(() => {
+      const time = Date.now();
+      setNow(time);
+      if (time >= nextTickAt) void loadRemoteLimits(true);
+    }, delayMs);
     return () => window.clearTimeout(timeout);
-  }, [nextTickAt, now]);
+  }, [loadRemoteLimits, nextTickAt, now]);
 
   const handleRefreshAll = useCallback(async () => {
     if (refreshingAll) return;
     setRefreshingAll(true);
     try {
-      await Promise.allSettled([
-        loadRemoteLimits(true),
-        requestAntigravity('refresh-usage'),
-      ]);
+      await loadRemoteLimits(true);
     } finally {
       setRefreshingAll(false);
     }
@@ -776,11 +789,11 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
       const retry = row.usage?.retryAt && row.usage.retryAt > now;
       if (retry || (row.usage && row.usage.status !== 'completed')) count++;
     }
-    for (const account of antigravity?.accounts ?? []) {
+    for (const account of antigravityAccounts) {
       if (account.connected && (account.limit?.retryAt ?? 0) > now) count++;
     }
     return count;
-  }, [antigravity?.accounts, now, rows]);
+  }, [antigravityAccounts, now, rows]);
 
   const updatedMeta = observedTime(remote?.updatedAt);
 
@@ -789,7 +802,7 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
       <div className={styles.limitToolbar}>
         <div className={styles.limitToolbarStats}>
           <span className={styles.limitPill}>
-            {exactCount(connectedCount + (antigravity?.accounts.filter(a => a.connected).length ?? 0))} active accounts
+            {exactCount(connectedCount + antigravityAccounts.length)} active accounts
           </span>
           {activeAlertCount > 0 && (
             <span className={styles.limitPill} data-tone="warning">
@@ -967,7 +980,8 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
       </section>
 
       <AntigravityLimits
-        remoteAccounts={remote?.antigravity?.accounts}
+        accounts={antigravityAccounts}
+        activeAccountId={(antigravity ?? remote?.antigravity)?.activeAccountId ?? null}
         mode={mode}
         now={now}
         refreshing={refreshingAll}

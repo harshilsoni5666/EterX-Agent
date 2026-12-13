@@ -18,6 +18,7 @@ moduleLoader._extensions['.css'] = module => {
 
 async function main() {
   const {
+    connectedAntigravityAccounts,
     GroupedQuotaWindows,
     PooledSummaryStrip,
     QuotaWindowRow,
@@ -26,6 +27,26 @@ async function main() {
   } = await import('../src/components/usage/usage-limits');
 
   const now = 1_750_000_000_000;
+
+  // A refresh can finish before the desktop watcher delivers its next state.
+  {
+    const account = { id: 'a', label: 'A', connected: true, runningTurns: 0, lastTurn: null };
+    const stale = { status: 'unavailable' as const, checkedAt: now - 1, windows: [] };
+    const fresh = { status: 'ready' as const, checkedAt: now, windows: [
+      { id: 'gemini-5h', label: '5-hour', kind: 'session' as const, usedPercent: 50 },
+    ] };
+    const desktop = { version: '1.5.30', activeAccountId: 'b', accounts: [
+      { ...account, limits: stale }, { ...account, id: 'b' },
+    ] };
+    const remote = { ...desktop, accounts: [{ ...account, limits: fresh }] };
+    const accounts = connectedAntigravityAccounts(desktop, remote);
+    assert.deepEqual(accounts.map(item => item.id), ['b', 'a']);
+    assert.equal(accounts[0].limits, undefined);
+    assert.equal(accounts[1].limits, fresh);
+    assert.equal(connectedAntigravityAccounts(remote, desktop)[0].limits, fresh);
+    assert.equal(connectedAntigravityAccounts(null, remote)[0].limits, fresh);
+    assert.deepEqual(connectedAntigravityAccounts({ ...desktop, accounts: [] }, remote), []);
+  }
 
   // 1. QuotaWindowRow renders remaining-first view, used breakdown, pace chip/tick, and reset countdown.
   {

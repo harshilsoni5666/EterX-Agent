@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { rejectCrossOrigin } from '../../agent/_shared';
-import { antigravityAction, probeConnectedAntigravityUsage } from '../../../../lib/agent/antigravity/provider';
+import { probeConnectedAntigravityUsage } from '../../../../lib/agent/antigravity/provider';
 import { refreshNativeUsageLimits } from '../../../../lib/agent/native-provider/accounts';
 import { readLocalCodexUsageLimits } from '../../../../lib/usage/codex-limits';
 
@@ -11,10 +11,7 @@ const headers = { 'Cache-Control': 'no-store' };
 async function collectProviderLimits(force: boolean, signal: AbortSignal) {
   const [codex, antigravity, native] = await Promise.all([
     readLocalCodexUsageLimits({ force, signal }).catch(() => null),
-    (force
-      ? probeConnectedAntigravityUsage(true, undefined, signal)
-      : antigravityAction({ action: 'state' }, signal)
-    ).catch(() => null),
+    probeConnectedAntigravityUsage(force, undefined, signal).catch(() => null),
     (force ? refreshNativeUsageLimits(signal) : Promise.resolve(null)).catch(() => null),
   ]);
 
