@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { syncSidebarTitleOverflows } from '../src/lib/sidebar-navigation';
+import { CHAT_MENU_GAP, CHAT_MENU_INSET, CHAT_SUBMENU_WIDTH, getChatSubmenuPlacement } from '../src/lib/sidebar-pointer';
 
 const rootDir = process.cwd();
 const css = fs.readFileSync(path.join(rootDir, 'src/components/layout/sidebar-navigation.module.css'), 'utf8');
@@ -99,5 +100,29 @@ assert.match(css, /\.showMore\s*\{[\s\S]*?border-radius:\s*7px;[\s\S]*?backgroun
 assert.match(css, /\.chatStatus\s*\{[\s\S]*?min-width:\s*24px;[\s\S]*?min-height:\s*24px;[\s\S]*?justify-content:\s*center;/);
 assert.match(sidebarTsx, /<span className=\{sidebarStyles\.chatStatus\} aria-hidden="true">\s*\{isWorking \? <SidebarLoadingSpinner className="size-4" \/>/);
 assert.match(sidebarTsx, /function SidebarLoadingSpinner[\s\S]*?<circle[\s\S]*?cx="8"[\s\S]*?cy="8"[\s\S]*?r="6\.5"/);
+
+// 9. Right-click sidebar submenus (Snooze, Pause agent run / Snooze thread, Move to project, Section) open as hover side dropdowns.
+{
+  const rightFlyout = getChatSubmenuPlacement({ left: 120, right: 336, top: 100, width: 216 }, 180, 220, 1280, 800);
+  assert.equal(rightFlyout.side, 'right');
+  assert.equal(rightFlyout.left, 336 + CHAT_MENU_GAP);
+  assert.equal(rightFlyout.top, 175);
+  assert.equal(rightFlyout.width, CHAT_SUBMENU_WIDTH);
+
+  const leftFlyout = getChatSubmenuPlacement({ left: 480, right: 696, top: 100, width: 216 }, 700, 220, 800, 800);
+  assert.equal(leftFlyout.side, 'left');
+  assert.equal(leftFlyout.left, 480 - CHAT_MENU_GAP - CHAT_SUBMENU_WIDTH);
+  assert.equal(leftFlyout.top, 800 - 220 - CHAT_MENU_INSET);
+
+  const stackedFallback = getChatSubmenuPlacement({ left: 100, right: 316, top: 90, width: 216 }, 180, 220, 420, 700);
+  assert.equal(stackedFallback.side, 'stacked');
+  assert.equal(stackedFallback.top, 90);
+}
+assert.match(sidebarTsx, /const renderSubmenuTrigger = \([\s\S]*?onPointerEnter=\{event => \{\s*if \(event\.pointerType === 'mouse' && !disabled\) openChatSubmenu\(kind, false\);/);
+assert.match(sidebarTsx, /renderSubmenuTrigger\(\s*'snooze'/);
+assert.match(sidebarTsx, /renderSubmenuTrigger\(\s*'run-snooze'/);
+assert.match(sidebarTsx, /renderSubmenuTrigger\('project'/);
+assert.match(sidebarTsx, /renderSubmenuTrigger\('section'/);
+assert.doesNotMatch(sidebarTsx, /focusSnoozeSubmenu|snoozeRunId/);
 
 console.log('Sidebar navigation layout integration checks passed.');

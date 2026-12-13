@@ -226,3 +226,41 @@ export function observeSidebarFocusRecovery(
   observer.observe(container, { childList: true, subtree: true });
   return () => observer.disconnect();
 }
+
+export const CHAT_MENU_INSET = 8;
+export const CHAT_MENU_GAP = 4;
+export const CHAT_SUBMENU_WIDTH = 224;
+export const CHAT_SUBMENU_MAX_HEIGHT = 360;
+
+export type ChatSubmenuPlacement = {
+  side: 'right' | 'left' | 'stacked';
+  left: number;
+  top: number;
+  width: number;
+  maxHeight: number;
+};
+
+/** Compute viewport-safe side flyout (or narrow-screen stacked) coordinates for a sidebar menu submenu. */
+export function getChatSubmenuPlacement(
+  parent: Pick<DOMRect, 'left' | 'right' | 'top' | 'width'>,
+  triggerTop: number,
+  panelHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  preferredWidth = CHAT_SUBMENU_WIDTH,
+): ChatSubmenuPlacement {
+  const availableWidth = Math.max(0, viewportWidth - 2 * CHAT_MENU_INSET);
+  const flyoutWidth = Math.min(preferredWidth, availableWidth);
+  const rightStart = parent.right + CHAT_MENU_GAP;
+  const leftStart = parent.left - CHAT_MENU_GAP - flyoutWidth;
+  const side = rightStart + flyoutWidth <= viewportWidth - CHAT_MENU_INSET
+    ? 'right' : leftStart >= CHAT_MENU_INSET ? 'left' : 'stacked';
+  const width = side === 'stacked' ? Math.min(parent.width, availableWidth) : flyoutWidth;
+  const stackedLeft = Math.max(CHAT_MENU_INSET, Math.min(parent.left, viewportWidth - width - CHAT_MENU_INSET));
+  const left = side === 'right' ? rightStart : side === 'left' ? leftStart : stackedLeft;
+  const maxHeight = Math.max(0, Math.min(CHAT_SUBMENU_MAX_HEIGHT, viewportHeight - 2 * CHAT_MENU_INSET));
+  const height = Math.min(panelHeight, maxHeight);
+  const preferredTop = side === 'stacked' ? parent.top : triggerTop - 5;
+  const top = Math.max(CHAT_MENU_INSET, Math.min(preferredTop, viewportHeight - height - CHAT_MENU_INSET));
+  return { side, left, top, width, maxHeight };
+}

@@ -21,7 +21,13 @@ import { canSettleFocusItem, FOCUS_GROUPS, readFocusTrace, type ChatFocusDisposi
 import { canSnoozeChat, MAX_SERVER_RUN_SNOOZE_MS, resolveSnoozeOptions } from '../../lib/sidebar-snooze';
 import { DESKTOP_SIDEBAR_MIN_WIDTH, showSidebarUndoNotice, useDesktopSidebarPreferences } from '../../lib/sidebar-triage';
 import { planForwardNavigation, planSidebarReorder, resolveSidebarFolderDot, shouldRecedeSidebarRow } from '../../lib/sidebar-sort';
-import { handleSidebarTreeKeyDown } from '../../lib/sidebar-pointer';
+import {
+  CHAT_MENU_GAP,
+  CHAT_MENU_INSET,
+  getChatSubmenuPlacement,
+  handleSidebarTreeKeyDown,
+  type ChatSubmenuPlacement,
+} from '../../lib/sidebar-pointer';
 import { useChatTerminalCounts } from '../../lib/chat-terminal-store';
 import { useDevelopmentSummaries, useWorkspaceBranches } from '../../lib/sidebar-focus-signals';
 import type { DevelopmentLink } from '../../lib/development/links';
@@ -64,10 +70,6 @@ const SIDEBAR_AUTO_CLOSE_EDGE = 28;
 const MAIN_PANE_MIN_WIDTH = 640;
 const SIDEBAR_WIDTH_STORAGE_KEY = 'eterx.sidebar.width';
 const FOCUS_SHELVES_STORAGE_KEY = 'eterx.sidebar.focusShelves';
-const CHAT_MENU_INSET = 8;
-const CHAT_MENU_GAP = 4;
-const CHAT_DESTINATION_MENU_WIDTH = 224;
-const CHAT_DESTINATION_MENU_MAX_HEIGHT = 360;
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
@@ -299,38 +301,7 @@ const handleMenuKeyboardNavigation = (event: React.KeyboardEvent<HTMLElement>) =
   if (nextIndex !== currentIndex) items[nextIndex]?.focus();
 };
 
-type ChatDestinationKind = 'project' | 'section';
-
-type ChatDestinationPlacement = {
-  side: 'right' | 'left' | 'stacked';
-  left: number;
-  top: number;
-  width: number;
-  maxHeight: number;
-};
-
-function getChatDestinationPlacement(
-  parent: Pick<DOMRect, 'left' | 'right' | 'top' | 'width'>,
-  triggerTop: number,
-  panelHeight: number,
-  viewportWidth: number,
-  viewportHeight: number,
-): ChatDestinationPlacement {
-  const availableWidth = Math.max(0, viewportWidth - 2 * CHAT_MENU_INSET);
-  const flyoutWidth = Math.min(CHAT_DESTINATION_MENU_WIDTH, availableWidth);
-  const rightStart = parent.right + CHAT_MENU_GAP;
-  const leftStart = parent.left - CHAT_MENU_GAP - flyoutWidth;
-  const side = rightStart + flyoutWidth <= viewportWidth - CHAT_MENU_INSET
-    ? 'right' : leftStart >= CHAT_MENU_INSET ? 'left' : 'stacked';
-  const width = side === 'stacked' ? Math.min(parent.width, availableWidth) : flyoutWidth;
-  const stackedLeft = Math.max(CHAT_MENU_INSET, Math.min(parent.left, viewportWidth - width - CHAT_MENU_INSET));
-  const left = side === 'right' ? rightStart : side === 'left' ? leftStart : stackedLeft;
-  const maxHeight = Math.max(0, Math.min(CHAT_DESTINATION_MENU_MAX_HEIGHT, viewportHeight - 2 * CHAT_MENU_INSET));
-  const height = Math.min(panelHeight, maxHeight);
-  const preferredTop = side === 'stacked' ? parent.top : triggerTop - 5;
-  const top = Math.max(CHAT_MENU_INSET, Math.min(preferredTop, viewportHeight - height - CHAT_MENU_INSET));
-  return { side, left, top, width, maxHeight };
-}
+type ChatSubmenuKind = 'project' | 'section' | 'snooze' | 'run-snooze';
 
 function SidebarScopeMenuItem({ label, title, icon, selected, onSelect }: {
   label: React.ReactNode;
@@ -2154,8 +2125,6 @@ export const Sidebar = React.memo<SidebarProps>(
     x: number;
     y: number;
     anchoredToButton?: boolean;
-    snoozeRunId?: string;
-    focusSnoozeSubmenu?: boolean;
   } | null>(null);
   const copyPlainText = React.useCallback(async (text: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -2174,12 +2143,13 @@ export const Sidebar = React.memo<SidebarProps>(
     chatActionPendingRef.current = true;
     setPendingChatAction({ id, kind });
     setChatActionError(null);
-    setDestinationMenu(null);
+    if (kind !== 'snooze') setChatSubmenu(null);
     try {
       await action(id);
       setMenuState(current => current?.id === id ? null : current);
       if (kind === 'snooze' || kind === 'resume' || kind === 'triage') restoreChatMenuFocus(menuState?.rowKey);
     } catch (error) {
+      setChatSubmenu(null);
       setChatActionError({ id, kind, message: error instanceof Error ? error.message : 'Could not complete the action. Please try again.' });
     } finally {
       chatActionPendingRef.current = false;
@@ -2273,62 +2243,79 @@ export const Sidebar = React.memo<SidebarProps>(
     setProjectDialogTrigger(null);
   }, [closeScopeMenu, isOpen]);
   const chatMenuRef = React.useRef<HTMLDivElement>(null);
-  const snoozeTriggerRef = React.useRef<HTMLButtonElement>(null);
-  const returnFocusToSnooze = React.useRef(false);
-  const destinationTriggerRefs = React.useRef<Record<ChatDestinationKind, HTMLButtonElement | null>>({ project: null, section: null });
-  const destinationMenuRef = React.useRef<HTMLDivElement>(null);
-  const destinationListRef = React.useRef<HTMLDivElement>(null);
-  const destinationCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [destinationMenu, setDestinationMenu] = React.useState<(ChatDestinationPlacement & { kind: ChatDestinationKind }) | null>(null);
-  const destinationKind = destinationMenu?.kind;
-  const [destinationSearch, setDestinationSearch] = React.useState('');
-  const keepDestinationMenuOpen = React.useCallback(() => {
-    if (destinationCloseTimer.current) clearTimeout(destinationCloseTimer.current);
-    destinationCloseTimer.current = null;
+  const submenuTriggerRefs = React.useRef<Record<ChatSubmenuKind, HTMLButtonElement | null>>({
+    project: null,
+    section: null,
+    snooze: null,
+    'run-snooze': null,
+  });
+  const submenuRef = React.useRef<HTMLDivElement>(null);
+  const submenuListRef = React.useRef<HTMLDivElement>(null);
+  const submenuCloseTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [chatSubmenu, setChatSubmenu] = React.useState<(ChatSubmenuPlacement & { kind: ChatSubmenuKind }) | null>(null);
+  const chatSubmenuKind = chatSubmenu?.kind;
+  const chatSubmenuKindRef = React.useRef<ChatSubmenuKind | null>(null);
+  chatSubmenuKindRef.current = chatSubmenuKind ?? null;
+  const chatSubmenuStacked = chatSubmenu?.side === 'stacked';
+  const chatSubmenuStackedRef = React.useRef(false);
+  chatSubmenuStackedRef.current = chatSubmenuStacked;
+  const [submenuSearch, setSubmenuSearch] = React.useState('');
+  const keepSubmenuOpen = React.useCallback(() => {
+    if (submenuCloseTimer.current) clearTimeout(submenuCloseTimer.current);
+    submenuCloseTimer.current = null;
   }, []);
   const returnToChatActions = () => {
-    keepDestinationMenuOpen();
-    setDestinationMenu(null);
-    if (destinationKind) window.requestAnimationFrame(() => destinationTriggerRefs.current[destinationKind]?.focus());
+    keepSubmenuOpen();
+    const kind = chatSubmenuKindRef.current;
+    setChatSubmenu(null);
+    window.requestAnimationFrame(() => {
+      const trigger = kind ? submenuTriggerRefs.current[kind] : null;
+      const fallback = chatMenuRef.current?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
+      (trigger && !trigger.disabled ? trigger : fallback ?? chatMenuRef.current)?.focus();
+    });
   };
-  const scheduleDestinationMenuClose = () => {
-    if (destinationMenu?.side === 'stacked') return;
-    keepDestinationMenuOpen();
-    destinationCloseTimer.current = setTimeout(() => {
-      destinationCloseTimer.current = null;
-      const panel = destinationMenuRef.current;
-      const trigger = destinationKind && destinationTriggerRefs.current[destinationKind];
-      if (panel?.contains(document.activeElement) || panel?.matches(':hover') || (trigger && trigger.matches(':hover'))) return;
-      setDestinationMenu(null);
+  const scheduleSubmenuClose = React.useCallback((expectedKind?: ChatSubmenuKind) => {
+    const kindToClose = expectedKind ?? chatSubmenuKindRef.current;
+    if (!kindToClose || chatSubmenuStackedRef.current) return;
+    keepSubmenuOpen();
+    submenuCloseTimer.current = setTimeout(() => {
+      submenuCloseTimer.current = null;
+      if (chatSubmenuKindRef.current !== kindToClose) return;
+      const panel = submenuRef.current;
+      const trigger = submenuTriggerRefs.current[kindToClose];
+      if (panel?.contains(document.activeElement) || panel?.matches(':hover') || trigger?.matches(':hover')) return;
+      setChatSubmenu(current => current?.kind === kindToClose ? null : current);
     }, 180);
-  };
-  const focusDestinationMenu = React.useCallback(() => {
-    const panel = destinationMenuRef.current;
+  }, [keepSubmenuOpen]);
+  const focusSubmenu = React.useCallback(() => {
+    const panel = submenuRef.current;
     const target = panel?.querySelector<HTMLInputElement>('input[data-menu-autofocus]')
-      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]')
-      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]');
+      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"][aria-checked="true"]:not(:disabled)')
+      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitemradio"]:not(:disabled), button[role="menuitem"]:not([data-submenu-back]):not(:disabled)')
+      ?? panel?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
     target?.focus();
   }, []);
-  const openDestinationMenu = (kind: ChatDestinationKind, enterMenu: boolean) => {
-    keepDestinationMenuOpen();
-    const trigger = destinationTriggerRefs.current[kind];
+  const openChatSubmenu = (kind: ChatSubmenuKind, enterMenu: boolean) => {
+    keepSubmenuOpen();
+    const trigger = submenuTriggerRefs.current[kind];
     const parent = chatMenuRef.current;
     if (!trigger || !parent) return;
-    const placement = getChatDestinationPlacement(
+    const currentHeight = chatSubmenuKindRef.current === kind ? submenuRef.current?.offsetHeight ?? 0 : 0;
+    const placement = getChatSubmenuPlacement(
       parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
-      destinationMenuRef.current?.offsetHeight ?? 0, window.innerWidth, window.innerHeight,
+      currentHeight, window.innerWidth, window.innerHeight,
     );
     // Replacing the action list requires an explicit click or key press.
     if (!enterMenu && placement.side === 'stacked') return;
-    setDestinationMenu(previous => previous?.kind === kind ? previous : { ...placement, kind });
-    if (destinationKind !== kind) setDestinationSearch('');
-    if (enterMenu) window.requestAnimationFrame(focusDestinationMenu);
+    setChatSubmenu(previous => previous?.kind === kind ? previous : { ...placement, kind });
+    if (chatSubmenuKindRef.current !== kind) setSubmenuSearch('');
+    if (enterMenu) window.requestAnimationFrame(focusSubmenu);
   };
   React.useLayoutEffect(() => {
-    setDestinationMenu(null);
-    setDestinationSearch('');
-    return keepDestinationMenuOpen;
-  }, [keepDestinationMenuOpen, menuState]);
+    setChatSubmenu(null);
+    setSubmenuSearch('');
+    return keepSubmenuOpen;
+  }, [keepSubmenuOpen, menuState]);
   const chatMenuButtonRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const closeChatMenuFromTab = (rowKey: string) => {
     // Let the browser continue tabbing from the sidebar trigger instead of the portal.
@@ -2336,10 +2323,6 @@ export const Sidebar = React.memo<SidebarProps>(
       .find(element => element.dataset.rowKey === rowKey);
     (chatMenuButtonRefs.current[rowKey] ?? rowTrigger)?.focus({ preventScroll: true });
     setMenuState(null);
-  };
-  const closeSnoozeMenu = () => {
-    returnFocusToSnooze.current = true;
-    setMenuState(current => current ? { ...current, snoozeRunId: undefined, focusSnoozeSubmenu: undefined } : current);
   };
 
   React.useLayoutEffect(() => {
@@ -2389,30 +2372,29 @@ export const Sidebar = React.memo<SidebarProps>(
     () => projectOptions.filter(project => !navigationPreferences.hiddenProjects.has(project.key)),
     [projectOptions, navigationPreferences.hiddenProjects],
   );
-  const moveQuery = destinationSearch.trim().toLowerCase();
+  const moveQuery = submenuSearch.trim().toLowerCase();
   const matchingMoveProjects = visibleProjectOptions.filter(project => project.label.toLowerCase().includes(moveQuery) || project.path.toLowerCase().includes(moveQuery));
-  const moveCurrentPath = destinationMenu ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
-  const matchingSections = destinationKind === 'section' ? Array.from(navigationPreferences.sections)
+  const moveCurrentPath = chatSubmenuKind === 'project' ? chatWorkspaceKey(chats.find(chat => chat.id === menuState?.id)?.workspacePath) : '';
+  const matchingSections = chatSubmenuKind === 'section' ? Array.from(navigationPreferences.sections)
     .filter(([, name]) => name.toLowerCase().includes(moveQuery)) : [];
   const scopeQuery = scopeSearch.trim().toLowerCase();
   const matchingScopeProjects = visibleProjectOptions.filter(project => project.label.toLowerCase().includes(scopeQuery) || project.path.toLowerCase().includes(scopeQuery));
   const matchingScopeFolders = importFolders.filter(folder => folder.toLowerCase().includes(scopeQuery));
-  const destinationMenuStacked = destinationMenu?.side === 'stacked';
   React.useLayoutEffect(() => {
-    if (!destinationKind) return;
-    const panel = destinationMenuRef.current;
-    const trigger = destinationTriggerRefs.current[destinationKind];
+    if (!chatSubmenuKind) return;
+    const panel = submenuRef.current;
+    const trigger = submenuTriggerRefs.current[chatSubmenuKind];
     const parent = chatMenuRef.current;
     if (!panel || !trigger || !parent) return;
     const reposition = () => {
-      const next = getChatDestinationPlacement(
+      const next = getChatSubmenuPlacement(
         parent.getBoundingClientRect(), trigger.getBoundingClientRect().top,
         panel.offsetHeight, window.innerWidth, window.innerHeight,
       );
-      setDestinationMenu(previous => previous && (
+      setChatSubmenu(previous => previous && (
         previous.side !== next.side || previous.left !== next.left || previous.top !== next.top
         || previous.width !== next.width || previous.maxHeight !== next.maxHeight
-      ) ? { ...next, kind: destinationKind } : previous);
+      ) ? { ...next, kind: chatSubmenuKind } : previous);
     };
     reposition();
     const observer = new ResizeObserver(reposition);
@@ -2425,11 +2407,11 @@ export const Sidebar = React.memo<SidebarProps>(
       parent.removeEventListener('scroll', reposition);
       window.removeEventListener('resize', reposition);
     };
-  }, [chatMenuPosition, destinationKind]);
+  }, [chatMenuPosition, chatSubmenuKind]);
 
   React.useLayoutEffect(() => {
-    if (destinationMenuStacked && !destinationMenuRef.current?.contains(document.activeElement)) focusDestinationMenu();
-  }, [focusDestinationMenu, destinationMenuStacked]);
+    if (chatSubmenuStacked && !submenuRef.current?.contains(document.activeElement)) focusSubmenu();
+  }, [focusSubmenu, chatSubmenuStacked]);
 
   const activeProject = React.useMemo(
     () => projectOptions.find(project => chatWorkspaceKey(project.path) === chatWorkspaceKey(selectedProjectPath)) || null,
@@ -2720,6 +2702,17 @@ export const Sidebar = React.memo<SidebarProps>(
   const menuFocusChat = focusMode && menuState ? focusDetails.get(menuState.id) : undefined;
   const menuBatchIds = menuState ? resolveFocusActionIds(menuState.id) : [];
   const isBatchMenu = menuBatchIds.length > 1;
+  const menuBatchSnoozableIds = isBatchMenu
+    ? menuBatchIds.filter(id => {
+        const d = focusDetails.get(id);
+        return d && !d.runWakeAt && canSnoozeChat({
+          hasPendingInput: d.status === 'input',
+          hasPendingApproval: d.status === 'approval',
+          queuedTurnAt: d.queuedTurnAt,
+          now: focusClock,
+        });
+      })
+    : [];
   const showRunOptions = Boolean(menuState && runningChats?.has(menuState.id));
   const liveMenuChat = useLiveChat(showRunOptions ? liveChatLedger : undefined, menuState?.id || '');
   const menuRun = liveMenuChat ? readFocusTrace(liveMenuChat.traceLogs) : undefined;
@@ -2765,16 +2758,11 @@ export const Sidebar = React.memo<SidebarProps>(
   }, [closeScopeMenu, isOpen, scopeMenuOpen]);
 
   React.useEffect(() => {
-    if (!menuState) {
-      returnFocusToSnooze.current = false;
-      return;
-    }
+    if (!menuState) return;
     const frameId = window.requestAnimationFrame(() => {
       const menu = chatMenuRef.current;
-      const snoozeTrigger = returnFocusToSnooze.current ? snoozeTriggerRef.current : null;
-      returnFocusToSnooze.current = false;
       const firstAction = menu?.querySelector<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)');
-      (snoozeTrigger && !snoozeTrigger.disabled ? snoozeTrigger : firstAction ?? menu)?.focus();
+      (firstAction ?? menu)?.focus();
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [menuState]);
@@ -3430,36 +3418,43 @@ export const Sidebar = React.memo<SidebarProps>(
     changeFocusGroup(focusMode ? null : 'attention');
   };
 
-  const renderDestinationTrigger = (kind: ChatDestinationKind) => {
-    const isOpen = destinationKind === kind;
-    const Icon = kind === 'project' ? FolderClosed : LayoutList;
-    const Chevron = isOpen && destinationMenu?.side === 'left' ? ChevronLeft : ChevronRight;
+  const renderSubmenuTrigger = (
+    kind: ChatSubmenuKind,
+    label: string,
+    icon: React.ReactNode,
+    disabled = chatActionPending,
+  ) => {
+    const isOpen = chatSubmenuKind === kind;
+    const opensLeft = isOpen && chatSubmenu?.side === 'left';
+    const Chevron = opensLeft ? ChevronLeft : ChevronRight;
     return (
       <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={isOpen}
-        ref={element => { destinationTriggerRefs.current[kind] = element; }}
-        disabled={chatActionPending} aria-controls={isOpen ? 'sidebar-chat-destination-menu' : undefined}
+        ref={element => { submenuTriggerRefs.current[kind] = element; }}
+        disabled={disabled} aria-controls={isOpen ? 'sidebar-chat-submenu' : undefined}
         data-active={isOpen || undefined} className="eterx-sidebar-action-item"
         onPointerEnter={event => {
-          if (event.pointerType === 'mouse' && !chatActionPending) openDestinationMenu(kind, false);
+          if (event.pointerType === 'mouse' && !disabled) openChatSubmenu(kind, false);
         }}
         onPointerLeave={event => {
-          if (event.pointerType === 'mouse' && isOpen) scheduleDestinationMenuClose();
+          if (event.pointerType === 'mouse' && isOpen) scheduleSubmenuClose(kind);
         }}
-        onClick={() => openDestinationMenu(kind, true)}
+        onClick={() => openChatSubmenu(kind, true)}
         onKeyDown={event => {
-          if (event.key !== 'ArrowRight') return;
+          const openKey = opensLeft ? 'ArrowLeft' : 'ArrowRight';
+          if (event.key !== openKey) return;
           event.preventDefault();
           event.stopPropagation();
-          openDestinationMenu(kind, true);
+          openChatSubmenu(kind, true);
         }}>
-        <Icon strokeWidth={1.75} aria-hidden="true" /> {kind === 'project' ? 'Move to project' : 'Section'}
+        {icon}
+        <span>{label}</span>
         <Chevron className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
       </button>
     );
   };
 
-  const closeAfterDestinationChoice = () => {
-    setDestinationMenu(null);
+  const closeAfterSubmenuChoice = () => {
+    setChatSubmenu(null);
     setMenuState(null);
     restoreChatMenuFocus(menuState?.rowKey);
   };
@@ -4587,25 +4582,17 @@ export const Sidebar = React.memo<SidebarProps>(
               transition={{ duration: reduceMotion ? 0 : 0.12, ease: 'easeOut' }}
               role="menu"
               tabIndex={-1}
-              inert={destinationMenuStacked}
-              aria-label={menuState.snoozeRunId || menuState.focusSnoozeSubmenu
-                ? 'Snooze thread'
-                : isBatchMenu
-                  ? `${menuBatchIds.length} selected chats`
-                  : `Chat options for ${menuChat?.title || 'conversation'}`}
+              inert={chatSubmenuStacked}
+              aria-label={isBatchMenu
+                ? `${menuBatchIds.length} selected chats`
+                : `Chat options for ${menuChat?.title || 'conversation'}`}
               aria-busy={chatActionPending}
               aria-orientation="vertical"
               onKeyDown={(event) => {
-                if ((menuState.snoozeRunId || menuState.focusSnoozeSubmenu) && (event.key === 'Escape' || event.key === 'ArrowLeft')) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeSnoozeMenu();
-                  return;
-                }
                 if (event.key === 'Escape') {
                   event.preventDefault();
                   event.stopPropagation();
-                  if (destinationMenu) returnToChatActions();
+                  if (chatSubmenu) returnToChatActions();
                   else {
                     setMenuState(null);
                     restoreChatMenuFocus(menuState.rowKey);
@@ -4624,7 +4611,7 @@ export const Sidebar = React.memo<SidebarProps>(
                 position: 'fixed',
                 left: chatMenuPosition?.rowKey === menuState.rowKey ? chatMenuPosition.left : menuState.x,
                 top: chatMenuPosition?.rowKey === menuState.rowKey ? chatMenuPosition.top : menuState.y,
-                visibility: chatMenuPosition?.rowKey === menuState.rowKey && !destinationMenuStacked ? 'visible' : 'hidden',
+                visibility: chatMenuPosition?.rowKey === menuState.rowKey && !chatSubmenuStacked ? 'visible' : 'hidden',
               }}
               data-sidebar-menu=""
               className={sidebarStyles.menu + " flex flex-col"}
@@ -4639,70 +4626,7 @@ export const Sidebar = React.memo<SidebarProps>(
                   </button>
                 )}
               </div>}
-              {menuState.focusSnoozeSubmenu ? (
-                <>
-                  <button type="button" role="menuitem" className="eterx-sidebar-action-item"
-                    onClick={closeSnoozeMenu}>
-                    <ChevronLeft strokeWidth={1.75} aria-hidden="true" /> Chat options
-                  </button>
-                  <div role="separator" className="eterx-sidebar-action-divider" />
-                  {menuFocusChat?.group === 'snoozed' && !menuFocusChat.runWakeAt && (
-                    <>
-                      <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
-                        onClick={() => void runChatAction(id => wakeFocusChats([id]), menuState.id, 'triage')}>
-                        <AlarmClockOff strokeWidth={1.75} aria-hidden="true" /> Wake now
-                      </button>
-                      <div role="separator" className="eterx-sidebar-action-divider" />
-                    </>
-                  )}
-                  {resolveSnoozeOptions(Date.now(), {
-                    includeIndefinite: !menuFocusChat?.isLiveRun,
-                    maxMs: menuFocusChat?.isLiveRun ? MAX_SERVER_RUN_SNOOZE_MS : undefined,
-                    presets: desktopPreferences.snoozePresets,
-                  }).map(option => (
-                    <button key={option.id} type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
-                      onClick={() => {
-                        triage.change([menuState.id], 'snooze', option.wakeAt);
-                        setMenuState(null);
-                      }}>
-                      <span>{option.label}</span>
-                      {option.subtitle && (
-                        <span className="ms-auto ps-4 text-end text-[12px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">{option.subtitle}</span>
-                      )}
-                    </button>
-                  ))}
-                  <div role="separator" className="eterx-sidebar-action-divider" />
-                  <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
-                    onClick={() => {
-                      const anchor = chatMenuButtonRefs.current[menuState.rowKey] ?? null;
-                      setMenuState(null);
-                      showCustomSnooze(menuState.id, anchor);
-                    }}>
-                    <span>Custom...</span>
-                  </button>
-                </>
-              ) : menuState.snoozeRunId ? (
-                <>
-                  <button type="button" role="menuitem" className="eterx-sidebar-action-item"
-                    onClick={closeSnoozeMenu}>
-                    <ChevronLeft strokeWidth={1.75} aria-hidden="true" /> Chat options
-                  </button>
-                  <div role="separator" className="eterx-sidebar-action-divider" />
-                  {menuRunId === menuState.snoozeRunId ? getSnoozeOptions(Date.now()).map(({ label, wakeAt }) => (
-                    <button key={label} type="button" role="menuitem" className="eterx-sidebar-action-item"
-                      disabled={chatActionPending}
-                      onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, wakeAt), menuState.id, 'snooze')}>
-                      <span>{label}</span>
-                      <span className="ms-auto text-end text-[11px] font-normal tabular-nums text-[var(--sidebar-text)]">{formatScheduledDateTime(wakeAt, false)}</span>
-                    </button>
-                  )) : <p role="status" className="px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">This run has ended.</p>}
-                  {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'snooze' && (
-                    <span role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
-                      <SidebarLoadingSpinner className="h-3 w-3" /> Setting snooze…
-                    </span>
-                  )}
-                </>
-              ) : isBatchMenu ? (
+              {isBatchMenu ? (
                 <>
                   <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--sidebar-muted-text)]">
                     {menuBatchIds.length} chats selected
@@ -4713,15 +4637,6 @@ export const Sidebar = React.memo<SidebarProps>(
                       return d && !d.isLiveRun && d.group !== 'settled' && canSettleFocusItem(d.status);
                     });
                     const restorable = menuBatchIds.filter(id => focusDetails.get(id)?.group === 'settled');
-                    const snoozable = menuBatchIds.filter(id => {
-                      const d = focusDetails.get(id);
-                      return d && !d.runWakeAt && canSnoozeChat({
-                        hasPendingInput: d.status === 'input',
-                        hasPendingApproval: d.status === 'approval',
-                        queuedTurnAt: d.queuedTurnAt,
-                        now: focusClock,
-                      });
-                    });
                     const wakeable = menuBatchIds.filter(id => focusDetails.get(id)?.group === 'snoozed' && !focusDetails.get(id)?.runWakeAt);
                     const allPinned = menuBatchIds.every(id => navigationPreferences.pinnedChats.has(id));
                     const archivable = menuBatchIds.filter(id => !runningChats?.has(id));
@@ -4747,14 +4662,10 @@ export const Sidebar = React.memo<SidebarProps>(
                             <RotateCcw strokeWidth={1.75} aria-hidden="true" /> Move {restorable.length} to Attention Needed
                           </button>
                         )}
-                        {snoozable.length > 0 && (
-                          <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
-                            onClick={() => {
-                              showCustomSnooze(snoozable, chatMenuButtonRefs.current[menuState.rowKey] ?? null);
-                              setMenuState(null);
-                            }}>
-                            <Clock3 strokeWidth={1.75} aria-hidden="true" /> Snooze {snoozable.length} chats…
-                          </button>
+                        {menuBatchSnoozableIds.length > 0 && renderSubmenuTrigger(
+                          'snooze',
+                          `Snooze ${menuBatchSnoozableIds.length} chats`,
+                          <Clock3 strokeWidth={1.75} aria-hidden="true" />,
                         )}
                         {wakeable.length > 0 && (
                           <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
@@ -4817,21 +4728,13 @@ export const Sidebar = React.memo<SidebarProps>(
                 <>
               {menuRunId && (
                 <>
-                  <button ref={snoozeTriggerRef} type="button" role="menuitem" disabled={chatActionPending}
-                    className="eterx-sidebar-action-item"
-                    aria-haspopup="menu"
-                    onClick={() => setMenuState({ ...menuState, snoozeRunId: menuRunId })}
-                    onKeyDown={event => {
-                      if (event.key !== 'ArrowRight') return;
-                      event.preventDefault();
-                      setMenuState({ ...menuState, snoozeRunId: menuRunId });
-                    }}>
-                    <Clock3 strokeWidth={1.75} aria-hidden="true" />
-                  <span>{desktopFocus
-                    ? menuRun?.threadSnooze ? 'Change run pause' : 'Pause agent run'
-                    : menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread'}</span>
-                    <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
-                  </button>
+                  {renderSubmenuTrigger(
+                    'run-snooze',
+                    desktopFocus
+                      ? menuRun?.threadSnooze ? 'Change run pause' : 'Pause agent run'
+                      : menuRun?.threadSnooze ? 'Change snooze' : 'Snooze thread',
+                    <Clock3 strokeWidth={1.75} aria-hidden="true" />,
+                  )}
                   {menuRun?.threadSnooze && (
                     <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
                       onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, null), menuState.id, 'resume')}>
@@ -4874,19 +4777,10 @@ export const Sidebar = React.memo<SidebarProps>(
                 hasPendingApproval: menuFocusChat.status === 'approval',
                 queuedTurnAt: menuFocusChat.queuedTurnAt,
                 now: focusClock,
-              }) && (
-                <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
-                  aria-haspopup="menu"
-                  onClick={() => setMenuState({ ...menuState, focusSnoozeSubmenu: true })}
-                  onKeyDown={event => {
-                    if (event.key !== 'ArrowRight') return;
-                    event.preventDefault();
-                    setMenuState({ ...menuState, focusSnoozeSubmenu: true });
-                  }}>
-                  <Clock3 strokeWidth={1.75} aria-hidden="true" />
-                  <span>{menuFocusChat.group === 'snoozed' ? 'Change snooze' : 'Snooze'}</span>
-                  <ChevronRight className="eterx-sidebar-action-trailing" strokeWidth={1.75} aria-hidden="true" />
-                </button>
+              }) && renderSubmenuTrigger(
+                'snooze',
+                menuFocusChat.group === 'snoozed' ? 'Change snooze' : 'Snooze',
+                <Clock3 strokeWidth={1.75} aria-hidden="true" />,
               )}
               {desktopFocus && menuFocusChat?.group === 'snoozed' && !menuFocusChat.runWakeAt && (
                 <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
@@ -5011,8 +4905,8 @@ export const Sidebar = React.memo<SidebarProps>(
               >
                 <PencilLine strokeWidth={1.75} aria-hidden="true" /> Rename
               </button>
-              {renderDestinationTrigger('project')}
-              {!focusMode && !menuChatArchived && renderDestinationTrigger('section')}
+              {renderSubmenuTrigger('project', 'Move to project', <FolderClosed strokeWidth={1.75} aria-hidden="true" />)}
+              {!focusMode && !menuChatArchived && renderSubmenuTrigger('section', 'Section', <LayoutList strokeWidth={1.75} aria-hidden="true" />)}
 
               {(!focusMode || desktopFocus) && (
                 <button type="button" role="menuitem" className="eterx-sidebar-action-item"
@@ -5050,119 +4944,197 @@ export const Sidebar = React.memo<SidebarProps>(
               )}
             </motion.div>
           </AnimatePresence>
-          {destinationMenu && (
-            <div
-              ref={destinationMenuRef}
-              id="sidebar-chat-destination-menu"
-              role="menu"
-              aria-label={destinationMenu.kind === 'section' ? 'Chat section' : 'Move chat to project'}
-              aria-orientation="vertical"
-              data-project-picker=""
-              data-sidebar-menu=""
-              className={sidebarStyles.menu + " " + pickerStyles.surface + " fixed"}
-              style={{
-                left: destinationMenu.left,
-                top: destinationMenu.top,
-                width: destinationMenu.width,
-                maxHeight: destinationMenu.maxHeight,
-              }}
-              onPointerEnter={keepDestinationMenuOpen}
-              onPointerLeave={(event) => {
-                if (event.pointerType === 'mouse') scheduleDestinationMenuClose();
-              }}
-              onFocusCapture={keepDestinationMenuOpen}
-              onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleDestinationMenuClose();
-              }}
-              onClick={(event) => event.stopPropagation()}
-              onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.nativeEvent.isComposing) return;
-                const searchHasFocus = event.target instanceof HTMLInputElement;
-                if (event.key === 'Escape' || (event.key === 'ArrowLeft' && !searchHasFocus)) {
-                  event.preventDefault();
-                  returnToChatActions();
-                  return;
-                }
-                if (event.key === 'Tab') {
-                  closeChatMenuFromTab(menuState.rowKey);
-                  return;
-                }
-                if (searchHasFocus && event.key === 'ArrowDown') {
-                  event.preventDefault();
-                  event.currentTarget.querySelector<HTMLButtonElement>('button[role="menuitemradio"]')?.focus();
-                  return;
-                }
-                if (searchHasFocus && event.key !== 'ArrowUp') return;
-                handleMenuKeyboardNavigation(event);
-              }}
-            >
-              {destinationMenuStacked && (
-                <>
-                  <button type="button" role="menuitem" className={pickerStyles.row} onClick={returnToChatActions}>
-                    <ChevronLeft className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />
-                    <span className={pickerStyles.label}>Chat options</span>
-                  </button>
-                </>
-              )}
-              {(destinationMenu.kind === 'section' ? navigationPreferences.sections.size > 0 : projectOptions.length > 0) && (
-                <ProjectPickerSearch placeholder={destinationMenu.kind === 'section' ? 'Search sections' : 'Search projects'}
-                  value={destinationSearch} onChange={value => {
-                setDestinationSearch(value);
-                if (destinationListRef.current) destinationListRef.current.scrollTop = 0;
-              }} />)}
-              <div ref={destinationListRef} className={pickerStyles.list} role="group" aria-label="Destinations">
-                {destinationMenu.kind === 'section' ? (
+          {chatSubmenu && (() => {
+            const isPickerSubmenu = chatSubmenu.kind === 'project' || chatSubmenu.kind === 'section';
+            const snoozeTargetIds = isBatchMenu ? menuBatchSnoozableIds : [menuState.id];
+            const anySnoozeLiveRun = isBatchMenu
+              ? snoozeTargetIds.some(id => focusDetails.get(id)?.isLiveRun)
+              : Boolean(menuFocusChat?.isLiveRun);
+            const submenuAriaLabel = chatSubmenu.kind === 'section'
+              ? 'Chat section'
+              : chatSubmenu.kind === 'project'
+                ? 'Move chat to project'
+                : chatSubmenu.kind === 'run-snooze'
+                  ? (desktopFocus ? 'Pause agent run' : 'Snooze thread')
+                  : (isBatchMenu ? `Snooze ${snoozeTargetIds.length} chats` : 'Snooze chat');
+            return (
+              <div
+                key={chatSubmenu.kind}
+                ref={submenuRef}
+                id="sidebar-chat-submenu"
+                role="menu"
+                aria-label={submenuAriaLabel}
+                aria-orientation="vertical"
+                data-project-picker={isPickerSubmenu ? '' : undefined}
+                data-sidebar-menu=""
+                className={sidebarStyles.menu + (isPickerSubmenu ? ' ' + pickerStyles.surface : ' flex flex-col') + ' fixed'}
+                style={{
+                  left: chatSubmenu.left,
+                  top: chatSubmenu.top,
+                  width: chatSubmenu.width,
+                  maxHeight: chatSubmenu.maxHeight,
+                }}
+                onPointerEnter={keepSubmenuOpen}
+                onPointerLeave={(event) => {
+                  if (event.pointerType === 'mouse') scheduleSubmenuClose(chatSubmenu.kind);
+                }}
+                onFocusCapture={keepSubmenuOpen}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) scheduleSubmenuClose(chatSubmenu.kind);
+                }}
+                onClick={(event) => event.stopPropagation()}
+                onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.nativeEvent.isComposing) return;
+                  const searchHasFocus = event.target instanceof HTMLInputElement;
+                  const backKey = chatSubmenu.side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+                  if (event.key === 'Escape' || (event.key === backKey && !searchHasFocus)) {
+                    event.preventDefault();
+                    returnToChatActions();
+                    return;
+                  }
+                  if (event.key === 'Tab') {
+                    closeChatMenuFromTab(menuState.rowKey);
+                    return;
+                  }
+                  if (searchHasFocus && event.key === 'ArrowDown') {
+                    event.preventDefault();
+                    event.currentTarget.querySelector<HTMLButtonElement>('button[role="menuitemradio"]:not(:disabled), button[role="menuitem"]:not(:disabled)')?.focus();
+                    return;
+                  }
+                  if (searchHasFocus && event.key !== 'ArrowUp') return;
+                  handleMenuKeyboardNavigation(event);
+                }}
+              >
+                {chatSubmenuStacked && (
                   <>
-                    <SidebarScopeMenuItem label="No section"
-                      icon={<X className={pickerStyles.icon} strokeWidth={1.75} aria-hidden="true" />}
-                      selected={!navigationPreferences.sections.has(menuChatSection)}
-                      onSelect={() => {
-                        setSidebarEntries('chat-section', [menuState.id], null);
-                        closeAfterDestinationChoice();
-                      }} />
-                    {matchingSections.map(([id, name]) => (
-                      <SidebarScopeMenuItem key={id} label={name} selected={menuChatSection === id}
-                        icon={<LayoutList className={pickerStyles.icon} aria-hidden="true" />}
-                        onSelect={() => {
-                          setSidebarEntries('chat-section', [menuState.id], id);
-                          closeAfterDestinationChoice();
-                        }} />
-                    ))}
-                    {moveQuery && matchingSections.length === 0 && <div role="status" className={pickerStyles.status}>No matching sections.</div>}
-                    <button type="button" role="menuitem" className={pickerStyles.row} onClick={() => {
-                      setNavigationEdit({ kind: 'section', name: '', trigger: chatMenuButtonRefs.current[menuState.rowKey],
-                        assign: { field: 'chat-section', id: menuState.id } });
-                      setMenuState(null);
-                    }}>
-                      <Plus className={pickerStyles.icon} aria-hidden="true" />
-                      <span className={pickerStyles.label}>New section</span>
+                    <button type="button" role="menuitem" data-submenu-back=""
+                      className={isPickerSubmenu ? pickerStyles.row : 'eterx-sidebar-action-item'}
+                      onClick={returnToChatActions}>
+                      <ChevronLeft className={isPickerSubmenu ? pickerStyles.icon : undefined} strokeWidth={1.8} aria-hidden="true" />
+                      {isPickerSubmenu ? <span className={pickerStyles.label}>Chat options</span> : <span>Chat options</span>}
                     </button>
+                    {!isPickerSubmenu && <div role="separator" className="eterx-sidebar-action-divider" />}
+                  </>
+                )}
+                {chatSubmenu.kind === 'snooze' ? (
+                  <>
+                    {!isBatchMenu && menuFocusChat?.group === 'snoozed' && !menuFocusChat.runWakeAt && (
+                      <>
+                        <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                          onClick={() => void runChatAction(id => wakeFocusChats([id]), menuState.id, 'triage')}>
+                          <AlarmClockOff strokeWidth={1.75} aria-hidden="true" /> Wake now
+                        </button>
+                        <div role="separator" className="eterx-sidebar-action-divider" />
+                      </>
+                    )}
+                    {resolveSnoozeOptions(Date.now(), {
+                      includeIndefinite: !anySnoozeLiveRun,
+                      maxMs: anySnoozeLiveRun ? MAX_SERVER_RUN_SNOOZE_MS : undefined,
+                      presets: desktopPreferences.snoozePresets,
+                    }).map(option => (
+                      <button key={option.id} type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                        onClick={() => {
+                          if (snoozeTargetIds.length === 0) return;
+                          triage.change(snoozeTargetIds, 'snooze', option.wakeAt);
+                          if (isBatchMenu) setFocusSelectedIds(new Set());
+                          setMenuState(null);
+                        }}>
+                        <span>{option.label}</span>
+                        {option.subtitle && (
+                          <span className="ms-auto ps-4 text-end text-[12px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">{option.subtitle}</span>
+                        )}
+                      </button>
+                    ))}
+                    <div role="separator" className="eterx-sidebar-action-divider" />
+                    <button type="button" role="menuitem" className="eterx-sidebar-action-item" disabled={chatActionPending}
+                      onClick={() => {
+                        const anchor = chatMenuButtonRefs.current[menuState.rowKey] ?? null;
+                        setMenuState(null);
+                        showCustomSnooze(snoozeTargetIds, anchor);
+                      }}>
+                      <span>Custom...</span>
+                    </button>
+                  </>
+                ) : chatSubmenu.kind === 'run-snooze' ? (
+                  <>
+                    {menuRunId ? getSnoozeOptions(Date.now()).map(({ label, wakeAt }) => (
+                      <button key={label} type="button" role="menuitem" className="eterx-sidebar-action-item"
+                        disabled={chatActionPending}
+                        onClick={() => void runChatAction(id => setThreadSnooze(id, menuRunId, wakeAt), menuState.id, 'snooze')}>
+                        <span>{label}</span>
+                        <span className="ms-auto ps-4 text-end text-[11px] font-normal tabular-nums text-[var(--sidebar-muted-text)]">{formatScheduledDateTime(wakeAt, false)}</span>
+                      </button>
+                    )) : <p role="status" className="px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">This run has ended.</p>}
+                    {pendingChatAction?.id === menuState.id && pendingChatAction.kind === 'snooze' && (
+                      <span role="status" className="flex items-center gap-2 px-3 py-2 text-xs text-[var(--sidebar-muted-text)]">
+                        <SidebarLoadingSpinner className="h-3 w-3" /> Setting snooze…
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
-                    {[null, ...matchingMoveProjects].map(project => {
-                      const path = project?.path ?? null;
-                      const isCurrent = moveCurrentPath === chatWorkspaceKey(path);
-                      const Icon = project ? FolderClosed : History;
-                      return (
-                        <SidebarScopeMenuItem key={path || 'no-project'} title={project?.label ?? 'No project'} selected={isCurrent}
-                          label={project ? <ProjectPickerLabel project={project} /> : 'No project'}
-                          icon={<Icon className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
-                          onSelect={() => {
-                            if (!isCurrent) moveChatToProject(menuState.id, path);
-                            closeAfterDestinationChoice();
-                          }} />
-                      );
-                    })}
-                    {projectOptions.length === 0 && <div className={pickerStyles.status}>Choose a workspace folder in a chat to add a project here.</div>}
-                    {moveQuery && matchingMoveProjects.length === 0 && <div role="status" className={pickerStyles.status}>No matching projects.</div>}
+                    {(chatSubmenu.kind === 'section' ? navigationPreferences.sections.size > 0 : projectOptions.length > 0) && (
+                      <ProjectPickerSearch placeholder={chatSubmenu.kind === 'section' ? 'Search sections' : 'Search projects'}
+                        value={submenuSearch} onChange={value => {
+                      setSubmenuSearch(value);
+                      if (submenuListRef.current) submenuListRef.current.scrollTop = 0;
+                    }} />)}
+                    <div ref={submenuListRef} className={pickerStyles.list} role="group" aria-label="Destinations">
+                      {chatSubmenu.kind === 'section' ? (
+                        <>
+                          <SidebarScopeMenuItem label="No section"
+                            icon={<X className={pickerStyles.icon} strokeWidth={1.75} aria-hidden="true" />}
+                            selected={!navigationPreferences.sections.has(menuChatSection)}
+                            onSelect={() => {
+                              setSidebarEntries('chat-section', [menuState.id], null);
+                              closeAfterSubmenuChoice();
+                            }} />
+                          {matchingSections.map(([id, name]) => (
+                            <SidebarScopeMenuItem key={id} label={name} selected={menuChatSection === id}
+                              icon={<LayoutList className={pickerStyles.icon} aria-hidden="true" />}
+                              onSelect={() => {
+                                setSidebarEntries('chat-section', [menuState.id], id);
+                                closeAfterSubmenuChoice();
+                              }} />
+                          ))}
+                          {moveQuery && matchingSections.length === 0 && <div role="status" className={pickerStyles.status}>No matching sections.</div>}
+                          <button type="button" role="menuitem" className={pickerStyles.row} onClick={() => {
+                            setNavigationEdit({ kind: 'section', name: '', trigger: chatMenuButtonRefs.current[menuState.rowKey],
+                              assign: { field: 'chat-section', id: menuState.id } });
+                            setMenuState(null);
+                          }}>
+                            <Plus className={pickerStyles.icon} aria-hidden="true" />
+                            <span className={pickerStyles.label}>New section</span>
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {[null, ...matchingMoveProjects].map(project => {
+                            const path = project?.path ?? null;
+                            const isCurrent = moveCurrentPath === chatWorkspaceKey(path);
+                            const Icon = project ? FolderClosed : History;
+                            return (
+                              <SidebarScopeMenuItem key={path || 'no-project'} title={project?.label ?? 'No project'} selected={isCurrent}
+                                label={project ? <ProjectPickerLabel project={project} /> : 'No project'}
+                                icon={<Icon className={pickerStyles.icon} strokeWidth={1.8} aria-hidden="true" />}
+                                onSelect={() => {
+                                  if (!isCurrent) moveChatToProject(menuState.id, path);
+                                  closeAfterSubmenuChoice();
+                                }} />
+                            );
+                          })}
+                          {projectOptions.length === 0 && <div className={pickerStyles.status}>Choose a workspace folder in a chat to add a project here.</div>}
+                          {moveQuery && matchingMoveProjects.length === 0 && <div role="status" className={pickerStyles.status}>No matching projects.</div>}
+                        </>
+                      )}
+                    </div>
                   </>
                 )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>,
         document.body
       )}
