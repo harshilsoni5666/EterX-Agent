@@ -3745,8 +3745,8 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   position: relative;
   display: inline-flex;
   max-width: 100%;
-  align-items: baseline;
-  gap: 0.28em;
+  align-items: center;
+  gap: 0.34em;
   color: var(--eterx-md-link) !important;
   font-weight: 600;
   line-height: inherit;
@@ -3769,33 +3769,89 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-website-link-icon {
+  position: relative;
   display: inline-flex;
-  width: 1.05em;
-  height: 1.05em;
-  flex: 0 0 1.05em;
+  width: 1.15em;
+  height: 1.15em;
+  flex: 0 0 1.15em;
   align-self: center;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--eterx-md-border-strong) 74%, transparent);
+  border: 1px solid color-mix(in srgb, var(--eterx-md-strong) 13%, transparent);
   border-radius: 0.32em;
-  background: color-mix(in srgb, var(--eterx-md-card-soft) 90%, transparent);
-  color: color-mix(in srgb, var(--eterx-md-link) 78%, var(--eterx-md-muted));
+  background: color-mix(in srgb, var(--eterx-md-strong) 5%, var(--eterx-md-card-soft));
+  color: color-mix(in srgb, var(--eterx-md-link) 76%, var(--eterx-md-muted));
   transform: translateY(0.02em);
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.eterx-website-link-icon img,
-.eterx-website-link-icon svg {
+.eterx-website-link:hover .eterx-website-link-icon,
+.eterx-website-link:focus-visible .eterx-website-link-icon {
+  border-color: color-mix(in srgb, var(--eterx-md-strong) 24%, transparent);
+  background: color-mix(in srgb, var(--eterx-md-strong) 8%, var(--eterx-md-card-soft));
+}
+
+.eterx-website-link-icon img {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+  padding: 0.12em;
+  box-sizing: border-box;
+  border-radius: inherit;
   object-fit: contain;
+  transition: opacity 150ms ease-out;
 }
 
 .eterx-website-link-icon svg {
-  width: 72%;
-  height: 72%;
+  display: block;
+  width: 68%;
+  height: 68%;
   stroke-width: 1.8;
+  transition: opacity 140ms ease;
+}
+
+@keyframes eterx-favicon-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.eterx-website-link-icon, .eterx-source-favicon)[data-loading="true"] svg {
+    animation: eterx-favicon-pulse 1.3s ease-in-out infinite;
+  }
+}
+
+:root[data-theme="dark"] .eterx-website-link-icon {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="dark"] .eterx-website-link:hover .eterx-website-link-icon,
+:root[data-theme="dark"] .eterx-website-link:focus-visible .eterx-website-link-icon {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.10);
+}
+
+:root[data-theme="dark"] .eterx-site-favicon-image[data-github="true"] {
+  filter: brightness(0) invert(1) opacity(0.92);
+}
+
+:root[data-theme="light"] .eterx-website-link-icon {
+  border-color: rgba(31, 31, 29, 0.12);
+  background: #F5F5F4;
+}
+
+:root[data-theme="light"] .eterx-website-link:hover .eterx-website-link-icon,
+:root[data-theme="light"] .eterx-website-link:focus-visible .eterx-website-link-icon {
+  border-color: rgba(31, 31, 29, 0.22);
+  background: #ECECE9;
+}
+
+:root[data-theme="light"] .eterx-site-favicon-image[data-github="true"] {
+  filter: brightness(0) opacity(0.86);
 }
 
 .eterx-website-link-label {

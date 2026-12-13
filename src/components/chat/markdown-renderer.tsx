@@ -11,7 +11,8 @@ import rehypeKatex from 'rehype-katex';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 // @ts-ignore
 import { createPrismCodeTheme } from '../../lib/code-theme';
-import { AlertCircle, Check, ChevronDown, Code2, Copy, Download, Globe2, Maximize2, Minimize2, MoreHorizontal, WrapText, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Code2, Copy, Download, Maximize2, Minimize2, MoreHorizontal, WrapText, X } from 'lucide-react';
+import { SiteFavicon } from './site-favicon';
 import { CopyButton, safeCopyTextToClipboard, safeCopyPngToClipboard } from '../ui/copy-button';
 import { Tooltip } from '../ui/tooltip';
 import { LiveArtifact } from './live-artifact';
@@ -112,7 +113,7 @@ const getWebsiteLinkMeta = (href?: string) => {
     const hostname = url.hostname.replace(/^www\./i, '');
     return {
       hostname,
-      faviconUrl: `${url.origin}/favicon.ico`,
+      origin: url.origin,
     };
   } catch {
     return null;
@@ -126,7 +127,6 @@ export const WebsiteLink = React.memo(({
   ...props
 }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => {
   const website = useMemo(() => getWebsiteLinkMeta(href), [href]);
-  const [failedFaviconUrl, setFailedFaviconUrl] = useState('');
   const localFiles = React.useContext(LocalFilePathsContext);
   const localPath = decodeLocalFileHref(href);
   if (localPath) return <LocalFileLinkChip filePath={localPath} compact />;
@@ -164,18 +164,7 @@ export const WebsiteLink = React.memo(({
         aria-label={getNodeText(children) || website.hostname}
         {...props}
       >
-        <span className="eterx-website-link-icon" aria-hidden="true">
-          {failedFaviconUrl !== website.faviconUrl ? (
-            <img
-              src={website.faviconUrl}
-              alt=""
-              loading="lazy"
-              onError={() => setFailedFaviconUrl(website.faviconUrl)}
-            />
-          ) : (
-            <Globe2 />
-          )}
-        </span>
+        <SiteFavicon origin={website.origin} />
         <span className="eterx-website-link-label">{children}</span>
       </a>
     </LinkHoverTooltip>

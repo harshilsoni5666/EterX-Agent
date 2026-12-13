@@ -2,40 +2,27 @@
 
 /* eslint-disable @next/next/no-img-element -- Arbitrary source domains require sequential favicon fallbacks. */
 
-import React, { useEffect, useId, useMemo, useState } from 'react';
-import { Globe, Globe2 } from 'lucide-react';
+import React, { useId, useMemo, useState } from 'react';
+import { Globe } from 'lucide-react';
 import { useFilePanelOwner, useFilePanelReveal } from '../../contexts/FilePanelContext';
 import { openWorkspaceBrowser } from '../../lib/side-workspace-store';
 import { WEB_ACTIVITY_LABELS, type WebActivity, type WebSource } from '../../lib/tool-result-presentation';
 import { ActivityDisclosure } from './activity-disclosure';
 import { ActivityRowEnd } from './activity-row-end';
+import { SiteFavicon } from './site-favicon';
 import { ToolResultScroll } from './tool-result-scroll';
 import { ActivityShimmer } from '../ui/shimmer';
 
-function FaviconImage({ source }: { source: WebSource }) {
-  const candidates = useMemo(() => [...new Set([
-    source.favicon,
-    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(new URL(source.url).hostname)}&sz=32`,
-    `${new URL(source.url).origin}/favicon.ico`,
-  ].filter((url): url is string => Boolean(url)))], [source.favicon, source.url]);
-  const [index, setIndex] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-  const src = candidates[index];
-  useEffect(() => {
-    if (!src || loaded) return;
-    const timeout = setTimeout(() => setIndex(value => value + 1), 5_000);
-    return () => clearTimeout(timeout);
-  }, [src, loaded]);
-  return <span className="eterx-source-favicon" aria-hidden="true">
-    {!loaded && <Globe2 size={15} />}
-    {src && <img key={src} src={src} alt="" width={18} height={18} decoding="async" referrerPolicy="no-referrer"
-      style={{ opacity: loaded ? 1 : 0 }}
-      onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setIndex(value => value + 1); }} />}
-  </span>;
+function sourceOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
 }
 
 export function SourceFavicon({ source }: { source: WebSource }) {
-  return <FaviconImage key={`${source.url}:${source.favicon || ''}`} source={source} />;
+  return <SiteFavicon origin={sourceOrigin(source.url)} favicon={source.favicon} source />;
 }
 
 export function WebSourceChips({ sources }: { sources: WebSource[] }) {

@@ -898,8 +898,9 @@
 .eterx-source-summary { display: inline-flex; align-items: center; gap: 6px; margin-left: 5px; color: var(--activity-muted, #8e8d89); }
 .eterx-source-summary-label, .eterx-source-more { font-size: 11px; line-height: 18px; }
 .eterx-source-stack { display: inline-flex; align-items: center; isolation: isolate; }
-.eterx-source-favicon { position: relative; display: inline-flex; flex: 0 0 18px; width: 18px; height: 18px; align-items: center; justify-content: center; color: var(--activity-muted, #8e8d89); }
-.eterx-source-favicon img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: contain; }
+.eterx-source-favicon { position: relative; display: inline-flex; flex: 0 0 18px; width: 18px; height: 18px; align-items: center; justify-content: center; overflow: hidden; border-radius: 4px; color: var(--activity-muted, #8e8d89); }
+.eterx-source-favicon img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; object-fit: contain; transition: opacity 150ms ease-out; }
+.eterx-source-favicon img[data-github="true"] { padding: 2px; box-sizing: border-box; }
 .eterx-source-stack .eterx-source-favicon { box-sizing: content-box; width: 18px; height: 18px; border: 2px solid var(--activity-surface, var(--background)); border-radius: 50%; background: var(--activity-surface, var(--background)); }
 .eterx-source-stack .eterx-source-favicon + .eterx-source-favicon { margin-left: -6px; }
 .eterx-web-activity[data-status="failed"] .eterx-action-verb { color: var(--activity-alert, #d99076) !important; }
