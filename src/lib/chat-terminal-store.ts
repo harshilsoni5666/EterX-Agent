@@ -146,7 +146,7 @@ export async function closeTerminal(chatId: string, id: string) {
   const next = tabs[Math.min(current.tabs.indexOf(tab), tabs.length - 1)];
   update(chatId, { tabs, activeId: current.activeId === id ? next?.id || null : current.activeId });
 }
-export async function createTerminal(chatId: string, cwd?: TerminalDirectory) {
+export async function createTerminal(chatId: string, cwd?: TerminalDirectory, initialCommand?: string) {
   chatId = resolveWorkspaceOwner(chatId);
   if (read(chatId).creating) return;
   const creation = { owner: chatId, disposed: false };
@@ -221,6 +221,10 @@ export async function createTerminal(chatId: string, cwd?: TerminalDirectory) {
     tabsById.set(tab.id, tab);
     update(chatId, { tabs: [...read(chatId).tabs, tab], activeId: result.id });
     await api().terminalAttach(result.id);
+    // A project script belongs only to the shell created by this request.
+    if (initialCommand && !creation.disposed && tabsById.get(tab.id) === tab && tab.exitCode === undefined) {
+      api().terminalInput(tab.id, initialCommand + '\r');
+    }
   } catch (error) {
     chatId = creation.owner;
     if (createdId) {
