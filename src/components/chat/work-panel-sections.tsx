@@ -1,8 +1,8 @@
 'use client';
 
 import * as Menu from '@radix-ui/react-dropdown-menu';
-import { Check, GripVertical } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import { Check, GripVertical, RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { moveSection, readPanelLayout, sectionLabels, toggleSection, type PanelLayout, type PanelSection } from './work-panel-layout';
@@ -12,14 +12,37 @@ const subscribe = (notify: () => void) => subscribeAppStorageKeys([key], notify)
 const snapshot = () => appStorage.getItem(key) || '';
 const save = (layout: PanelLayout) => appStorage.setItem(key, JSON.stringify(layout));
 
+export function usePanelScrollEdges<ScrollEl extends HTMLElement = HTMLDivElement, ContentEl extends HTMLElement = HTMLDivElement>(enabled = true) {
+  const scrollRef = useRef<ScrollEl>(null);
+  const contentRef = useRef<ContentEl>(null);
+  const [edges, setEdges] = useState('none');
+  const sync = useCallback(() => {
+    const list = scrollRef.current;
+    if (!list) return;
+    const overflow = list.scrollHeight - list.clientHeight;
+    setEdges(overflow <= 2 ? 'none' : list.scrollTop <= 1 ? 'start' : list.scrollTop >= overflow - 1 ? 'end' : 'middle');
+  }, []);
+  useLayoutEffect(() => {
+    if (!enabled) { setEdges('none'); return; }
+    if (!scrollRef.current || !contentRef.current) return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(scrollRef.current);
+    observer.observe(contentRef.current);
+    sync();
+    return () => observer.disconnect();
+  }, [enabled, sync]);
+  return { scrollRef, contentRef, edges, sync };
+}
+
 export function useWorkPanelLayout() {
   const raw = useSyncExternalStore(subscribe, snapshot, () => '');
   return useMemo(() => readPanelLayout(raw), [raw]);
 }
 
-export function WorkPanelMenu({ point, layout, onClose }: {
+export function WorkPanelMenu({ point, layout, showUsage = true, onClose }: {
   point: { x: number; y: number; anchor: HTMLElement };
   layout: PanelLayout;
+  showUsage?: boolean;
   onClose: () => void;
 }) {
   const zoom = document.body.currentCSSZoom || 1;
@@ -39,7 +62,7 @@ export function WorkPanelMenu({ point, layout, onClose }: {
         onKeyDown={event => event.stopPropagation()}
         onContextMenu={event => event.preventDefault()}>
         <Menu.Label>Show in Work Panel</Menu.Label>
-        {layout.order.map(id => (
+        {layout.order.filter(id => id !== 'usage' || showUsage).map(id => (
           <Menu.CheckboxItem key={id} checked={!layout.hidden.includes(id)}
             onSelect={event => event.preventDefault()} onCheckedChange={() => save(toggleSection(layout, id))}>
             <span><Menu.ItemIndicator><Check size={14} aria-hidden="true" /></Menu.ItemIndicator></span>
@@ -47,7 +70,10 @@ export function WorkPanelMenu({ point, layout, onClose }: {
           </Menu.CheckboxItem>
         ))}
         <Menu.Separator />
-        <Menu.Item onSelect={() => appStorage.removeItem(key)}>Reset to default</Menu.Item>
+        <Menu.Item onSelect={() => appStorage.removeItem(key)}>
+          <span><RotateCcw size={13} aria-hidden="true" /></span>
+          Reset to default
+        </Menu.Item>
       </Menu.Content>
     </Menu.Root>, document.body,
   );
@@ -107,7 +133,11 @@ export function WorkPanelSections({ layout, sections }: {
     return () => { window.removeEventListener('blur', cancel); cancel(); };
   }, [cancel, visibleKey]);
 
-  if (!visible.length) return null;
+  if (!visible.length) {
+    return layout.hidden.length > 0
+      ? <p className="eterx-work-panel-empty-hint">Sections hidden · Right-click to customize</p>
+      : null;
+  }
   return <>{visible.map((id, index) => (
     <div className="eterx-work-panel-item" key={id} data-section={id}>
       {visible.length > 1 && <button type="button" className="eterx-work-panel-grip"

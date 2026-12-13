@@ -8,7 +8,7 @@ import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
-import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceGit, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
 import { usePreviewState } from '../../lib/preview-mini-player-store';
 import { previewJson } from '../../lib/preview-client';
 import { useTraceSelection } from '../../lib/use-trace-selection';
@@ -24,7 +24,10 @@ import type { ChatMediaItem } from './chat-media';
 import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
 import { openLocalFilePath } from './local-file-link';
-import { WorkPanelMenu, WorkPanelSections, useWorkPanelLayout } from './work-panel-sections';
+import { WorkPanelMenu, WorkPanelSections, usePanelScrollEdges, useWorkPanelLayout } from './work-panel-sections';
+import { syncWorkPanelOverflows } from './work-panel-layout';
+import { projectDesktop, WorkPanelEditor, WorkPanelScripts } from './work-panel-project';
+import { useWorkPanelUsage, WorkPanelUsage } from './work-panel-usage';
 import { ScheduledWork, useScheduledWork } from './scheduled-work';
 import { useWorkPanelGitStatus, WorkPanelGitControls } from './work-panel-git';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
@@ -204,50 +207,9 @@ function usePanelLayout(card: RefObject<HTMLElement | null>, chat: RefObject<HTM
   }, [attached, card, chat, width, right]);
 }
 
-function usePanelScrollEdges(enabled = true) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState('none');
-  const sync = useCallback(() => {
-    const list = scrollRef.current;
-    if (!list) return;
-    const overflow = list.scrollHeight - list.clientHeight;
-    setEdges(overflow <= 2 ? 'none' : list.scrollTop <= 1 ? 'start' : list.scrollTop >= overflow - 1 ? 'end' : 'middle');
-  }, []);
-  useLayoutEffect(() => {
-    if (!enabled) { setEdges('none'); return; }
-    if (!scrollRef.current || !contentRef.current) return;
-    const observer = new ResizeObserver(sync);
-    observer.observe(scrollRef.current);
-    observer.observe(contentRef.current);
-    sync();
-    return () => observer.disconnect();
-  }, [enabled, sync]);
-  return { scrollRef, contentRef, edges, sync };
-}
-
 function AgentTitle({ name }: { name: string }) {
-  const viewport = useRef<HTMLSpanElement>(null);
-  const text = useRef<HTMLSpanElement>(null);
-  const [clipped, setClipped] = useState(false);
-  useLayoutEffect(() => {
-    const box = viewport.current;
-    const label = text.current;
-    if (!box || !label) return;
-    const measure = () => {
-      const distance = Math.max(0, label.scrollWidth - box.clientWidth);
-      box.style.setProperty('--work-agent-travel', distance + 'px');
-      box.style.setProperty('--work-agent-travel-time', Math.max(360, distance * 20) + 'ms');
-      setClipped(distance > 2);
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    observer.observe(label);
-    measure();
-    return () => observer.disconnect();
-  }, [name]);
-  return <span ref={viewport} className="eterx-work-panel-agent-title" data-clipped={clipped}>
-    <span ref={text} className="eterx-work-panel-agent-title-text">{name}</span>
+  return <span className="eterx-work-panel-agent-title" data-work-agent-title="">
+    <span className="eterx-work-panel-agent-title-text" data-work-agent-text="">{name}</span>
     <span className="eterx-work-panel-agent-title-expanded" aria-hidden="true">{name}</span>
   </span>;
 }
@@ -374,6 +336,9 @@ export function WorkPanel({
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [previousOpen, setPreviousOpen] = useState(false);
   const layout = useWorkPanelLayout();
+  const desktop = projectDesktop();
+  const usage = useWorkPanelUsage(selectedModel?.provider);
+  const limits = usage.windows;
   const tasks = useScheduledWork(chatId);
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number; anchor: HTMLElement } | null>(null);
   const hasAgents = agents.length > 0 && !layout.hidden.includes('agents');
@@ -432,11 +397,13 @@ export function WorkPanel({
   const openedPaths = useMemo(() => workspace.tabs.flatMap(tab => tab.kind === 'files' && tab.path ? [tab.path] : []), [workspace.tabs]);
   const rootState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, workspace.folders || emptyFolders);
   const preferences = useGitPreferences();
-  const summary = useWorkingTreeSummary(rootState.roots, preferences.ready && preferences.gitIntegration, preferences.gitAutoDetect);
+  const showRepository = preferences.ready && preferences.gitIntegration &&
+    !(layout.hidden.includes('actions') && layout.hidden.includes('changes') && layout.hidden.includes('branch') && layout.hidden.includes('repositories'));
+  const summary = useWorkingTreeSummary(rootState.roots, showRepository, preferences.gitAutoDetect);
   const gitRoot = summary?.root || workspacePath || rootState.roots[0] || '';
   const { status: gitStatus, refresh: refreshGitStatus } = useWorkPanelGitStatus(
     gitRoot,
-    preferences.ready && preferences.gitIntegration && Boolean(gitRoot),
+    showRepository && Boolean(gitRoot),
     preferences.gitAutoDetect,
   );
   const resolvedGitRoot = gitStatus?.root || summary?.root || gitRoot;
@@ -538,12 +505,26 @@ export function WorkPanel({
   );
 
   const sections = {
+    editor: workspacePath && desktop?.workspaceOpenApps && desktop.workspaceOpenFile &&
+      <WorkPanelEditor key={workspacePath} path={workspacePath} />,
+    scripts: workspacePath && Boolean(desktop?.terminalCreate) &&
+      <WorkPanelScripts key={workspacePath} path={workspacePath} owner={owner} onClose={onClose} />,
+    usage: usage.isSubscription && limits && limits.length > 0 &&
+      <WorkPanelUsage key={`${selectedModel?.provider || ''}:${usage.accountId || ''}`} windows={limits} />,
+    repositories: summary?.projects && summary.projects.length > 1 && <section className="eterx-work-panel-section" aria-label="Repositories">
+      {summary.projects.map(project => <button key={project.root} className="eterx-work-panel-row" type="button"
+        title={project.root} onClick={() => { openWorkspaceGit(owner, project.root, 'changes'); onClose(); }}>
+        <FolderClosed size={16} aria-hidden="true" />
+        <span className="eterx-work-panel-label" data-work-panel-fade="">{project.root.split(/[\\/]/).filter(Boolean).at(-1) || project.root}</span>
+        <ArrowUpRight size={14} aria-hidden="true" />
+      </button>)}
+    </section>,
     sources: <section className="eterx-work-panel-section" aria-label="Sources">
       <div ref={sourcesAnchor}>
         <button type="button" className="eterx-work-panel-row" aria-haspopup="dialog" aria-expanded={sourcesOpen} aria-controls={sourcesOpen ? sourcesId : undefined}
           onClick={() => { setSourceError(''); setOpenMenu(sourcesOpen ? null : 'sources'); }}>
           <Files size={16} aria-hidden="true" />
-          <span className="eterx-work-panel-label">Sources</span>
+          <span className="eterx-work-panel-label" data-work-panel-fade="">Sources</span>
           {sources.length > 0 && <span className="eterx-work-panel-meta">{sources.length}</span>}
           <ChevronDown size={14} data-open={sourcesOpen} aria-hidden="true" />
         </button>
@@ -560,7 +541,7 @@ export function WorkPanel({
                 aria-label={`${item.reviewPath ? 'Review' : 'Open'} ${item.path}`} onClick={event => void openSource(event, item)}>
                 {item.image ? <img src={item.image} className="eterx-work-panel-thumbnail" alt="" loading="lazy" />
                   : item.folder ? <FolderClosed size={16} aria-hidden="true" /> : <FileText size={16} aria-hidden="true" />}
-                <span className="eterx-work-panel-label">{item.name}</span>
+                <span className="eterx-work-panel-label" data-work-panel-fade="">{item.name}</span>
                 {item.pinned && <Pin size={12} aria-label="Pinned" />}
                 <ChangeTotals added={item.added} removed={item.removed} />
               </button>)}
@@ -572,34 +553,34 @@ export function WorkPanel({
     </section>,
     changes: hasRepository && <button type="button" className="eterx-work-panel-row" onClick={() => {
       openWorkspaceReview(owner, { scope: 'working', selected: '', filter: '', showTree: true, hideViewed: false }); onClose();
-    }}><FileDiff size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Changes</span>
+    }}><FileDiff size={16} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Changes</span>
       {changeCount > 0 && <span className="eterx-work-panel-meta">{changeCount}{changeTruncated ? '+' : ''}</span>}
       {(hasTextStats || !changeCount) && <ChangeTotals added={totals.added} removed={totals.removed} />}
     </button>,
     servers: localServers.length > 0 && <section className="eterx-work-panel-section" aria-label="Local servers">
-      <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Local servers</span></div>
+      <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Local servers</span></div>
       {localServers.map(server => <div key={server.url} className="eterx-work-panel-server">
         <button type="button" className="eterx-work-panel-row" title={server.url}
           onClick={event => {
             if (event.metaKey || event.ctrlKey) window.open(server.url, '_blank', 'noopener,noreferrer');
             else openWorkspaceBrowser(owner, server.url, { title: server.title || server.host + ':' + server.port });
           }}>
-          <span className="eterx-work-panel-label">{server.title || server.host + ':' + server.port}</span>
+          <span className="eterx-work-panel-label" data-work-panel-fade="">{server.title || server.host + ':' + server.port}</span>
           <span className="eterx-work-panel-meta">{server.attribution === 'agent' ? 'Agent' : 'Terminal'}</span>
         </button>
-        {server.canStop && <button type="button" className="eterx-work-panel-icon-button"
+        {server.canStop && <button type="button" className="eterx-work-panel-icon-button" title="Stop server"
           aria-label={'Stop server on port ' + server.port} onClick={() => {
             setServerError('');
             void previewJson('/api/preview/ports', {
               action: 'stop', chatId, port: server.port, host: server.host, pid: server.pid,
             }).catch(error => setServerError(error.message));
-          }}><Square size={11} /></button>}
+          }}><Square size={11} aria-hidden="true" /></button>}
       </div>)}
       {serverError && <p role="alert" className="eterx-work-panel-notice">{serverError}</p>}
     </section>,
     plan: plan && (steps.length > 0 || plan.document?.trim()) && <section className="eterx-work-panel-section" aria-label="Task Plan">
       <button type="button" className="eterx-work-panel-row" title={plan.goal} aria-expanded={planOpen} aria-controls={planOpen ? plansId : undefined} onClick={() => setPlanOpen(value => !value)}>
-        <ListChecks size={16} aria-hidden="true" /><span className="eterx-work-panel-label">{plan.status === 'proposed' ? 'Proposed plan' : 'Task plan'}</span>
+        <ListChecks size={16} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">{plan.status === 'proposed' ? 'Proposed plan' : 'Task plan'}</span>
         {steps.length > 0 && <span className="eterx-work-panel-meta">{plan.status === 'proposed' ? `${steps.length} steps` : `${completeSteps}/${steps.length} done`}</span>}
         <ChevronDown size={14} data-open={planOpen} aria-hidden="true" />
       </button>
@@ -611,12 +592,12 @@ export function WorkPanel({
               : step.status === 'failed' ? CircleAlert : step.status === 'blocked' ? CircleDashed : active ? Loader2 : Circle;
             return <li key={step.id || step.step} className="eterx-work-panel-row" data-status={step.status}
               aria-current={active ? 'step' : undefined} aria-label={step.name + ', ' + step.status.replaceAll('_', ' ')} title={step.name}>
-              <Icon size={13} className={active ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" /><span className="eterx-work-panel-label">{step.name}</span>
+              <Icon size={13} className={active ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">{step.name}</span>
             </li>;
           })}
         </ul>
         <button type="button" className="eterx-work-panel-row" onClick={() => { addWorkspaceTab(owner, 'plan', { plan, planChatId: owner }); onClose(); }}>
-          <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Open full plan</span>
+          <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Open full plan</span>
         </button>
       </ActivityDisclosure>
     </section>,
@@ -624,7 +605,7 @@ export function WorkPanel({
     agents: hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
       <div className="eterx-work-panel-agent-toolbar">
         <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
-          <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
+          <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Sub-Agents</span>
           {running > 0 && <span className="eterx-work-panel-status">{running} running</span>}
           <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
         </button>
@@ -645,13 +626,13 @@ export function WorkPanel({
             role="region" aria-label="Sub-agent list" tabIndex={agentScroll.edges === 'none' ? undefined : 0} onScroll={agentScroll.sync}>
             <div ref={agentScroll.contentRef}>
               {showSwarm ? <button type="button" className="eterx-work-panel-row" onClick={openSideAgents}>
-                <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Go to Swarm panel</span>
+                <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Go to Swarm panel</span>
               </button> : <>
                 {currentAgents.map(agentRow)}
                 {previousAgents.length > 0 && <>
                   <button type="button" className="eterx-work-panel-row eterx-work-panel-agent-history" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
                     <History size={16} aria-hidden="true" />
-                    <span className="eterx-work-panel-label">Previous agents</span>
+                    <span className="eterx-work-panel-label" data-work-panel-fade="">Previous agents</span>
                     {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
                     <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
                   </button>
@@ -672,6 +653,31 @@ export function WorkPanel({
     </div>,
   };
 
+  useLayoutEffect(() => {
+    syncWorkPanelOverflows(cardRef.current);
+  }, [
+    present, attached, width, workspaceName, sources.length, steps.length,
+    agents, agentsOpen, previousOpen, planOpen, tasks, limits, localServers.length, layout,
+  ]);
+
+  useLayoutEffect(() => {
+    if (sourcesOpen) syncWorkPanelOverflows(sourcesMenu.current);
+  }, [sourcesOpen, sources]);
+
+  useLayoutEffect(() => {
+    const panel = cardRef.current;
+    if (!panel) return;
+    let lastWidth = panel.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (panel.clientWidth === lastWidth) return;
+      lastWidth = panel.clientWidth;
+      syncWorkPanelOverflows(panel);
+      if (sourcesMenu.current) syncWorkPanelOverflows(sourcesMenu.current);
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [cardRef]);
+
   const offset = -8;
   return <motion.aside ref={cardRef} id={panelId} className={attached ? 'eterx-work-panel eterx-frosted-overlay' : 'eterx-work-panel'} aria-label="Work Panel"
     aria-hidden={!present || undefined} inert={!present || undefined}
@@ -682,20 +688,22 @@ export function WorkPanel({
     data-placement={attached ? 'header' : 'top'} data-resizing={resizing}
     style={{ inlineSize: `var(--work-panel-preview-width, ${width}px)`, insetInlineEnd: bounds.right, ...(attached ? { insetBlockStart: bounds.top, maxBlockSize: `calc(100% - ${bounds.top + 12}px)` } : {}) }}
     onContextMenu={event => {
-      // Leave menu portals to their own context menus.
-      if (!event.currentTarget.contains(event.target as Node) || resizing) return;
+      // Leave menu portals and text inputs to their own context menus.
+      const target = event.target as HTMLElement | null;
+      if (!event.currentTarget.contains(target) || target?.closest('input, textarea, [contenteditable="true"]') || resizing) return;
       event.preventDefault();
       event.stopPropagation();
       setOpenMenu(null);
-      const anchor = (event.target as HTMLElement).closest<HTMLElement>('button, [tabindex]') ?? event.currentTarget;
+      const anchor = target?.closest<HTMLElement>('button, [tabindex]') ?? event.currentTarget;
       setMenuPoint({ x: event.clientX, y: event.clientY, anchor });
     }}
     onKeyDown={event => {
+      const target = event.target as HTMLElement | null;
       if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) &&
-        event.currentTarget.contains(event.target as Node)) {
+        event.currentTarget.contains(target) && !target?.closest('input, textarea, [contenteditable="true"]')) {
         event.preventDefault();
         event.stopPropagation();
-        const anchor = event.target as HTMLElement;
+        const anchor = target as HTMLElement;
         const rect = anchor.getBoundingClientRect();
         setOpenMenu(null);
         setMenuPoint({ x: rect.left, y: rect.bottom, anchor });
@@ -764,7 +772,7 @@ export function WorkPanel({
             aria-label={`Workspace ${workspaceName}`} aria-haspopup="dialog" aria-expanded={projectOpen}
             onClick={() => { setProjectError(''); setOpenMenu(projectOpen ? null : 'project'); }}>
             <FolderClosed size={16} aria-hidden="true" />
-            <span className="eterx-work-panel-label">{workspaceName}</span>
+            <span className="eterx-work-panel-label" data-work-panel-fade="">{workspaceName}</span>
             <ChevronDown size={14} data-open={projectOpen} aria-hidden="true" />
           </button>
           {projectOpen && <ProjectFolderPicker workspacePath={workspacePath} workspaceName={workspaceName} locked={workspaceLocked}
@@ -807,6 +815,6 @@ export function WorkPanel({
         </div>
       </div>
     </div>
-    {present && menuPoint && <WorkPanelMenu point={menuPoint} layout={layout} onClose={() => setMenuPoint(null)} />}
+    {present && menuPoint && <WorkPanelMenu point={menuPoint} layout={layout} showUsage={usage.isSubscription} onClose={() => setMenuPoint(null)} />}
   </motion.aside>;
 }

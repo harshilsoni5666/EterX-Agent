@@ -3,23 +3,48 @@
   font: inherit;
 }
 
+.listGroup {
+  margin-block: 2px;
+  margin-inline-start: 16px;
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--work-panel-divider);
+}
+
+.tasksScroll {
+  max-block-size: 96px;
+  overscroll-behavior-y: auto;
+  scroll-padding-block: 14px;
+}
+
+.tasksScroll:focus-visible {
+  outline: 1px solid var(--sidebar-focus-ring, currentColor);
+  outline-offset: -1px;
+  border-radius: 6px;
+}
+
 .tasks {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 2px;
-  max-block-size: 240px;
-  margin-block: 2px;
-  margin-inline-start: 16px;
-  padding-inline: 5px 3px;
-  border-inline-start: 1px solid var(--work-panel-divider);
-  overflow-y: auto;
+  margin: 0;
+  padding: 0;
   list-style: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--work-panel-line) transparent;
 }
 
 .tasks .task {
   min-block-size: 28px;
+  gap: 8px;
+  padding-inline: 8px;
   font-size: 12px;
   font-weight: 500;
+}
+
+.more {
+  opacity: .72;
+  transition: opacity 160ms var(--work-panel-ease), color 160ms var(--work-panel-ease);
+}
+
+.task:is(:hover, :focus-visible, [data-state="open"]) .more {
+  opacity: 1;
+  color: var(--foreground);
 }

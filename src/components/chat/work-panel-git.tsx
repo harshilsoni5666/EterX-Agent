@@ -1,16 +1,7 @@
 'use client';
 
 import * as Dialog from '@radix-ui/react-dialog';
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   AlertCircle,
   Check,
@@ -47,6 +38,7 @@ import { openWorkspaceGit } from '../../lib/side-workspace-store';
 import { workspacePathKey } from '../../lib/workspace-paths';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { Tooltip } from '../ui/tooltip';
+import { syncWorkPanelOverflows } from './work-panel-layout';
 import {
   buildWorkPanelGitMenuItems,
   filterBranchRefs,
@@ -260,6 +252,7 @@ export function WorkPanelGitControls({
   const [busyState, setBusyState] = useState<{ label: string; startedAtMs: number } | null>(null);
   const [inlineSuccess, setInlineSuccess] = useState<InlineSuccess | null>(null);
   const [actionError, setActionError] = useState('');
+  const [errorScope, setErrorScope] = useState<'actions' | 'branch'>('actions');
   const [recentPrUrl, setRecentPrUrl] = useState<{ branch: string; url: string } | null>(null);
 
   const [commitDialogOpen, setCommitDialogOpen] = useState(false);
@@ -430,10 +423,12 @@ export function WorkPanelGitControls({
       url?: string;
       prBranch?: string;
     }>,
+    scope: 'actions' | 'branch' = 'actions',
   ): Promise<boolean> => {
     if (busyRef.current || !activeRoot) return false;
     busyRef.current = true;
     setActionError('');
+    setErrorScope(scope);
     setInlineSuccess(null);
     setBusyState({ label, startedAtMs: Date.now() });
     const requestedRoot = activeRoot;
@@ -456,6 +451,7 @@ export function WorkPanelGitControls({
     } catch (error) {
       if (mountedRef.current && rootRef.current === requestedRoot) {
         setActionError(error instanceof Error ? error.message : String(error));
+        setErrorScope(scope);
         refreshStatus();
       }
       return false;
@@ -483,7 +479,7 @@ export function WorkPanelGitControls({
           branchSource: option.branch.remote ? 'remote' : 'local',
         });
         return { title: result.message || `Switched to ${option.branch.name}` };
-      });
+      }, 'branch');
       return;
     }
     onOpenMenuChange(null);
@@ -495,7 +491,7 @@ export function WorkPanelGitControls({
         branch: option.name,
       });
       return { title: result.message || `Created ${option.name}` };
-    });
+    }, 'branch');
   };
 
   const executeStackedAction = useCallback(async ({
@@ -583,6 +579,7 @@ export function WorkPanelGitControls({
 
   const handleQuickActionClick = () => {
     if (quickAction.disabled) {
+      setErrorScope('actions');
       setActionError(quickAction.hint);
       return;
     }
@@ -718,8 +715,37 @@ export function WorkPanelGitControls({
   const branchMenuId = useId();
   const actionMenuId = useId();
 
+  useLayoutEffect(() => {
+    syncWorkPanelOverflows(actionAnchorRef.current);
+  }, [busyState?.label, visibleSuccess?.title, quickAction.label]);
+
+  const errorBanner = actionError && (
+    <div role="alert" className="eterx-work-panel-git-error">
+      <AlertCircle size={13} aria-hidden="true" />
+      <div className="eterx-work-panel-git-error-body">
+        <span>{actionError}</span>
+        {/(connect|account|pull request)/i.test(actionError) && status?.remotes.length ? (
+          <button
+            type="button"
+            className="eterx-work-panel-git-error-link"
+            onClick={() => {
+              openWorkspaceGit(owner, activeRoot, 'pull-requests');
+              onClosePanel();
+            }}
+          >
+            Open Pull requests
+          </button>
+        ) : null}
+      </div>
+      <button type="button" aria-label="Dismiss Git error" onClick={() => setActionError('')}>
+        <X size={12} aria-hidden="true" />
+      </button>
+    </div>
+  );
+
   const branch = (
-    <div ref={branchAnchorRef} className="eterx-work-panel-select-wrap">
+    <section className="eterx-work-panel-section" aria-label="Branch and worktree">
+      <div ref={branchAnchorRef} className="eterx-work-panel-select-wrap">
       <button
         type="button"
         className="eterx-work-panel-row eterx-work-panel-select-row"
@@ -844,54 +870,57 @@ export function WorkPanelGitControls({
           </div>
         </AdaptiveMenu>
       )}
-    </div>
+      </div>
+      {errorScope === 'branch' && errorBanner}
+    </section>
   );
   const actions = showGitActions && (
-    <div
-      ref={actionAnchorRef}
-      role="group"
-      aria-label="Git actions"
-      className="eterx-work-panel-split-group"
-      data-open={actionsOpen || undefined}
-      data-busy={busy || undefined}
-    >
-      {busyState ? (
-        <button type="button" className="eterx-work-panel-row eterx-work-panel-split-primary" disabled>
-          <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-          <span className="eterx-work-panel-label">{busyState.label}</span>
-          <ElapsedTimer startedAtMs={busyState.startedAtMs} />
-        </button>
-      ) : visibleSuccess ? (
-        <button
-          type="button"
-          className="eterx-work-panel-row eterx-work-panel-split-primary"
-          title={visibleSuccess.description || visibleSuccess.title}
-          onClick={() => {
-            if (visibleSuccess.url && typeof window !== 'undefined') {
-              window.open(visibleSuccess.url, '_blank', 'noopener,noreferrer');
-            } else {
-              setInlineSuccess(null);
-            }
-          }}
-        >
-          <Check size={15} className="eterx-work-panel-git-success-icon" aria-hidden="true" />
-          <span className="eterx-work-panel-label">{visibleSuccess.title}</span>
-          {visibleSuccess.url && <ExternalLink size={12} className="eterx-work-panel-git-external" aria-hidden="true" />}
-        </button>
-      ) : (
-        <Tooltip text={quickAction.disabled ? quickAction.hint : quickAction.label} side="bottom">
+    <section className="eterx-work-panel-section" aria-label="Git actions">
+      <div
+        ref={actionAnchorRef}
+        role="group"
+        aria-label="Git actions"
+        className="eterx-work-panel-split-group"
+        data-open={actionsOpen || undefined}
+        data-busy={busy || undefined}
+      >
+        {busyState ? (
+          <button type="button" className="eterx-work-panel-row eterx-work-panel-split-primary" disabled>
+            <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+            <span className="eterx-work-panel-label" data-work-panel-fade="">{busyState.label}</span>
+            <ElapsedTimer startedAtMs={busyState.startedAtMs} />
+          </button>
+        ) : visibleSuccess ? (
           <button
             type="button"
             className="eterx-work-panel-row eterx-work-panel-split-primary"
-            aria-disabled={quickAction.disabled || undefined}
-            data-disabled={quickAction.disabled || undefined}
-            onClick={handleQuickActionClick}
+            title={visibleSuccess.description || visibleSuccess.title}
+            onClick={() => {
+              if (visibleSuccess.url && typeof window !== 'undefined') {
+                window.open(visibleSuccess.url, '_blank', 'noopener,noreferrer');
+              } else {
+                setInlineSuccess(null);
+              }
+            }}
           >
-            <ActionIcon kind={quickAction.icon} provider={status?.provider} />
-            <span className="eterx-work-panel-label">{quickAction.label}</span>
+            <Check size={15} className="eterx-work-panel-git-success-icon" aria-hidden="true" />
+            <span className="eterx-work-panel-label" data-work-panel-fade="">{visibleSuccess.title}</span>
+            {visibleSuccess.url && <ExternalLink size={12} className="eterx-work-panel-git-external" aria-hidden="true" />}
           </button>
-        </Tooltip>
-      )}
+        ) : (
+          <Tooltip text={quickAction.disabled ? quickAction.hint : quickAction.label} side="bottom">
+            <button
+              type="button"
+              className="eterx-work-panel-row eterx-work-panel-split-primary"
+              aria-disabled={quickAction.disabled || undefined}
+              data-disabled={quickAction.disabled || undefined}
+              onClick={handleQuickActionClick}
+            >
+              <ActionIcon kind={quickAction.icon} provider={status?.provider} />
+              <span className="eterx-work-panel-label" data-work-panel-fade="">{quickAction.label}</span>
+            </button>
+          </Tooltip>
+        )}
 
       {!busyState && (
         <>
@@ -964,35 +993,14 @@ export function WorkPanelGitControls({
           })}
         </AdaptiveMenu>
       )}
-    </div>
+      </div>
+      {errorScope !== 'branch' && errorBanner}
+    </section>
   );
 
   return (
     <>
       {children({ branch, actions })}
-      {actionError && (
-        <div role="alert" className="eterx-work-panel-git-error">
-          <AlertCircle size={13} aria-hidden="true" />
-          <div className="eterx-work-panel-git-error-body">
-            <span>{actionError}</span>
-            {/(connect|account|pull request)/i.test(actionError) && status?.remotes.length ? (
-              <button
-                type="button"
-                className="eterx-work-panel-git-error-link"
-                onClick={() => {
-                  openWorkspaceGit(owner, activeRoot, 'pull-requests');
-                  onClosePanel();
-                }}
-              >
-                Open Pull requests
-              </button>
-            ) : null}
-          </div>
-          <button type="button" aria-label="Dismiss Git error" onClick={() => setActionError('')}>
-            <X size={12} aria-hidden="true" />
-          </button>
-        </div>
-      )}
 
       <Dialog.Root
         open={commitDialogOpen}
