@@ -1,3 +1,4 @@
+import { previewTaskHint } from '../preview/tool-names';
 import { isRuntimePlanMode, setRuntimePlanMode, planModeForContext, planningDeclarations, PLAN_MODE_INSTRUCTION, AUTO_MODE_INSTRUCTION } from './plan-mode';
 import { beginRequestedImplementation, retireOpenPlan, sessionPlanEngine } from './tools/core/plan-persistence';
 import { clearPlanEngine } from './plan-execution-engine';
@@ -845,6 +846,8 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           terminalShell: config.pinnedContext?.terminalShell,
         }))}`,
       ];
+      const previewHint = previewTaskHint(currentRequest);
+      if (previewHint && funcDecls.some(tool => tool.name === 'preview_open')) dynamicRunContextParts.push(previewHint);
       const resolvedModel = resolveGeminiRunnerModel(config);
       dynamicRunContextParts.push(
         '--- LIVE EXTERNAL SERVICE ROUTES ---',

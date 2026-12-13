@@ -116,9 +116,11 @@ export function enforceToolCapability(
   }
 
   if (capability === 'host.control' && _args) {
-    const opensPage = ['launch_app', 'open_file', 'connect', 'focus_app', 'see', 'session_start', 'see_window', 'find_app'].includes(_args.action)
+    const selectsWindow = _args.pid != null && _args.window_id != null &&
+      ['connect', 'focus_app', 'see', 'session_start', 'see_window'].includes(_args.action);
+    const opensPage = !selectsWindow && ['launch_app', 'open_file', 'connect', 'focus_app', 'see', 'session_start', 'see_window', 'find_app'].includes(_args.action)
       && [_args.url, _args.path, _args.app, _args.text].some(value =>
-        typeof value === 'string' && /^(?:https?:\/\/|(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$))/i.test(value.trim()));
+        typeof value === 'string' && /^(?:https?:\/\/|(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?=[:/]|$))/i.test(value.trim()));
     if (_args.action === 'open_url' || opensPage) {
       return { allowed: false, capability, reason: 'Open web pages with preview_open using the URL or port. No desktop action was sent.' };
     }

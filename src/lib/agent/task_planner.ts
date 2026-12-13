@@ -1,3 +1,4 @@
+import { NATIVE_TASK, WEB_TASK } from '../preview/tool-names';
 import { MODEL_REQUEST_TIMEOUT_MS } from './model-request-policy';
 import { GoogleGenAI } from '@google/genai';
 import { Anthropic, OpenAI } from './model-clients';
@@ -271,7 +272,8 @@ function taskProfile(task: string, context = '') {
   const isAutomation = /\b(automation|schedule|cron|watcher|background|workflow|connector|integration)\b/i.test(text);
   const needsEdit = /\b(fix|patch|edit|update|change|remove|harden|refactor|advance|improve|implement|integrate|connect)\b/i.test(text);
   const needsCreate = /\b(create|generate|build|make|draft|write|produce|export|scaffold)\b/i.test(text);
-  const explicitBrowser = /\b(browser|playwright|visual|screenshot|click|navigate|render|viewport)\b/i.test(text);
+  const nativeDesktop = NATIVE_TASK.test(task);
+  const explicitBrowser = WEB_TASK.test(task) || (!nativeDesktop && /\b(visual|screenshot|click|render)\b/i.test(text));
   const gitIntent = /\b(git|commit|branch|pull request|pr\b|merge|checkout|diff)\b/i.test(text);
   const externalCommsIntent = /\b(slack|telegram|whatsapp|email|send message|notify|dm\b)\b/i.test(text);
 
@@ -287,6 +289,7 @@ function taskProfile(task: string, context = '') {
     needsEdit,
     needsCreate,
     explicitBrowser,
+    nativeDesktop,
     gitIntent,
     externalCommsIntent,
     wordCount: lower.split(/\s+/).filter(Boolean).length,
@@ -450,7 +453,11 @@ function inferTools(type: PlannerStepType, task: string, context = ''): string[]
     case 'run':
       return ['workspace_run_command'];
     case 'verify':
-      if (profile.explicitBrowser) return ['workspace_run_command', 'preview_status', 'preview_open', 'preview_snapshot', 'preview_act'];
+      if (profile.nativeDesktop || profile.explicitBrowser) return [
+        'workspace_run_command',
+        ...(profile.explicitBrowser ? ['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'] : []),
+        ...(profile.nativeDesktop ? ['computer', 'screen_agent'] : []),
+      ];
       return ['workspace_run_command'];
     case 'communicate':
       // Communication is an execution lane, not a request for permission.

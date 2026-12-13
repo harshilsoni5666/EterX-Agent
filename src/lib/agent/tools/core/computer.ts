@@ -117,6 +117,7 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
 
 export const computerTool: ToolDefinition = {
   name: 'computer',
+  modelDescription: 'Select a native application on Windows, macOS or Linux. For websites or localhost use preview_open. Use connect with app to open or reuse its window, or list_apps then see_window with pid and window_id. Inspect the screenshot after each action. Only use open_external_url when the user explicitly asks for the system browser. End with session_stop.',
   description: `Select and inspect native apps on Windows, macOS and Linux. Use preview_open for websites, links, localhost and web app testing.
 Native control persists between actions. session_start or see starts observation. Inspect the screenshot after each input and use session_stop when desktop work is complete or you yield to the user. Task completion also closes the session. The monitor receives each observation. Browser tools and sessions are separate.
 Start with list_apps, then see_window with a unique app/title or exact pid and window_id. The returned observation and screenshot refer to that window; selecting it does not raise it. focus_app explicitly raises it.

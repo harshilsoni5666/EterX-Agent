@@ -1,3 +1,4 @@
+import { NATIVE_TASK, WEB_TASK } from '../../preview/tool-names';
 import { AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -73,8 +74,8 @@ export function searchNativeMcpTools(
   const terms = toolKeywords(query);
   // Long desktop tool descriptions mention web pages too. Rank by the requested
   // surface before the byte budget trims the results, keeping exact names first.
-  const native = /\b(?:desktop|native|window|computer|screen_agent|os dialog)\b/i.test(query);
-  const web = /\b(?:web|website|webpage|browser|browse|localhost|preview|frontend|url|https?)\b/i.test(query);
+  const web = WEB_TASK.test(query) || /\bweb\b/i.test(query);
+  const native = NATIVE_TASK.test(query) || (!web && /\b(?:desktop|native|window|computer)\b/i.test(query));
   const scored = tools.map(tool => {
     const nameLower = tool.name.toLowerCase();
     const haystack = `${nameLower} ${tool.description.toLowerCase()}`;

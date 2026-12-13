@@ -770,6 +770,7 @@ async function executeManagedScreenAction(action: string, input: any, chatId: st
 
 export const screenAgentTool = ({
   name: 'screen_agent',
+  modelDescription: 'Control native apps and OS dialogs. Web pages and browser screenshots use preview_open and preview_snapshot. Start with see on the requested app or exact pid and window_id. Use fresh element_token values or screenshot pixels. Inspect each result and never replay uncertain input. Finish with session_stop.',
 
   description: `Native desktop observation and input on Windows, macOS and Linux. Use preview_open for websites, links, localhost and web app testing.
 Use a persistent observe-act-observe loop: session_start or see captures the selected target and keeps desktop control active while you decide. Input actions return a new screenshot automatically. If observationRequired=true and actionStatus=not_sent, inspect the newly captured image before choosing input; that action has not run. Call session_stop when the desktop portion is finished or when yielding control. Task completion also closes the session. Do not start a separate agent or switch to a browser tool to implement this loop.

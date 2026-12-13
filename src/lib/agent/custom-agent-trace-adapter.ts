@@ -1,5 +1,7 @@
+import { isPreviewTool } from '../preview/tool-names';
 import {
   buildToolTraceFields,
+  getToolDisplayLabel,
   normalizeToolTraceName,
   normalizeToolTraceText,
   summarizeTraceValue,
@@ -30,6 +32,7 @@ const randomSuffix = () => Math.random().toString(36).slice(2, 8);
 
 const formatCustomToolLabel = (toolName: string) => {
   toolName = normalizeToolTraceName(toolName);
+  if (isPreviewTool(toolName) || toolName === 'computer' || toolName === 'screen_agent') return getToolDisplayLabel(toolName);
   const known: Record<string, string> = {
     workspace_run_command: 'Running project command',
     workspace_edit_file: 'Editing file',
@@ -90,6 +93,12 @@ const getCustomToolLogType = (toolName: string): CustomToolLogType => {
 
 const getCustomToolUi = (toolName: string): CustomToolUi => {
   toolName = normalizeToolTraceName(toolName);
+  if (isPreviewTool(toolName)) {
+    return { text: getToolDisplayLabel(toolName), type: 'browser', iconCategory: 'browser', argKeys: ['kind', 'action', 'port', 'preset'] };
+  }
+  if (toolName === 'computer' || toolName === 'screen_agent') {
+    return { text: getToolDisplayLabel(toolName), type: 'exploration', iconCategory: 'computer', argKeys: ['action'] };
+  }
   const known: Record<string, CustomToolUi> = {
     workspace_run_command: { text: 'Running project command', type: 'command', iconCategory: 'terminal', argKeys: ['command', 'commands', 'taskId', 'mode'] },
     workspace_edit_file: { text: 'Editing file', type: 'file_edit', iconCategory: 'file_edit', argKeys: ['filename', 'files', 'filePath', 'file_path', 'path'] },
@@ -123,7 +132,7 @@ const getCustomToolUi = (toolName: string): CustomToolUi => {
 const mapCustomUiIcon = (value: any) => {
   const icon = String(value || '').toLowerCase().trim();
   if (!icon) return '';
-  if (['computer', 'agent', 'terminal', 'image', 'file_read', 'file_create', 'file_edit', 'folder_read', 'folder_create', 'search', 'web_search', 'verification', 'connector'].includes(icon)) {
+  if (['browser', 'computer', 'agent', 'terminal', 'image', 'file_read', 'file_create', 'file_edit', 'folder_read', 'folder_create', 'search', 'web_search', 'verification', 'connector'].includes(icon)) {
     return icon;
   }
   if (['bot', 'subagent', 'sub_agent'].includes(icon)) return 'agent';
@@ -355,7 +364,7 @@ export const createCustomToolResultLogs = (
     'browser_control', 'checkpoint', 'computer', 'screen_agent'
   ]);
 
-  if (result !== undefined && result !== null && !EXCLUDED_PREVIEW_TOOLS.has(active.toolName)) {
+  if (result !== undefined && result !== null && !isPreviewTool(active.toolName) && !EXCLUDED_PREVIEW_TOOLS.has(active.toolName)) {
     if (!['workspace_edit_file', 'workspace_run_command'].includes(active.toolName)) {
       logs.push({
         id: `custom_result_${at}_${randomSuffix()}`,

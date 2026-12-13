@@ -1,3 +1,4 @@
+import { NATIVE_TASK, WEB_TASK } from '../../preview/tool-names';
 /**
  * ═══════════════════════════════════════════════════════════════
  * PROACTIVE TOOL INTELLIGENCE — Smart Tool Selection & Chaining
@@ -76,11 +77,8 @@ const INTENT_TOOL_MAP: Array<{ pattern: RegExp; tools: string[]; priority: numbe
   { pattern: /\b(document|docx|pdf|report|presentation|pptx|xlsx)\b/i, tools: ['workspace_run_command'], priority: 1 },
   // Images/visual
   { pattern: /\b(image|photo|logo|illustration|picture|visual)\b/i, tools: ['image_generator', 'image_asset_search'], priority: 1 },
-  // Charts/data viz
-  // Git operations
-  // Browser
-  { pattern: /\b(native app|desktop app|computer use|active window|system settings|file explorer|finder|notepad)\b/i, tools: ['computer', 'screen_agent'], priority: 1 },
-  { pattern: /\b(browse|browser|website|web ?app|web ?page|localhost|127\.0\.0\.1|https?|url|navigate|frontend|viewport|open\s*link)\b/i, tools: ['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'], priority: 1 },
+  { pattern: NATIVE_TASK, tools: ['computer', 'screen_agent'], priority: 1 },
+  { pattern: WEB_TASK, tools: ['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'], priority: 1 },
 ];
 
 // ─── Core Engine ──────────────────────────────────────────────────────────────

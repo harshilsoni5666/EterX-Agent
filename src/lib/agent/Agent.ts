@@ -1,4 +1,4 @@
-import { PREVIEW_TOOL_NAMES, isPreviewTool } from '../preview/tool-names';
+import { PREVIEW_TOOL_NAMES, isPreviewTool, previewTaskHint } from '../preview/tool-names';
 import { finishPreviewAgentTurn } from '../preview/broker';
 import { planModeForContext, planningDeclarations, PLAN_MODE_INSTRUCTION, AUTO_MODE_INSTRUCTION } from './plan-mode';
 import { beginRequestedImplementation, retireOpenPlan } from './tools/core/plan-persistence';
@@ -1981,6 +1981,10 @@ ${ message.text }
 
     // ── Dynamic context ──
     const dynamicContextParts: string[] = [];
+    const previewHint = previewTaskHint(userVisibleMessage);
+    if (previewHint && enforceToolCapability('preview_open', undefined, context).allowed) {
+      dynamicContextParts.push(previewHint);
+    }
     const runtimeProfileParts: string[] = [];
     if (!modernContextStack) await appendRuntimeProfileContext(runtimeProfileParts, context);
     const runtimeProfileContext = runtimeProfileParts.join('\n\n');
@@ -6553,6 +6557,10 @@ OUTPUT CONTRACT
       ? ''
       : globalSessionManager.getSessionSummaryForChat(chatId);
     const dynamicContextParts: string[] = [];
+    const previewHint = previewTaskHint(userVisibleMessage);
+    if (previewHint && enforceToolCapability('preview_open', undefined, context).allowed) {
+      dynamicContextParts.push(previewHint);
+    }
     const runtimeProfileParts: string[] = [];
     if (!modernContextStack) await appendRuntimeProfileContext(runtimeProfileParts, context);
     const runtimeProfileContext = runtimeProfileParts.join('\n\n');
