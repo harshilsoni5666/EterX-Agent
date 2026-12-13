@@ -12999,7 +12999,13 @@ function DeepWorkUI() {
         });
         if (!response.ok) {
           const payload = await response.json().catch(() => ({}));
-          throw new Error(formatAgentErrorDetail(payload?.details || payload?.error, `Chat request failed (${ response.status }).`));
+          const httpError = new Error(
+            formatAgentErrorDetail(payload?.details || payload?.error, `Chat request failed (${ response.status }).`),
+          ) as Error & { limitDetails?: unknown };
+          if (payload?.limitDetails && typeof payload.limitDetails === 'object') {
+            httpError.limitDetails = payload.limitDetails;
+          }
+          throw httpError;
         }
         if (!response.body) throw new Error('No readable stream from Chat.');
 
@@ -16356,14 +16362,18 @@ function DeepWorkUI() {
     activeChatSummaryOnly: activeWorkspaceChat?.summaryOnly,
   });
 
-  const activeLimitModelProvider = parseModelEntryKey(effectiveMainModelSelection)?.provider ?? null;
+  const activeLimitModelProvider =
+    (traceLogs.findLast((log: any) => log?.type === 'user_action')?.selectedModelProvider as string | undefined) ??
+    parseModelEntryKey(activeWorkspaceChat?.modelSelection)?.provider ??
+    parseModelEntryKey(effectiveMainModelSelection)?.provider ??
+    null;
   const limitRecoveryCandidates = useMemo<ChatLimitCandidate[]>(
     () =>
       nonBuilderChats.map(chat => {
         const chatLogs = chat.id === activeChatId ? traceLogs : chat.traceLogs || [];
         const modelProvider =
-          parseModelEntryKey(chat.modelSelection)?.provider ??
           (chatLogs.findLast((log: any) => log?.type === 'user_action')?.selectedModelProvider as string | undefined) ??
+          parseModelEntryKey(chat.modelSelection)?.provider ??
           null;
         return {
           chatId: chat.id,
@@ -16371,6 +16381,7 @@ function DeepWorkUI() {
           modelProvider,
           busy: runningChats.has(chat.id) || (chat.id === activeChatId && isThinking),
           settled: Boolean(chat.focusSettled),
+          summaryOnly: Boolean((chat as { summaryOnly?: boolean }).summaryOnly),
         };
       }),
     [activeChatId, isThinking, nonBuilderChats, runningChats, traceLogs],
@@ -16642,6 +16653,7 @@ function DeepWorkUI() {
         activeChatModelProvider={activeLimitModelProvider}
         activeChatBusy={composerIsThinking}
         activeChatSettled={Boolean(activeWorkspaceChat?.focusSettled)}
+        activeChatSummaryOnly={Boolean(activeWorkspaceChat?.summaryOnly)}
         candidates={limitRecoveryCandidates}
         onResumeChat={resumeLimitPausedChat}
         onUpdateChatSnooze={updateLimitChatSnooze}
@@ -17531,7 +17543,7 @@ function DeepWorkUI() {
                        }}
                        showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
                        onScrollToBottom={() => chatFeedRef.current?.scrollToLatest()}
-                       topBanner={<ChatLimitRecoveryBannerSlot onManageSubscription={provider => openSettingsWindow('subscription', provider)} />}
+                       topBanner={<ChatLimitRecoveryBannerSlot onManageSubscription={provider => openSettingsWindow('subscription', provider)} onManageApiKeys={() => openSettingsWindow('api')} />}
                       autoFocusRequest={composerFocusRequest}
                       autoFocusEnabled={readChatComposerAutoFocusEnabled({
                         startupReady,

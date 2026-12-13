@@ -13,6 +13,9 @@ interface RecoveryBridgeState {
   now: number;
   activeRecovery: ChatLimitRecoveryRecord | null;
   switchCandidates: readonly ProviderAccountOption[];
+  getRecoveryForChat: (chatId: string) => ChatLimitRecoveryRecord | null;
+  getSwitchCandidates: (provider: string) => readonly ProviderAccountOption[];
+  isChatResuming: (chatId: string) => boolean;
   isResuming: boolean;
   switchingAccountId: string | null;
   actionError: string | null;
@@ -49,6 +52,7 @@ export interface ChatLimitRecoveryMonitorProps {
   activeChatModelProvider?: string | null;
   activeChatBusy?: boolean;
   activeChatSettled?: boolean;
+  activeChatSummaryOnly?: boolean;
   candidates?: readonly ChatLimitCandidate[];
   onResumeChat: (chatId: string, prompt: string) => Promise<boolean> | boolean;
   onUpdateChatSnooze?: (chatId: string, wakeAt: number | null) => void;
@@ -66,6 +70,9 @@ export function ChatLimitRecoveryMonitor(props: ChatLimitRecoveryMonitorProps) {
       now: recovery.now,
       activeRecovery: recovery.activeRecovery,
       switchCandidates: recovery.switchCandidates,
+      getRecoveryForChat: recovery.getRecoveryForChat,
+      getSwitchCandidates: recovery.getSwitchCandidates,
+      isChatResuming: recovery.isChatResuming,
       isResuming: recovery.isResuming,
       switchingAccountId: recovery.switchingAccountId,
       actionError: recovery.actionError,
@@ -80,6 +87,9 @@ export function ChatLimitRecoveryMonitor(props: ChatLimitRecoveryMonitorProps) {
       recovery.actionError,
       recovery.activeRecovery,
       recovery.dismissBanner,
+      recovery.getRecoveryForChat,
+      recovery.getSwitchCandidates,
+      recovery.isChatResuming,
       recovery.isResuming,
       recovery.now,
       recovery.resumeNow,
@@ -106,20 +116,26 @@ export function ChatLimitRecoveryMonitor(props: ChatLimitRecoveryMonitorProps) {
 }
 
 export function ChatLimitRecoveryBannerSlot({
+  chatId,
   onManageSubscription,
+  onManageApiKeys,
 }: {
+  chatId?: string | null;
   onManageSubscription: (provider: SubscriptionProvider) => void;
+  onManageApiKeys?: () => void;
 }) {
   const state = useSyncExternalStore(subscribeBridge, readBridgeSnapshot, () => null);
-  const recovery = state?.activeRecovery;
+  const recovery = chatId ? state?.getRecoveryForChat(chatId) : state?.activeRecovery;
   if (!state || !recovery) return null;
+  const switchCandidates = chatId ? state.getSwitchCandidates(recovery.provider) : state.switchCandidates;
+  const isResuming = chatId ? state.isChatResuming(recovery.chatId) : state.isResuming;
 
   return (
     <UsageLimitRecoveryBanner
       recovery={recovery}
       now={state.now}
-      switchCandidates={state.switchCandidates}
-      isResuming={state.isResuming}
+      switchCandidates={switchCandidates}
+      isResuming={isResuming}
       switchingAccountId={state.switchingAccountId}
       error={state.actionError}
       onToggleAutoResume={enabled => state.setAutoResume(recovery.chatId, enabled)}
@@ -128,6 +144,7 @@ export function ChatLimitRecoveryBannerSlot({
       onWakeNow={() => state.wakeFromSnooze(recovery.chatId)}
       onSwitchAccountAndResume={accountId => void state.switchAndResume(recovery.chatId, accountId)}
       onManageSubscription={onManageSubscription}
+      onManageApiKeys={onManageApiKeys}
       onDismiss={() => state.dismissBanner(recovery.chatId, recovery.failedRunId)}
     />
   );

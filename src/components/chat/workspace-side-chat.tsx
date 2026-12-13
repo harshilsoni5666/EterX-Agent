@@ -28,6 +28,7 @@ import { useChatMedia, useChatMediaRevision } from './chat-media';
 import type { ProxyAgentControlState } from './proxy-agent-controls';
 import { WorkspaceProxyControls, type WorkspaceProxyRequest } from './workspace-proxy-controls';
 import type { ProxyManagerSnapshot } from '../../lib/proxy-chat-client';
+import { ChatLimitRecoveryBannerSlot } from './chat-limit-recovery-controller';
 export type SideChatSession = { id: string; title: string; traceLogs: any[]; workspacePath?: string | null; workspaceSelectionUpdatedAt?: number; modelSelection?: string; updatedAt: number; isFavorite?: boolean };
 export type SideChatSettings = { modelSelection: string; selectedAgent: { agentId: string | null; agentName: string; chatMode?: boolean }; thinkingLevel: MainAgentThinkingLevel; agentMode: MainAgentMode; fastMode?: boolean; modelSource?: ImportedComposerModelSource; importedSignature?: string; workspacePath: string | null; runLocation: 'local' | 'sandbox' | 'worktree' };
 export type SideChatDraft = { text: string; attachments: any[]; pinnedItems: any[]; settings: SideChatSettings };
@@ -370,6 +371,13 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       }}
       showScrollBottom={showBottom}
       onScrollToBottom={scrollBottom}
+      topBanner={
+        <ChatLimitRecoveryBannerSlot
+          chatId={id}
+          onManageSubscription={provider => controls.onOpenSettingsTab?.('subscription', provider)}
+          onManageApiKeys={() => controls.onOpenSettingsTab?.('api')}
+        />
+      }
       autoFocusRequest={autoFocusRequest}
     />
   </div></div></FilePanelReveal>;

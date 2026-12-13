@@ -22,9 +22,13 @@ async function main() {
     classifyLimitFailureTrace,
     evaluateAccountChangeAutoResume,
     extractLatestLimitFailureFromLogs,
+    inferProviderFromLimitText,
     listProviderSwitchCandidates,
+    parseResetTimestampFromMessage,
+    resolveProviderResetAt,
     shouldAutoResumeOnReset,
   } = await import('../src/lib/usage/limit-recovery');
+  const { attachLimitDetailsToError, parseProviderRetryResetAt } = await import('../src/lib/agent/limit-error');
   const { UsageLimitRecoveryBanner } = await import('../src/components/chat/usage-limit-recovery-banner');
 
   const now = 1_750_000_000_000;
@@ -83,6 +87,53 @@ async function main() {
       ])?.failedRunId,
       'r1',
     );
+
+    // API providers retain their real provider identity and reset hints.
+    assert.equal(
+      inferProviderFromLimitText('429 RESOURCE_EXHAUSTED: Please retry in 30s.', 'gemini'),
+      'gemini',
+    );
+    const anthropicRate = classifyLimitFailureTrace(
+      {
+        type: 'agent_status',
+        status: 'failed',
+        mainTurnTerminal: true,
+        runId: 'r-anth',
+        text: '429 rate_limit_error: Please retry in 45s.',
+        endTime: now - 2_000,
+      },
+      { defaultProvider: 'anthropic' },
+    );
+    assert.equal(anthropicRate?.provider, 'anthropic');
+    assert.equal(anthropicRate?.limitClass, 'rate_limit');
+    assert.equal(anthropicRate?.resetAt, now - 2_000 + 45_000);
+
+    // Clock-time reset messages parse cleanly into future timestamps.
+    const refDate = new Date(2026, 11, 13, 18, 0, 0, 0).getTime();
+    const parsedClock = parseResetTimestampFromMessage('Usage limit reached. Resets at 6:39 pm.', refDate);
+    assert.equal(parsedClock, new Date(2026, 11, 13, 18, 39, 0, 0).getTime());
+
+    // Structured error limit attachment extracts headers across API providers.
+    const headerResetAt = parseProviderRetryResetAt(
+      {
+        status: 429,
+        headers: new Headers({ 'x-codex-primary-reset-after-seconds': '120' }),
+      },
+      now,
+    );
+    assert.equal(headerResetAt, now + 120_000);
+
+    const anthropicErr = attachLimitDetailsToError(
+      Object.assign(new Error('Rate limit reached'), {
+        status: 429,
+        headers: { 'retry-after': '90' },
+      }),
+      'anthropic',
+      now,
+    ) as { limitDetails?: { provider?: string; class?: string; resetAt?: number } };
+    assert.equal(anthropicErr.limitDetails?.provider, 'anthropic');
+    assert.equal(anthropicErr.limitDetails?.class, 'rate_limit');
+    assert.equal(anthropicErr.limitDetails?.resetAt, now + 90_000);
   }
 
   // 2. Timer-based auto-resume respects autoResume, snooze, resetAt, and single-dispatch guard.
@@ -252,11 +303,80 @@ async function main() {
     });
     assert.equal(agyReauthed.shouldResume, true);
     assert.equal(agyReauthed.newAccountId, 'agy-2');
+
+    // Live provider usage snapshots backfill missing reset timestamps.
+    assert.equal(
+      resolveProviderResetAt(
+        'codex',
+        'cgpt-1',
+        {
+          chatgpt: {
+            activeAccountId: 'cgpt-1',
+            accounts: [
+              {
+                id: 'cgpt-1',
+                label: 'Connection 1',
+                email: 'one@example.com',
+                status: 'connected',
+                usage: {
+                  status: 'plan-limit',
+                  observedAt: now - 5_000,
+                  retryAt: now + 60_000,
+                  windows: [
+                    { id: 'primary', kind: 'session', label: 'Session', usedPercent: 100, resetsAt: now + 5_400_000 },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        now,
+      ),
+      now + 5_400_000,
+    );
   }
 
-  // 4. Banner UI SSR rendering for recovery controls & multi-account quick switch.
+  // 4. Docked banner UI SSR rendering with provider icons, compact actions, snooze, and details popover.
   {
     const html = renderToStaticMarkup(
+      React.createElement(UsageLimitRecoveryBanner, {
+        recovery: {
+          chatId: 'chat-1',
+          failedRunId: 'run-1',
+          provider: 'codex',
+          accountId: 'cgpt-1',
+          limitClass: 'usage_limit',
+          limitCode: 'subscription_sharing_usage_limit_exceeded',
+          message: 'ChatGPT limited this request.',
+          failedAt: now - 1_000,
+          resetAt: now + 3_600_000,
+          autoResume: false,
+          snoozedUntil: null,
+        },
+        now,
+        switchCandidates: [
+          { provider: 'codex', accountId: 'cgpt-1', label: 'Connection 1', active: true, healthy: false },
+          { provider: 'codex', accountId: 'cgpt-2', label: 'Connection 2', active: false, healthy: true },
+        ],
+        onToggleAutoResume: () => {},
+        onResumeNow: () => {},
+        onSnoozeUntilReset: () => {},
+        onWakeNow: () => {},
+        onSwitchAccountAndResume: () => {},
+        onManageSubscription: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    assert.ok(html.includes('aria-label="ChatGPT sharing limit reached"'));
+    assert.ok(html.includes('Usage limit reached'));
+    assert.ok(html.includes('Resets '));
+    assert.ok(html.includes('/icons/providers/openai.svg'));
+    assert.ok(html.includes('Resume at reset'));
+    assert.ok(html.includes('Snooze until reset'));
+    assert.ok(html.includes('Switch to Connection 2'));
+    assert.ok(!html.includes('eterx-composer-popout'));
+
+    const armedAndExpandedHtml = renderToStaticMarkup(
       React.createElement(UsageLimitRecoveryBanner, {
         recovery: {
           chatId: 'chat-1',
@@ -283,14 +403,76 @@ async function main() {
         onSwitchAccountAndResume: () => {},
         onManageSubscription: () => {},
         onDismiss: () => {},
+        defaultDetailsOpen: true,
       }),
     );
-    assert.ok(html.includes('ChatGPT sharing limit reached'));
-    assert.ok(html.includes('Auto-resume at reset &amp; on session switch'));
-    assert.ok(html.includes('Cancel auto-resume'));
-    assert.ok(html.includes('Switch to Connection 2 &amp; resume'));
-    assert.ok(html.includes('Copy admin request'));
-    assert.ok(html.includes('Snooze until reset'));
+    assert.ok(armedAndExpandedHtml.includes('Cancel auto-resume'));
+    assert.ok(armedAndExpandedHtml.includes('Switch to Connection 2 &amp; resume'));
+    assert.ok(armedAndExpandedHtml.includes('Copy admin request'));
+    assert.ok(armedAndExpandedHtml.includes('Manage accounts'));
+
+    const snoozedHtml = renderToStaticMarkup(
+      React.createElement(UsageLimitRecoveryBanner, {
+        recovery: {
+          chatId: 'chat-1',
+          failedRunId: 'run-1',
+          provider: 'codex',
+          accountId: 'cgpt-1',
+          limitClass: 'usage_limit',
+          limitCode: 'usage_limit',
+          message: 'Usage limit reached.',
+          failedAt: now - 1_000,
+          resetAt: now + 3_600_000,
+          autoResume: false,
+          snoozedUntil: now + 3_600_000,
+        },
+        now,
+        switchCandidates: [],
+        onToggleAutoResume: () => {},
+        onResumeNow: () => {},
+        onSnoozeUntilReset: () => {},
+        onWakeNow: () => {},
+        onSwitchAccountAndResume: () => {},
+        onManageSubscription: () => {},
+        onDismiss: () => {},
+      }),
+    );
+    assert.ok(snoozedHtml.includes('Snoozed · Resets'));
+    assert.ok(snoozedHtml.includes('Wake now'));
+
+    const anthropicHtml = renderToStaticMarkup(
+      React.createElement(UsageLimitRecoveryBanner, {
+        recovery: {
+          chatId: 'chat-2',
+          failedRunId: 'run-2',
+          provider: 'anthropic',
+          limitClass: 'rate_limit',
+          limitCode: 'rate_limit_exceeded',
+          message: 'Rate limit exceeded.',
+          failedAt: now - 1_000,
+          resetAt: null,
+          autoResume: false,
+          snoozedUntil: null,
+        },
+        now,
+        switchCandidates: [],
+        onToggleAutoResume: () => {},
+        onResumeNow: () => {},
+        onSnoozeUntilReset: () => {},
+        onWakeNow: () => {},
+        onSwitchAccountAndResume: () => {},
+        onManageSubscription: () => {},
+        onManageApiKeys: () => {},
+        onDismiss: () => {},
+        defaultDetailsOpen: true,
+      }),
+    );
+    assert.ok(anthropicHtml.includes('/icons/providers/anthropic.svg'));
+    assert.ok(!anthropicHtml.includes('/icons/providers/openai.svg'));
+    assert.ok(anthropicHtml.includes('Rate limit reached'));
+    assert.ok(anthropicHtml.includes('Anthropic rate limit reached'));
+    assert.ok(anthropicHtml.includes('Resume now'));
+    assert.ok(anthropicHtml.includes('API key settings'));
   }
 
   console.log('limit-recovery.integration: PASS');
