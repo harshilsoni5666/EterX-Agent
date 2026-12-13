@@ -6,10 +6,6 @@ export interface ChatComposerAutoFocusVisibility {
   isSettingsOpen: boolean;
   cmdPaletteOpen: boolean;
   feedbackOpen: boolean;
-  isEditingChatTitle: boolean;
-  headerSearchOpen: boolean;
-  headerMenuOpen: boolean;
-  chatActionMenuOpen: boolean;
   hasTopbarMenu: boolean;
   hasFocusQuestion: boolean;
   sideWorkspaceExpanded: boolean;
@@ -26,10 +22,6 @@ export function readChatComposerAutoFocusEnabled(
     !visibility.isSettingsOpen &&
     !visibility.cmdPaletteOpen &&
     !visibility.feedbackOpen &&
-    !visibility.isEditingChatTitle &&
-    !visibility.headerSearchOpen &&
-    !visibility.headerMenuOpen &&
-    !visibility.chatActionMenuOpen &&
     !visibility.hasTopbarMenu &&
     !visibility.hasFocusQuestion &&
     !visibility.sideWorkspaceExpanded

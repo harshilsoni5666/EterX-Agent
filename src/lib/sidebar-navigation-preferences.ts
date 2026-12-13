@@ -46,6 +46,12 @@ export function saveSidebarProject(path: string, name: string) {
   return key;
 }
 
+export function readSidebarProjectName(path: string) {
+  const id = chatWorkspaceKey(path);
+  const entry = readPreferenceEntry(appStorage.getItem(entryKey('project-name', id)) ?? '');
+  return entry?.[0] === id ? entry[1] : '';
+}
+
 export function setSidebarOption(name: 'organization' | 'sort' | 'project-chats' | 'archived-chats', value: string) {
   appStorage.setItem(OPTIONS + name, value);
 }

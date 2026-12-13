@@ -41,7 +41,7 @@ import { ChatHeaderPrompts, useFirstTaskPrompt } from '../components/layout/firs
 import { Sidebar } from '../components/layout/sidebar';
 import { WorkspaceNavigation, type ActiveView } from '../components/layout/workspace-navigation';
 import { chatMatchesScope, chatScopeForChat, RECENTS_CHAT_SCOPE, type ChatScope } from '../lib/chat-scope';
-import { clearSidebarChatPreferences } from '../lib/sidebar-navigation-preferences';
+import { clearSidebarChatPreferences, isSidebarNavigationPreference, readSidebarProjectName } from '../lib/sidebar-navigation-preferences';
 import { CommandPalette } from '../components/layout/command-palette';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
@@ -65,7 +65,6 @@ import { useDevelopmentWatch } from '../lib/development/watch';
 import { SideWorkspace } from '../components/chat/side-workspace';
 import { PreviewMiniPlayerHost } from '../components/chat/preview-mini-player-host';
 import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
-import { MessagesCircle } from '../components/chat/workspace-icons';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
 import { addWorkspaceTab, disposeWorkspace, openWorkspaceDevelopment, resolveWorkspaceOwner, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
@@ -79,7 +78,7 @@ import {
 import ReactMarkdown from 'react-markdown';
 import { markdownComponents, normalizeMarkdownForRendering, rehypePlugins, replyRemarkPlugins } from '../components/chat/markdown-renderer';
 import { LocalFileLinkChip, decodeLocalFileHref, localAwareUrlTransform } from '../components/chat/local-file-link';
-import { Maximize2, Minimize2, AlertTriangle, CheckCircle2, ChevronDown, Sun, Moon, Code2, GraduationCap, List, MessageSquare, Pencil, PenTool, SendHorizontal, SquarePen, Search, X, ArrowLeft, ListTodo, ChevronRight, Monitor, Terminal, PlusSquare, Check, FileCode, FileText, MoreHorizontal, Sparkles, Pin, PinOff, Archive, Split, Calendar, ExternalLink, Copy, ChevronLeft, History, RefreshCw, Plus, Pause, Play, SlidersHorizontal, ShieldCheck, Minus, ArrowUp, Mic, Power, LifeBuoy, Bug, Mail, Paperclip, Camera } from 'lucide-react';
+import { Maximize2, Minimize2, AlertTriangle, CheckCircle2, Sun, Moon, Code2, GraduationCap, List, MessageSquare, PenTool, SendHorizontal, SquarePen, Search, X, ArrowLeft, ListTodo, ChevronRight, Monitor, Terminal, PlusSquare, Check, FileCode, FileText, MoreHorizontal, Sparkles, Archive, Split, Copy, ChevronLeft, History, RefreshCw, Plus, Pause, Play, SlidersHorizontal, ShieldCheck, Minus, ArrowUp, Mic, Power, LifeBuoy, Bug, Mail, Paperclip, Camera } from 'lucide-react';
 import { Tooltip } from '../components/ui/tooltip';
 import { WorkspacePaneVisibleContext } from '../components/ui/workspace-pane-visibility';
 import { readChatComposerAutoFocusEnabled } from '../lib/composer-focus';
@@ -186,7 +185,7 @@ import {
   type ScheduledTaskMode,
   type ScheduledTaskRecord,
 } from '../lib/scheduled-tasks';
-import { flushScheduledTaskWrites, parseScheduledTaskCache, readPublishedScheduledTasks, readScheduledTaskCache, refreshScheduledTasks, runScheduledTaskNow, ScheduledTaskRequestError, SCHEDULED_TASKS_WAKE_EVENT, subscribeScheduledTasks, updateScheduledTask } from '../lib/scheduled-task-sync';
+import { flushScheduledTaskWrites, readPublishedScheduledTasks, refreshScheduledTasks, runScheduledTaskNow, ScheduledTaskRequestError, SCHEDULED_TASKS_WAKE_EVENT, updateScheduledTask } from '../lib/scheduled-task-sync';
 import type { ScheduleInChatRequest } from '../components/projects/projects-view';
 import {
   buildSubAgentPinnedContext,
@@ -233,23 +232,30 @@ const DevelopmentPage = createLazyPanel('repository workspace', loadDevelopmentP
   renderFallback: (_props, status) => <DevelopmentPageFallback status={status} />,
 });
 
-function ChatScheduledTaskMenuItem({ chatId, onOpen }: {
-  chatId: string;
-  onOpen: (task: ScheduledTaskRecord) => void;
-}) {
-  const cache = React.useSyncExternalStore(subscribeScheduledTasks, readScheduledTaskCache, () => '');
-  const task = useMemo(() => parseScheduledTaskCache(cache)
-    .filter(task => task.originChatId === chatId || scheduledTaskChatId(task) === chatId)
-    .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))[0], [cache, chatId]);
-  if (!task) return null;
+function subscribeProjectNames(onChange: () => void) {
+  return subscribeAppStorageKeys(isSidebarNavigationPreference, onChange);
+}
+
+function ChatHeaderTitle({ path, project, title }: { path: string | null; project: string; title: string }) {
+  const projectPath = path?.trim() || null;
+  const savedName = React.useSyncExternalStore(
+    subscribeProjectNames,
+    () => projectPath ? readSidebarProjectName(projectPath) : '',
+    () => '',
+  );
   return (
-    <button type="button" onClick={() => onOpen(task)} title={task.title}
-      className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors">
-      <Calendar className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} aria-hidden="true" />
-      <span>View scheduled task</span>
-    </button>
+    <div className="flex min-w-0 items-center gap-3 px-1.5 text-[13.5px] font-medium tracking-[-0.006em] text-[var(--foreground)] select-none">
+      {projectPath && (
+        <>
+          <span className="max-w-[40%] truncate text-[var(--muted-foreground)]">{savedName || project}</span>
+          <span className="shrink-0 font-normal text-[var(--muted-foreground)]">/</span>
+        </>
+      )}
+      <span className="min-w-0 truncate">{title}</span>
+    </div>
   );
 }
+
 
 const MonitorPanel = dynamic(
   () => import('../components/monitor/ModernMonitorPanel').then(mod => mod.MonitorPanel),
@@ -2325,12 +2331,6 @@ function DeepWorkUI() {
 
   // Reset scroll-to-bottom button when switching chats or on empty/new chat
   useEffect(() => { setShowScrollBottom(false); }, [activeChatId]);
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
-  const [chatActionMenuOpen, setChatActionMenuOpen] = useState(false);
-  const [isEditingChatTitle, setIsEditingChatTitle] = useState(false);
-  const [editingTitleText, setEditingTitleText] = useState("");
-  const [headerSearchOpen, setHeaderSearchOpen] = useState(false);
-  const [headerSearchQuery, setHeaderSearchQuery] = useState("");
   const [activeView, setActiveViewState] = useState<ActiveView>('chat');
   const [developmentView, setDevelopmentView] = useState<DevelopmentView | null>(null);
   const [developmentLink, setDevelopmentLink] = useState<DevelopmentLinkRequest>({ request: 0 });
@@ -2667,11 +2667,6 @@ function DeepWorkUI() {
       setBuildingAgentId(null);
       setBuildingAgentName(null);
       setWorkPanel(null);
-      setHeaderMenuOpen(false);
-      setChatActionMenuOpen(false);
-      setIsEditingChatTitle(false);
-      setHeaderSearchOpen(false);
-      setHeaderSearchQuery("");
     }
     if (view === 'chat' && activeViewRef.current !== 'chat') {
       requestComposerFocus();
@@ -2737,7 +2732,6 @@ function DeepWorkUI() {
   const openGitSettings = useCallback(() => openSettingsWindow('git'), [openSettingsWindow]);
   const toggleUsage = useCallback(() => {
     closeSettingsWindow();
-    setHeaderMenuOpen(false);
     setActiveTopbarMenu(null);
     setShowProxyAttachMenu(false);
     setIsUsageOpen(open => !open);
@@ -6194,13 +6188,6 @@ function DeepWorkUI() {
   useEffect(() => {
     setGreeting(getCatchyGreeting());
   }, []);
-
-  useEffect(() => {
-    if (!headerMenuOpen) {
-      setHeaderSearchOpen(false);
-      setHeaderSearchQuery("");
-    }
-  }, [headerMenuOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -14272,7 +14259,6 @@ function DeepWorkUI() {
       executionMode: active && activeSubAgentTab ? 'subagent' : readChatSwarmMode(chat.id) ? 'swarm' : 'agent',
       subagentName: subagent?.name,
     });
-    setChatActionMenuOpen(false);
     setFocusTaskRequest(null);
     setSelectedProjectSection('new-tasks');
     setActiveView('projects');
@@ -16801,220 +16787,11 @@ function DeepWorkUI() {
                       : DEFAULT_CHAT_TITLE;
 
                   return (
-                    <div className="relative z-[70] min-w-0 overflow-visible [-webkit-app-region:no-drag]">
-                      <div
-                        data-open={headerMenuOpen ? 'true' : 'false'}
-                        aria-expanded={headerMenuOpen}
-                        aria-haspopup="menu"
-                        onClick={() => {
-                          if (!isEditingChatTitle) {
-                            setChatActionMenuOpen(false);
-                            setHeaderMenuOpen(!headerMenuOpen);
-                          }
-                        }}
-                        className={`eterx-thread-tab flex min-w-0 items-center gap-1.5 px-1.5 py-1 text-[13px] font-medium transition-colors duration-150 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] ${ headerMenuOpen ? 'bg-[var(--sidebar-toggle-hover-bg)] text-[var(--sidebar-hover-text)]' : '' } ${ isEditingChatTitle ? 'cursor-default' : 'cursor-pointer' }`}
-                      >
-                        {isEditingChatTitle ? (
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingTitleText}
-                            onClick={(e) => e.stopPropagation()}
-                            onChange={(e) => setEditingTitleText(e.target.value)}
-                            onFocus={(e) => e.target.select()}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                if (editingTitleText.trim() && activeChatId) {
-                                  renameChat(activeChatId, editingTitleText.trim());
-                                }
-                                setIsEditingChatTitle(false);
-                              } else if (e.key === 'Escape') {
-                                setIsEditingChatTitle(false);
-                              }
-                            }}
-                            onBlur={() => {
-                              if (editingTitleText.trim() && activeChatId) {
-                                renameChat(activeChatId, editingTitleText.trim());
-                              }
-                              setIsEditingChatTitle(false);
-                            }}
-                            className="bg-transparent border-none outline-hidden text-[#E8E6E3] text-[13px] font-medium min-w-[120px] max-w-[400px] py-0 px-0"
-                          />
-                        ) : (
-                          <span className="truncate max-w-[400px] select-none text-[#E8E6E3]">{titleText}</span>
-                        )}
-                        {!isEditingChatTitle && (
-                          <ChevronDown
-                            aria-hidden="true"
-                            className={`eterx-thread-tab-chevron ml-0.5 h-3.5 w-3.5 shrink-0 ${headerMenuOpen ? 'rotate-180' : ''}`}
-                            strokeWidth={2}
-                          />
-                        )}
-                        <div className="relative flex items-center justify-center">
-                          <AnimatePresence>
-                            {chatActionMenuOpen && (
-                              <>
-                                <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.stopPropagation(); setChatActionMenuOpen(false); }}></div>
-                                <motion.div
-                                  initial={{ opacity: 0, y: -5, scale: 0.98 }}
-                                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                                  exit={{ opacity: 0, y: -5, scale: 0.98 }}
-                                  transition={{ duration: 0.15, ease: "easeOut" }}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="eterx-chat-action-menu absolute right-0 top-[calc(100%+8px)] w-[180px] z-50 bg-[#1E1E1E]/95 backdrop-blur-xl border border-white/[0.08] rounded-xl shadow-none p-1.5 flex flex-col gap-0.5"
-                                >
-                                  <button
-                                    onClick={() => {
-                                      setChatActionMenuOpen(false);
-                                      if (activeChatId) toggleFavorite(activeChatId);
-                                    }}
-                                    className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
-                                  >
-                                    {activeChat?.isFavorite ? (
-                                      <>
-                                        <PinOff className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
-                                        <span>Unpin task</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <Pin className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
-                                        <span>Pin task</span>
-                                      </>
-                                    )}
-                                  </button>
-                                  <button
-                                    onClick={() => {
-                                      setChatActionMenuOpen(false);
-                                      if (activeChatId) {
-                                        setEditingTitleText(titleText);
-                                        setIsEditingChatTitle(true);
-                                      }
-                                    }}
-                                    className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
-                                    <span>Rename task</span>
-                                  </button>
-
-                                  <div className="eterx-chat-action-menu-divider my-1 h-px bg-white/[0.06]" />
-
-                                  <button
-                                    type="button"
-                                    onClick={() => openScheduleInChat()}
-                                    className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
-                                  >
-                                    <Calendar className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
-                                    <span>Schedule task...</span>
-                                  </button>
-                                  {activeChatId && <ChatScheduledTaskMenuItem chatId={activeChatId} onOpen={openFocusTask} />}
-
-                                  <div className="eterx-chat-action-menu-divider my-1 h-px bg-white/[0.06]" />
-
-                                  <button
-                                    onClick={() => setChatActionMenuOpen(false)}
-                                    className="eterx-chat-action-menu-item flex items-center text-left px-2.5 py-1.5 text-[12px] font-normal text-[#E8E6E3] hover:bg-white/[0.05] rounded-md transition-colors"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5 mr-2.5 shrink-0 text-[#A3A19E]" strokeWidth={1.5} />
-                                    <span>Open in new window</span>
-                                  </button>
-                                </motion.div>
-                              </>
-                            )}
-                          </AnimatePresence>
-                        </div>
-                      </div>
-                      <AnimatePresence>
-                        {headerMenuOpen && (
-                          <>
-                            <div className="fixed inset-0 z-40 cursor-default" onClick={(e) => { e.stopPropagation(); setHeaderMenuOpen(false); }}></div>
-                            <motion.div
-                              initial={{ opacity: 0, y: -5, scale: 0.98 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={{ opacity: 0, y: -5, scale: 0.98 }}
-                              transition={{ duration: 0.15, ease: "easeOut" }}
-                              onClick={(e) => e.stopPropagation()}
-                              className="eterx-thread-switcher absolute left-0 top-[calc(100%+8px)] z-[80] flex max-h-[400px] w-[300px] flex-col rounded-xl border border-white/[0.08] bg-[#1E1E1E]/95 p-1.5 shadow-none backdrop-blur-xl"
-                            >
-                              <div className="flex items-center justify-between px-2.5 mb-2 mt-1 h-6">
-                                {!headerSearchOpen ? (
-                                  <>
-                                    <div className="eterx-thread-switcher-title text-[11.5px] font-semibold text-white/50">Threads</div>
-                                    <Search
-                                      className="w-3.5 h-3.5 text-white/40 hover:text-[#E8E6E3] cursor-pointer transition-colors"
-                                      onClick={(e) => { e.stopPropagation(); setHeaderSearchOpen(true); }}
-                                      strokeWidth={1.6}
-                                    />
-                                  </>
-                                ) : (
-                                  <motion.div
-                                    initial={{ width: 0, opacity: 0 }}
-                                    animate={{ width: "100%", opacity: 1 }}
-                                    className="eterx-thread-search flex items-center gap-2 w-full bg-white/5 rounded-md px-2 py-1 h-full"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <Search className="w-3 h-3 text-[#A3A19E]" strokeWidth={1.6} />
-                                    <input
-                                      type="text"
-                                      autoFocus
-                                      placeholder="Search threads..."
-                                      value={headerSearchQuery}
-                                      onChange={(e) => setHeaderSearchQuery(e.target.value)}
-                                      className="eterx-thread-search-input bg-transparent border-none outline-hidden text-[12px] text-[#E8E6E3] placeholder:text-white/20 w-full font-normal"
-                                    />
-                                    <X
-                                      className="w-3 h-3 text-white/40 hover:text-[#E8E6E3] cursor-pointer"
-                                      onClick={(e) => { e.stopPropagation(); setHeaderSearchOpen(false); setHeaderSearchQuery(""); }}
-                                      strokeWidth={1.6}
-                                    />
-                                  </motion.div>
-                                )}
-                              </div>
-                              <div className="eterx-thread-switcher-list overflow-y-auto eterx-scrollbar flex-1 space-y-[2px]">
-                                {(() => {
-                                  const filteredChats = chats.filter(c =>
-                                    c.title &&
-                                    c.title.toLowerCase().includes(headerSearchQuery.toLowerCase())
-                                  );
-
-                                  if (filteredChats.length === 0) {
-                                    if (chatHistoryStatus !== 'ready') {
-                                      return <ChatHistoryNotice status={chatHistoryStatus} onRetry={retryChatHistory}
-                                        className="px-2.5 py-2 text-[var(--muted-foreground)]" />;
-                                    }
-                                    return <div className="eterx-thread-switcher-empty px-2.5 py-2 text-[12px] text-white/30 italic">No threads found</div>;
-                                  }
-
-                                  return filteredChats.map(chat => {
-                                    const isActive = activeChatId === chat.id;
-                                    const isWorking = sidebarRunningChats.has(chat.id);
-                                    return (
-                                      <div
-                                        key={chat.id}
-                                        data-active={isActive ? 'true' : 'false'}
-                                        onClick={() => {
-                                          loadChat(chat.id);
-                                          setHeaderMenuOpen(false);
-                                        }}
-                                        className={`eterx-thread-switcher-item w-full text-left px-2.5 py-1.5 text-[12px] rounded-md truncate flex items-center cursor-pointer border border-transparent ${ isActive ? 'bg-white/[0.08] text-white font-medium shadow-none' : 'text-[#A3A19E]' }`}
-                                      >
-                                        <MessagesCircle className="w-3.5 h-3.5 mr-2.5 shrink-0 text-white/40" strokeWidth={1.5} />
-                                        <span className="min-w-0 flex-1 truncate font-normal">{chat.title}</span>
-                                        {isWorking && (
-                                          <span
-                                            className="eterx-splash-spinner eterx-thread-running-indicator ml-2 shrink-0"
-                                            aria-label={isActive ? 'Loading active chat' : 'Agent working'}
-                                          />
-                                        )}
-                                      </div>
-                                    );
-                                  });
-                                })()}
-                              </div>
-                            </motion.div>
-                          </>
-                        )}
-                      </AnimatePresence>
-                    </div>
+                    <ChatHeaderTitle
+                      path={activeRunLocation === 'sandbox' ? null : activeWorkspacePath}
+                      project={currentWorkspacePicker?.name || projectFolderName(activeWorkspacePath)}
+                      title={titleText}
+                    />
                   );
                 })()}
               </div>
@@ -17764,10 +17541,6 @@ function DeepWorkUI() {
                         isSettingsOpen,
                         cmdPaletteOpen,
                         feedbackOpen,
-                        isEditingChatTitle,
-                        headerSearchOpen,
-                        headerMenuOpen,
-                        chatActionMenuOpen,
                         hasTopbarMenu: activeTopbarMenu !== null,
                         hasFocusQuestion: Boolean(focusQuestionTarget),
                         sideWorkspaceExpanded,
