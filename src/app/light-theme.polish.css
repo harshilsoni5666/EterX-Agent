@@ -451,9 +451,9 @@
 }
 
 :root[data-theme="light"] .eterx-markdown-inline-code {
-  background: var(--light-surface) !important;
-  border-color: var(--light-line) !important;
-  color: var(--light-body) !important;
+  background: var(--eterx-chat-inline-code-surface, #eff0f3) !important;
+  border: 0 !important;
+  color: var(--eterx-chat-inline-code-text, var(--light-body)) !important;
   box-shadow: none !important;
 }
 

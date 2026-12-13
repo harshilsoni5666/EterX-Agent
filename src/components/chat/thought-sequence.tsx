@@ -552,10 +552,10 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
   const professionalMarkdownComponents = useMemo(() => ({
     ...markdownComponents,
     table: ChatMarkdownTable,
-    p: ({ node, ...props }: any) => <p className="eterx-answer-paragraph mb-2 last:mb-0 break-words leading-[1.62] tracking-normal" {...props} />,
-    ul: ({ node, className = '', ...props }: any) => <ul className={`eterx-answer-list my-2.5 list-disc space-y-1.5 pl-5 ${className}`} {...props} />,
-    ol: ({ node, className = '', ...props }: any) => <ol className={`eterx-answer-list my-2.5 list-decimal space-y-1.5 pl-5 ${className}`} {...props} />,
-    li: ({ node, className = '', ...props }: any) => <li className={`eterx-answer-list-item pl-1 leading-[1.58] ${className}`} {...props} />,
+    p: ({ node, ...props }: any) => <p className="eterx-answer-paragraph mb-3 last:mb-0 break-words leading-[1.62] tracking-normal" {...props} />,
+    ul: ({ node, className = '', ...props }: any) => <ul className={`eterx-answer-list my-2.5 list-disc space-y-2 pl-5 ${className}`} {...props} />,
+    ol: ({ node, className = '', ...props }: any) => <ol className={`eterx-answer-list my-2.5 list-decimal space-y-2 pl-5 ${className}`} {...props} />,
+    li: ({ node, className = '', ...props }: any) => <li className={`eterx-answer-list-item pl-1 leading-[1.6] ${className}`} {...props} />,
     strong: ({ node, ...props }: any) => <strong className="eterx-answer-strong font-semibold" {...props} />,
     em: ({ node, ...props }: any) => <em className="eterx-answer-em italic" {...props} />,
   }), []);

@@ -3128,15 +3128,15 @@
 }
 
 :root[data-theme="light"] .eterx-professional-answer .eterx-answer-paragraph {
-  margin-bottom: 0.72em !important;
+  margin-bottom: 0.78rem !important;
   color: var(--eterx-chat-ink) !important;
-  line-height: 1.64 !important;
+  line-height: 1.62 !important;
 }
 
 :root[data-theme="light"] .eterx-professional-answer .eterx-answer-list,
 :root[data-theme="light"] .eterx-professional-answer .eterx-answer-list-item {
   color: var(--eterx-chat-ink) !important;
-  line-height: 1.58 !important;
+  line-height: 1.6 !important;
 }
 
 :root[data-theme="light"] .eterx-professional-answer .eterx-answer-strong,

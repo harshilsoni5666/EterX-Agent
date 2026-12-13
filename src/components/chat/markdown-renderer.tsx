@@ -1176,7 +1176,7 @@ export const markdownComponents = {
     }
 
     return (
-      <code className="eterx-markdown-inline-code font-semibold" {...props}>
+      <code className="eterx-markdown-inline-code" {...props}>
         {children}
       </code>
     );

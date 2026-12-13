@@ -148,8 +148,8 @@
 }
 
 .eterx-chat-feed {
-  --eterx-chat-inline-code-surface: #2b2b2b;
-  --eterx-chat-inline-code-text: #ededed;
+  --eterx-chat-inline-code-surface: #242424;
+  --eterx-chat-inline-code-text: #eceae6;
   --eterx-chat-skel-line: rgba(255, 255, 255, 0.052);
   --eterx-chat-skel-bubble: rgba(255, 255, 255, 0.068);
   --eterx-chat-skel-chip: rgba(255, 255, 255, 0.04);
@@ -157,8 +157,8 @@
 }
 
 :root[data-theme="light"] .eterx-chat-feed {
-  --eterx-chat-inline-code-surface: #edf0f4;
-  --eterx-chat-inline-code-text: #30363e;
+  --eterx-chat-inline-code-surface: #eff0f3;
+  --eterx-chat-inline-code-text: #272b30;
   --eterx-chat-skel-line: rgba(15, 23, 42, 0.046);
   --eterx-chat-skel-bubble: rgba(15, 23, 42, 0.058);
   --eterx-chat-skel-chip: rgba(15, 23, 42, 0.036);
@@ -254,18 +254,21 @@
 }
 
 :root[data-theme] .eterx-chat-feed .eterx-markdown-inline-code {
-  padding: 0.1em 0.4em !important;
-  border-radius: 6px !important;
+  padding: 0.06em 0.34em !important;
+  border: 0 !important;
+  border-radius: 5px !important;
   background: var(--eterx-chat-inline-code-surface) !important;
   color: var(--eterx-chat-inline-code-text) !important;
-  font-size: 0.9em !important;
+  font-size: 0.84em !important;
+  line-height: 1.35 !important;
+  box-shadow: none !important;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
 
 .eterx-chat-feed .eterx-professional-answer .eterx-answer-paragraph {
-  margin-bottom: 1rem !important;
-  line-height: 1.65;
+  margin-bottom: 0.78rem !important;
+  line-height: 1.62;
 }
 
 .eterx-chat-feed .eterx-professional-answer .eterx-answer-paragraph:last-child {

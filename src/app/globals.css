@@ -3564,9 +3564,9 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   color: var(--eterx-md-strong) !important;
   font-family: var(--font-sans), sans-serif;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.45;
-  margin-block: 1em 0.35em;
+  letter-spacing: -0.012em;
+  line-height: 1.38;
+  margin-block: 1.15em 0.42em;
   overflow-wrap: anywhere;
   text-wrap: pretty;
   max-width: 100%;
@@ -3577,15 +3577,15 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 .eterx-answer-heading-1 {
-  font-size: 1.12em !important;
+  font-size: 1.2em !important;
 }
 
 .eterx-answer-heading-2 {
-  font-size: 1.07em !important;
+  font-size: 1.12em !important;
 }
 
 .eterx-answer-heading-3 {
-  font-size: 1.035em !important;
+  font-size: 1.05em !important;
 }
 
 .eterx-answer-heading-4,
@@ -3966,16 +3966,16 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 .eterx-markdown-inline-code {
   display: inline;
   margin-inline: 0.06em;
-  padding: 0.06em 0.28em !important;
+  padding: 0.06em 0.32em !important;
   border: 0 !important;
-  border-radius: 0.25em !important;
+  border-radius: 5px !important;
   background: color-mix(in srgb, var(--eterx-md-strong) 6%, transparent) !important;
   box-shadow: none !important;
   color: color-mix(in srgb, var(--eterx-md-strong) 90%, var(--eterx-md-text)) !important;
   font-family: var(--font-mono), "Cascadia Code", "SFMono-Regular", Consolas, monospace !important;
-  font-size: 0.88em !important;
+  font-size: 0.84em !important;
   font-weight: 400 !important;
-  line-height: 1.45;
+  line-height: 1.35;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
   overflow-wrap: anywhere;
@@ -10539,7 +10539,7 @@ body.eterx-gateway-view section.mt-8 > main {
 .eterx-assistant-answer-body {
   font-size: 14.5px !important;
   font-weight: 400 !important;
-  line-height: 1.58 !important;
+  line-height: 1.62 !important;
   letter-spacing: -0.004em;
 }
 
@@ -10550,15 +10550,15 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 .eterx-answer-paragraph {
-  margin-bottom: 0.72rem !important;
+  margin-bottom: 0.78rem !important;
 }
 
 .eterx-answer-list {
-  margin-block: 0.68rem !important;
+  margin-block: 0.65rem !important;
 }
 
 .eterx-answer-list-item {
-  line-height: 1.54 !important;
+  line-height: 1.6 !important;
 }
 
 /* Final-answer actions live in normal flow below the Markdown. Keeping this
@@ -11536,7 +11536,7 @@ body.eterx-gateway-view section.mt-8 > main {
   --eterx-conversation-gutter: clamp(16px, 3.2cqw, 48px);
   --eterx-conversation-user-max: min(86%, calc(var(--eterx-reference-composer-max) * 0.86));
   --eterx-conversation-reading-size: 14.5px;
-  --eterx-conversation-reading-leading: 1.54;
+  --eterx-conversation-reading-leading: 1.62;
   --eterx-worked-summary-size: 13.75px;
 }
 
@@ -11592,15 +11592,19 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-answer-paragraph {
-  margin-bottom: 0.66rem !important;
+  margin-bottom: 0.78rem !important;
 }
 
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-answer-list {
-  margin-block: 0.6rem !important;
+  margin-block: 0.65rem !important;
 }
 
 :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-answer-list-item {
-  line-height: 1.5 !important;
+  line-height: 1.6 !important;
+}
+
+:is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-answer-list-item + .eterx-answer-list-item {
+  margin-top: 0.4rem !important;
 }
 
 /* Streaming command names, paths and provider messages can be arbitrarily
@@ -11665,7 +11669,7 @@ body.eterx-gateway-view section.mt-8 > main {
     --eterx-conversation-gutter: clamp(14px, 3cqw, 22px);
     --eterx-conversation-user-max: min(88%, calc(var(--eterx-reference-composer-max) * 0.86));
     --eterx-conversation-reading-size: 14px;
-    --eterx-conversation-reading-leading: 1.5;
+    --eterx-conversation-reading-leading: 1.56;
   }
 
   :is(.eterx-chat-column, .eterx-workspace-side-conversation) .eterx-chat-message-group {
@@ -11706,7 +11710,7 @@ body.eterx-gateway-view section.mt-8 > main {
     --eterx-conversation-gutter: 12px;
     --eterx-conversation-user-max: 92%;
     --eterx-conversation-reading-size: 13.75px;
-    --eterx-conversation-reading-leading: 1.48;
+    --eterx-conversation-reading-leading: 1.54;
     --eterx-worked-summary-size: 13px;
   }
 
