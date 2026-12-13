@@ -48,7 +48,7 @@ async function main() {
     assert.deepEqual(connectedAntigravityAccounts({ ...desktop, accounts: [] }, remote), []);
   }
 
-  // 1. QuotaWindowRow renders remaining-first view, used breakdown, pace chip/tick, and reset countdown.
+  // The bar, marker and accessible value follow the selected display mode.
   {
     const html = renderToStaticMarkup(
       React.createElement(QuotaWindowRow, {
@@ -68,7 +68,10 @@ async function main() {
     assert.ok(html.includes('75% left'));
     assert.ok(html.includes('25% used'));
     assert.ok(html.includes('Resets in 1h 30m'));
-    assert.ok(html.includes('quotaPaceTick'));
+    assert.match(html, /quotaPrimaryStat">75%<\/span><span>left/);
+    assert.match(html, /quotaFill" style="width:75%"/);
+    assert.match(html, /quotaPaceTick" style="left:30%"/);
+    assert.match(html, /quotaCountdown".*1h 30m<\/time>/);
     assert.ok(html.includes('role="progressbar"'));
 
     const usedHtml = renderToStaticMarkup(
@@ -87,6 +90,9 @@ async function main() {
     );
     assert.ok(usedHtml.includes('100% used'));
     assert.ok(usedHtml.includes('Limit reached'));
+    assert.match(usedHtml, /quotaPrimaryStat">100%<\/span><span>used/);
+    assert.match(usedHtml, /quotaFill" style="width:100%"/);
+    assert.match(usedHtml, /quotaPaceTick" style="left:71.4%"/);
   }
 
   // 2. GroupedQuotaWindows orders Antigravity Gemini models before Claude / GPT models.
@@ -99,16 +105,20 @@ async function main() {
           checkedAt: now,
           windows: [
             { id: '3p:5h', kind: 'session', label: '5-hour', modelFamily: 'Claude / GPT', usedPercent: 60, windowDurationMins: 300 },
-            { id: 'gemini:5h', kind: 'session', label: '5-hour', modelFamily: 'Gemini', usedPercent: 10, windowDurationMins: 300 },
+            { id: 'gemini:5h', kind: 'session', label: '5-hour', modelFamily: 'Gemini Models', usedPercent: 100, windowDurationMins: 300, resetsAt: now + 34 * 60_000 },
           ],
         },
         mode: 'remaining',
         now,
       }),
     );
-    const geminiIdx = html.indexOf('Gemini models');
-    const claudeIdx = html.indexOf('Claude / GPT models');
+    const geminiIdx = html.indexOf('Gemini Models · 5-hour');
+    const claudeIdx = html.indexOf('Claude / GPT · 5-hour');
     assert.ok(geminiIdx >= 0 && claudeIdx > geminiIdx, 'Gemini group should render before Claude / GPT');
+    assert.ok(html.includes('data-provider="antigravity"'));
+    assert.match(html, /quotaFill" style="width:0%"/);
+    assert.match(html, /34m<\/time>/);
+    assert.equal(html.match(/<time /g)?.length, 1, 'Only started windows should show a countdown');
   }
 
   // 3. PooledSummaryStrip & ResetCreditsNotice render multi-account averages and credit metadata.
@@ -158,7 +168,7 @@ async function main() {
         onManageSubscription: () => {},
       }),
     );
-    assert.ok(shell.includes('ChatGPT subscription'));
+    assert.ok(shell.includes('<h2>Codex</h2>'));
     assert.ok(shell.includes('Antigravity'));
     assert.ok(shell.includes('Claude Code'));
     assert.ok(shell.includes('Refresh limits'));
