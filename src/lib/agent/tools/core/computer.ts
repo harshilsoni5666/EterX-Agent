@@ -19,7 +19,8 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
   const appName = String(input.app || (acceptsAppText ? input.text : '') || '').trim();
   const invoke = (screenAction: string, extra: Record<string, any> = {}) => (
     screenAgentTool as any
-  ).execute({ ...input, app: appName || undefined, ...extra, action: screenAction, chatId }, ctx);
+  ).execute({ ...input, app: appName || undefined, ...extra, action: screenAction, chatId },
+    screenAction === 'list_apps' && action === 'connect' ? { ...ctx, discoveryOnly: true } : ctx);
 
   if (action === 'get_stats') {
     const { getLiveStreamStats, isLiveStreaming } = await import('../../computer/live-stream');
@@ -42,25 +43,35 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
     return { ...(await invoke('see', { scope: 'window' })), action };
   }
 
-  if (action === 'find_app') {
-    const listed = await invoke('list_apps');
-    const apps = Array.isArray(listed.result) ? listed.result : [];
-    const needle = appName.toLowerCase();
-    if (!listed.success) return { ...listed, action };
-    if (!needle) return { success: false, action, result: 'An app name or window title is required.' };
-    const matches = apps.filter((app: any) => [app.app_name, app.title].some(value => String(value || '').toLowerCase().includes(needle)));
-    return matches.length
-      ? { ...listed, action, result: matches.length === 1 ? matches[0] : { matches, next: 'Select an exact pid and window_id.' } }
-      : { ...listed, success: false, action, error: `No open window matches "${appName}".`, result: [] };
-  }
-
-  if (action === 'connect') {
+  if (action === 'find_app' || action === 'connect') {
+    const exactWindow = input.pid != null || input.window_id != null;
+    if (action === 'connect' && exactWindow) {
+      // Never fall back to launching an app if an explicit window has closed.
+      return { ...(await invoke('see', { scope: 'window' })), action };
+    }
     if (!appName) return { success: false, action, result: 'An app name or window title is required.' };
-    const listed = await invoke('list_apps');
+    const listed = await invoke('list_apps', { query: appName, filter: undefined });
     if (!listed.success) return { ...listed, action };
-    const exists = Array.isArray(listed.result) && listed.result.length > 0;
-    const connected = exists ? await invoke('see', { scope: 'window' }) : await invoke('launch_app', { text: appName });
-    if (connected.success) monitorEmitter.appConnected(appName, undefined, appName, chatId);
+    if (!Array.isArray(listed.result)) return { success: false, action, result: 'Window discovery returned no usable list.' };
+    const needle = appName.toLowerCase();
+    const exact = listed.result.filter((app: any) => [app.app_name, app.title].some(value => String(value || '').toLowerCase() === needle));
+    const matches = exact.length ? exact : listed.result;
+    if (matches.length > 1) {
+      return { ...listed, action, success: action === 'find_app',
+        ...(action === 'connect' ? { error: 'Multiple windows match. Pass the intended pid and window_id to connect.' } : {}),
+        result: { matches, next: 'Select an exact pid and window_id.' } };
+    }
+    if (action === 'find_app') {
+      return matches.length ? { ...listed, action, result: matches[0] }
+        : { ...listed, success: false, action, error: 'No open window matches ' + appName + '.', result: [] };
+    }
+    const selected = matches[0];
+    const connected = selected
+      ? await invoke('see', { scope: 'window', pid: selected.pid, window_id: selected.window_id })
+      : await invoke('launch_app', { text: appName });
+    if (connected.success && connected.observation?.target?.scope === 'window') {
+      monitorEmitter.appConnected(appName, undefined, appName, chatId);
+    }
     return { ...connected, action };
   }
 

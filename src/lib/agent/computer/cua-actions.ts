@@ -179,6 +179,24 @@ async function call(tool: string, input: Record<string, unknown>, options: Actio
   return (await callResponse(tool, input, options, timeout)).value;
 }
 
+// JPEG dimensions live in a start-of-frame segment, after any EXIF data.
+// Inspect a bounded prefix so a large screen capture stays in base64.
+function jpegDimensions(data: string) {
+  const bytes = Buffer.from(data.slice(0, 128 * 1024), 'base64');
+  let offset = 2;
+  while (offset + 9 < bytes.length && bytes[offset] === 0xff) {
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (offset + 7 > bytes.length || marker === 0xda || marker === 0xd9) break;
+    const length = bytes.readUInt16BE(offset);
+    if (length < 2) break;
+    if (length >= 8 && marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { height: bytes.readUInt16BE(offset + 3), width: bytes.readUInt16BE(offset + 5) };
+    }
+    offset += length;
+  }
+}
+
 function readFrame(reply: CuaResponse): Frame {
   const metadata = reply.value && typeof reply.value === 'object' && !Array.isArray(reply.value) ? reply.value : {};
   const data = reply.image?.data;
@@ -192,11 +210,12 @@ function readFrame(reply: CuaResponse): Frame {
   const png = data.length > 48 && header.length >= 24 && header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) && header.toString('ascii', 12, 16) === 'IHDR';
   const jpeg = data.length > 48 && header[0] === 255 && header[1] === 216 && header[2] === 255;
   if (!png && !jpeg) throw new Error('Cua Driver returned invalid screenshot bytes. Capture a fresh image before any further input.');
+  const dimensions = jpeg ? jpegDimensions(data) : undefined;
   return {
     metadata,
     vision: { inlineData: { data, mimeType: png ? 'image/png' : 'image/jpeg' } },
-    width: png ? header.readUInt32BE(16) : metadata.screenshot_width,
-    height: png ? header.readUInt32BE(20) : metadata.screenshot_height,
+    width: png ? header.readUInt32BE(16) : dimensions?.width ?? metadata.screenshot_width,
+    height: png ? header.readUInt32BE(20) : dimensions?.height ?? metadata.screenshot_height,
   };
 }
 
@@ -231,21 +250,56 @@ function asWindow(window: any): Target {
   return { scope: 'window', pid, window_id: windowId, app: window.app_name, title: window.title };
 }
 
+function normalizeWindow(item: any, ownerPid?: number) {
+  return {
+    ...item,
+    pid: item.pid ?? item.process_id ?? item.processId ?? ownerPid,
+    window_id: item.window_id ?? item.windowId,
+    app_name: item.app_name ?? item.appName ?? item.process_name ?? item.app,
+    title: item.title ?? item.window_title ?? item.windowTitle,
+  };
+}
+
 async function windows(options: ActionOptions): Promise<any[]> {
   const result = await call('list_windows', {}, options);
-  const items = Array.isArray(result) ? result : result?.windows;
+  const items = Array.isArray(result) ? result : result?.windows ?? result?.items;
   if (!Array.isArray(items)) throw new Error('Cua Driver did not return a window list.');
-  return items.filter((window: any) => window.title !== 'EterX Computer Use Overlay');
+  return items.filter((item: any) => item && typeof item === 'object')
+    .map((item: any) => normalizeWindow(item))
+    .filter((item: any) => item.title !== 'EterX Computer Use Overlay');
+}
+
+function candidates(items: any[]) {
+  return items.slice(0, 6).map(({ app_name, title, pid, window_id }) =>
+    ({ app: app_name, title: String(title || '').slice(0, 80), pid, window_id }));
 }
 
 function frontmost(items: any[]): any {
-  const visible = items.filter(item => item.is_on_screen !== false && item.is_minimized !== true);
-  const focused = visible.filter(item => item.is_focused === true || item.focused === true);
+  const visible = items.filter(item => item.is_on_screen !== false && item.is_minimized !== true && item.visible !== false);
+  const focused = visible.filter(item => item.is_focused === true || item.focused === true || item.is_frontmost === true || item.is_active === true);
   if (focused.length === 1) return focused[0];
-  const ranked = visible.filter(item => typeof item.z_index === 'number').sort((a, b) => b.z_index - a.z_index);
-  if (ranked.length && (ranked.length === 1 || ranked[0].z_index !== ranked[1].z_index)) return ranked[0];
+  // Z-order direction differs across platforms. Never infer focus from it.
   if (visible.length === 1) return visible[0];
-  throw new Error('The active window is ambiguous. Use list_apps, then pass pid and window_id or a unique app/window title.');
+  if (!visible.length) throw new Error('No visible application window was found. Use list_apps to inspect available windows.');
+  throw new Error('Select an exact pid and window_id. Foreground window is ambiguous. ' + JSON.stringify(candidates(visible)));
+}
+
+async function launchedWindows(launched: any, options: ActionOptions): Promise<any[]> {
+  const pid = Number(launched?.pid ?? launched?.process_id);
+  const initial = Array.isArray(launched?.windows) ? launched.windows : launched?.window ? [launched.window]
+    : launched?.window_id != null ? [launched] : [];
+  const reported = initial.filter(Boolean).map((item: any) => normalizeWindow(item, pid));
+  if (reported.length || !Number.isSafeInteger(pid) || pid <= 0) return reported;
+
+  // Launch often returns before the app creates a window. Poll only that process.
+  const deadline = Math.min(options.deadline ?? Infinity, Date.now() + 2400);
+  for (const wait of [120, 250, 450, 750]) {
+    if (Date.now() + wait >= deadline) break;
+    await delay(wait, undefined, { signal: options.signal });
+    const matches = (await windows({ ...options, deadline })).filter(item => Number(item.pid) === pid && item.is_on_screen !== false);
+    if (matches.length) return matches;
+  }
+  return [];
 }
 
 async function resolveTarget(input: any, state: Session, options: ActionOptions, requireWindow = false): Promise<Target> {
@@ -260,7 +314,7 @@ async function resolveTarget(input: any, state: Session, options: ActionOptions,
     const all = await windows(options);
     const exact = all.filter(item => [item.app_name, item.title].some(value => String(value || '').toLowerCase() === query));
     const matches = exact.length ? exact : all.filter(item => `${item.app_name || ''} ${item.title || ''}`.toLowerCase().includes(query));
-    if (matches.length !== 1) throw new Error(matches.length ? 'Several windows match. Use list_apps and select the exact pid and window_id.' : `Window not found: ${input.app}`);
+    if (matches.length !== 1) throw new Error(matches.length ? 'Several windows match. Pass the exact pid and window_id. ' + JSON.stringify(candidates(matches)) : `Window not found: ${input.app}`);
     return asWindow(matches[0]);
   }
   if (state.target.scope === 'window') return state.target;
@@ -402,15 +456,16 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
     options.signal?.throwIfAborted();
     if (isComputerUseDisabled()) throw new Error('Computer Use was turned off.');
     dispatched = true;
+    state.tokens.clear();
+    state.observation = undefined;
+    state.frameHash = undefined;
+    state.frameConnection = undefined;
   };
   const mutate = async (tool: string, args: Record<string, unknown>, timeout = 15_000) => {
     const result = await call(tool, args, { ...options, onDispatch,
       defaultTypingDelay: tool === 'type_text' && input.delay_ms == null && !input.speed }, timeout);
     // Input and observation have separate outcomes. A failed screenshot never
     // converts an already delivered click/type into an invitation to repeat it.
-    state.tokens.clear();
-    state.observation = undefined;
-    state.frameHash = undefined;
     try {
       const observed = await observe(state, options);
       return { ...observed, result, actionStatus: 'sent' as const };
@@ -450,13 +505,13 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
       const launched = await call('launch_app', { name }, { ...options, onDispatch });
       bind(state, { scope: 'desktop' });
       try {
-        const opened = Array.isArray(launched?.windows) ? launched.windows : [];
-        if (opened.length === 1) {
-          // Windows releases report the process on the launch result. macOS
-          // also reports the actual owner on each returned window.
-          bind(state, asWindow({ ...opened[0], pid: opened[0].pid ?? launched.pid }));
-        }
-        const result = state.target.scope === 'window' ? launched : { ...launched, next: 'Select the opened window with list_apps before window input.' };
+        const opened = await launchedWindows(launched, options);
+        if (opened.length === 1) bind(state, asWindow(opened[0]));
+        const result = state.target.scope === 'window' ? launched : {
+          ...launched, windows: candidates(opened),
+          next: opened.length ? 'Select the intended pid and window_id with see.'
+            : 'Launch was requested. Use list_apps to check for the new window before considering another launch.',
+        };
         return { ...(await observe(state, options)), success: true, result, actionStatus: 'sent' };
       } catch (error: any) {
         return { ...response(launched), actionStatus: 'sent', observationError: String(error?.message || error) };
@@ -593,7 +648,6 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
     }
     return response(`Action ${action} is not supported by Cua Driver.`, false);
   } catch (error: any) {
-    if (dispatched) { state.observation = undefined; state.tokens.clear(); state.frameHash = undefined; }
     const refused = error instanceof CuaToolError && error.inputRefused;
     const message = String(error?.message || error).slice(0, 700);
     return { ...response(message, false), error: message, actionStatus: dispatched && !refused ? 'unknown' : 'not_sent' };

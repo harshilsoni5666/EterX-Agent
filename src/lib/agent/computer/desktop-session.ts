@@ -42,12 +42,11 @@ async function closeSession(session: DesktopSession): Promise<void> {
   session.previewEnabled = false;
   if (session.previewTimer) clearTimeout(session.previewTimer);
   session.controller.abort(new Error('Desktop session ended.'));
-  session.close = (async () => {
-    await session.activity.finish();
-    // Each activity owns a unique driver session. Late cleanup from an older
-    // task cannot close the new task's window selection or capture state.
-    await endCuaSession(session.driverId);
-  })().catch(() => {});
+  // Stop the overlay and release the driver's connections independently.
+  session.close = Promise.allSettled([
+    session.activity.finish(),
+    endCuaSession(session.driverId),
+  ]).then(() => {});
   return session.close;
 }
 
@@ -181,7 +180,7 @@ export async function executeDesktopAction(action: string, input: any, context: 
     let result = await executeCuaScreenAction(driverAction, input, options);
     if (!result) return response(`Native desktop action ${action} is unavailable. Use a supported native action; browser control is a separate tool.`);
     actionResult = result;
-    if (!session.observed && result.success && !result.vision && !result.observationError && !result.actionStatus) {
+    if (!context?.discoveryOnly && !session.observed && result.success && !result.vision && !result.observationError && !result.actionStatus) {
       // Enumeration has its own result even when the companion capture fails.
       const initial = await executeCuaScreenAction('see', {}, options);
       if (initial) result = { ...result, vision: initial.vision, observation: initial.observation,
@@ -192,6 +191,10 @@ export async function executeDesktopAction(action: string, input: any, context: 
       session.observed = true;
       monitorEmitter.desktopScreenshot(result.vision.inlineData.data, undefined, session.chatId);
       startPreview(session);
+    }
+    if (!session.observed && !result.vision && ['session_start', 'stream_start', 'see'].includes(action)
+        && !result.success && result.actionStatus === 'not_sent') {
+      await closeSession(session);
     }
     if (result.success) monitorEmitter.desktopAction(action, undefined, { provider: result.provider }, session.chatId);
     // The action feed retains `error`, while full tool results may be omitted

@@ -88,9 +88,10 @@ export function decodeCuaToolResult(value: any): CuaResponse {
     const blocks: any[] = Array.isArray(value.content) ? value.content : [];
     const block = blocks.find(item => item?.type === 'image' && typeof item.data === 'string' && item.data.length);
     if (block) image = { data: block.data, mimeType: block.mimeType || 'image/png' };
-    if (typeof value.screenshot_png_b64 === 'string' && value.screenshot_png_b64.length) {
-      image = { data: value.screenshot_png_b64, mimeType: value.screenshot_mime_type || 'image/png' };
-      const { screenshot_png_b64: _pixels, ...metadata } = value;
+    const pixels = value.screenshot_png_b64 || value.screenshot_jpeg_b64 || value.screenshot_base64;
+    if (typeof pixels === 'string' && pixels.length) {
+      image = { data: pixels, mimeType: value.screenshot_mime_type || (value.screenshot_jpeg_b64 ? 'image/jpeg' : 'image/png') };
+      const { screenshot_png_b64: _png, screenshot_jpeg_b64: _jpeg, screenshot_base64: _pixels, ...metadata } = value;
       value = metadata;
     }
     if (!image) {
