@@ -14,9 +14,12 @@ const USAGE_TOKEN_FILENAMES = ['antigravity-oauth-token'] as const;
 const USAGE_PROBE_TIMEOUT_MS = 20_000;
 
 interface AntigravityUsageBucketRaw {
+  id?: unknown;
+  name?: unknown;
+  window?: unknown;
   window_type?: unknown;
   remaining_fraction?: unknown;
-  reset_time?: {
+  reset_time?: string | {
     seconds?: unknown;
     nanos?: unknown;
   } | null;
@@ -24,12 +27,13 @@ interface AntigravityUsageBucketRaw {
 
 interface AntigravityUsageGroupRaw {
   id?: unknown;
+  name?: unknown;
   label?: unknown;
   buckets?: unknown;
 }
 
 interface AntigravityUsageCommandRaw {
-  command?: unknown;
+  command?: string | { name?: unknown; data?: { groups?: unknown } | null };
   status?: unknown;
   message?: unknown;
   error?: { message?: unknown } | null;
@@ -139,6 +143,10 @@ export function antigravityUsageEnvironment(
 }
 
 function parseAntigravityResetAt(resetTime: AntigravityUsageBucketRaw['reset_time']): number | undefined {
+  if (typeof resetTime === 'string') {
+    const ms = Date.parse(resetTime);
+    return ms > 0 ? ms : undefined;
+  }
   if (!resetTime || typeof resetTime !== 'object') return undefined;
   const rawSeconds =
     typeof resetTime.seconds === 'string' ? Number(resetTime.seconds) : resetTime.seconds;
@@ -173,7 +181,8 @@ function bucketKindAndDuration(rawType: unknown): {
 
 function normalizeModelFamily(group: AntigravityUsageGroupRaw): string {
   const id = typeof group.id === 'string' ? group.id.trim().toLowerCase() : '';
-  const label = typeof group.label === 'string' ? group.label.trim() : '';
+  const label = (typeof group.name === 'string' && group.name.trim()) ||
+    (typeof group.label === 'string' ? group.label.trim() : '');
   const lower = label.toLowerCase();
   if (lower.includes('gemini') || id.includes('gemini')) return label || 'Gemini';
   if (id.startsWith('3p-') || lower.includes('claude') || lower.includes('gpt') || lower.includes('3p')) {
@@ -205,7 +214,9 @@ export function parseAntigravityUsagePayload(
   raw: AntigravityUsageCommandRaw,
   checkedAt = Date.now(),
 ): ProviderUsageLimitsSnapshot {
-  if (raw.command !== 'usage') {
+  // Current releases nest the result under command. Keep accepting flat snapshots.
+  const command = typeof raw.command === 'string' ? { name: raw.command, data: raw.data } : raw.command;
+  if (command?.name !== 'usage') {
     return {
       status: 'unavailable',
       checkedAt,
@@ -213,7 +224,7 @@ export function parseAntigravityUsagePayload(
       unavailable: { reason: 'probe_failed', message: 'Antigravity returned an unexpected usage payload.' },
     };
   }
-  if (raw.status !== 'ok') {
+  if (raw.status !== 'SUCCESS' && raw.status !== 'ok') {
     const msg =
       (typeof raw.message === 'string' && raw.message.trim()) ||
       (typeof raw.error?.message === 'string' && raw.error.message.trim()) ||
@@ -230,25 +241,30 @@ export function parseAntigravityUsagePayload(
     };
   }
 
-  const groups = Array.isArray(raw.data?.groups) ? (raw.data!.groups as AntigravityUsageGroupRaw[]) : [];
+  const groups: AntigravityUsageGroupRaw[] = Array.isArray(command.data?.groups) ? command.data.groups : [];
   const rawWindows: ProviderUsageWindow[] = [];
-  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
-    const group = groups[groupIndex]!;
+  for (const [groupIndex, group] of groups.entries()) {
+    if (!group || typeof group !== 'object') continue;
     const modelFamily = normalizeModelFamily(group);
     const groupKey =
       typeof group.id === 'string' && group.id.trim() ? group.id.trim() : `group-${groupIndex}`;
     const buckets = Array.isArray(group.buckets) ? (group.buckets as AntigravityUsageBucketRaw[]) : [];
     for (let bucketIndex = 0; bucketIndex < buckets.length; bucketIndex++) {
-      const bucket = buckets[bucketIndex]!;
+      const bucket = buckets[bucketIndex];
+      if (!bucket) continue;
       const remainingFraction = bucket.remaining_fraction;
       if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction)) continue;
       const clampedRemaining = Math.min(1, Math.max(0, remainingFraction));
-      const { kind, shortLabel, mins } = bucketKindAndDuration(bucket.window_type);
+      const windowType = bucket.window ?? bucket.window_type;
+      const { kind, shortLabel, mins } = bucketKindAndDuration(windowType);
       const resetsAt = parseAntigravityResetAt(bucket.reset_time);
       rawWindows.push({
-        id: `${groupKey}:${typeof bucket.window_type === 'string' ? bucket.window_type : bucketIndex}`,
+        id: typeof bucket.id === 'string' && bucket.id.trim()
+          ? bucket.id.trim()
+          : `${groupKey}:${typeof windowType === 'string' ? windowType : bucketIndex}`,
         kind,
-        label: shortLabel,
+        label: kind === 'unknown' && typeof bucket.name === 'string' && bucket.name.trim()
+          ? bucket.name.trim() : shortLabel,
         modelFamily,
         usedPercent: clampPercent((1 - clampedRemaining) * 100),
         ...(mins !== null ? { windowDurationMins: mins } : {}),

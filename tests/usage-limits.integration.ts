@@ -172,23 +172,31 @@ async function main() {
           return {
             code: 0,
             stdout: JSON.stringify({
-              command: 'usage',
-              status: 'ok',
-              data: {
-                groups: [
-                  {
-                    id: 'gemini',
-                    label: 'Gemini',
-                    buckets: [{ window_type: '5h', remaining_fraction: 0.55, reset_time: { seconds: 1_800_000_000 } }],
-                  },
-                ],
+              status: 'SUCCESS',
+              command: {
+                name: 'usage',
+                data: {
+                  groups: [{
+                    name: 'Gemini Models',
+                    buckets: [
+                      { id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.75, reset_time: '1970-01-01T00:00:00Z' },
+                      { id: 'gemini-5h', window: '5h', remaining_fraction: 0, reset_time: '2026-12-13T12:30:00.123456Z' },
+                      { id: 'missing-fraction', window: 'weekly' },
+                    ],
+                  }],
+                },
               },
             }),
           };
         },
       });
       assert.equal(probed.status, 'ready');
-      assert.equal(probed.windows[0]?.usedPercent, 45);
+      assert.deepEqual(probed.windows, [
+        { id: 'gemini-5h', modelFamily: 'Gemini Models', kind: 'session', label: '5-hour',
+          usedPercent: 100, windowDurationMins: 300, resetsAt: Date.parse('2026-12-13T12:30:00.123Z') },
+        { id: 'gemini-weekly', modelFamily: 'Gemini Models', kind: 'weekly', label: 'Weekly',
+          usedPercent: 25, windowDurationMins: 10080 },
+      ]);
       assert.deepEqual(capturedCommand?.args, ['usage', '--json']);
       const copiedToken = path.join(profileDir, 'usage-home', '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
       assert.equal(existsSync(copiedToken), true);
