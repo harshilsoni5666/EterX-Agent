@@ -236,9 +236,10 @@ export const claudeCodeAdapter: NativeAdapter = {
           const rate = event.rate_limit_info;
           const resetAt = typeof rate.resetsAt === 'number' && Number.isFinite(rate.resetsAt) && rate.resetsAt > 0
             ? (rate.resetsAt < 1e12 ? rate.resetsAt * 1000 : rate.resetsAt) : undefined;
-          if (rate.status === 'rejected' && rate.rateLimitType && Object.hasOwn(LABELS, rate.rateLimitType)) {
-            lastRejectedLimit = { rateLimitType: rate.rateLimitType, resetAt };
-            turn.onLimit?.({ kind: 'plan', code: rate.rateLimitType, retryAt: resetAt });
+          if (rate.status === 'rejected') {
+            const limitCode = rate.rateLimitType || 'rate_limit';
+            lastRejectedLimit = { rateLimitType: limitCode, resetAt };
+            turn.onLimit?.({ kind: Object.hasOwn(LABELS, limitCode) ? 'plan' : 'request', code: limitCode, retryAt: resetAt });
           }
           if (rate.rateLimitType && Object.hasOwn(LABELS, rate.rateLimitType) && typeof rate.utilization === 'number' && Number.isFinite(rate.utilization)) {
             limits.set(rate.rateLimitType, {
@@ -258,15 +259,21 @@ export const claudeCodeAdapter: NativeAdapter = {
             (event.stop_reason === 'max_tokens' && (!event.is_error || assistantError === 'max_output_tokens')) ||
             (event.subtype === 'success' && !event.is_error && event.stop_reason === 'tool_use');
           if (!stoppedEarly && (event.is_error || event.subtype !== 'success' || event.stop_reason === 'refusal')) {
-            if (lastRejectedLimit) {
+            const isApiRateLimit = assistantError === 'rate_limit' || ('api_error_status' in event && event.api_error_status === 429);
+            if (lastRejectedLimit || isApiRateLimit) {
+              const limitCode = lastRejectedLimit?.rateLimitType || 'rate_limit';
+              const isPlanLimit = Boolean(lastRejectedLimit && Object.hasOwn(LABELS, limitCode));
+              if (!lastRejectedLimit && isApiRateLimit) {
+                turn.onLimit?.({ kind: 'request', code: 'rate_limit' });
+              }
               throw new NativeProviderTurnFailure(
                 'Claude Code could not complete the turn. Check the account or its plan limits and try again.',
                 {
-                  class: 'usage_limit',
-                  code: lastRejectedLimit.rateLimitType,
+                  class: isPlanLimit ? 'usage_limit' : 'rate_limit',
+                  code: limitCode,
                   provider: 'claude-code',
                   accountId: profile.id,
-                  resetAt: lastRejectedLimit.resetAt ?? null,
+                  resetAt: lastRejectedLimit?.resetAt ?? null,
                 },
               );
             }

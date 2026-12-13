@@ -10,6 +10,7 @@ import {
   evaluateAccountChangeAutoResume,
   extractLatestLimitFailureFromLogs,
   listProviderSwitchCandidates,
+  resolveProviderResetAt,
   shouldAutoResumeOnReset,
   type ChatLimitRecoveryRecord,
   type DetectedChatLimitFailure,
@@ -25,6 +26,7 @@ export interface ChatLimitCandidate {
   modelProvider?: string | null;
   busy?: boolean;
   settled?: boolean;
+  summaryOnly?: boolean;
 }
 
 export interface UseChatLimitRecoveryOptions {
@@ -33,6 +35,7 @@ export interface UseChatLimitRecoveryOptions {
   activeChatModelProvider?: string | null;
   activeChatBusy?: boolean;
   activeChatSettled?: boolean;
+  activeChatSummaryOnly?: boolean;
   candidates?: readonly ChatLimitCandidate[];
   onResumeChat: (chatId: string, prompt: string) => Promise<boolean> | boolean;
   onUpdateChatSnooze?: (chatId: string, wakeAt: number | null) => void;
@@ -103,6 +106,8 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
   const inFlightDispatchRef = useRef<Set<string>>(new Set());
   const onResumeRef = useRef(options.onResumeChat);
   onResumeRef.current = options.onResumeChat;
+  const onUpdateChatSnoozeRef = useRef(options.onUpdateChatSnooze);
+  onUpdateChatSnoozeRef.current = options.onUpdateChatSnooze;
 
   const sources = useMemo(
     () => ({ chatgpt, antigravity, native }),
@@ -140,6 +145,7 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         modelProvider: options.activeChatModelProvider,
         busy: options.activeChatBusy,
         settled: options.activeChatSettled,
+        summaryOnly: options.activeChatSummaryOnly,
       });
     }
     return map;
@@ -149,6 +155,7 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
     options.activeChatLogs,
     options.activeChatModelProvider,
     options.activeChatSettled,
+    options.activeChatSummaryOnly,
     options.candidates,
   ]);
 
@@ -169,6 +176,10 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
           continue;
         }
 
+        if (candidate.summaryOnly && candidate.logs.length === 0) {
+          continue;
+        }
+
         const detected: DetectedChatLimitFailure | null = candidate.settled
           ? null
           : extractLatestLimitFailureFromLogs(candidate.logs, candidate.modelProvider);
@@ -182,17 +193,21 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
           continue;
         }
 
+        const inferredAccountId =
+          detected.accountId ||
+          (detected.provider === 'codex'
+            ? sourcesRef.current.chatgpt?.activeAccountId ?? undefined
+            : detected.provider === 'antigravity'
+              ? sourcesRef.current.antigravity?.activeAccountId ?? undefined
+              : isNativeProvider(detected.provider)
+                ? sourcesRef.current.native?.providers[detected.provider]?.activeAccountId ?? undefined
+                : undefined);
+        const resolvedResetAt =
+          detected.resetAt ??
+          resolveProviderResetAt(detected.provider, inferredAccountId, sourcesRef.current, nowMs);
+
         if (!existing || existing.failedRunId !== detected.failedRunId) {
           const sig = buildProviderSessionSignature(detected.provider, sourcesRef.current, nowMs);
-          const inferredAccountId =
-            detected.accountId ||
-            (detected.provider === 'codex'
-              ? sourcesRef.current.chatgpt?.activeAccountId ?? undefined
-              : detected.provider === 'antigravity'
-                ? sourcesRef.current.antigravity?.activeAccountId ?? undefined
-                : isNativeProvider(detected.provider)
-                  ? sourcesRef.current.native?.providers[detected.provider]?.activeAccountId ?? undefined
-                  : undefined);
 
           next[chatId] = {
             chatId,
@@ -203,14 +218,14 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
             limitCode: detected.limitCode,
             message: detected.message,
             failedAt: detected.failedAt,
-            resetAt: detected.resetAt,
+            resetAt: resolvedResetAt,
             autoResume: false,
             snoozedUntil: null,
             armedSessionSignature: sig,
           };
           changed = true;
-        } else if (detected.resetAt && existing.resetAt !== detected.resetAt) {
-          next[chatId] = { ...existing, resetAt: detected.resetAt };
+        } else if (resolvedResetAt && existing.resetAt !== resolvedResetAt && (!existing.resetAt || detected.resetAt === resolvedResetAt)) {
+          next[chatId] = { ...existing, resetAt: resolvedResetAt };
           changed = true;
         }
       }
@@ -251,7 +266,7 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         };
       });
 
-      options.onUpdateChatSnooze?.(chatId, null);
+      onUpdateChatSnoozeRef.current?.(chatId, null);
 
       try {
         const started = await onResumeRef.current(chatId, DEFAULT_LIMIT_RESUME_PROMPT);
@@ -295,7 +310,7 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         });
       }
     },
-    [combinedCandidates, commitRecords, options],
+    [combinedCandidates, commitRecords],
   );
 
   // Automatic Account / Session-Change Detector:
@@ -355,9 +370,14 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
     const dueChats: string[] = [];
     let nextWakeAt = Infinity;
 
+    const expiredSnoozeChats: string[] = [];
     for (const [chatId, recovery] of Object.entries(records)) {
       const candidate = combinedCandidates.get(chatId);
       if (candidate?.busy || candidate?.settled) continue;
+
+      if (recovery.snoozedUntil && recovery.snoozedUntil <= nowMs) {
+        expiredSnoozeChats.push(chatId);
+      }
 
       if (shouldAutoResumeOnReset(recovery, nowMs)) {
         dueChats.push(chatId);
@@ -371,6 +391,24 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         if (recovery.snoozedUntil && recovery.snoozedUntil > nowMs) {
           nextWakeAt = Math.min(nextWakeAt, recovery.snoozedUntil);
         }
+      }
+    }
+
+    if (expiredSnoozeChats.length > 0) {
+      commitRecords(prev => {
+        let changed = false;
+        const next = { ...prev };
+        for (const chatId of expiredSnoozeChats) {
+          const entry = next[chatId];
+          if (entry && entry.snoozedUntil !== null && entry.snoozedUntil <= nowMs) {
+            next[chatId] = { ...entry, snoozedUntil: null };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      for (const chatId of expiredSnoozeChats) {
+        onUpdateChatSnoozeRef.current?.(chatId, null);
       }
     }
 
@@ -390,22 +428,54 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
     const delay = Math.min(2_147_000_000, Math.max(250, nextWakeAt - nowMs + 100));
     const timer = window.setTimeout(() => setNow(Date.now()), delay);
     return () => window.clearTimeout(timer);
-  }, [combinedCandidates, dispatchResume, now, options.activeChatId, records]);
+  }, [combinedCandidates, commitRecords, dispatchResume, now, options.activeChatId, records]);
 
-  const activeRecovery = useMemo(() => {
-    if (!options.activeChatId) return null;
-    if (options.activeChatBusy || options.activeChatSettled) return null;
-    const record = records[options.activeChatId];
-    if (!record) return null;
-    if (record.dispatchedForRunId === record.failedRunId) return null;
-    if (dismissedRuns[options.activeChatId] === record.failedRunId) return null;
-    return record;
-  }, [dismissedRuns, options.activeChatBusy, options.activeChatId, options.activeChatSettled, records]);
+  // Backfill missing reset timestamps when live provider usage state updates.
+  useEffect(() => {
+    const nowMs = Date.now();
+    commitRecords(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [chatId, entry] of Object.entries(next)) {
+        if (entry.resetAt && entry.resetAt > nowMs) continue;
+        const fromSource = resolveProviderResetAt(entry.provider, entry.accountId, sources, nowMs);
+        if (fromSource && fromSource > nowMs && fromSource !== entry.resetAt) {
+          next[chatId] = { ...entry, resetAt: fromSource };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [commitRecords, sources]);
+
+  const getRecoveryForChat = useCallback(
+    (chatId: string | null | undefined): ChatLimitRecoveryRecord | null => {
+      if (!chatId) return null;
+      const candidate = combinedCandidates.get(chatId);
+      if (candidate?.busy || candidate?.settled) return null;
+      const record = records[chatId];
+      if (!record) return null;
+      if (record.dispatchedForRunId === record.failedRunId) return null;
+      if (dismissedRuns[chatId] === record.failedRunId) return null;
+      return record;
+    },
+    [combinedCandidates, dismissedRuns, records],
+  );
+
+  const activeRecovery = useMemo(
+    () => getRecoveryForChat(options.activeChatId),
+    [getRecoveryForChat, options.activeChatId],
+  );
+
+  const getSwitchCandidates = useCallback(
+    (provider: string): ProviderAccountOption[] => listProviderSwitchCandidates(provider, sources, now),
+    [now, sources],
+  );
 
   const switchCandidates: ProviderAccountOption[] = useMemo(() => {
     if (!activeRecovery) return [];
-    return listProviderSwitchCandidates(activeRecovery.provider, sources, now);
-  }, [activeRecovery, now, sources]);
+    return getSwitchCandidates(activeRecovery.provider);
+  }, [activeRecovery, getSwitchCandidates]);
 
   const setAutoResume = useCallback(
     (chatId: string, enabled: boolean) => {
@@ -446,9 +516,9 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         if (!current) return prev;
         return { ...prev, [chatId]: { ...current, snoozedUntil: wakeAt } };
       });
-      options.onUpdateChatSnooze?.(chatId, wakeAt);
+      onUpdateChatSnoozeRef.current?.(chatId, wakeAt);
     },
-    [commitRecords, options],
+    [commitRecords],
   );
 
   const wakeFromSnooze = useCallback(
@@ -461,12 +531,12 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
         if (!entry) return prev;
         return { ...prev, [chatId]: { ...entry, snoozedUntil: null } };
       });
-      options.onUpdateChatSnooze?.(chatId, null);
+      onUpdateChatSnoozeRef.current?.(chatId, null);
       if (current.autoResume && (!current.resetAt || current.resetAt <= nowMs)) {
         void dispatchResume(chatId, 'wake');
       }
     },
-    [commitRecords, dispatchResume, options],
+    [commitRecords, dispatchResume],
   );
 
   const switchAndResume = useCallback(
@@ -522,6 +592,9 @@ export function useChatLimitRecovery(options: UseChatLimitRecoveryOptions) {
     now,
     activeRecovery,
     switchCandidates,
+    getRecoveryForChat,
+    getSwitchCandidates,
+    isChatResuming: (chatId: string) => Boolean(resumingChats[chatId]),
     isResuming: Boolean(activeRecovery && resumingChats[activeRecovery.chatId]),
     switchingAccountId,
     actionError,

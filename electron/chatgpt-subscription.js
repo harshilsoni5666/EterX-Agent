@@ -44,8 +44,8 @@ async function disposeCodexBridgeEnvironment(env) {
   await fs.rmdir(path.dirname(address)).catch(() => {});
 }
 
-function subscriptionError(message, code = 'chatgpt_connection_error', status = 503) {
-  return Object.assign(new Error(message), { code, status });
+function subscriptionError(message, code = 'chatgpt_connection_error', status = 503, extra = null) {
+  return Object.assign(new Error(message), { code, status, ...(extra || {}) });
 }
 
 function equalSecret(left, right) {
@@ -132,16 +132,24 @@ function profileStatus(profile) {
   return 'connected';
 }
 
-function retryAfterTime(headers, now) {
-  const milliseconds = Number(headers.get('retry-after-ms'));
+function retryAfterTime(headers, now, windows, bodyResetsAt) {
+  const milliseconds = Number(headers?.get?.('retry-after-ms'));
   if (Number.isSafeInteger(milliseconds) && milliseconds > 0) return now + milliseconds;
-  const retryAfter = headers.get('retry-after');
+  const retryAfter = headers?.get?.('retry-after');
   if (retryAfter && /^\d+$/.test(retryAfter)) {
     const seconds = Number(retryAfter);
     if (Number.isSafeInteger(seconds * 1000) && seconds > 0) return now + seconds * 1000;
   }
   const date = Date.parse(retryAfter || '');
-  return date > now ? date : now + DEFAULT_LIMIT_BACKOFF_MS;
+  if (date > now) return date;
+  if (Number.isFinite(bodyResetsAt) && bodyResetsAt > now) return Math.round(bodyResetsAt);
+  const windowResets = (windows || [])
+    .filter(w => w?.usedPercent >= 100 && typeof w.resetsAt === 'number' && w.resetsAt > now)
+    .map(w => w.resetsAt);
+  if (windowResets.length > 0) return Math.min(...windowResets);
+  const primaryReset = windows?.[0]?.resetsAt;
+  if (typeof primaryReset === 'number' && primaryReset > now) return primaryReset;
+  return now + DEFAULT_LIMIT_BACKOFF_MS;
 }
 
 function signInExchangeMessage(status, code) {
@@ -225,10 +233,18 @@ function sendBridgeError(response, error) {
     return;
   }
   const known = typeof error?.code === 'string' && Number.isInteger(error?.status);
-  response.writeHead(known ? error.status : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  const retryAt = known && typeof error?.retryAt === 'number' && Number.isFinite(error.retryAt) && error.retryAt > Date.now()
+    ? Math.round(error.retryAt)
+    : undefined;
+  const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
+  if (retryAt !== undefined) {
+    headers['Retry-After'] = String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000)));
+  }
+  response.writeHead(known ? error.status : 503, headers);
   response.end(JSON.stringify({ error: {
     code: known ? error.code : 'chatgpt_connection_error',
     message: known ? error.message : 'Could not reach ChatGPT. Try again in a moment.',
+    ...(retryAt !== undefined ? { resets_at: Math.round(retryAt / 1000) } : {}),
   } }));
 }
 
@@ -749,7 +765,9 @@ function createChatGptSubscription({
       }
       const usage = observedUsage.get(profile?.id);
       if (forInference && usage?.pausedUntil > Date.now()) {
-        throw subscriptionError('ChatGPT limited this account’s requests. Review usage in ChatGPT settings.', usage.pauseCode, 429);
+        throw subscriptionError('ChatGPT limited this account’s requests. Review usage in ChatGPT settings.', usage.pauseCode, 429, {
+          retryAt: usage.pausedUntil,
+        });
       }
       const tokens = await requireProfileTokens(profile);
       return { tokens, lease, profileId: profile.id };
@@ -968,7 +986,7 @@ function createChatGptSubscription({
     return state();
   }
 
-  function recordUsage(profileId, lease, status, upstream) {
+  function recordUsage(profileId, lease, status, upstream, detail) {
     if (!bridgeReady || lease !== connection || lease.controller.signal.aborted || isDisconnecting(profileId)) return;
     const now = Date.now();
     const previous = observedUsage.get(profileId);
@@ -985,7 +1003,7 @@ function createChatGptSubscription({
       return;
     }
     const pausedUntil = limited
-      ? Math.max(previous?.pausedUntil || 0, retryAfterTime(upstream.headers, now))
+      ? Math.max(previous?.pausedUntil || 0, retryAfterTime(upstream?.headers, now, windows, detail?.resetsAt))
       : previous?.pausedUntil || 0;
     let pauseCode = previous?.pauseCode;
     if (status === 'plan-limit') pauseCode = PLAN_LIMIT_CODE;
@@ -1050,11 +1068,15 @@ function createChatGptSubscription({
         'Cache-Control': 'no-store', 'x-eterx-codex-connection': lease.id,
         'x-eterx-local-account': crypto.createHash('sha256').update(profileId).digest('hex'),
       };
-      for (const name of ['content-type', 'retry-after', 'retry-after-ms', 'x-request-id']) {
+      for (const name of [
+        'content-type', 'retry-after', 'retry-after-ms', 'x-request-id',
+        'x-codex-primary-reset-at', 'x-codex-primary-reset-after-seconds',
+        'x-codex-secondary-reset-at', 'x-codex-secondary-reset-after-seconds',
+      ]) {
         const value = upstream.headers.get(name);
         if (value) headers[name] = value;
       }
-      const observer = observeChatGptUsage(upstream, status => recordUsage(profileId, lease, status, upstream));
+      const observer = observeChatGptUsage(upstream, (status, detail) => recordUsage(profileId, lease, status, upstream, detail));
       response.writeHead(upstream.status, headers);
       if (!upstream.body) {
         response.end();

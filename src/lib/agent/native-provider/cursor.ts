@@ -74,8 +74,15 @@ function isAuthError(error: unknown) {
 function cursorLimit(error: unknown): NativeLimitSignal | undefined {
   if (!error || typeof error !== 'object') return;
   const { code, status, retryAfterMs } = error as { code?: string; status?: number; retryAfterMs?: number };
-  if (status !== 429 && code !== 'rate_limit_exceeded' && code !== 'resource_exhausted' && code !== 'rate_limited') return;
-  return { kind: 'request', retryAt: typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Date.now() + retryAfterMs : undefined };
+  const normalized = typeof code === 'string' ? code.toLowerCase() : '';
+  const isPlan = normalized === 'usage_limit_exceeded' || normalized === 'quota_exceeded' || normalized === 'plan_limit_exceeded';
+  const isRate = status === 429 || normalized === 'rate_limit_exceeded' || normalized === 'resource_exhausted' || normalized === 'rate_limited';
+  if (!isPlan && !isRate) return;
+  return {
+    kind: isPlan ? 'plan' : 'request',
+    ...(code ? { code } : {}),
+    retryAt: typeof retryAfterMs === 'number' && retryAfterMs > 0 ? Date.now() + retryAfterMs : undefined,
+  };
 }
 
 export const cursorAdapter: NativeAdapter = {

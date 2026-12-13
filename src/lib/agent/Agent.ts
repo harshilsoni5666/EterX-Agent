@@ -169,6 +169,7 @@ import {
 import { mergeStreamingText } from '../streaming-lifecycle';
 import { getAgentConversationScope } from './context-scope';
 import { createProviderChatStream } from './provider-stream-adapter';
+import { attachLimitDetailsToError } from './limit-error';
 import { meterModelResponse, meterModelStream, recordModelFailure } from '../usage/ledger';
 import { recordProviderDispatch, updateTelemetryTurn } from '../telemetry/runtime';
 import { providerAvailabilitySignal } from '../app-presentation/posthog';
@@ -3486,11 +3487,11 @@ ${ message.text }
             // same oversized request or inventing a fallback summary is unsafe.
             if (createdCapsule) continue;
           }
-          if (usesCodexSubscription || !isProviderFailoverError(err)) throw err;
+          if (usesCodexSubscription || !isProviderFailoverError(err)) throw attachLimitDetailsToError(err, this.activeProvider);
 
           apiAttempts++;
           if (apiAttempts >= maxApiAttempts || errorMsg === 'CANCELLED_BY_USER' || errorMsg.includes('CANCELLED_BY_USER')) {
-            throw err;
+            throw attachLimitDetailsToError(err, this.activeProvider);
           }
           const traceMsg = this.formatTraceErrorMessage(this.activeProvider, err, keyInfo.index, keyInfo.poolType);
           console.warn(`[OpenAI/Mistral] ${traceMsg}`);
@@ -4362,11 +4363,11 @@ ${ message.text }
             }
             if (createdCapsule) continue;
           }
-          if (!isProviderFailoverError(err)) throw err;
+          if (!isProviderFailoverError(err)) throw attachLimitDetailsToError(err, 'anthropic');
 
           apiAttempts++;
           if (apiAttempts >= maxApiAttempts || errorMsg === 'CANCELLED_BY_USER' || errorMsg.includes('CANCELLED_BY_USER')) {
-            throw err;
+            throw attachLimitDetailsToError(err, 'anthropic');
           }
           const traceMsg = this.formatTraceErrorMessage('anthropic', err, keyInfo.index, keyInfo.poolType);
           console.warn(`[Anthropic] ${traceMsg}`);
@@ -5855,6 +5856,7 @@ OUTPUT CONTRACT
       contextFabricState?: ContextFabricSnapshot;
     } | null = null;
     let mediaPartsKey = this.getCurrentApiKey();
+    let lastError: unknown;
 
     while (attempts < maxAttempts) {
       try {
@@ -5878,6 +5880,7 @@ OUTPUT CONTRACT
           cognitiveSession,
         );
       } catch (error: any) {
+        lastError = error;
         const formattedError = formatUnknownError(error, 'Gemini request failed');
         const errorMsg = formattedError.toLowerCase();
 
@@ -5892,7 +5895,7 @@ OUTPUT CONTRACT
           console.log(`[GeminiClient] ðŸ”„ Survivor state captured: ${ survivorState!.interactions } iterations, ${ survivorState!.callHistory.size } calls, ${ survivorState!.toolResultDigest.length } tool results preserved`);
         }
 
-        if (shouldStopProviderRetry(error)) throw error;
+        if (shouldStopProviderRetry(error)) throw attachLimitDetailsToError(error, 'gemini');
         if (survivorState && isInterruptedProviderStream(error) && interruptedStreamRecoveries < 1) {
           interruptedStreamRecoveries++;
           onTrace?.({ type: 'progress', provider: 'gemini', text: 'Gemini stream was interrupted; retrying the incomplete response with completed work preserved.' });
@@ -5931,7 +5934,7 @@ OUTPUT CONTRACT
         ) {
           console.error(`[GeminiClient] ðŸ”¥ API/Network Error encountered: ${ errorMsg.substring(0, 200) }`);
 
-          if (attempts + 1 >= maxAttempts) throw error;
+          if (attempts + 1 >= maxAttempts) throw attachLimitDetailsToError(error, 'gemini');
           const isCustom = !!(this.runtimeSettings?.apiKeys?.['gemini']?.length);
           const poolType = isCustom ? 'custom pool' : 'system pool';
           const traceMsg = this.formatTraceErrorMessage('gemini', error, this.currentKeyIndex, poolType);
@@ -5959,11 +5962,11 @@ OUTPUT CONTRACT
           }
         } else {
           console.error(`[GeminiClient] ðŸ’¥ Fatal API exception: ${ errorMsg }`);
-          throw error;
+          throw attachLimitDetailsToError(error, 'gemini');
         }
       }
     }
-    throw new Error('All configured API keys failed or were rate-limited.');
+    throw attachLimitDetailsToError(lastError || new Error('All configured API keys failed or were rate-limited.'), 'gemini');
   }
 
   /**

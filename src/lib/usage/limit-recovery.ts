@@ -1,11 +1,12 @@
 import {
-  normalizeSubscriptionProvider,
+  isSubscriptionProvider,
   SUBSCRIPTION_PROVIDER_NAMES,
   type NativeProvider,
   type NativeProviderAccount,
   type NativeProviderSnapshot,
   type SubscriptionProvider,
 } from '../native-provider-contract';
+import { isModelProvider } from '../agent/model-selector-store';
 import type { AntigravityAccount, AntigravityState } from '../antigravity-contract';
 import type { ChatGptAccount, ChatGptObservedUsage } from '../chatgpt-subscription-client';
 import { formatResetClock, formatResetsIn, remainingPercent } from './provider-limits';
@@ -65,23 +66,95 @@ export interface ProviderAccountOption {
   reason?: string;
 }
 
+const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
+  ...SUBSCRIPTION_PROVIDER_NAMES,
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Gemini',
+  mistral: 'Mistral',
+  groq: 'Groq',
+  openrouter: 'OpenRouter',
+  deepseek: 'DeepSeek',
+  grok: 'Grok',
+  cerebras: 'Cerebras',
+  together: 'Together',
+  fireworks: 'Fireworks',
+  sambanova: 'SambaNova',
+  perplexity: 'Perplexity',
+  deepinfra: 'DeepInfra',
+  huggingface: 'Hugging Face',
+  nvidia: 'NVIDIA',
+  cloudflare: 'Cloudflare',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  vllm: 'vLLM',
+  llamacpp: 'llama.cpp',
+  novita: 'Novita',
+  qwen: 'Qwen',
+  mimo: 'MiMo',
+  tokenhub: 'TokenHub',
+  zai: 'Z.AI',
+  kimi: 'Kimi',
+  stepfun: 'StepFun',
+  minimax: 'MiniMax',
+  ollamacloud: 'Ollama Cloud',
+  arcee: 'Arcee',
+  gmi: 'GMI',
+  kilo: 'Kilo',
+  opencode: 'OpenCode',
+  upstage: 'Upstage',
+  custom: 'Custom',
+};
+
 const USAGE_LIMIT_PATTERN =
-  /\b(?:subscription_sharing_usage_limit_exceeded|QUOTA_EXHAUSTED|usage[_\s-]?limit)\b|reached (?:its|your) .*?\bquota\b|weekly limit|session limit|plan limit/i;
+  /\b(?:subscription_sharing_usage_limit_exceeded|insufficient_quota|billing_hard_limit_reached|QUOTA_EXHAUSTED|usage[_\s-]?limit)\b|exceeded your current quota|quota exceeded|reached (?:its|your) .*?\bquota\b|weekly limit|session limit|plan limit/i;
 
 const RATE_LIMIT_PATTERN =
-  /\b(?:RESOURCE_EXHAUSTED|rate[_\s-]?limit(?:_exceeded|_reached)?|429|too many requests)\b|limited this request|rate limiting requests/i;
+  /\b(?:RESOURCE_EXHAUSTED|rate[_\s-]?limit(?:_exceeded|_reached)?|429|too many requests)\b|limited this request|rate limiting requests|rate-limited/i;
 
 const NON_LIMIT_AUTH_PATTERN =
-  /\b(?:cancelled_by_user|stopped by user|authentication_failed|invalid_api_key|api key|billing|insufficient credits|sign in again|reconnect)\b/i;
+  /\b(?:cancelled_by_user|stopped by user|authentication_failed|invalid_api_key|api key not valid|sign in again)\b/i;
+
+export function normalizeLimitProvider(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const clean = value.trim().toLowerCase();
+  if (!clean || clean === 'provider') return null;
+  if (isSubscriptionProvider(clean)) return clean;
+  if (isModelProvider(clean)) return clean;
+  return /^[a-z0-9][a-z0-9_-]{0,48}$/.test(clean) ? clean : null;
+}
+
+export function formatLimitProviderName(provider: string | null | undefined): string {
+  const normalized = normalizeLimitProvider(provider);
+  if (!normalized) return '';
+  if (normalized in PROVIDER_DISPLAY_NAMES) return PROVIDER_DISPLAY_NAMES[normalized]!;
+  return normalized
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map(part => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
 
 export function inferProviderFromLimitText(text: string, fallbackProvider?: string | null): string {
-  const normalizedFallback = normalizeSubscriptionProvider(fallbackProvider);
+  const normalizedFallback = normalizeLimitProvider(fallbackProvider);
   if (/chatgpt|openai/i.test(text) && /subscription_sharing|chatgpt/i.test(text)) return 'codex';
-  if (/antigravity|\bQUOTA_EXHAUSTED\b|\bRESOURCE_EXHAUSTED\b/i.test(text)) return 'antigravity';
+  if (/antigravity|\bQUOTA_EXHAUSTED\b/i.test(text)) return 'antigravity';
+  if (/\bRESOURCE_EXHAUSTED\b/i.test(text)) {
+    return normalizedFallback ?? 'antigravity';
+  }
   if (/claude code/i.test(text)) return 'claude-code';
   if (/\bcursor\b/i.test(text)) return 'cursor';
   if (/grok build/i.test(text)) return 'grok-build';
-  return normalizedFallback ?? 'provider';
+  if (normalizedFallback) return normalizedFallback;
+  if (/anthropic|\bclaude\b/i.test(text)) return 'anthropic';
+  if (/generativelanguage|\bgemini\b/i.test(text)) return 'gemini';
+  if (/\bopenai\b/i.test(text)) return 'openai';
+  if (/\bgroq\b/i.test(text)) return 'groq';
+  if (/\bopenrouter\b/i.test(text)) return 'openrouter';
+  if (/\bdeepseek\b/i.test(text)) return 'deepseek';
+  if (/\bmistral\b/i.test(text)) return 'mistral';
+  if (/\bgrok\b|x\.ai/i.test(text)) return 'grok';
+  return 'provider';
 }
 
 export function parseResetTimestampFromMessage(
@@ -96,21 +169,43 @@ export function parseResetTimestampFromMessage(
     if (Number.isFinite(parsed) && parsed > referenceMs - 60_000) return parsed;
   }
 
-  const delayMatch = text.match(/resets?\s+in\s+([^.)\n]+)/i) ?? text.match(/try again in\s+([^.)\n]+)/i);
+  const delayMatch =
+    text.match(/(?:resets?|try again|please retry|retry)\s+(?:in|after)\s+([^.)\n]+)/i) ??
+    text.match(/retryDelay[^0-9]*([0-9]+(?:\.[0-9]+)?\s*(?:ms|s))/i);
   if (delayMatch?.[1]) {
     let totalMs = 0;
     let matched = false;
-    for (const part of delayMatch[1].matchAll(/(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+    for (const part of delayMatch[1].matchAll(/(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds|ms|milliseconds?)\b/gi)) {
       const value = Number(part[1]);
       if (!Number.isFinite(value) || value < 0) continue;
       matched = true;
       const unit = part[2]!.toLowerCase();
-      if (unit.startsWith('d')) totalMs += value * 86_400_000;
+      if (unit.startsWith('ms') || unit.startsWith('milli')) totalMs += value;
+      else if (unit.startsWith('d')) totalMs += value * 86_400_000;
       else if (unit.startsWith('h')) totalMs += value * 3_600_000;
       else if (unit.startsWith('m')) totalMs += value * 60_000;
       else if (unit.startsWith('s')) totalMs += value * 1_000;
     }
     if (matched && totalMs > 0) return Math.round(referenceMs + totalMs);
+  }
+
+  const clockMatch = text.match(/\bresets?\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b/i);
+  if (clockMatch) {
+    let hours = Number(clockMatch[1]);
+    const minutes = Number(clockMatch[2]);
+    const meridiem = clockMatch[3]?.toLowerCase();
+    if (Number.isInteger(hours) && Number.isInteger(minutes) && minutes >= 0 && minutes < 60) {
+      if (meridiem === 'pm' && hours >= 1 && hours <= 11) hours += 12;
+      else if (meridiem === 'am' && hours === 12) hours = 0;
+      if (hours >= 0 && hours <= 23) {
+        const candidate = new Date(referenceMs);
+        candidate.setHours(hours, minutes, 0, 0);
+        if (candidate.getTime() <= referenceMs - 60_000) {
+          candidate.setDate(candidate.getDate() + 1);
+        }
+        return candidate.getTime();
+      }
+    }
   }
 
   return null;
@@ -135,7 +230,7 @@ export function classifyLimitFailureTrace(
   if (structured && (structured.class === 'usage_limit' || structured.class === 'rate_limit')) {
     const code = String(structured.code || structured.class).trim();
     const provider =
-      normalizeSubscriptionProvider(structured.provider) ??
+      normalizeLimitProvider(structured.provider) ??
       inferProviderFromLimitText(message, context?.defaultProvider);
     const resetAt =
       typeof structured.resetAt === 'number' && Number.isFinite(structured.resetAt) && structured.resetAt > 0
@@ -148,7 +243,7 @@ export function classifyLimitFailureTrace(
       ...(structured.accountId ? { accountId: String(structured.accountId) } : {}),
       limitClass: structured.class,
       limitCode: code,
-      message: message || 'Usage limit reached for the active subscription session.',
+      message: message || 'Usage limit reached for the active session.',
       resetAt,
       isWorkspaceSharingLimit: code === 'subscription_sharing_usage_limit_exceeded',
       resumable: true,
@@ -240,14 +335,30 @@ export function formatLimitFailureHeadline(
     failure.isWorkspaceSharingLimit ??
     failure.limitCode === 'subscription_sharing_usage_limit_exceeded';
   if (isWorkspaceSharing) return 'ChatGPT sharing limit reached';
-  const name =
-    failure.provider in SUBSCRIPTION_PROVIDER_NAMES
-      ? SUBSCRIPTION_PROVIDER_NAMES[failure.provider as SubscriptionProvider]
-      : '';
+  const name = formatLimitProviderName(failure.provider);
   if (failure.limitClass === 'usage_limit') {
     return name ? `${name} usage limit reached` : 'Usage limit reached';
   }
   return name ? `${name} rate limit reached` : 'Rate limit reached';
+}
+
+export function formatLimitCompactTitle(
+  failure: Pick<DetectedChatLimitFailure, 'limitClass'> & {
+    limitCode?: string;
+    isWorkspaceSharingLimit?: boolean;
+  },
+): string {
+  if (failure.limitClass === 'usage_limit') return 'Usage limit reached';
+  return 'Rate limit reached';
+}
+
+export function formatResetClockLabel(
+  resetAt: number | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!resetAt || !Number.isFinite(resetAt) || resetAt <= 0) return null;
+  const clock = formatResetClock(resetAt, nowMs);
+  return clock ? `Resets ${clock}` : formatResetsIn(resetAt, nowMs);
 }
 
 export function formatResetSummary(
@@ -259,6 +370,59 @@ export function formatResetSummary(
   const atLabel = formatResetClock(resetAt, nowMs);
   if (inLabel && atLabel && resetAt > nowMs) return `${inLabel} (${atLabel})`;
   return inLabel ?? atLabel;
+}
+
+export function resolveProviderResetAt(
+  provider: string,
+  accountId: string | undefined,
+  sources: {
+    chatgpt?: { accounts?: ChatGptAccount[]; usage?: ChatGptObservedUsage | null; activeAccountId?: string | null } | null;
+    antigravity?: AntigravityState | null;
+    native?: NativeProviderSnapshot | null;
+  },
+  nowMs = Date.now(),
+): number | null {
+  if (provider === 'codex') {
+    const targetId = accountId || sources.chatgpt?.activeAccountId;
+    const acct = targetId ? sources.chatgpt?.accounts?.find(item => item.id === targetId) : undefined;
+    const usage = acct?.usage ?? (targetId === sources.chatgpt?.activeAccountId ? sources.chatgpt?.usage : null);
+    if (!usage) return null;
+    const exhaustedWindowResets = (usage.windows ?? [])
+      .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs)
+      .map(w => w.resetsAt!);
+    if (exhaustedWindowResets.length > 0) return Math.min(...exhaustedWindowResets);
+    if (usage.retryAt && usage.retryAt > nowMs) return usage.retryAt;
+    return null;
+  }
+
+  if (provider === 'antigravity') {
+    const targetId = accountId || sources.antigravity?.activeAccountId;
+    const acct = targetId ? sources.antigravity?.accounts.find(item => item.id === targetId) : undefined;
+    if (!acct) return null;
+    if (acct.limit?.retryAt && acct.limit.retryAt > nowMs) return acct.limit.retryAt;
+    if (acct.limits?.status === 'ready') {
+      const exhausted = acct.limits.windows
+        .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs)
+        .map(w => w.resetsAt!);
+      if (exhausted.length > 0) return Math.min(...exhausted);
+    }
+    return null;
+  }
+
+  if (provider === 'claude-code' || provider === 'cursor' || provider === 'grok-build') {
+    const status = sources.native?.providers[provider as NativeProvider];
+    const targetId = accountId || status?.activeAccountId;
+    const acct = targetId ? status?.accounts.find(item => item.id === targetId) : undefined;
+    if (!acct) return null;
+    if (acct.limit?.retryAt && acct.limit.retryAt > nowMs) return acct.limit.retryAt;
+    const exhausted = (acct.limits ?? [])
+      .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs)
+      .map(w => w.resetsAt!);
+    if (exhausted.length > 0) return Math.min(...exhausted);
+    return null;
+  }
+
+  return null;
 }
 
 export function isSubscriptionAccountHealthy(

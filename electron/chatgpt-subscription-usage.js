@@ -79,6 +79,30 @@ function usageWindowsFromHeaders(headers, nowMs = Date.now()) {
   return { windows, planLabel };
 }
 
+function resetAtFromError(payload, nowMs = Date.now()) {
+  const candidates = [
+    payload?.response?.error?.resets_at,
+    payload?.error?.resets_at,
+    payload?.detail?.resets_at,
+    payload?.resets_at,
+  ];
+  for (const value of candidates) {
+    const parsed = parseResetMs(value, nowMs);
+    if (parsed !== undefined && parsed > nowMs) return parsed;
+  }
+  const secondsCandidates = [
+    payload?.response?.error?.resets_in_seconds,
+    payload?.error?.resets_in_seconds,
+    payload?.detail?.resets_in_seconds,
+    payload?.resets_in_seconds,
+  ];
+  for (const value of secondsCandidates) {
+    const secs = Number(value);
+    if (Number.isFinite(secs) && secs > 0) return nowMs + Math.round(secs * 1000);
+  }
+  return undefined;
+}
+
 function usageFromError(payload) {
   const code = payload?.response?.error?.code
     ?? payload?.error?.code ?? payload?.detail?.code ?? payload?.code
@@ -99,15 +123,18 @@ function parseJson(text) {
 
 function usageFromEvent(frame) {
   const event = /^event: ?([^\r\n]+)$/m.exec(frame)?.[1];
-  if (event === 'response.completed') return 'completed';
+  if (event === 'response.completed') return { status: 'completed' };
   if (event && event !== 'response.failed' && event !== 'error' && event !== 'message') return null;
   if (frame.length > MAX_EVENT_LENGTH) return null;
 
   const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
     .map(line => line.slice(5).replace(/^ /, '')).join('\n');
   const payload = parseJson(data);
-  if (payload?.type === 'response.completed') return 'completed';
-  return usageFromError(payload);
+  if (payload?.type === 'response.completed') return { status: 'completed' };
+  const status = usageFromError(payload);
+  if (!status) return null;
+  const resetsAt = resetAtFromError(payload);
+  return { status, ...(resetsAt !== undefined ? { resetsAt } : {}) };
 }
 
 function observeEvents(report) {
@@ -123,12 +150,12 @@ function observeEvents(report) {
         buffer += decoder.write(chunk);
         let offset = 0;
         for (const match of buffer.matchAll(/\r?\n\r?\n/g)) {
-          const status = discardFrame ? null : usageFromEvent(buffer.slice(offset, match.index));
+          const outcome = discardFrame ? null : usageFromEvent(buffer.slice(offset, match.index));
           offset = match.index + match[0].length;
           discardFrame = false;
-          if (status) {
+          if (outcome?.status) {
             reported = true;
-            report(status);
+            report(outcome.status, outcome);
             break;
           }
         }
@@ -153,10 +180,12 @@ function observeError(report, fallback) {
       done(null, chunk);
     },
     flush(done) {
-      const status = length <= MAX_ERROR_LENGTH
-        ? usageFromError(parseJson(Buffer.concat(chunks).toString('utf8'))) ?? fallback
-        : fallback;
-      if (status) report(status);
+      const payload = length <= MAX_ERROR_LENGTH
+        ? parseJson(Buffer.concat(chunks).toString('utf8'))
+        : null;
+      const status = (payload ? usageFromError(payload) : null) ?? fallback;
+      const resetsAt = payload ? resetAtFromError(payload) : undefined;
+      if (status) report(status, resetsAt !== undefined ? { resetsAt } : undefined);
       done();
     },
   });

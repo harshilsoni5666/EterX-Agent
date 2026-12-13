@@ -7,6 +7,7 @@ import { applyAnthropicPromptCachePolicy, mergeProviderUsageSnapshots, normalize
 import { applyAnthropicThinkingDisplay, createAnthropicContentStreamReader } from './provider-capabilities';
 import { getAnthropicThinkingBudget } from './model-routing';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
+import { attachLimitDetailsToError } from './limit-error';
 
 const textContent = (content: any): string => typeof content === 'string' ? content
   : Array.isArray(content) ? content.map(part => part?.text || '').join('\n') : '';
@@ -92,15 +93,20 @@ export async function* streamMessagesBridge(client: OpenAI, params: Record<strin
   });
   const stream = native.messages.stream(body, signal ? { signal } : undefined);
   const readContent = createAnthropicContentStreamReader();
-  for await (const event of stream) {
-    const usage = event.type === 'message_start' ? event.message?.usage : event.type === 'message_delta' ? event.usage : undefined;
-    if (usage) yield { choices: [], usage };
-    const content = readContent(event);
-    if (content.reasoning) yield { choices: [{ delta: { reasoning: content.reasoning } }] };
-    if (content.reasoningBoundary) yield { choices: [{ delta: { reasoning_boundary: true } }] };
-    if (content.text) yield { choices: [{ delta: { content: content.text } }] };
+  let message: any;
+  try {
+    for await (const event of stream) {
+      const usage = event.type === 'message_start' ? event.message?.usage : event.type === 'message_delta' ? event.usage : undefined;
+      if (usage) yield { choices: [], usage };
+      const content = readContent(event);
+      if (content.reasoning) yield { choices: [{ delta: { reasoning: content.reasoning } }] };
+      if (content.reasoningBoundary) yield { choices: [{ delta: { reasoning_boundary: true } }] };
+      if (content.text) yield { choices: [{ delta: { content: content.text } }] };
+    }
+    message = await stream.finalMessage();
+  } catch (error) {
+    throw attachLimitDetailsToError(error, 'anthropic');
   }
-  const message = await stream.finalMessage();
   for (const reasoning of readContent.remainingReasoning(message.content)) {
     yield { choices: [{ delta: { reasoning } }] };
     yield { choices: [{ delta: { reasoning_boundary: true } }] };
@@ -153,28 +159,32 @@ export async function* streamGenerateContentBridge(client: OpenAI, params: Recor
     provider: 'gemini', model: params.model, scope: conversationScope,
     endpoint: client.baseURL, apiKey: client.apiKey ?? '', request: { ...config, contents },
   });
-  const stream = await native.models.generateContentStream({ model: params.model, contents, config });
   const parts: any[] = [];
   const calls: any[] = [];
   let usage: any;
   let finishReason = '';
-  for await (const chunk of stream) {
-    const candidate = chunk.candidates?.[0];
-    if (candidate?.finishReason) finishReason = candidate.finishReason;
-    if (chunk.usageMetadata) {
-      usage = mergeProviderUsageSnapshots(usage, chunk.usageMetadata);
-      yield { choices: [], model: chunk.modelVersion, usage: chunk.usageMetadata };
-    }
-    for (const part of candidate?.content?.parts || []) {
-      // Retain signatures and every native block for tool continuation.
-      parts.push(part);
-      if (part.text) yield { choices: [{ delta: part.thought ? { reasoning: part.text } : { content: part.text } }] };
-      if (part.functionCall) {
-        const call = part.functionCall;
-        const id = call.id || `call_${randomUUID()}`;
-        calls.push({ index: calls.length, id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args || {}) } });
+  try {
+    const stream = await native.models.generateContentStream({ model: params.model, contents, config });
+    for await (const chunk of stream) {
+      const candidate = chunk.candidates?.[0];
+      if (candidate?.finishReason) finishReason = candidate.finishReason;
+      if (chunk.usageMetadata) {
+        usage = mergeProviderUsageSnapshots(usage, chunk.usageMetadata);
+        yield { choices: [], model: chunk.modelVersion, usage: chunk.usageMetadata };
+      }
+      for (const part of candidate?.content?.parts || []) {
+        // Retain signatures and every native block for tool continuation.
+        parts.push(part);
+        if (part.text) yield { choices: [{ delta: part.thought ? { reasoning: part.text } : { content: part.text } }] };
+        if (part.functionCall) {
+          const call = part.functionCall;
+          const id = call.id || `call_${randomUUID()}`;
+          calls.push({ index: calls.length, id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args || {}) } });
+        }
       }
     }
+  } catch (error) {
+    throw attachLimitDetailsToError(error, 'gemini');
   }
   if (finishReason !== 'STOP') throw new Error(`MODEL_STREAM_INCOMPLETE: GenerateContent endpoint ended with ${finishReason || 'no finish reason'}.`);
   if (usage) cacheObservation?.complete(usage);

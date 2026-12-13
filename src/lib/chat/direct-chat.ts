@@ -59,6 +59,7 @@ import {
 } from '../search/search-runtime';
 import { mergeStreamingText } from '../streaming-lifecycle';
 import { createProviderChatStream } from '../agent/provider-stream-adapter';
+import { attachLimitDetailsToError } from '../agent/limit-error';
 import { meterModelResponse, meterModelStream } from '../usage/ledger';
 import { createCodexSubscriptionClient } from '../agent/codex-subscription-runtime';
 import { runSubscriptionTurn } from '../agent/native-provider/turn';
@@ -850,7 +851,7 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
       if (
         contextOverflowRecoveryAttempts >= 2
         || !isProviderContextLimitError(error)
-      ) throw error;
+      ) throw attachLimitDetailsToError(error, provider);
       pinnedInstructions = readInstructions();
       const emergency = await compactDirectHistoryAtBoundary(
         request,
@@ -1597,7 +1598,7 @@ export async function streamDirectChat(
         if (
           contextOverflowRecoveryAttempts >= 2
           || !isProviderContextLimitError(error)
-        ) throw error;
+        ) throw attachLimitDetailsToError(error, provider);
 
         resetProviderAttemptLifecycle();
         pinnedInstructions = readInstructions();
@@ -1631,7 +1632,7 @@ export async function streamDirectChat(
       );
       await continuity.fabric.flush().catch(() => undefined);
     }
-    throw error;
+    throw attachLimitDetailsToError(error, provider);
   } finally {
     closeThinkingStream();
   }

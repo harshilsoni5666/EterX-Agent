@@ -7,6 +7,7 @@ import { applyOpenAIResponsesCachePolicy, mergeProviderUsageSnapshots, openAIPro
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import { getProviderProtocol } from './provider-protocol';
 import { streamMessagesBridge, streamGenerateContentBridge } from './provider-native-bridge';
+import { attachLimitDetailsToError, parseProviderRetryResetAt } from './limit-error';
 import { getDocumentedThinkingCapabilities } from './model-thinking-contracts';
 import { FAST_TIER, isNativeOpenAiEndpoint, isOpenAiFastModel, openAiFastRequest, requestedCodexFastAccount } from './model-fast-mode';
 import { extractCompatibleReasoningText, extractProviderReasoningText, reasoningContinuationFields } from './provider-capabilities';
@@ -116,31 +117,6 @@ function responsesRequest(params: Record<string, any>, provider: MainAgentProvid
   return body;
 }
 
-function parseRetryResetAt(error: any, nowMs = Date.now()): number | undefined {
-  const bodyResetAt = error?.error?.resets_at ?? error?.resets_at ?? error?.response?.error?.resets_at;
-  if (typeof bodyResetAt === 'number' && Number.isFinite(bodyResetAt) && bodyResetAt > 0) {
-    return bodyResetAt < 1e12 ? Math.round(bodyResetAt * 1000) : Math.round(bodyResetAt);
-  }
-  const bodyResetSeconds = error?.error?.resets_in_seconds ?? error?.resets_in_seconds ?? error?.response?.error?.resets_in_seconds;
-  if (typeof bodyResetSeconds === 'number' && Number.isFinite(bodyResetSeconds) && bodyResetSeconds > 0) {
-    return nowMs + Math.round(bodyResetSeconds * 1000);
-  }
-  const headers = error?.headers;
-  const retryMsRaw = typeof headers?.get === 'function' ? headers.get('retry-after-ms') : headers?.['retry-after-ms'];
-  if (retryMsRaw != null) {
-    const ms = Number(retryMsRaw);
-    if (Number.isFinite(ms) && ms > 0) return nowMs + Math.round(ms);
-  }
-  const retryAfterRaw = typeof headers?.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
-  if (retryAfterRaw != null) {
-    const secs = Number(retryAfterRaw);
-    if (Number.isFinite(secs) && secs > 0) return nowMs + Math.round(secs * 1000);
-    const dateMs = Date.parse(String(retryAfterRaw));
-    if (Number.isFinite(dateMs) && dateMs > nowMs) return dateMs;
-  }
-  return undefined;
-}
-
 function codexResponsesError(error: unknown): unknown {
   const failure = error as { code?: string; status?: number; param?: string; requestID?: string; request_id?: string; cause?: { code?: string } } | null;
   const code = failure?.code || failure?.cause?.code;
@@ -158,10 +134,10 @@ function codexResponsesError(error: unknown): unknown {
   } else if (code === 'subscription_sharing_unsupported_capability' && failure?.param === 'service_tier') {
     message = 'OpenAI rejected Fast for this ChatGPT model and account. Turn off Fast in the model picker to continue.';
   } else {
-    return error;
+    return attachLimitDetailsToError(error, 'codex');
   }
   const requestId = failure?.requestID || failure?.request_id;
-  const resetAt = limitClass ? parseRetryResetAt(error) : undefined;
+  const resetAt = limitClass ? parseProviderRetryResetAt(error) : undefined;
   return Object.assign(new Error(requestId ? `${message} Request ID: ${requestId}` : message, { cause: error }), {
     code,
     status: failure?.status,
@@ -450,23 +426,33 @@ function createAvailableProviderChatStream(
   const protocol = getProviderProtocol(provider, model, capabilities);
   const request = protocol === 'responses' ? responsesRequest(params, provider) : params;
   let stream: AsyncIterable<any>;
+  let observation: ReturnType<typeof beginPromptCacheDiagnostics> | undefined;
   switch (protocol) {
     case 'responses':
       if (provider === 'openai' || (provider === 'codex' && request.prompt_cache_key)) {
         applyOpenAIResponsesCachePolicy(request, params.messages || []);
       }
       stream = streamProviderResponses(client, provider, request, signal, fastAccount);
+      observation = beginPromptCacheDiagnostics({
+        provider, model: String(params.model || ''), scope: conversationScope,
+        endpoint: client.baseURL, apiKey: client.apiKey ?? '',
+        request,
+      });
       break;
-    case 'messages': return meter(streamMessagesBridge(client, params, signal, conversationScope));
-    case 'generateContent': return meter(streamGenerateContentBridge(client, params, signal, conversationScope));
-    default: stream = streamCompatibleChat(client, provider, params, signal);
+    case 'messages':
+      stream = streamMessagesBridge(client, params, signal, conversationScope);
+      break;
+    case 'generateContent':
+      stream = streamGenerateContentBridge(client, params, signal, conversationScope);
+      break;
+    default:
+      stream = streamCompatibleChat(client, provider, params, signal);
+      observation = beginPromptCacheDiagnostics({
+        provider, model: String(params.model || ''), scope: conversationScope,
+        endpoint: client.baseURL, apiKey: client.apiKey ?? '',
+        request,
+      });
   }
-  const observation = beginPromptCacheDiagnostics({
-    provider, model: String(params.model || ''), scope: conversationScope,
-    endpoint: client.baseURL, apiKey: client.apiKey ?? '',
-    request,
-  });
-  if (!observation && provider !== 'codex') return meter(stream);
   return meter((async function* () {
     let usage: any;
     try {
@@ -475,7 +461,7 @@ function createAvailableProviderChatStream(
         yield observation && chunk?.usage ? { ...chunk, prompt_cache_diagnostics: observation.report } : chunk;
       }
     } catch (error) {
-      throw provider === 'codex' ? codexResponsesError(error) : error;
+      throw provider === 'codex' ? codexResponsesError(error) : attachLimitDetailsToError(error, provider);
     }
     // Failed or cancelled streams never replace a successful request baseline.
     if (usage) observation?.complete(usage);
