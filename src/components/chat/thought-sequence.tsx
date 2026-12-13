@@ -31,7 +31,7 @@ import { ChatMarkdownTable, markdownComponents, MarkdownStreamContext, normalize
 import { InlineLocalFileLinksContext, LocalFileIcon, LocalFileLinkChip, decodeLocalFileHref, isLocalFilePath, localAwareUrlTransform } from './local-file-link';
 import { ReplyImage } from './image-gallery';
 import { SubAgentIdentityIcon, ConnectorIcon, getConnectorId, isConnectorTrace } from './agent-icons';
-import { resolveToolTraceIcon } from './tool-trace-icons';
+import { resolveActionRowIcon, resolveToolTraceIcon } from './tool-trace-icons';
 import { TaskPlanCard } from './task-plan-card';
 import { ActivityShimmer } from '../ui/shimmer';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
@@ -3642,7 +3642,7 @@ const ActionChip = ({
 
   // Think chips: no icon, just label
   const isThinkChip = log.text === 'Think' || log.type === 'think';
-  const ActionIcon = resolveToolTraceIcon(log);
+  const ActionIcon = isThinkChip ? undefined : resolveActionRowIcon(log);
   const handleTogglePreview = (e: React.MouseEvent | React.KeyboardEvent) => {
     e.stopPropagation();
     if (preview) setIsExpanded(open => !open);
@@ -4219,7 +4219,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     ? Brain
     : creationOnly && iconLog?.type === 'file_edit'
       ? FilePlus
-      : resolveToolTraceIcon(iconLog) ?? ListTree;
+      : iconLog ? resolveActionRowIcon(iconLog) : ListTree;
   const connectorId = thinking ? null : (isConnectorTrace(iconLog) ? getConnectorId(iconLog) : null);
   return (
     <div ref={sequenceRef} className="eterx-action-sequence eterx-activity-panel w-full" data-feed-arrival-group={hasGroup || undefined} data-open={!hasGroup || open ? 'true' : 'false'} data-has-header={hasGroup ? 'true' : 'false'} data-live={isActive ? 'true' : undefined}>

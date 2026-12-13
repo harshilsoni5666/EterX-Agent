@@ -1,14 +1,14 @@
 import {
   Activity, AppWindow, ArrowLeftRight, AudioLines, BadgeCheck, Bell, Blocks,
   BookOpenText, Boxes, Brain, Braces, CalendarClock, Camera,
-  ChartNoAxesCombined, CircleStop, ClipboardCheck, Clock, Cpu, Database, Eye,
+  ChartNoAxesCombined, CircleStop, ClipboardCheck, Clock, Code2, Cpu, Database, Eye,
   FileCode, FileDiff, FileMinus, FileOutput, FilePenLine, FilePlus, FileText,
   FolderOpen, FolderPlus, GitBranch, Globe, Image, Images, Keyboard, Lightbulb,
   ListChecks, ListTree, MessageCircleMore, MessageSquareMore, MessagesSquare,
   Monitor, Mouse, MousePointerClick, Network, Package, PackageMinus, PackagePlus,
-  PanelsTopLeft, Paperclip, PhoneOff, Play, Plug, PlugZap, ScreenShare, Search,
-  SearchCode, Send, ShieldCheck, Shuffle, SlidersHorizontal, SquareTerminal,
-  Timer, Trash2, UserCog, UserRound, UserRoundCheck, UsersRound, Video, Workflow,
+  PanelsTopLeft, Paperclip, PhoneOff, Play, Plug, PlugZap, ScreenShare, ScrollText, Search,
+  SearchCode, Send, ShieldCheck, Shuffle, SlidersHorizontal, Smartphone, SquareTerminal,
+  Timer, Trash2, UserCog, UserRound, UserRoundCheck, UsersRound, Video, Workflow, Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { getControlToolSurface } from '../../lib/control-tool-surface';
@@ -48,11 +48,12 @@ const categoryIcons = new Map<string, LucideIcon>(Object.entries({
   memory: Brain,
   package: Package,
   skill: BookOpenText,
-  code: FileCode,
+  code: Code2,
   git: GitBranch,
   refactor: Shuffle,
   compare: FileDiff,
   artifact: FileOutput,
+  summary: ScrollText,
 }));
 
 const toolIcons = new Map<string, LucideIcon>(Object.entries({
@@ -61,18 +62,95 @@ const toolIcons = new Map<string, LucideIcon>(Object.entries({
   terminal_access: SquareTerminal,
   exec_command: SquareTerminal,
   write_stdin: SquareTerminal,
+  bash_output: SquareTerminal,
+  run_command: SquareTerminal,
+  shell_command: SquareTerminal,
+  shell: SquareTerminal,
+  bash: SquareTerminal,
+  powershell: SquareTerminal,
+  terminal: SquareTerminal,
   apply_patch: FilePenLine,
+  edit_file: FilePenLine,
+  write_file: FilePlus,
+  create_file: FilePlus,
+  delete_file: FileMinus,
+  multi_edit: FilePenLine,
+  replace_file_content: FilePenLine,
+  multi_replace_file_content: FilePenLine,
+  str_replace_editor: FilePenLine,
+  str_replace_based_edit_tool: FilePenLine,
+  imported_line_transform: FilePenLine,
   read_file: FileText,
+  view_file: FileText,
+  open_file: FileText,
+  read_many_files: FileText,
   workspace_read_file: FileText,
+  list_dir: FolderOpen,
+  list_files: FolderOpen,
+  listdir: FolderOpen,
+  ls: FolderOpen,
+  list_resources: FolderOpen,
+  read_resource: FileText,
+  find_by_name: Search,
+  glob: Search,
+  glob_files: Search,
+  file_search: Search,
+  grep: SearchCode,
+  grep_search: SearchCode,
+  rg: SearchCode,
+  ripgrep: SearchCode,
+  code_search: SearchCode,
   search_codebase: SearchCode,
   code_intelligence: SearchCode,
   git_operations: GitBranch,
   db_query: Database,
   database: Database,
 
+  python: Code2,
+  exec: Code2,
+  js: Code2,
+  jupyter: Code2,
+  notebook: Code2,
+  code_execution: Code2,
+  code_interpreter: Code2,
+  imported_action: Code2,
+  update_running_summary: ScrollText,
+  tool_search: Search,
+  tool_call: Wrench,
+  manage_task: ListChecks,
+  orchestrator_capabilities: SlidersHorizontal,
+  delegate_task: UsersRound,
+  task_status: Activity,
+  invoke_subagent: UsersRound,
+  define_subagent: UserCog,
+  manage_subagents: UsersRound,
+  agent_task: UsersRound,
+  agent: UsersRound,
+  subagent: UsersRound,
+  send_message: Send,
+  send_message_to_thread: Send,
+  wait_threads: Timer,
+  wait_agent: Timer,
+  run_workflow: Workflow,
+  swarm: UsersRound,
+  schedule: CalendarClock,
+  ask_question: MessageSquareMore,
+  todo_write: ListChecks,
+  update_plan: ListChecks,
+  create_task: Lightbulb,
+  update_task: ListChecks,
+  view_image: Image,
+  read_mcp_resource: Plug,
+
   web_search: Globe,
   web_fetch: Globe,
   search_web: Globe,
+  fetch_url: Globe,
+  read_url: Globe,
+  read_url_content: Globe,
+  web_research: Globe,
+  crawl_website: Globe,
+  map_website: Globe,
   browser_search: Globe,
   deep_research: Globe,
   'web.run': Globe,
@@ -84,6 +162,23 @@ const toolIcons = new Map<string, LucideIcon>(Object.entries({
   computer_screenshot: Camera,
   screenshot: Camera,
   screenshot_capture: Camera,
+  html_preview: AppWindow,
+  html_render: AppWindow,
+  device_list: Smartphone,
+  device_open: Smartphone,
+  device_screenshot: Camera,
+  preview_status: AppWindow,
+  preview_open: AppWindow,
+  preview_navigate: Globe,
+  preview_snapshot: Eye,
+  preview_act: MousePointerClick,
+  preview_evaluate: Code2,
+  preview_wait_for: Timer,
+  preview_resize: PanelsTopLeft,
+  preview_set_appearance: SlidersHorizontal,
+  preview_dialog: MessageSquareMore,
+  preview_recording: Video,
+  preview_close: AppWindow,
 
   image_generator: Image,
   image_asset_search: Images,
@@ -183,31 +278,49 @@ const controlActionIcons = new Map<string, LucideIcon>(Object.entries({
   screenshot: Camera,
 }));
 
-// Older chats may only store a display label.
+// Older chats and imported summaries may only store a display label.
 const legacyLabelIcons = new Map<string, LucideIcon>(Object.entries({
   'Preparing plan': Lightbulb,
   'Updating plan': ListChecks,
+  'Updated plan': ListChecks,
   'Running command': SquareTerminal,
   'Running project command': SquareTerminal,
   'Ran command': SquareTerminal,
   'Ran commands': SquareTerminal,
+  'Read process output': SquareTerminal,
+  'Ran code': Code2,
+  'Read tool output': Code2,
+  'Update running summary': ScrollText,
+  'Updated running summary': ScrollText,
+  'Tool sequence results': ListTree,
+  'File operation details': FileCode,
+  'No file changes': FileCode,
   'Waiting for check-in': Timer,
+  'Waited for completion': Timer,
   'Managing scheduled task': CalendarClock,
   'Reading file': FileText,
   'Reading files': FileText,
+  'Read file': FileText,
   'Reading PDF': FileText,
   'Scanning directory': FolderOpen,
   'Listing directory': FolderOpen,
+  'Explored files': FolderOpen,
   'Finding files': Search,
+  'Searched files': Search,
   'Outlining file': FileText,
   'Creating file': FilePlus,
+  'Created file': FilePlus,
   'Editing file': FilePenLine,
   'Editing files': FilePenLine,
+  'Edited file': FilePenLine,
+  'File edit failed': FilePenLine,
   'Patching files': FilePenLine,
   'Writing artifact': FileOutput,
   'Searching codebase': SearchCode,
   Researching: Globe,
   'Reading source': Globe,
+  'Read web page': Globe,
+  'Searched the web': Globe,
   'Deep researching': Globe,
   'Analyzing code': FileCode,
   'Refactoring code': Shuffle,
@@ -215,13 +328,21 @@ const legacyLabelIcons = new Map<string, LucideIcon>(Object.entries({
   'Verifying output': BadgeCheck,
   'Git operation': GitBranch,
   'Spawning sub-agents': UsersRound,
+  'Agent work': UsersRound,
+  'Read agent progress': UsersRound,
+  'Sent agent message': Send,
   'API request': Braces,
   'API call': Braces,
   'Database query': Database,
+  'Queried data': Database,
   'Generating image': Image,
+  'Generated image': Image,
+  'Viewed image': Image,
   'Generating video': Video,
   'Capturing screen': Camera,
+  'Captured screenshot': Camera,
   'Loading skill': BookOpenText,
+  'Loaded skill': BookOpenText,
   'Scaffolding project': FolderPlus,
   Slack: Network,
   'Sending Slack': Network,
@@ -230,6 +351,7 @@ const legacyLabelIcons = new Map<string, LucideIcon>(Object.entries({
   'Recalling context': Brain,
   'Automating UI': Monitor,
   'Controlling desktop': Monitor,
+  'Used computer': Monitor,
   'Network operation': Network,
   'Generating chart': ChartNoAxesCombined,
   'Analyzing data': Database,
@@ -240,7 +362,9 @@ const legacyLabelIcons = new Map<string, LucideIcon>(Object.entries({
   'Comparing files': FileDiff,
   Deleted: FileMinus,
   Deleting: FileMinus,
+  'Deleted file': FileMinus,
   'Using browser': AppWindow,
+  'Used browser': AppWindow,
   'Browser use': AppWindow,
   'Launching browser': AppWindow,
   'Opening Chrome': AppWindow,
@@ -253,6 +377,26 @@ const legacyLabelIcons = new Map<string, LucideIcon>(Object.entries({
   'Double clicking': MousePointerClick,
   'Double clicked': MousePointerClick,
 }));
+
+const semanticKeywordIcons: Array<[RegExp, LucideIcon]> = [
+  [/\b(?:summary|summarize|digest|changelog|memo|notes?)\b/, ScrollText],
+  [/\b(?:plan|todo|tasks?|checklist|verify|verification|audit|quality)\b/, ListChecks],
+  [/\b(?:search|find|grep|query|lookup|discover)\b/, Search],
+  [/\b(?:read|view|inspect|open|get|list|fetch|show)\b/, FileText],
+  [/\b(?:edit|write|update|patch|save|modify|replace)\b/, FilePenLine],
+  [/\b(?:create|add|new|scaffold|build|define)\b/, FilePlus],
+  [/\b(?:delete|remove|clean|trash)\b/, Trash2],
+  [/\b(?:code|python|exec|script|eval|jupyter|notebook|compile|lint)\b/, Code2],
+  [/\b(?:command|shell|bash|terminal|process|powershell)\b/, SquareTerminal],
+  [/\b(?:web|http|url|crawl|scrape|site|internet)\b/, Globe],
+  [/\b(?:browser|preview|page|tab|dom)\b/, AppWindow],
+  [/\b(?:agent|subagent|team|swarm|delegate)\b/, UsersRound],
+  [/\b(?:mcp|connect|plug|integration|server|resource)\b/, Plug],
+  [/\b(?:db|sql|table|data|metric|chart|analytics)\b/, Database],
+  [/\b(?:image|photo|draw|picture)\b/, Image],
+  [/\b(?:video|clip)\b/, Video],
+  [/\b(?:wait|timer|sleep|delay|cron|schedule)\b/, Timer],
+];
 
 type ToolTrace = {
   toolName?: unknown;
@@ -276,7 +420,7 @@ function iconKey(value: unknown): string {
 export function resolveToolTraceIcon(log?: ToolTrace | null): LucideIcon | undefined {
   if (log?.type === 'thought_stream' || log?.type === 'thought') return Brain;
   const qualifiedTool = iconKey(log?.toolName) || iconKey(log?.tool) || iconKey(log?.name);
-  const tool = qualifiedTool.replace(/^(?:functions\.|mcp__eterx__)/, '');
+  const tool = qualifiedTool.replace(/^(?:functions\.|default_api:|tools\.|mcp__(?:eterx|codex_app)__)/, '');
   if (log?.type === 'task_plan') return Lightbulb;
   const toolIcon = toolIcons.get(tool);
   if (toolIcon) return toolIcon;
@@ -304,4 +448,25 @@ export function resolveToolTraceIcon(log?: ToolTrace | null): LucideIcon | undef
   // tool needs an explicit icon setting before that category is used.
   const categoryIcon = !tool || iconKey(log?.icon) ? categoryIcons.get(category) : undefined;
   return labelIcon ?? categoryIcon ?? (unnamedBrowser ? AppWindow : undefined);
+}
+
+/** Always return a clean modern Lucide icon for rendered action rows, even when a tool is unknown. */
+export function resolveActionRowIcon(log?: ToolTrace | null): LucideIcon {
+  const resolved = resolveToolTraceIcon(log);
+  if (resolved) return resolved;
+
+  const label = typeof log?.text === 'string' ? log.text.trim() : '';
+  const labelMatch = label ? legacyLabelIcons.get(label) : undefined;
+  if (labelMatch) return labelMatch;
+
+  const categoryMatch = categoryIcons.get(iconKey(log?.iconCategory));
+  if (categoryMatch) return categoryMatch;
+
+  const qualifiedTool = iconKey(log?.toolName) || iconKey(log?.tool) || iconKey(log?.name);
+  const descriptor = `${qualifiedTool.replace(/[_.:-]+/g, ' ')} ${label}`.trim().toLowerCase();
+  for (const [pattern, icon] of semanticKeywordIcons) {
+    if (pattern.test(descriptor)) return icon;
+  }
+
+  return qualifiedTool.startsWith('mcp__') ? Plug : Wrench;
 }
