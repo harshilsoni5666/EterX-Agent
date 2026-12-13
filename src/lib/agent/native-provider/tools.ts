@@ -71,11 +71,20 @@ export function searchNativeMcpTools(
     ? Math.max(1, Math.min(50, Math.floor(args.limit)))
     : 10;
   const terms = toolKeywords(query);
+  // Long desktop tool descriptions mention web pages too. Rank by the requested
+  // surface before the byte budget trims the results, keeping exact names first.
+  const native = /\b(?:desktop|native|window|computer|screen_agent|os dialog)\b/i.test(query);
+  const web = /\b(?:web|website|webpage|browser|browse|localhost|preview|frontend|url|https?)\b/i.test(query);
   const scored = tools.map(tool => {
     const nameLower = tool.name.toLowerCase();
     const haystack = `${nameLower} ${tool.description.toLowerCase()}`;
     if (!terms.length || query === '*') return { tool, score: 1 };
     let score = 0;
+    if (web && !native) {
+      if (nameLower === 'preview_open') score += 32;
+      else if (nameLower === 'preview_status') score += 26;
+      else if (nameLower === 'preview_snapshot' || nameLower === 'preview_act') score += 22;
+    } else if (native && (nameLower === 'computer' || nameLower === 'screen_agent')) score += 24;
     const normalizedQuery = query.toLowerCase();
     if (nameLower === normalizedQuery) score += 100;
     else if (nameLower.includes(normalizedQuery)) score += 40;

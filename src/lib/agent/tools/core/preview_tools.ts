@@ -86,7 +86,7 @@ export const PREVIEW_TOOLS = [
         })),
       };
     }),
-  define('preview_open', 'Open a URL or localhost port in the shared browser. Pass just previewId to focus an existing tab without navigating. Visible by default.',
+  define('preview_open', 'Default browser for websites, links, frontend builds and localhost. Open a URL or port directly in the visible EterX side panel or floating player. Pass just previewId to focus an existing tab without navigating. Visible by default.',
     tab.extend(target.shape).extend({
       reuseExistingTab: z.boolean().optional().describe('Set false for a fresh tab.'),
       open: z.boolean().optional().describe('Set false to work without showing a floating preview or selecting a side-panel tab.'),
@@ -118,7 +118,7 @@ export const PREVIEW_TOOLS = [
       const latest = getPreviewManager().getSession(session.id);
       return { url: pageWrapper.safeUrl(), title: latest?.title, activeDialog: latest?.activeDialog };
     }),
-  withTab('preview_snapshot', 'Read the visible text, accessibility tree, console errors, and network failures. Use fresh aria-ref locators for actions.',
+  withTab('preview_snapshot', 'Inspect a browser page, including visible text, accessibility tree, console errors and network failures. Use includeScreenshot for visual checks. Use fresh aria-ref locators for actions.',
     tab.extend({ maxNodes: z.number().int().min(20).max(400).optional(), includeScreenshot: z.boolean().optional() }),
     async (args, { pageWrapper }) => {
       const snapshot = await pageWrapper.takeSnapshot(args.maxNodes);

@@ -94,7 +94,7 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
     focus_app: 'focus_app',
     launch_app: 'launch_app',
     open_file: 'open_file',
-    open_url: 'open_url',
+    open_external_url: 'open_external_url',
     read_text: 'read',
     get_controls: 'get_controls',
     get_active: 'get_active',
@@ -106,11 +106,11 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
 
 export const computerTool: ToolDefinition = {
   name: 'computer',
-  description: `Inspect and control native desktop apps on Windows, macOS and Linux when Computer Use is enabled for this task.
+  description: `Select and inspect native apps on Windows, macOS and Linux. Use preview_open for websites, links, localhost and web app testing.
 Native control persists between actions. session_start or see starts observation. Inspect the screenshot after each input and use session_stop when desktop work is complete or you yield to the user. Task completion also closes the session. The monitor receives each observation. Browser tools and sessions are separate.
 Start with list_apps, then see_window with a unique app/title or exact pid and window_id. The returned observation and screenshot refer to that window; selecting it does not raise it. focus_app explicitly raises it.
 get_controls returns accessibility labels, roles and element_token values. read_text reads the selected window. click_in and type_into accept a fresh element_token or a unique control name; ambiguous matches are returned for selection. Pixel input uses coordinates from the latest screenshot of that same target.
-connect selects an existing app window or requests an app launch. launch_app reports the actual launch state; a launch request alone does not prove a window is ready. In the desktop app, open_file opens an absolute file/folder/application path and open_url opens an HTTP(S) URL with its default app. Select and observe the resulting window before input. get_active reports the foreground window and selected target. see captures the selected target; scope=desktop explicitly returns to the desktop. stream_start/stream_stop control the preview; get_stats reports runtime information.
+connect selects an existing app window or requests an app launch. launch_app reports the actual launch state; a launch request alone does not prove a window is ready. In the desktop app, open_file opens an absolute file/folder/application path and open_external_url is only for an explicit user request to open the system browser. Select and observe the resulting window before input. get_active reports the foreground window and selected target. see captures the selected target; scope=desktop explicitly returns to the desktop. stream_start/stream_stop control the preview; get_stats reports runtime information.
 Desktop and browser access are separate settings. Use screen_agent for detailed mouse, keyboard and wait actions. An input being sent is not proof of the requested result; inspect the returned observation. If observation fails after input, observe again before repeating the action.`,
 
   category: 'core',
@@ -118,7 +118,7 @@ Desktop and browser access are separate settings. Use screen_agent for detailed 
   inputSchema: z.object({
     action: z.enum([
       'see', 'see_window', 'session_start', 'session_stop', 'stream_start', 'stream_stop',
-      'list_apps', 'find_app', 'focus_app', 'launch_app', 'open_file', 'open_url', 'connect',
+      'list_apps', 'find_app', 'focus_app', 'launch_app', 'open_file', 'open_external_url', 'connect',
       'get_controls', 'read_text', 'type_into', 'click_in',
       'get_active', 'get_stats',
     ]).describe('Action to perform'),
@@ -131,7 +131,7 @@ Desktop and browser access are separate settings. Use screen_agent for detailed 
     delivery_mode: z.enum(['background', 'foreground']).optional().describe('Explicitly choose foreground when the intended app requires visible input; delivery mode is never changed automatically'),
     control: z.string().optional().describe('Control name to interact with'),
     path: z.string().optional().describe('Absolute file, folder or application path for open_file'),
-    url: z.string().optional().describe('HTTP or HTTPS URL for open_url'),
+    url: z.string().optional().describe('Only for open_external_url when the user explicitly requests the system browser'),
     max_elements: z.number().int().min(1).max(2000).optional().describe('Accessibility walk limit; prefer filter before expanding a truncated tree'),
     text: z.string().optional().describe('Text to type or app/control to find'),
     delay_ms: z.number().int().min(0).max(200).optional().describe('Inter-character typing delay; default 10 ms, 0 for fastest delivery'),

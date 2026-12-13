@@ -2,7 +2,7 @@
 
 General and Coding Heavy can use `computer` and `screen_agent` to observe and operate native desktop applications. Enable **Settings → Computer → Allow computer actions**, enable the agent's desktop tools, and grant desktop access to the task. Browser access is a separate setting.
 
-Desktop control has its own session, status endpoint, capture loop, and stop channel. Browser tools use their browser connection and browser access setting. Refreshing or reconnecting a browser does not start the desktop driver or replace its status. A desktop connection error does not mark unrelated browser or coding work as cancelled by the user.
+Desktop control has its own session, status endpoint, capture loop, and stop channel. Websites, local development servers and page screenshots use the shared browser by default. Use native control for installed apps, OS dialogs and explicitly requested desktop windows. Refreshing or reconnecting a browser does not start the desktop driver or replace its status. A desktop connection error does not mark unrelated browser or coding work as cancelled by the user.
 
 Native control uses Cua Driver. Install the driver for the operating system, then use the desktop connection details in Settings to resolve missing permissions or start its service. On macOS, grant the permissions requested by the driver, including screen capture and accessibility. A locked screen, unavailable capture, protected application, or refused input returns an error. EterX does not switch to another desktop driver after a failure.
 
@@ -41,7 +41,7 @@ Use `find` with a label or `get_controls` to locate fields. If a tree is truncat
 | Action | Input and behavior |
 | --- | --- |
 | `launch_app` | Opens an app by name; inspect its returned launch state and select the resulting window. |
-| `open_file` / `open_url` | Electron opens an absolute file/folder/application path or an HTTP(S) URL using the OS handler. Observe the resulting window before input. |
+| `open_file` / `open_external_url` | Electron opens an absolute file/folder/application path or an HTTP(S) URL when the user explicitly requests the system browser. Observe the resulting window before input. |
 | `type` / `type_into` | Unicode and multiline text, optionally addressed to a current token, named control or screenshot point. `delay_ms: 0` requests the fastest typing delivery. |
 | `set_value` | Replaces a native field, dropdown or slider value using its current token. |
 | `click`, `right_click`, `double_click`, `hover`, `drag`, `scroll` | Target-aware mouse input. Click and drag support explicit modifiers. |

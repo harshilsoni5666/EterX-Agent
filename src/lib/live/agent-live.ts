@@ -1426,11 +1426,11 @@ export class AgentLiveSession implements LiveSession {
                 })),
                 {
                   name: 'computer_control',
-                  description: 'Operate native desktop apps in a persistent observe-act-observe session when Computer Use is enabled. Start with session_start or see, select exact windows, and inspect the screenshot returned after each input. Use current tokens or screenshot pixels. observationRequired with not_sent means no input ran. Never repeat sent/unknown input without observing. Call session_stop when desktop work finishes or when yielding control. Browser control is separate. Escape is reserved for the user.',
+                  description: 'Use preview_open for websites and localhost. Operate native desktop apps in a persistent observe-act-observe session when Computer Use is enabled. Start with session_start or see, select exact windows, and inspect the screenshot returned after each input. Use current tokens or screenshot pixels. observationRequired with not_sent means no input ran. Never repeat sent/unknown input without observing. Call session_stop when desktop work finishes or when yielding control. Browser control is separate. Escape is reserved for the user.',
                   parameters: {
                     type: 'OBJECT',
                     properties: {
-                      action: { type: 'STRING', description: 'session_start, session_stop, see, list_apps, get_active, launch_app, open_file, open_url, focus_app, click, right_click, double_click, hover, type, set_value, invoke_menu, key, scroll, drag, find, read, get_controls, wait_text, wait_change, wait_ms, set_window_frame, clipboard_get, clipboard_set, select_all, copy, paste, save, undo, close_window, stream_start or stream_stop.' },
+                      action: { type: 'STRING', description: 'session_start, session_stop, see, list_apps, get_active, launch_app, open_file, open_external_url, focus_app, click, right_click, double_click, hover, type, set_value, invoke_menu, key, scroll, drag, find, read, get_controls, wait_text, wait_change, wait_ms, set_window_frame, clipboard_get, clipboard_set, select_all, copy, paste, save, undo, close_window, stream_start or stream_stop.' },
                       x: { type: 'NUMBER', description: 'Start X coordinate.' },
                       y: { type: 'NUMBER', description: 'Start Y coordinate.' },
                       x2: { type: 'NUMBER', description: 'End X coordinate for drag.' },
@@ -1445,7 +1445,7 @@ export class AgentLiveSession implements LiveSession {
                       capture_id: { type: 'STRING', description: 'Capture ID for screenshot pixel input.' },
                       delivery_mode: { type: 'STRING', enum: ['background', 'foreground'] },
                       path: { type: 'STRING', description: 'Absolute path for open_file.' },
-                      url: { type: 'STRING', description: 'HTTP(S) URL for open_url.' },
+                      url: { type: 'STRING', description: 'Only for an explicit request to open the system browser. Otherwise use preview_open.' },
                       value: { type: 'STRING', description: 'Replacement value for set_value on a current element_token.' },
                       menu_path: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Exact native menu labels for invoke_menu.' },
                       button: { type: 'STRING', enum: ['left', 'right', 'middle'] },

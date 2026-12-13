@@ -771,9 +771,9 @@ async function executeManagedScreenAction(action: string, input: any, chatId: st
 export const screenAgentTool = ({
   name: 'screen_agent',
 
-  description: `Native desktop observation and input for Windows, macOS and Linux. Requires Computer Use enabled for this task.
+  description: `Native desktop observation and input on Windows, macOS and Linux. Use preview_open for websites, links, localhost and web app testing.
 Use a persistent observe-act-observe loop: session_start or see captures the selected target and keeps desktop control active while you decide. Input actions return a new screenshot automatically. If observationRequired=true and actionStatus=not_sent, inspect the newly captured image before choosing input; that action has not run. Call session_stop when the desktop portion is finished or when yielding control. Task completion also closes the session. Do not start a separate agent or switch to a browser tool to implement this loop.
-Use list_apps to discover exact pid/window_id pairs. see with app or pid/window_id selects and observes that window without raising it. Omit the target to retain this chat's selection; scope=desktop explicitly selects the full screen. focus_app raises an exact window; launch_app opens an application. In the desktop app, open_file opens an absolute file/folder/application path and open_url opens an HTTP(S) URL with its default app; then select and observe the resulting window.
+Use list_apps to discover exact pid/window_id pairs. see with app or pid/window_id selects and observes that window without raising it. Omit the target to retain this chat's selection; scope=desktop explicitly selects the full screen. focus_app raises an exact window; launch_app opens an application. In the desktop app, open_file opens an absolute file/folder/application path and open_external_url is only for an explicit user request to open the system browser; then select and observe the resulting window.
 The observation includes a screenshot, target, screenshot dimensions, snapshot/capture IDs and accessible elements. Prefer element_token from the latest observation for click, right_click, double_click, type, key and scroll. find returns matching controls, get_controls lists controls, read returns accessible text. New observations invalidate older tokens. Never guess a token or reuse one from another window or chat.
 For canvas input use x/y in the returned screenshot's pixel coordinates, with its capture_id when present. Do not add desktop offsets or DPI scaling. drag uses x/y and x2/y2. see_region is a padded window detail view; get a normal see before using pixel input. hover moves to a screenshot point. scroll supports up/down/left/right.
 Native actions return their result plus a fresh observation when available. actionStatus=sent means input was delivered, not that the user's objective succeeded. If observationError is present or actionStatus=unknown, inspect with see before repeating input. Keep dependent actions sequential. Background window input is preferred; select delivery_mode=foreground explicitly when the intended app requires visible input. Delivery mode is never changed automatically.
@@ -787,12 +787,11 @@ Cua Driver must be available for native desktop control. Missing capture or inpu
       'see', 'see_region', 'click', 'right_click', 'double_click',
       'type', 'set_value', 'invoke_menu', 'key', 'press', 'scroll', 'drag', 'hover',
       'find', 'read', 'get_controls', 'get_active', 'wait_change', 'wait_text', 'wait_ms',
-      'launch_app', 'open_url', 'open_file', 'focus_app', 'list_apps', 'get_cursor', 'set_window_frame',
+      'launch_app', 'open_external_url', 'open_file', 'focus_app', 'list_apps', 'get_cursor', 'set_window_frame',
       'clipboard_get', 'clipboard_set',
       'session_start', 'session_stop', 'stream_start', 'stream_stop',
       'select_all', 'copy', 'paste', 'save', 'undo',
-      'close_window', 'maximize', 'minimize',
-      'run_command',
+      'close_window',
     ]).describe('Action to perform'),
 
     app: z.string().optional().describe('Unique native app/window title; exact pid and window_id avoid ambiguity'),
@@ -823,7 +822,7 @@ Cua Driver must be available for native desktop control. Missing capture or inpu
     // Text / query
     text: z.string().optional().describe('Text to type, key to press, app name, text to find/wait for, clipboard content, or command'),
     key: z.string().optional().describe('Key or shortcut for key or press, such as Enter or Ctrl+S'),
-    url: z.string().optional().describe('HTTP or HTTPS URL for open_url'),
+    url: z.string().optional().describe('Only for open_external_url when the user explicitly requests the system browser'),
     path: z.string().optional().describe('Absolute file, folder or application path for open_file'),
     query: z.string().optional().describe('Element search query for find action'),
     filter: z.string().optional().describe('Filter accessible controls by text'),
@@ -1180,7 +1179,7 @@ Cua Driver must be available for native desktop control. Missing capture or inpu
           return { success: true, action, result: `Launched: ${appName}`, vision };
         }
 
-        case 'open_url': {
+        case 'open_external_url': {
           let url: string;
           try {
             const parsed = new URL(String(input.url ?? input.text ?? '').trim());

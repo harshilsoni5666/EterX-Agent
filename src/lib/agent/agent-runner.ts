@@ -520,7 +520,11 @@ Current date/time and per-run evidence are supplied with the latest request.`);
     } finally {
       release();
       const { finishDesktopSession } = await import('./computer/desktop-session');
-      await finishDesktopSession({ ...config.pinnedContext, chatId: config.chatId || `custom-agent-${config.agentId}` }, true);
+      const { finishPreviewAgentTurn } = await import('../preview/broker');
+      const chatId = config.chatId || `custom-agent-${config.agentId}`;
+      finishPreviewAgentTurn({ chatId, ownerChatId: config.pinnedContext?.ownerChatId, agentId: config.agentId,
+        subAgentId: config.pinnedContext?.subAgentId, runId: config.pinnedContext?.runId });
+      await finishDesktopSession({ ...config.pinnedContext, chatId }, true);
     }
   }
 

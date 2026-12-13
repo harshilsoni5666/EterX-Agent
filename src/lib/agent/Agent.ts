@@ -1,4 +1,4 @@
-import { PREVIEW_GUIDANCE, PREVIEW_TOOL_NAMES, isPreviewTool } from '../preview/tool-names';
+import { PREVIEW_TOOL_NAMES, isPreviewTool } from '../preview/tool-names';
 import { finishPreviewAgentTurn } from '../preview/broker';
 import { planModeForContext, planningDeclarations, PLAN_MODE_INSTRUCTION, AUTO_MODE_INSTRUCTION } from './plan-mode';
 import { beginRequestedImplementation, retireOpenPlan } from './tools/core/plan-persistence';
@@ -5361,9 +5361,6 @@ ${ message.text }
       ? workspacePath
       : workspacePath || scratchRoot || 'runtime-managed workspace';
     const parts: string[] = [];
-    if (['preview_status', 'preview_open', 'preview_snapshot', 'preview_act'].every(
-      tool => enforceToolCapability(tool, undefined, context).allowed,
-    )) parts.push(PREVIEW_GUIDANCE);
     if (!context.planMode && !(context as any).isSubAgent && isRuntimeSwarmMode((context as any).ownerChatId || context.projectId, context.swarmMode === true)) parts.push(SWARM_MODE_INSTRUCTION);
     if (context.allowAgentSpawning && !(context as any).disableSubAgents) parts.push('Delegation is task-driven and recursive within shared budgets. Use spawn_sub_agent mode="graph" for bounded dependency/ownership snapshots, mode="join" only when child evidence is needed, and agent_communicate for targeted parent/peer coordination. Read usable evidence before synthesis; queued or completed lifecycle alone is not verification.');
     if ((context as any).chatMediaContext) parts.push((context as any).chatMediaContext);

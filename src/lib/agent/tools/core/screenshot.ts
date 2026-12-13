@@ -54,7 +54,7 @@ function windowsCaptureScript(destination: string, activeWindow: boolean): strin
 
 export const screenshotTool: ToolDefinition = {
   name: 'screenshot_capture',
-  description: 'Capture a screenshot of the current screen or a specific window. Saves the image to workspace. Use this for visual debugging, documentation, monitoring dashboards, or when you need to "see" what is on screen.',
+  description: 'Save an explicitly requested OS desktop or active native window screenshot to the workspace. For websites and localhost, use preview_snapshot with includeScreenshot instead.',
   category: 'core',
   inputSchema: z.object({
     target: z.enum(['fullscreen', 'active_window']).default('fullscreen')

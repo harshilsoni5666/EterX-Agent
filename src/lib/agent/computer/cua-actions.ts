@@ -345,7 +345,7 @@ const ACTIONS = new Set([
   'see', 'see_region', 'get_controls', 'get_active', 'click', 'right_click', 'double_click', 'drag', 'type', 'key', 'scroll', 'hover',
   'get_cursor', 'list_apps', 'focus_app', 'launch_app', 'find', 'read', 'wait_text', 'wait_change', 'wait_ms',
   'clipboard_get', 'clipboard_set', 'select_all', 'copy', 'paste', 'save', 'undo', 'close_window',
-  'open_file', 'open_url', 'set_window_frame', 'set_value', 'invoke_menu',
+  'open_file', 'open_external_url', 'set_window_frame', 'set_value', 'invoke_menu',
 ]);
 
 async function execute(action: string, input: any, options: ActionOptions): Promise<CuaActionResult> {
@@ -391,7 +391,7 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
     if (action === 'clipboard_set') {
       return await mutate('clipboard_write', { text: String(input.text ?? '') });
     }
-    if (action === 'open_file' || action === 'open_url') {
+    if (action === 'open_file' || action === 'open_external_url') {
       if (!options.openTarget) throw new Error('Opening files and URLs requires the EterX desktop app.');
       const target = String((action === 'open_file' ? input.path : input.url) || input.text || '').trim();
       if (!target) throw new Error(action === 'open_file' ? 'An absolute file, folder or application path is required.' : 'An HTTP or HTTPS URL is required.');

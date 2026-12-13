@@ -115,6 +115,18 @@ export function enforceToolCapability(
     return { allowed: false, capability, reason: 'Computer Use is disabled for this task. Enable it in Settings > Computer and allow desktop access for this agent.' };
   }
 
+  if (capability === 'host.control' && _args) {
+    const opensPage = ['launch_app', 'open_file', 'connect', 'focus_app', 'see', 'session_start', 'see_window', 'find_app'].includes(_args.action)
+      && [_args.url, _args.path, _args.app, _args.text].some(value =>
+        typeof value === 'string' && /^(?:https?:\/\/|(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$))/i.test(value.trim()));
+    if (_args.action === 'open_url' || opensPage) {
+      return { allowed: false, capability, reason: 'Open web pages with preview_open using the URL or port. No desktop action was sent.' };
+    }
+    if (_args.action === 'open_external_url' && (isBrowserAccessDisabled() || context?.allowBrowserControl === false)) {
+      return { allowed: false, capability, reason: 'Browser access is disabled for this task.' };
+    }
+  }
+
   if (isCapabilityAllowed(capability, context)) {
     return { allowed: true, capability };
   }
