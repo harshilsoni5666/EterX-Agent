@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
     if (body?.action === 'start') {
-      const status = await ensureCuaDriverDaemon();
+      const status = await ensureCuaDriverDaemon(true);
       if (!status.daemonRunning) return NextResponse.json({ success: false, error: status.message, driver: status }, { status: 409, headers });
     } else if (body?.action === 'permissions' && process.platform === 'darwin') {
       // Only this explicit settings button asks the OS to show permission UI.

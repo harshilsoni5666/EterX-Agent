@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { setTimeout as delay } from 'timers/promises';
 import path from 'path';
-import { cuaDriverProvider, ensureCuaDriverDaemon, type CuaActionResult } from './cua-driver';
+import { cuaDriverProvider, ensureCuaDriverDaemon, invalidateCuaDaemon, type CuaActionResult } from './cua-driver';
 import { CuaConnection } from './cua-connection';
 import { CuaToolError, type CuaResponse } from './cua-response';
 import { MAX_DESKTOP_IMAGE_BASE64_LENGTH } from './tool-vision';
@@ -81,7 +81,7 @@ async function releaseSession(chatId: string) {
 const captureOptions = new Set(['max_image_dimension', 'include_screenshot', 'include_accessibility_tree',
   'screenshot_format', 'display_only', 'tree_format', 'max_depth', 'max_elements', 'query']);
 
-async function callResponse(tool: string, input: Record<string, unknown>, options: ActionOptions, timeout = 15_000): Promise<CuaResponse> {
+async function callResponse(tool: string, input: Record<string, unknown>, options: ActionOptions, timeout = 15_000, reconnect = true): Promise<CuaResponse> {
   options.signal?.throwIfAborted();
   const requestOptions = () => {
     const remaining = options.deadline == null ? timeout : Math.min(timeout, options.deadline - Date.now());
@@ -106,8 +106,26 @@ async function callResponse(tool: string, input: Record<string, unknown>, option
     }
     state.connections.set(key, connection);
   }
+  // Never send an input calculated on the old connection to a replacement.
+  if (options.onDispatch && selected && state.frameConnection !== connection) {
+    throw new CuaToolError('The driver connection changed. Use see to capture this target again before input.', true);
+  }
+  if (!selected && args.pid != null && args.window_id != null && connection.supports(tool, 'target')
+      && (!connection.supports(tool, 'pid') || !connection.supports(tool, 'window_id') || connection.requires(tool, 'target'))) {
+    args.target = { kind: 'window', pid: args.pid, window_id: args.window_id };
+    if (!connection.requires(tool, 'pid')) delete args.pid;
+    if (!connection.requires(tool, 'window_id')) delete args.window_id;
+  }
+  if (tool === 'get_desktop_state') {
+    if (connection.requires(tool, 'target')) args.target = { kind: 'desktop', display_id: 'primary' };
+    if (connection.requires(tool, 'display_id')) args.display_id = 'primary';
+  }
   if (selected && connection.supports(tool, 'target')) {
     args.target = selected;
+    if (selected.kind === 'window') {
+      if (connection.requires(tool, 'pid')) args.pid = selected.pid;
+      if (connection.requires(tool, 'window_id')) args.window_id = selected.window_id;
+    }
   } else if (selected && (!args.element_token || connection.requires(tool, 'pid') || connection.requires(tool, 'window_id'))) {
     if (scope === 'window' && connection.supports(tool, 'pid') && connection.supports(tool, 'window_id')) {
       args.pid = selected.pid;
@@ -131,14 +149,30 @@ async function callResponse(tool: string, input: Record<string, unknown>, option
     args.delivery_mode = 'background';
   }
   if (tool === 'get_window_state' || tool === 'get_desktop_state') {
-    for (const field of captureOptions) if (!connection.supports(tool, field)) delete args[field];
+    for (const field of captureOptions) {
+      if (field in args && !connection.accepts(tool, field, args[field])) delete args[field];
+    }
+  }
+  for (const [field, alias] of [['modifier', 'modifiers'], ['count', 'click_count']]) {
+    if (field in args && !connection.supports(tool, field) && connection.supports(tool, alias)) {
+      args[alias] = args[field];
+      delete args[field];
+    }
   }
   if (!connection.supports(tool, 'capture_id')) delete args.capture_id;
   if (options.defaultTypingDelay && !connection.supports(tool, 'delay_ms')) delete args.delay_ms;
   for (const field of Object.keys(args)) {
     if (!connection.supports(tool, field)) throw new CuaToolError(`The installed driver's ${tool} tool does not support ${field} for this target.`, true);
   }
-  return connection.call(tool, args, requestOptions(), options.onDispatch);
+  try {
+    return await connection.call(tool, args, requestOptions(), options.onDispatch);
+  } catch (error) {
+    if (!connection.closed || options.signal?.aborted) throw error;
+    invalidateCuaDaemon();
+    const canRepeat = ['get_window_state', 'get_desktop_state', 'list_windows', 'get_cursor_position'].includes(tool);
+    if (!reconnect || options.onDispatch || options.preview || !canRepeat || shared.sessions.get(options.chatId || '') !== state) throw error;
+    return callResponse(tool, input, options, timeout, false);
+  }
 }
 
 async function call(tool: string, input: Record<string, unknown>, options: ActionOptions, timeout = 15_000) {
@@ -235,17 +269,26 @@ async function resolveTarget(input: any, state: Session, options: ActionOptions,
 }
 
 async function capture(target: Target, options: ActionOptions, preview = false, query?: string): Promise<Frame> {
-  const reply = await callResponse(target.scope === 'window' ? 'get_window_state' : 'get_desktop_state', {
+  const tool = target.scope === 'window' ? 'get_window_state' : 'get_desktop_state';
+  let reply = await callResponse(tool, {
     ...identity(target),
+    include_screenshot: true, screenshot_format: 'png',
     max_image_dimension: preview ? 1280 : options.maxImageDimension || 1920,
     ...(target.scope === 'window' ? {
-      include_screenshot: true, include_accessibility_tree: !preview, screenshot_format: 'png',
+      include_accessibility_tree: !preview,
       ...(preview ? { display_only: true } : {
         tree_format: 'elements', max_depth: 25, max_elements: options.maxElements || (query ? 2000 : 250),
         ...(query ? { query } : {}),
       }),
     } : {}),
   }, options);
+  if (!preview && !reply.image && target.scope === 'window' && !reply.value?.screenshot_error) {
+    // A filtered read can return only a tree. The next capture replaces its tokens.
+    reply = await callResponse(tool, {
+      ...identity(target), include_screenshot: true, include_accessibility_tree: false,
+      max_image_dimension: options.maxImageDimension || 1920,
+    }, options);
+  }
   return readFrame(reply);
 }
 
@@ -468,7 +511,7 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
           if (Date.now() >= deadline) break;
           throw error;
         }
-        const text = (last.observation?.elements || []).map((item: any) => `${item.text} ${item.value ?? ''}`).join('\n').toLowerCase();
+        const text = String(last.observation?.tree || (last.observation?.elements || []).map((item: any) => `${item.text} ${item.value ?? ''}`).join('\n')).toLowerCase();
         if (last.success && ((action === 'wait_text' && text.includes(wanted)) || (action === 'wait_change' && baseline && state.frameHash && baseline !== state.frameHash))) {
           return { ...last, success: true, result: action === 'wait_text' ? 'Requested text appeared.' : 'The captured image changed. Inspect it to determine whether the intended action completed.' };
         }
@@ -479,7 +522,10 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
       return { ...(last || response('')), success: false, result: 'The expected state was not observed before the timeout.' };
     }
 
-    if (!state.frameHash || !state.observation || !state.frameConnection || state.frameConnection.closed || Date.now() - state.observation.capturedAt > 120_000) {
+    const obsoleteCapture = input.capture_id && input.capture_id !== state.observation?.capture_id;
+    const obsoleteToken = input.element_token && !state.tokens.has(input.element_token);
+    if (obsoleteCapture || obsoleteToken || !state.frameHash || !state.observation || !state.frameConnection ||
+        state.frameConnection.closed || Date.now() - state.observation.capturedAt > 120_000) {
       const observed = await observe(state, options);
       return { ...observed, actionStatus: 'not_sent', observationRequired: true,
         result: observed.success
@@ -549,7 +595,8 @@ async function execute(action: string, input: any, options: ActionOptions): Prom
   } catch (error: any) {
     if (dispatched) { state.observation = undefined; state.tokens.clear(); state.frameHash = undefined; }
     const refused = error instanceof CuaToolError && error.inputRefused;
-    return { ...response(String(error?.message || error).slice(0, 700), false), actionStatus: dispatched && !refused ? 'unknown' : 'not_sent' };
+    const message = String(error?.message || error).slice(0, 700);
+    return { ...response(message, false), error: message, actionStatus: dispatched && !refused ? 'unknown' : 'not_sent' };
   }
 }
 

@@ -10,8 +10,12 @@ export function parseCuaJson(stdout: string): any | undefined {
   const text = stdout.trim();
   if (!text) return undefined;
   try { return JSON.parse(text); } catch { /* Find a complete JSON document below. */ }
-  for (let start = 0; start < text.length; start += 1) {
+  // Do not rescan a truncated capture for nested fragments.
+  if (text.length > 128_000) return undefined;
+  let attempts = 0;
+  for (let start = 0; start < text.length && attempts < 12; start += 1) {
     if (text[start] !== '{' && text[start] !== '[') continue;
+    attempts += 1;
     let depth = 0, quoted = false, escaped = false;
     for (let end = start; end < text.length; end += 1) {
       const char = text[end];
@@ -89,6 +93,11 @@ export function decodeCuaToolResult(value: any): CuaResponse {
       const { screenshot_png_b64: _pixels, ...metadata } = value;
       value = metadata;
     }
+    if (!image) {
+      const resource = blocks.find(item => item?.type === 'resource' && typeof item.resource?.blob === 'string'
+        && /^image\/(png|jpeg)$/.test(item.resource.mimeType))?.resource;
+      if (resource) image = { data: resource.blob, mimeType: resource.mimeType };
+    }
     const structured = value.structuredContent ?? value.structured_content;
     if (structured != null) {
       value = structured;
@@ -98,10 +107,15 @@ export function decodeCuaToolResult(value: any): CuaResponse {
       let parsed: any | undefined;
       for (const item of blocks) {
         if (item?.type !== 'text' || typeof item.text !== 'string') continue;
-        try { parsed = JSON.parse(item.text); break; } catch { /* Keep the text summary when no JSON is present. */ }
+        const candidate = parseCuaJson(item.text);
+        if (candidate && typeof candidate === 'object') {
+          parsed = candidate;
+          if (candidate.capture_id || candidate.elements || candidate.windows || failed(candidate)) break;
+        }
       }
       if (parsed !== undefined) { value = parsed; continue; }
-      value = { message: contentText(value).slice(0, 4000) };
+      const message = contentText(value).slice(0, 4000);
+      value = { message };
     }
     return { value, image };
   }

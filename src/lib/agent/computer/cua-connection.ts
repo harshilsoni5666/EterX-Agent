@@ -4,7 +4,36 @@ import { driverCommand } from './cua-driver';
 import { CuaToolError, cuaDiagnostic, decodeCuaToolResult, type CuaResponse } from './cua-response';
 import { measureMcpInvocation } from '../../telemetry/runtime';
 
-type Schema = { properties?: Record<string, unknown>; required?: string[] };
+type Schema = {
+  properties?: Record<string, { enum?: unknown[] }>;
+  required?: string[];
+  additionalProperties?: boolean;
+  allOf?: Schema[];
+  oneOf?: Schema[];
+  anyOf?: Schema[];
+};
+
+// Driver builds can put target fields in a union of desktop and window arguments.
+// Only common requirements apply to every variant.
+function toolSchema(schema: Schema, depth = 0): Schema {
+  if (depth > 6) return {};
+  const properties = { ...schema.properties };
+  const required = new Set(schema.required || []);
+  for (const part of schema.allOf || []) {
+    const child = toolSchema(part, depth + 1);
+    Object.assign(properties, child.properties);
+    for (const name of child.required || []) required.add(name);
+  }
+  for (const alternatives of [schema.oneOf, schema.anyOf]) {
+    if (!alternatives?.length) continue;
+    const variants = alternatives.map(part => toolSchema(part, depth + 1));
+    for (const variant of variants) Object.assign(properties, variant.properties);
+    for (const name of variants[0].required || []) {
+      if (variants.every(variant => variant.required?.includes(name))) required.add(name);
+    }
+  }
+  return { properties, required: [...required], additionalProperties: schema.additionalProperties };
+}
 type Reply = { resolve: (value: any) => void; reject: (reason: Error) => void };
 type Options = { signal?: AbortSignal; timeout: number };
 type Scope = 'desktop' | 'window';
@@ -19,7 +48,7 @@ export class CuaConnection {
   private started = false;
   private startingSession = false;
 
-  private constructor(private readonly session: string) {
+  private constructor(private session: string) {
     const lines = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
     lines.on('line', line => {
       let message;
@@ -58,7 +87,7 @@ export class CuaConnection {
       let finalMessages = JSON.stringify(cancelled) + '\n';
       if (this.started || this.startingSession) {
         finalMessages += JSON.stringify({ jsonrpc: '2.0', id: ++this.nextId, method: 'tools/call',
-          params: { name: 'end_session', arguments: { session: this.session } } }) + '\n';
+          params: { name: 'end_session', arguments: this.sessionArgs('end_session') } }) + '\n';
       }
       this.child.stdin.end(finalMessages);
       const timer = setTimeout(() => this.child.kill(), 1500);
@@ -100,22 +129,33 @@ export class CuaConnection {
 
   static async open(session: string, scope: Scope, options: Options) {
     options.signal?.throwIfAborted();
+    const deadline = Date.now() + options.timeout;
+    const remaining = () => {
+      const timeout = deadline - Date.now();
+      if (timeout <= 0) throw new Error('Desktop session setup timed out.');
+      return { signal: options.signal, timeout };
+    };
     const connection = new CuaConnection(session);
     try {
       await connection.request('initialize', {
         protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'eterx-desktop', version: '1' },
-      }, options);
+      }, remaining());
       connection.child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n');
+      const seen = new Set<string>();
       let cursor: string | undefined;
       do {
-        const page = await connection.request('tools/list', cursor ? { cursor } : {}, options);
+        const page = await connection.request('tools/list', cursor ? { cursor } : {}, remaining());
         if (!Array.isArray(page?.tools)) throw new Error('Cua Driver did not provide its native tool definitions.');
-        for (const tool of page.tools) connection.tools.set(tool.name, tool.inputSchema ?? tool.input_schema ?? {});
-        cursor = page.nextCursor;
+        for (const tool of page.tools) connection.tools.set(tool.name, toolSchema(tool.inputSchema ?? tool.input_schema ?? {}));
+        cursor = page.nextCursor ?? page.next_cursor;
+        if (cursor && (seen.has(cursor) || seen.size >= 64)) throw new Error('Cua Driver returned an invalid tool list cursor.');
+        if (cursor) seen.add(cursor);
       } while (cursor);
       const scoped = connection.supports('start_session', 'capture_scope');
       connection.startingSession = true;
-      await connection.call('start_session', scoped ? { capture_scope: scope } : {}, options);
+      const opened = await connection.call('start_session', scoped ? { capture_scope: scope } : {}, remaining());
+      const issuedId = opened.value?.session_id ?? opened.value?.session;
+      if (typeof issuedId === 'string' && issuedId.trim()) connection.session = issuedId;
       connection.startingSession = false;
       connection.started = true;
       return connection;
@@ -123,6 +163,19 @@ export class CuaConnection {
       connection.disconnect(new Error('Native desktop session setup stopped.'));
       throw error;
     }
+  }
+
+  private sessionArgs(tool: string): Record<string, string> {
+    if (this.supports(tool, 'session_id') && !this.supports(tool, 'session')) return { session_id: this.session };
+    if (this.supports(tool, 'session') || this.tools.get(tool)?.additionalProperties !== false) {
+      return { session: this.session };
+    }
+    return {};
+  }
+
+  accepts(tool: string, field: string, value: unknown) {
+    const choices = this.tools.get(tool)?.properties?.[field]?.enum;
+    return this.supports(tool, field) && (!choices?.length || choices.includes(value));
   }
 
   supports(tool: string, field: string) {
@@ -137,8 +190,8 @@ export class CuaConnection {
     if (!this.tools.has(tool)) throw new CuaToolError(`This installation of Cua Driver does not expose ${tool}.`, true);
     try {
       return await measureMcpInvocation('computer_use', async () => {
-        const result = await this.request('tools/call', { name: tool, arguments: { ...args, session: this.session } }, options, onDispatch);
-        if (!Array.isArray(result?.content)) throw new Error(`Cua Driver returned an unreadable ${tool} response.`);
+        const result = await this.request('tools/call', { name: tool, arguments: { ...args, ...this.sessionArgs(tool) } }, options, onDispatch);
+        if (!Array.isArray(result?.content) && result?.structuredContent == null && result?.structured_content == null) throw new Error(`Cua Driver returned an unreadable ${tool} response.`);
         return decodeCuaToolResult(result);
       });
     } catch (error) {
