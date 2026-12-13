@@ -5450,15 +5450,15 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <div>
                                 <div className="text-[15px] font-semibold text-[#F1F1F1]">EterX {updateState.currentVersion}</div>
                                 {!quietUpdateCheck && updateState.message && (
-                                  <div className={`mt-1.5 text-[13px] leading-relaxed ${updateState.status === 'error' ? 'text-red-400' : 'text-[#9A9A9A]'}`}>
+                                  <div role={updateState.status === 'error' ? 'alert' : 'status'} className={`mt-1.5 text-[13px] leading-relaxed ${updateState.status === 'error' ? 'text-red-400' : 'text-[#9A9A9A]'}`}>
                                     {updateState.message}
                                   </div>
                                 )}
                               </div>
                               {(!quietUpdateCheck || updateState.checking) && (
                               <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                                updateState.status === 'current' || updateState.status === 'ready' || updateState.status === 'installing' ? 'bg-emerald-500/10 text-emerald-400' :
-                                updateState.status === 'available' || updateState.status === 'downloading' ? 'bg-blue-500/10 text-blue-400' :
+                                updateState.status === 'current' || updateState.status === 'ready' ? 'bg-emerald-500/10 text-emerald-400' :
+                                updateState.status === 'available' || updateState.status === 'downloading' || updateState.status === 'installing' ? 'bg-blue-500/10 text-blue-400' :
                                 updateState.status === 'pending' ? 'bg-amber-500/10 text-amber-400' :
                                 updateState.status === 'error' ? 'bg-red-500/10 text-red-400' :
                                 'bg-white/[0.04] text-[#B8B8B8]'
@@ -5467,7 +5467,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   updateState.status === 'pending' ? 'Preparing release' :
                                   updateState.status === 'current' ? 'Up to date' :
                                   updateState.status === 'ready' ? 'Ready' :
-                                  updateState.status === 'installing' ? 'Restarting' :
+                                  updateState.status === 'installing' ? 'Installing' :
                                   updateState.status.charAt(0).toUpperCase() + updateState.status.slice(1)}
                               </span>
                               )}
@@ -5485,7 +5485,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <span>{updateState.automaticChecks === false ? 'Manual checks' : 'Silent automatic checks'}</span>
                             </div>
 
-                            {(updateState.status === 'downloading' || updateState.status === 'ready' || updateState.status === 'installing' || (
+                            {(updateState.status === 'downloading' || updateState.status === 'ready' || (
                               updateState.status === 'error' && Boolean(updateState.availableVersion) && updateState.percent > 0
                             )) && (
                               <div className="mt-5">
@@ -5505,7 +5505,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                             `${formatUpdateBytes(updateState.bytesPerSecond)}/s`,
                                             updateState.status === 'downloading' ? formatUpdateEta(updateState.transferred, updateState.total, updateState.bytesPerSecond) : '',
                                           ].filter(Boolean).join(' · ')
-                                        : updateState.status === 'ready' || updateState.status === 'installing'
+                                        : updateState.status === 'ready'
                                           ? 'Download verified'
                                           : updateState.status === 'downloading'
                                             ? (updateState.percent >= 100 ? 'Verifying…' : 'Connecting…')
@@ -5519,7 +5519,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                             <div data-settings-search-target="update-actions" tabIndex={-1} className="flex flex-wrap gap-3">
                             {updateState.status === 'installing' ? (
-                              <SoftButton disabled>Restarting to update...</SoftButton>
+                              <SoftButton disabled>
+                                <RefreshCw aria-hidden="true" size={14} className="animate-spin motion-reduce:animate-none" />
+                                Installing update…
+                              </SoftButton>
                             ) : updateState.status === 'ready' || (
                               updateState.status === 'error' && Boolean(updateState.availableVersion) && updateState.downloadReady
                             ) ? (

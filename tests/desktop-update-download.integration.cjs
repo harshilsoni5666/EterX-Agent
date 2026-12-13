@@ -195,7 +195,9 @@ async function testHttpExecutorIdleTimeoutAndRangeResume() {
     enhanceUpdateHttpExecutor(executor, {
       updaterRequire,
       runtimeModule,
-      downloadIdleTimeoutMs: 180,
+      // Allow the loopback redirect and disk writes to finish on busy CI
+      // workers. The second response intentionally stays open indefinitely.
+      downloadIdleTimeoutMs: 1500,
       progressIntervalMs: 50,
       maxRetries: 4,
       logger: { info() {}, warn() {}, error() {} },

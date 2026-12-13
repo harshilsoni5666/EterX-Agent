@@ -16635,14 +16635,15 @@ function DeepWorkUI() {
             data-active={isSettingsOpen && settingsInitialTab === 'updates' ? 'true' : undefined}
             data-update-available={hasAvailableUpdate ? 'true' : undefined}
             onClick={openAndStartUpdate}
+            disabled={desktopUpdate.status === 'installing'}
             title={hasAvailableUpdate ? desktopUpdate.message : 'Open application updates'}
-            aria-label={hasAvailableUpdate ? `EterX ${desktopUpdate.availableVersion}: ${desktopUpdate.downloadReady ? 'restart to update' : desktopUpdate.status === 'downloading' ? 'downloading; view progress' : 'download update'}` : 'Open application updates'}
+            aria-label={desktopUpdate.status === 'installing' ? desktopUpdate.message : hasAvailableUpdate ? `EterX ${desktopUpdate.availableVersion}: ${desktopUpdate.downloadReady ? 'restart to update' : desktopUpdate.status === 'downloading' ? 'downloading; view progress' : 'download update'}` : 'Open application updates'}
             className="eterx-topbar-btn eterx-topbar-updates relative px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
             style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}>
             {hasAvailableUpdate
-              ? desktopUpdate.status === 'installing' ? 'Restarting…'
+              ? desktopUpdate.status === 'installing' ? 'Installing…'
                 : desktopUpdate.downloadReady ? 'Restart to update'
-                  : desktopUpdate.status === 'downloading' ? `Updating ${Math.round(desktopUpdate.percent)}%`
+                  : desktopUpdate.status === 'downloading' ? desktopUpdate.percent >= 100 ? 'Verifying…' : `Downloading ${Math.floor(desktopUpdate.percent)}%`
                     : 'Update'
               : 'Updates'}
           </button>

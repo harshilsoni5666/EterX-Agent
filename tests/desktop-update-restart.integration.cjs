@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
 const { spawn, spawnSync } = require('node:child_process');
 const {
   MACOS_UPDATE_COMMAND,
@@ -303,6 +305,55 @@ async function testMainLifecycleHooks() {
   assert.ok(source.includes('stopAppImageZygotesBeforeExit(process.pid)'));
   assert.ok(source.includes('gatewayDaemon?.stop'));
   assert.ok(source.includes('enhanceUpdaterDownloadPipeline'));
+
+  const section = (start, end) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from);
+    assert.ok(from >= 0 && to > from);
+    return source.slice(from, to);
+  };
+  const ipcMain = new EventEmitter();
+  ipcMain.handle = (channel, handler) => { ipcMain[channel] = handler; };
+  const sender = Object.assign(new EventEmitter(), {
+    getURL: () => 'http://127.0.0.1:3000',
+    isDestroyed: () => false,
+    send(_channel, requestId) {
+      ipcMain.emit('desktop-durable-flush-complete', { sender: {} }, requestId, true);
+      this.emit('render-process-gone');
+    },
+  });
+  const calls = [];
+  const context = vm.createContext({
+    ipcMain, setTimeout, clearTimeout, logToFile() {},
+    mainWindow: { webContents: sender, isDestroyed: () => false }, chatWindows: [],
+    pendingRendererFlushes: new Map(), rendererFlushSequence: 0,
+    isQuitting: false, desktopRestartPending: false, rendererReloadPending: false,
+    desktopUpdateInstallPromise: null, desktopUpdateRecoveryPromise: null, IS_DESKTOP_DEVELOPMENT: false,
+    process: { platform: 'linux', env: { APPIMAGE: '/apps/EterX.AppImage' }, argv: ['mounted', '--background', '--example'] },
+    app: { relaunch: options => calls.push([options.execPath, ...options.args]) },
+    prepareDesktopClose: async () => false,
+    notifyDesktopResume: () => calls.push('resume'),
+    stopPackagedServer: () => calls.push('stop'),
+    quitForDesktopRestart: () => calls.push('quit'),
+  });
+  vm.runInContext([
+    section('async function requestRendererDurableFlush', 'function desktopBackgroundPolicy'),
+    section("ipcMain.on('desktop-durable-flush-complete'", 'function isMainWindowVisible'),
+    section("ipcMain.handle('app-restart'", "ipcMain.handle('app-close'"),
+  ].join('\n'), context);
+  assert.equal(await context.requestRendererDurableFlush(), false);
+  assert.equal(context.pendingRendererFlushes.size, 0);
+  assert.equal(sender.listenerCount('destroyed'), 0);
+  sender.send = (_channel, id) => ipcMain.emit('desktop-durable-flush-complete', { sender }, id, true);
+  assert.equal(await context.requestRendererDurableFlush(), true);
+  assert.equal(sender.listenerCount('render-process-gone'), 0);
+  assert.equal(await ipcMain['app-restart'](), false);
+  assert.deepEqual(calls, ['resume']);
+  context.prepareDesktopClose = async () => true;
+  const restart = ipcMain['app-restart']();
+  assert.equal(await ipcMain['app-restart'](), false);
+  assert.equal(await restart, true);
+  assert.deepEqual(calls, ['resume', ['/apps/EterX.AppImage', '--example'], 'stop', 'quit']);
 }
 
 (async () => {

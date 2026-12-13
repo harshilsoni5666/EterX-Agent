@@ -426,6 +426,7 @@ let packagedServerLaunchMode = null;
 let resolvedDevAppTarget = null;
 let packagedServerStopPromise = null;
 let isQuitting = false;
+let desktopRestartPending = false;
 let desktopAutoUpdater = null;
 let desktopUpdateCheckPromise = null;
 let desktopUpdateCheckSilent = false;
@@ -794,6 +795,7 @@ async function finishDesktopUpdateInstallAttempt() {
     writeUpdateInstallAttempt(receiptPath, completed);
     if (!succeeded || attempt.status !== 'succeeded') {
       publishDesktopUpdateState({
+        ...(!succeeded && attempt.status === 'pending' ? { openSettingsRequest: desktopUpdateRevision + 1 } : {}),
         lastInstall: {
           status,
           version: attempt.targetVersion,
@@ -981,17 +983,26 @@ function destroyDesktopWindowsForUpdate() {
   }
 }
 
-function quitForDesktopUpdate(quit = () => app.quit()) {
+function quitForDesktopRestart(nativeQuit) {
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = setTimeout(() => {
+    if (!nativeQuit) {
+      // The external helper has a 30-second deadline. Saving and runtime
+      // shutdown have finished, so a stuck window must not outlive it.
+      logToFile('[shutdown] Finishing restart after saving work.');
+      app.exit(0);
+      return;
+    }
     void restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX did not close in time. Close any pending dialogs and try again.'));
-  }, 45_000);
+  }, nativeQuit ? 45_000 : 5_000);
   setImmediate(() => {
     try {
       destroyDesktopWindowsForUpdate();
-      quit();
+      if (nativeQuit) nativeQuit();
+      else app.quit();
     } catch (error) {
-      void restoreDesktopRuntimeAfterInstallerFailure(error);
+      if (nativeQuit) void restoreDesktopRuntimeAfterInstallerFailure(error);
+      else app.exit(0);
     }
   });
 }
@@ -1040,37 +1051,47 @@ async function requestRendererDurableFlush(timeoutMs = 8000, attempts = 1, optio
   // cannot send.
   const { targetWindow, ...flushOptions } = options;
   const windows = (targetWindow ? [targetWindow] : [mainWindow, ...chatWindows])
-    .filter(window => window && !window.isDestroyed() && !window.webContents.isDestroyed());
+    .filter(window => window && !window.isDestroyed() && !window.webContents.isDestroyed() &&
+      !window.webContents.getURL().startsWith('file:'));
   if (windows.length === 0) return Promise.resolve(true);
 
   const requestWindowFlush = (targetWindow) => {
     const requestId = `flush_${Date.now()}_${++rendererFlushSequence}`;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        pendingRendererFlushes.delete(requestId);
-        logToFile(`[shutdown] Renderer durable flush timed out for window ${targetWindow.id}; the caller will decide whether it is safe to continue.`);
-        resolve(false);
-      }, timeoutMs);
-      pendingRendererFlushes.set(requestId, { resolve, timer, sender: targetWindow.webContents });
-      try {
-        targetWindow.webContents.send('desktop-prepare-for-quit', requestId, flushOptions);
-      } catch (error) {
+      const sender = targetWindow.webContents;
+      const finish = (ok) => {
         clearTimeout(timer);
         pendingRendererFlushes.delete(requestId);
+        sender.removeListener('destroyed', interrupted);
+        sender.removeListener('render-process-gone', interrupted);
+        resolve(ok);
+      };
+      const interrupted = () => finish(false);
+      const timer = setTimeout(() => {
+        logToFile(`[shutdown] Renderer durable flush timed out for window ${targetWindow.id}; the caller will decide whether it is safe to continue.`);
+        finish(false);
+      }, timeoutMs);
+      sender.once('destroyed', interrupted);
+      sender.once('render-process-gone', interrupted);
+      pendingRendererFlushes.set(requestId, { finish, sender });
+      try {
+        sender.send('desktop-prepare-for-quit', requestId, flushOptions);
+      } catch (error) {
         logToFile(`[shutdown] Could not request renderer durable flush: ${error?.message || error}`);
-        resolve(false);
+        finish(false);
       }
     });
   };
 
   for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
-    const results = [];
+    let savedCount = 0;
     // Each renderer reserves its snapshot timestamp when asked to flush.
     // Serial requests avoid racing two windows' final durable revisions.
     for (const window of windows.filter(window => !window.isDestroyed())) {
-      results.push(await requestWindowFlush(window));
+      if (!await requestWindowFlush(window)) break;
+      savedCount += 1;
     }
-    if (results.length === windows.length && results.every(Boolean)) return true;
+    if (savedCount === windows.length) return true;
     if (attempt < attempts - 1) {
       logToFile(`[shutdown] Renderer durable flush attempt ${attempt + 1}/${attempts} did not confirm every AppData write; retrying while the app remains connected.`);
       await delay(350 * (attempt + 1));
@@ -1169,9 +1190,9 @@ function requestDesktopSubscription(route, body, timeout, fallbackMessage) {
 
 let desktopClosePending = null;
 let desktopResumePending = null;
-async function prepareDesktopClose(background = false, { forUpdate = false } = {}) {
+async function prepareDesktopClose(background = false, { requireSave = false } = {}) {
   if (desktopClosePending) await desktopClosePending;
-  if (forUpdate && desktopResumePending) await desktopResumePending;
+  if (requireSave && desktopResumePending) await desktopResumePending;
   const policy = desktopBackgroundPolicy();
   const operation = (async () => {
     const closeOptions = {
@@ -1180,12 +1201,12 @@ async function prepareDesktopClose(background = false, { forUpdate = false } = {
       stopTerminals: !background,
     };
     let stoppedChatIds = !background || !policy.keepActive ? await stopDesktopRunsForClose(closeOptions) : [];
-    if (forUpdate && stoppedChatIds === null) {
+    if (requireSave && stoppedChatIds === null) {
       await delay(350);
       stoppedChatIds = await stopDesktopRunsForClose(closeOptions);
       if (stoppedChatIds === null) return false;
     }
-    return requestRendererDurableFlush(forUpdate ? 60_000 : 8000, 1, { stoppedChatIds: stoppedChatIds ?? [] });
+    return requestRendererDurableFlush(requireSave ? 60_000 : 8000, 1, { stoppedChatIds: stoppedChatIds ?? [] });
   })();
   desktopClosePending = operation;
   try { return await operation; }
@@ -1298,9 +1319,7 @@ function configureApplicationMenu() {
 ipcMain.on('desktop-durable-flush-complete', (event, requestId, ok) => {
   const pending = pendingRendererFlushes.get(String(requestId || ''));
   if (!pending || event.sender !== pending.sender) return;
-  pendingRendererFlushes.delete(String(requestId));
-  clearTimeout(pending.timer);
-  pending.resolve(ok !== false);
+  pending.finish(ok === true);
 });
 
 function isMainWindowVisible() {
@@ -1441,7 +1460,11 @@ function initializeDesktopUpdates() {
       info: (message) => logToFile(`[update:client] ${String(message ?? '')}`),
       warn: (message) => logToFile(`[update:client:warn] ${String(message ?? '')}`),
       error: (message) => logToFile(`[update:client:error] ${String(message ?? '')}`),
-      debug: (message) => logToFile(`[update:client:debug] ${String(message ?? '')}`),
+      // The differential planner can emit thousands of duplicate-block
+      // messages. Avoid a synchronous disk write for each block in production.
+      debug: process.env.ETERX_UPDATE_DEBUG === '1'
+        ? (message) => logToFile(`[update:client:debug] ${String(message ?? '')}`)
+        : undefined,
     };
     const { enhanceUpdaterDownloadPipeline } = require('./update-http-executor');
     enhanceUpdaterDownloadPipeline(desktopAutoUpdater, {
@@ -4151,10 +4174,10 @@ ipcMain.handle('app-reload', async (event) => {
     return true;
   }
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return false;
-  if (rendererReloadPending || bootInProgress || isQuitting) return false;
+  if (rendererReloadPending || bootInProgress || isQuitting || desktopRestartPending || desktopUpdateInstallPromise) return false;
   rendererReloadPending = true;
   try {
-    if (isTrustedRenderer(event.sender)) await requestRendererDurableFlush();
+    if (isTrustedRenderer(event.sender) && !await requestRendererDurableFlush()) return false;
     bootFailureCount = 0;
     await bootApp({ showSplash: true, retryOnFailure: true });
     return true;
@@ -4164,17 +4187,36 @@ ipcMain.handle('app-reload', async (event) => {
 });
 
 ipcMain.handle('app-restart', async () => {
-  if (IS_DESKTOP_DEVELOPMENT) {
-    await requestRendererDurableFlush();
-    mainWindow?.webContents.reloadIgnoringCache();
+  if (desktopRestartPending || rendererReloadPending || isQuitting || desktopUpdateInstallPromise || desktopUpdateRecoveryPromise) return false;
+  desktopRestartPending = true;
+  try {
+    if (IS_DESKTOP_DEVELOPMENT) {
+      if (!await requestRendererDurableFlush()) return false;
+      mainWindow?.webContents.reloadIgnoringCache();
+      return true;
+    }
+    const saved = await prepareDesktopClose(false, { requireSave: true });
+    if (isQuitting) return false;
+    if (!saved) {
+      void notifyDesktopResume();
+      return false;
+    }
+    // A mounted AppImage executable disappears on exit. Reopen the
+    // original launcher and bring explicit restarts to the foreground.
+    const args = process.argv.slice(1).filter(arg => arg !== '--background');
+    const execPath = process.platform === 'linux' && process.env.APPIMAGE;
+    app.relaunch(execPath ? { execPath, args } : { args });
+    isQuitting = true;
+    await stopPackagedServer();
+    quitForDesktopRestart();
     return true;
+  } catch (error) {
+    logToFile(`[shutdown] Could not restart EterX: ${error?.message || error}`);
+    if (!isQuitting) void notifyDesktopResume();
+    return false;
+  } finally {
+    desktopRestartPending = false;
   }
-  isQuitting = true;
-  await prepareDesktopClose(false);
-  await stopPackagedServer();
-  app.relaunch();
-  app.exit(0);
-  return true;
 });
 
 ipcMain.handle('app-close', async (event) => {
@@ -4554,7 +4596,7 @@ ipcMain.handle('desktop-update-install', async () => {
   const packageReady = Boolean(desktopUpdateState.downloadReady) && (
     desktopUpdateState.status === 'ready' || desktopUpdateState.status === 'error'
   );
-  if (isQuitting || desktopUpdateRecoveryPromise || !app.isPackaged || !desktopAutoUpdater || !DESKTOP_UPDATES_SUPPORTED || !packageReady) return desktopUpdateState;
+  if (isQuitting || desktopRestartPending || rendererReloadPending || desktopUpdateRecoveryPromise || !app.isPackaged || !desktopAutoUpdater || !DESKTOP_UPDATES_SUPPORTED || !packageReady) return desktopUpdateState;
 
   let preparedAppImage = null;
   let preparedMacBundle = null;
@@ -4586,7 +4628,11 @@ ipcMain.handle('desktop-update-install', async () => {
       status: 'installing',
       percent: 100,
       bytesPerSecond: 0,
-      message: 'Preparing EterX to restart and apply the update...',
+      message: process.platform === 'darwin'
+        ? 'Preparing the updated app for macOS. This can take a few minutes.'
+        : process.platform === 'linux'
+          ? 'Preparing the new AppImage and a backup of your current version.'
+          : 'Preparing the Windows update. EterX will reopen automatically.',
     });
     if (process.platform === 'darwin') {
       const runningBundle = getRunningMacApplicationBundle();
@@ -4614,7 +4660,9 @@ ipcMain.handle('desktop-update-install', async () => {
         return desktopUpdateState;
       }
     }
-    const flushed = await prepareDesktopClose(false, { forUpdate: true });
+    if (isQuitting) return desktopUpdateState;
+    publishDesktopUpdateState({ message: 'Saving your chats and settings before restarting…' });
+    const flushed = await prepareDesktopClose(false, { requireSave: true });
     if (isQuitting) return desktopUpdateState;
     if (!flushed) {
       publishDesktopUpdateState({
@@ -4641,16 +4689,10 @@ ipcMain.handle('desktop-update-install', async () => {
       status: 'installing',
       percent: 100,
       lastInstall: null,
-      message: 'Restarting EterX to apply the update...',
+      message: 'Your work is saved. EterX will close and reopen automatically after installation.',
     });
-    // Release local server, daemon, and hardware helpers before handing control to
-    // the updater so Windows avoids locked files, macOS quits cleanly, and Linux
-    // unmounts its AppImage cleanly without leaving AppData touched.
-    try { computerUseOverlay?.dispose(); } catch { }
-    computerUseOverlay = null;
-    try { desktopSpeechDictation.shutdown(); } catch { }
-    try { bluetoothManager.shutdown(); } catch { }
-    try { chatGptSubscription?.stop(); } catch { }
+    // Leave hardware and account services running until the helper accepts
+    // the handoff. The quit handlers release them before the process exits.
     await Promise.allSettled([
       stopPackagedServer(5000),
       gatewayDaemon?.stop ? Promise.race([gatewayDaemon.stop(), delay(2500)]) : Promise.resolve(),
@@ -4663,22 +4705,22 @@ ipcMain.handle('desktop-update-install', async () => {
         installLog,
       });
       preparedAppImage = null;
-      quitForDesktopUpdate();
+      quitForDesktopRestart();
       return desktopUpdateState;
     }
     if (process.platform === 'win32') {
       await launchWindowsUpdateInstaller(desktopAutoUpdater, { appPath: app.getPath('exe'), installLog });
-      quitForDesktopUpdate();
+      quitForDesktopRestart();
       return desktopUpdateState;
     }
     if (preparedMacBundle) {
       await launchUnsignedMacUpdate(preparedMacBundle, installLog);
       preparedMacBundle = null;
-      quitForDesktopUpdate();
+      quitForDesktopRestart();
       return desktopUpdateState;
     }
 
-    quitForDesktopUpdate(() => {
+    quitForDesktopRestart(() => {
       try { desktopAutoUpdater.closeServerIfExists?.(); } catch { }
       desktopAutoUpdater.nativeUpdater.quitAndInstall();
     });
