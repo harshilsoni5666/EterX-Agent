@@ -493,8 +493,8 @@
   scroll-padding-block: 4px;
 }
 
-/* Project pickers and frosted menus define their own surfaces. */
-:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project):where(:not([data-project-picker], .eterx-frosted-overlay)),
+/* Sidebar menus and frosted overlays define their own surfaces. */
+:root[data-theme] .eterx-composer-shell :is(.eterx-composer-popout, [data-adaptive-menu="true"], .eterx-status-popout.eterx-status-popout-project):where(:not([data-sidebar-menu], .eterx-frosted-overlay)),
 :root[data-theme] .eterx-model-thinking-popout {
   border: 0 !important;
   border-radius: 18px !important;

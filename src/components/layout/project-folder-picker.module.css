@@ -5,24 +5,62 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 5px;
-  border: 1px solid var(--composer-menu-line);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--composer-menu-surface) 42%, var(--background));
   color: var(--composer-menu-ink);
-  box-shadow: var(--composer-menu-shadow);
 }
 
 .popover {
+  --row-height: 34px;
   position: absolute;
   inset-block-start: calc(100% + 8px);
   inset-inline-start: 0;
   z-index: 260;
-  inline-size: 280px;
+  inline-size: 284px;
   max-inline-size: calc(100vw - 24px);
+  padding: 6px;
+}
+
+.popover .search {
+  margin-inline: 0;
+  padding-inline: 10px;
+  border: 0;
+}
+
+.popover .list {
+  max-block-size: calc(6 * var(--row-height));
+}
+
+.popover .row {
+  min-block-size: var(--row-height);
+  padding: 7px 10px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.popover .row,
+.popover .search input {
+  font-size: 12px;
+}
+
+.popover .row:not(:disabled):is(:hover, :focus-visible),
+.popover .row[aria-pressed='true'] {
+  background: var(--composer-menu-active);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .popover .row {
+    transition: background-color 120ms ease-out, color 120ms ease-out;
+  }
+}
+
+.popover .check {
+  inline-size: 14px;
+  block-size: 14px;
 }
 
 .inline {
-  box-shadow: none;
+  border: 1px solid var(--composer-menu-line);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--composer-menu-surface) 42%, var(--background));
 }
 
 .inline .list {
@@ -219,6 +257,9 @@
   flex: none;
   margin-block-start: 4px;
   padding-block-start: 4px;
+}
+
+.inline .actions {
   border-block-start: 1px solid var(--composer-menu-line);
 }
 
