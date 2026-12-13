@@ -32,6 +32,8 @@
   --code-muted: color-mix(in srgb, var(--contrast-code-muted-base), var(--contrast-end) var(--ui-contrast-boost));
   --code-line-number: var(--code-muted);
   --code-border: color-mix(in srgb, var(--contrast-code-line-base), var(--contrast-end) var(--contrast-line-weight));
+  --eterx-change-border: color-mix(in srgb, rgba(255, 255, 255, 0.068), var(--contrast-end) var(--contrast-line-weight));
+  --eterx-change-divider: color-mix(in srgb, rgba(255, 255, 255, 0.055), var(--contrast-end) var(--contrast-line-weight));
 }
 
 :root[data-theme='light'][data-ui-contrast]:not([data-ui-contrast='100']) {
@@ -52,6 +54,8 @@
   --light-muted: var(--muted-foreground);
   --light-line: var(--border);
   --light-line-hover: color-mix(in srgb, #d4d4d4, #000 var(--contrast-line-weight));
+  --eterx-change-border: color-mix(in srgb, rgba(0, 0, 0, 0.075), var(--contrast-end) var(--contrast-line-weight));
+  --eterx-change-divider: color-mix(in srgb, rgba(0, 0, 0, 0.055), var(--contrast-end) var(--contrast-line-weight));
 }
 
 :root[data-theme][data-ui-contrast]:not([data-ui-contrast='100']) .eterx-settings-dialog .eterx-setting-label {

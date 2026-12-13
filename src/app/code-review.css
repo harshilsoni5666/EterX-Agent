@@ -89,6 +89,8 @@
   --eterx-md-card: #1B1B1B;
   --eterx-md-card-soft: #222222;
   --eterx-md-inline-code-bg: #2D2D2D;
+  --eterx-change-border: rgba(255, 255, 255, 0.068);
+  --eterx-change-divider: rgba(255, 255, 255, 0.055);
 }
 
 :root[data-theme="light"] {
@@ -141,6 +143,8 @@
   --eterx-md-card: #FAFAFA;
   --eterx-md-card-soft: #F3F3F3;
   --eterx-md-inline-code-bg: #EEEEEE;
+  --eterx-change-border: rgba(0, 0, 0, 0.075);
+  --eterx-change-divider: rgba(0, 0, 0, 0.055);
 }
 
 /* Explicit theme scope also supersedes the earlier light workspace palette. */
@@ -156,23 +160,48 @@
 :root[data-theme] :is(.eterx-turn-changes-card, .eterx-turn-changes-popup, .eterx-turn-changes-panel) {
   --change-added: var(--diff-added);
   --change-removed: var(--diff-removed);
-  --change-surface: var(--code-header);
-  --change-hover: var(--code-fold);
+  --change-border: var(--eterx-change-border, rgba(255, 255, 255, 0.068));
+  --change-divider: var(--eterx-change-divider, rgba(255, 255, 255, 0.055));
+  --change-surface: color-mix(in srgb, var(--code-bg) 95.5%, var(--code-fg) 4.5%);
+  --change-surface-hover: color-mix(in srgb, var(--code-bg) 92.5%, var(--code-fg) 7.5%);
+  --change-hover: rgba(255, 255, 255, 0.036);
+  --change-control: rgba(255, 255, 255, 0.032);
+  --change-control-hover: rgba(255, 255, 255, 0.058);
+}
+
+:root[data-theme="light"] :is(.eterx-turn-changes-card, .eterx-turn-changes-popup, .eterx-turn-changes-panel) {
+  --change-surface: color-mix(in srgb, var(--code-bg) 96.5%, var(--code-fg) 3.5%);
+  --change-surface-hover: color-mix(in srgb, var(--code-bg) 94%, var(--code-fg) 6%);
+  --change-hover: rgba(0, 0, 0, 0.03);
+  --change-control: rgba(0, 0, 0, 0.025);
+  --change-control-hover: rgba(0, 0, 0, 0.045);
 }
 
 :root[data-theme][data-diff-palette] :is(.eterx-file-change-added, .eterx-action-diff-added, .eterx-workspace-diff-added) { color: var(--diff-added) !important; }
 :root[data-theme][data-diff-palette] :is(.eterx-file-change-removed, .eterx-action-diff-removed, .eterx-workspace-diff-removed) { color: var(--diff-removed) !important; }
 .eterx-turn-change-counts, .eterx-workspace-review-totals { font-weight: 500; font-variant-numeric: tabular-nums; }
 
-:root[data-theme] :is(.eterx-inline-diff-panel, .eterx-inline-code-panel, .eterx-review-file-card, .eterx-markdown-code-block, .eterx-turn-changes-popup) {
+:root[data-theme] :is(.eterx-inline-diff-panel, .eterx-inline-code-panel, .eterx-review-file-card, .eterx-markdown-code-block) {
   border-color: var(--code-border) !important;
   background: var(--code-bg) !important;
   color: var(--code-fg) !important;
 }
 
-:root[data-theme] :is(.eterx-inline-diff-header, .eterx-inline-code-header, .eterx-review-file-card-head, .eterx-turn-diff-heading, .eterx-markdown-code-actions) {
+:root[data-theme] .eterx-turn-changes-popup {
+  border-color: var(--change-border) !important;
+  background: var(--code-bg) !important;
+  color: var(--code-fg) !important;
+}
+
+:root[data-theme] :is(.eterx-inline-diff-header, .eterx-inline-code-header, .eterx-review-file-card-head, .eterx-markdown-code-actions) {
   background: var(--code-header) !important;
   border-color: var(--code-border) !important;
+  color: var(--code-muted) !important;
+}
+
+:root[data-theme] .eterx-turn-diff-heading {
+  background: var(--change-surface) !important;
+  border-color: var(--change-divider) !important;
   color: var(--code-muted) !important;
 }
 
@@ -184,7 +213,7 @@
 .eterx-turn-file-label > small { color: var(--code-muted); }
 :root[data-theme] :is(.eterx-inline-diff-header, .eterx-inline-code-header) button > span + span { color: var(--code-muted) !important; }
 .eterx-turn-changes-panel .eterx-turn-change-section { border: 0; border-radius: 0; margin: 0 8px 12px; }
-.eterx-turn-changes-panel .eterx-turn-diff-heading { min-height: 42px; background: var(--code-bg) !important; }
+:root[data-theme] .eterx-turn-changes-panel .eterx-turn-diff-heading { min-height: 42px; background: var(--code-bg) !important; }
 .eterx-turn-panel-scope { border-radius: 999px; padding: 6px 11px; background: var(--code-header); font-size: 12px; }
 .eterx-turn-changes-title { color: var(--foreground); }
 
@@ -204,12 +233,35 @@
 :root[data-theme] .eterx-inline-diff-glyph { width: 16px; }
 :root[data-theme] .eterx-inline-diff-content { padding-left: 8px; }
 
-/* Counters remain plain text controls; retain their keyboard focus outline. */
+/* Counters remain plain text controls; keep light dim hover inside feed change cards across themes. */
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card .eterx-turn-changes-title,
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card .eterx-turn-changes-title:is(:hover, :focus-visible),
 :root[data-theme] .eterx-turn-changes-card .eterx-turn-changes-title:hover,
 :root[data-theme] .eterx-action-diff-chip:hover,
 :root[data-theme] .eterx-professional-number:hover {
   background: transparent !important;
   box-shadow: none !important;
+}
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card .eterx-turn-changes-title,
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card .eterx-turn-changes-title:is(:hover, :focus-visible) {
+  color: var(--foreground) !important;
+}
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card button.eterx-turn-changes-open {
+  background: var(--change-control) !important;
+  border-color: var(--change-border) !important;
+  color: var(--muted-foreground) !important;
+}
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card button.eterx-turn-changes-open:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--change-control-hover) !important;
+  color: var(--foreground) !important;
+}
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card button.eterx-turn-changes-file {
+  background: transparent !important;
+  color: var(--foreground) !important;
+}
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card button.eterx-turn-changes-file:is(:hover, :focus-visible),
+:root[data-theme] :is(.eterx-chat-feed, .eterx-assistant-answer, body) .eterx-turn-changes-card button.eterx-turn-change-more:is(:hover, :focus-visible) {
+  background: var(--change-hover) !important;
 }
 .eterx-turn-diff-line, .eterx-workspace-diff-row, .eterx-workspace-diff-cell, .eterx-review-diff-row { border-left: 4px solid transparent; }
 .eterx-turn-diff-line { min-height: 23px; }
