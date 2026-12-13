@@ -24,7 +24,8 @@ import type { ChatMediaItem } from './chat-media';
 import { openChatImage } from './image-gallery';
 import { useLifecycleElapsedMs } from './lifecycle-clock';
 import { openLocalFilePath } from './local-file-link';
-import { ScheduledWork } from './scheduled-work';
+import { WorkPanelMenu, WorkPanelSections, useWorkPanelLayout } from './work-panel-sections';
+import { ScheduledWork, useScheduledWork } from './scheduled-work';
 import { useWorkPanelGitStatus, WorkPanelGitControls } from './work-panel-git';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
 
@@ -372,9 +373,12 @@ export function WorkPanel({
   const [planOpen, setPlanOpen] = useState(true);
   const [agentsOpen, setAgentsOpen] = useState(true);
   const [previousOpen, setPreviousOpen] = useState(false);
-  const hasAgents = agents.length > 0;
+  const layout = useWorkPanelLayout();
+  const tasks = useScheduledWork(chatId);
+  const [menuPoint, setMenuPoint] = useState<{ x: number; y: number; anchor: HTMLElement } | null>(null);
+  const hasAgents = agents.length > 0 && !layout.hidden.includes('agents');
   const projectOpen = present && openMenu === 'project' && !workspaceLocked;
-  const sourcesOpen = present && openMenu === 'sources';
+  const sourcesOpen = present && openMenu === 'sources' && !layout.hidden.includes('sources');
   const agentMenuOpen = present && openMenu === 'agents';
   const projectAnchor = useRef<HTMLDivElement>(null);
   const projectMenu = useRef<HTMLDivElement>(null);
@@ -405,31 +409,6 @@ export function WorkPanel({
     document.addEventListener('pointerdown', dismiss, true);
     return () => document.removeEventListener('pointerdown', dismiss, true);
   }, [present, openMenu]);
-
-  useLayoutEffect(() => {
-    const panel = cardRef.current;
-    const layout = panel?.parentElement;
-    const panelViewport = panelScroll.scrollRef.current;
-    const content = panelScroll.contentRef.current;
-    const agentList = agentScroll.scrollRef.current;
-    if (!hasAgents || !agentsOpen || !panel || !layout || !panelViewport || !content || !agentList) return;
-
-    const measure = () => {
-      const scale = layout.getBoundingClientRect().height / layout.offsetHeight || 1;
-      const listOffset = (agentList.getBoundingClientRect().top - content.getBoundingClientRect().top) / scale;
-      const panelChrome = panel.offsetHeight - panelViewport.offsetHeight;
-      const available = layout.clientHeight - (attached ? bounds.top + 12 : 24) - panelChrome - listOffset;
-      // Keep three rows scrollable even when the surrounding sections already overflow.
-      const limit = `${Math.round(Math.max(108, Math.min(288, available * 0.8)))}px`;
-      if (agentList.style.maxBlockSize !== limit) agentList.style.maxBlockSize = limit;
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(layout);
-    observer.observe(panel);
-    observer.observe(content);
-    measure();
-    return () => observer.disconnect();
-  }, [agentScroll.scrollRef, agentsOpen, attached, bounds.top, cardRef, hasAgents, panelScroll.contentRef, panelScroll.scrollRef]);
 
   useLayoutEffect(() => {
     const list = panelScroll.scrollRef.current;
@@ -558,6 +537,141 @@ export function WorkPanel({
       onSelect={onSelectAgent} />
   );
 
+  const sections = {
+    sources: <section className="eterx-work-panel-section" aria-label="Sources">
+      <div ref={sourcesAnchor}>
+        <button type="button" className="eterx-work-panel-row" aria-haspopup="dialog" aria-expanded={sourcesOpen} aria-controls={sourcesOpen ? sourcesId : undefined}
+          onClick={() => { setSourceError(''); setOpenMenu(sourcesOpen ? null : 'sources'); }}>
+          <Files size={16} aria-hidden="true" />
+          <span className="eterx-work-panel-label">Sources</span>
+          {sources.length > 0 && <span className="eterx-work-panel-meta">{sources.length}</span>}
+          <ChevronDown size={14} data-open={sourcesOpen} aria-hidden="true" />
+        </button>
+      </div>
+      {sourcesOpen && <AdaptiveMenu id={sourcesId} role="dialog" aria-label="Sources" className="eterx-work-panel-sources-menu"
+        portalAnchorRef={sourcesAnchor} menuRef={sourcesMenu} preferredSide="bottom" allowFlip heightLimit={360} matchAnchorWidth>
+        <div className="eterx-work-panel-body" data-scroll-edges={sourceScroll.edges}>
+          <div ref={sourceScroll.scrollRef} className="eterx-work-panel-scroll" data-menu-scroll-region
+            tabIndex={sourceScroll.edges === 'none' ? undefined : 0} onScroll={sourceScroll.sync}>
+            <div ref={sourceScroll.contentRef} className="eterx-work-panel-sources-list">
+              {mediaError && <p role="status" className="eterx-work-panel-notice">{mediaError} <button type="button" onClick={retryMedia}>Retry</button></p>}
+              {sourceError && <p role="status" className="eterx-work-panel-notice">{sourceError}</p>}
+              {sources.map(item => <button key={item.id} type="button" className="eterx-work-panel-row" title={item.path}
+                aria-label={`${item.reviewPath ? 'Review' : 'Open'} ${item.path}`} onClick={event => void openSource(event, item)}>
+                {item.image ? <img src={item.image} className="eterx-work-panel-thumbnail" alt="" loading="lazy" />
+                  : item.folder ? <FolderClosed size={16} aria-hidden="true" /> : <FileText size={16} aria-hidden="true" />}
+                <span className="eterx-work-panel-label">{item.name}</span>
+                {item.pinned && <Pin size={12} aria-label="Pinned" />}
+                <ChangeTotals added={item.added} removed={item.removed} />
+              </button>)}
+              {!sources.length && !mediaError && <p className="eterx-work-panel-notice">No sources or file changes yet</p>}
+            </div>
+          </div>
+        </div>
+      </AdaptiveMenu>}
+    </section>,
+    changes: hasRepository && <button type="button" className="eterx-work-panel-row" onClick={() => {
+      openWorkspaceReview(owner, { scope: 'working', selected: '', filter: '', showTree: true, hideViewed: false }); onClose();
+    }}><FileDiff size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Changes</span>
+      {changeCount > 0 && <span className="eterx-work-panel-meta">{changeCount}{changeTruncated ? '+' : ''}</span>}
+      {(hasTextStats || !changeCount) && <ChangeTotals added={totals.added} removed={totals.removed} />}
+    </button>,
+    servers: localServers.length > 0 && <section className="eterx-work-panel-section" aria-label="Local servers">
+      <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Local servers</span></div>
+      {localServers.map(server => <div key={server.url} className="eterx-work-panel-server">
+        <button type="button" className="eterx-work-panel-row" title={server.url}
+          onClick={event => {
+            if (event.metaKey || event.ctrlKey) window.open(server.url, '_blank', 'noopener,noreferrer');
+            else openWorkspaceBrowser(owner, server.url, { title: server.title || server.host + ':' + server.port });
+          }}>
+          <span className="eterx-work-panel-label">{server.title || server.host + ':' + server.port}</span>
+          <span className="eterx-work-panel-meta">{server.attribution === 'agent' ? 'Agent' : 'Terminal'}</span>
+        </button>
+        {server.canStop && <button type="button" className="eterx-work-panel-icon-button"
+          aria-label={'Stop server on port ' + server.port} onClick={() => {
+            setServerError('');
+            void previewJson('/api/preview/ports', {
+              action: 'stop', chatId, port: server.port, host: server.host, pid: server.pid,
+            }).catch(error => setServerError(error.message));
+          }}><Square size={11} /></button>}
+      </div>)}
+      {serverError && <p role="alert" className="eterx-work-panel-notice">{serverError}</p>}
+    </section>,
+    plan: plan && (steps.length > 0 || plan.document?.trim()) && <section className="eterx-work-panel-section" aria-label="Task Plan">
+      <button type="button" className="eterx-work-panel-row" title={plan.goal} aria-expanded={planOpen} aria-controls={planOpen ? plansId : undefined} onClick={() => setPlanOpen(value => !value)}>
+        <ListChecks size={16} aria-hidden="true" /><span className="eterx-work-panel-label">{plan.status === 'proposed' ? 'Proposed plan' : 'Task plan'}</span>
+        {steps.length > 0 && <span className="eterx-work-panel-meta">{plan.status === 'proposed' ? `${steps.length} steps` : `${completeSteps}/${steps.length} done`}</span>}
+        <ChevronDown size={14} data-open={planOpen} aria-hidden="true" />
+      </button>
+      <ActivityDisclosure id={plansId} open={planOpen}>
+        <ul className="eterx-work-panel-plan">
+          {steps.map(step => {
+            const active = planRunning && step.status === 'in_progress';
+            const Icon = step.status === 'done' ? Check : step.status === 'skipped' ? CircleSlash
+              : step.status === 'failed' ? CircleAlert : step.status === 'blocked' ? CircleDashed : active ? Loader2 : Circle;
+            return <li key={step.id || step.step} className="eterx-work-panel-row" data-status={step.status}
+              aria-current={active ? 'step' : undefined} aria-label={step.name + ', ' + step.status.replaceAll('_', ' ')} title={step.name}>
+              <Icon size={13} className={active ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" /><span className="eterx-work-panel-label">{step.name}</span>
+            </li>;
+          })}
+        </ul>
+        <button type="button" className="eterx-work-panel-row" onClick={() => { addWorkspaceTab(owner, 'plan', { plan, planChatId: owner }); onClose(); }}>
+          <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Open full plan</span>
+        </button>
+      </ActivityDisclosure>
+    </section>,
+    schedule: tasks.length > 0 && <ScheduledWork tasks={tasks} disabled={!present} onViewTask={onViewScheduledTask} />,
+    agents: hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
+      <div className="eterx-work-panel-agent-toolbar">
+        <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
+          <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
+          {running > 0 && <span className="eterx-work-panel-status">{running} running</span>}
+          <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
+        </button>
+        {!showSwarm && (
+          <div ref={agentAnchor}>
+            <button type="button" className="eterx-work-panel-icon-button" aria-label="Sub-agent options" title="Sub-agent options" aria-haspopup="dialog" aria-expanded={agentMenuOpen}
+              onClick={() => setOpenMenu(agentMenuOpen ? null : 'agents')}><MoreHorizontal size={17} aria-hidden="true" /></button>
+            {agentMenuOpen && <AdaptiveMenu portalAnchorRef={agentAnchor} menuRef={agentMenu} heightLimit={120}
+              className="eterx-composer-popout eterx-status-popout eterx-work-panel-agent-menu" role="dialog" aria-label="Sub-agent options">
+              <button type="button" className="eterx-status-menu-item" onClick={openSideAgents}><UsersRound className="eterx-status-menu-icon" aria-hidden="true" />Open Sub-Agents panel</button>
+            </AdaptiveMenu>}
+          </div>
+        )}
+      </div>
+      <ActivityDisclosure id={agentsId} open={agentsOpen}>
+        <div className="eterx-work-panel-body" data-scroll-edges={agentScroll.edges}>
+          <div ref={agentScroll.scrollRef} className="eterx-work-panel-scroll eterx-work-panel-agent-scroll"
+            role="region" aria-label="Sub-agent list" tabIndex={agentScroll.edges === 'none' ? undefined : 0} onScroll={agentScroll.sync}>
+            <div ref={agentScroll.contentRef}>
+              {showSwarm ? <button type="button" className="eterx-work-panel-row" onClick={openSideAgents}>
+                <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Go to Swarm panel</span>
+              </button> : <>
+                {currentAgents.map(agentRow)}
+                {previousAgents.length > 0 && <>
+                  <button type="button" className="eterx-work-panel-row eterx-work-panel-agent-history" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
+                    <History size={16} aria-hidden="true" />
+                    <span className="eterx-work-panel-label">Previous agents</span>
+                    {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
+                    <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
+                  </button>
+                  <ActivityDisclosure id={previousId} open={previousOpen}>
+                    <div className="eterx-work-panel-agent-history-list">{previousAgents.map(agentRow)}</div>
+                  </ActivityDisclosure>
+                </>}
+              </>}
+            </div>
+          </div>
+        </div>
+      </ActivityDisclosure>
+    </section>,
+    context: context && context.contextWindow > 0 && <div className="eterx-work-panel-context" title={`${context.usedTokens.toLocaleString()} of ${context.contextWindow.toLocaleString()} tokens used`}>
+      <Gauge size={16} aria-hidden="true" /><span>Context</span>
+      <meter min={0} max={context.contextWindow} value={Math.min(context.usedTokens, context.contextWindow)} aria-label={context.isEstimated ? 'Estimated context usage' : 'Context usage'} />
+      <span>{tokenCount.format(context.usedTokens)} / {tokenCount.format(context.contextWindow)}</span>
+    </div>,
+  };
+
   const offset = -8;
   return <motion.aside ref={cardRef} id={panelId} className={attached ? 'eterx-work-panel eterx-frosted-overlay' : 'eterx-work-panel'} aria-label="Work Panel"
     aria-hidden={!present || undefined} inert={!present || undefined}
@@ -567,8 +681,27 @@ export function WorkPanel({
     transition={{ duration: reducedMotion ? 0 : present ? 0.32 : 0.24, ease: [0.22, 0.8, 0.3, 1] }}
     data-placement={attached ? 'header' : 'top'} data-resizing={resizing}
     style={{ inlineSize: `var(--work-panel-preview-width, ${width}px)`, insetInlineEnd: bounds.right, ...(attached ? { insetBlockStart: bounds.top, maxBlockSize: `calc(100% - ${bounds.top + 12}px)` } : {}) }}
+    onContextMenu={event => {
+      // Leave menu portals to their own context menus.
+      if (!event.currentTarget.contains(event.target as Node) || resizing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpenMenu(null);
+      const anchor = (event.target as HTMLElement).closest<HTMLElement>('button, [tabindex]') ?? event.currentTarget;
+      setMenuPoint({ x: event.clientX, y: event.clientY, anchor });
+    }}
     onKeyDown={event => {
-      if (event.key !== 'Escape') return;
+      if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) &&
+        event.currentTarget.contains(event.target as Node)) {
+        event.preventDefault();
+        event.stopPropagation();
+        const anchor = event.target as HTMLElement;
+        const rect = anchor.getBoundingClientRect();
+        setOpenMenu(null);
+        setMenuPoint({ x: rect.left, y: rect.bottom, anchor });
+        return;
+      }
+      if (event.key !== 'Escape' || menuPoint) return;
       event.stopPropagation();
       const anchor = projectOpen ? projectAnchor : sourcesOpen ? sourcesAnchor : agentMenuOpen ? agentAnchor : null;
       if (anchor) {
@@ -651,164 +784,29 @@ export function WorkPanel({
         if (anchor.top < visible.top || anchor.bottom > visible.bottom) setOpenMenu(null);
       }}>
         <div ref={panelScroll.contentRef}>
-          {localServers.length > 0 && <section className="eterx-work-panel-section" aria-label="Local servers">
-            <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Local servers</span></div>
-            {localServers.map(server => <div key={server.url} className="eterx-work-panel-server">
-              <button type="button" className="eterx-work-panel-row" title={server.url}
-                onClick={event => {
-                  if (event.metaKey || event.ctrlKey) window.open(server.url, '_blank', 'noopener,noreferrer');
-                  else openWorkspaceBrowser(owner, server.url, { title: server.title || server.host + ':' + server.port });
-                }}>
-                <span className="eterx-work-panel-label">{server.title || server.host + ':' + server.port}</span>
-                <span className="eterx-work-panel-meta">{server.attribution === 'agent' ? 'Agent' : 'Terminal'}</span>
-              </button>
-              {server.canStop && <button type="button" className="eterx-work-panel-icon-button"
-                aria-label={'Stop server on port ' + server.port} onClick={() => {
-                  setServerError('');
-                  void previewJson('/api/preview/ports', {
-                    action: 'stop', chatId, port: server.port, host: server.host, pid: server.pid,
-                  }).catch(error => setServerError(error.message));
-                }}><Square size={11} /></button>}
-            </div>)}
-            {serverError && <p role="alert" className="eterx-work-panel-notice">{serverError}</p>}
-          </section>}
-          <section className="eterx-work-panel-section" aria-label="Sources">
-            <div ref={sourcesAnchor}>
-              <button type="button" className="eterx-work-panel-row" aria-haspopup="dialog" aria-expanded={sourcesOpen} aria-controls={sourcesOpen ? sourcesId : undefined}
-                onClick={() => { setSourceError(''); setOpenMenu(sourcesOpen ? null : 'sources'); }}>
-                <Files size={16} aria-hidden="true" />
-                <span className="eterx-work-panel-label">Sources</span>
-                {sources.length > 0 && <span className="eterx-work-panel-meta">{sources.length}</span>}
-                <ChevronDown size={14} data-open={sourcesOpen} aria-hidden="true" />
-              </button>
-            </div>
-            {sourcesOpen && <AdaptiveMenu id={sourcesId} role="dialog" aria-label="Sources" className="eterx-work-panel-sources-menu"
-              portalAnchorRef={sourcesAnchor} menuRef={sourcesMenu} preferredSide="bottom" allowFlip={false} heightLimit={360} matchAnchorWidth>
-              <div className="eterx-work-panel-body" data-scroll-edges={sourceScroll.edges}>
-                <div ref={sourceScroll.scrollRef} className="eterx-work-panel-scroll" data-menu-scroll-region
-                  tabIndex={sourceScroll.edges === 'none' ? undefined : 0} onScroll={sourceScroll.sync}>
-                  <div ref={sourceScroll.contentRef} className="eterx-work-panel-sources-list">
-                    {mediaError && <p role="status" className="eterx-work-panel-notice">{mediaError} <button type="button" onClick={retryMedia}>Retry</button></p>}
-                    {sourceError && <p role="status" className="eterx-work-panel-notice">{sourceError}</p>}
-                    {sources.map(item => <button key={item.id} type="button" className="eterx-work-panel-row" title={item.path}
-                      aria-label={`${item.reviewPath ? 'Review' : 'Open'} ${item.path}`} onClick={event => void openSource(event, item)}>
-                      {item.image ? <img src={item.image} className="eterx-work-panel-thumbnail" alt="" loading="lazy" />
-                        : item.folder ? <FolderClosed size={16} aria-hidden="true" /> : <FileText size={16} aria-hidden="true" />}
-                      <span className="eterx-work-panel-label">{item.name}</span>
-                      {item.pinned && <Pin size={12} aria-label="Pinned" />}
-                      <ChangeTotals added={item.added} removed={item.removed} />
-                    </button>)}
-                    {!sources.length && !mediaError && <p className="eterx-work-panel-notice">No sources or file changes yet</p>}
-                  </div>
-                </div>
-              </div>
-            </AdaptiveMenu>}
-          </section>
-
-          {hasRepository && <section className="eterx-work-panel-section" aria-label="Repository">
-            <WorkPanelGitControls
-              owner={owner}
-              chatId={chatId}
-              repoRoot={resolvedGitRoot}
-              fallbackBranch={summary?.branch}
-              status={gitStatus}
-              refreshStatus={refreshGitStatus}
-              showGitActions={showGitActions}
-              workspaceLocked={workspaceLocked}
-              canSwitchWorktree={canSwitchWorktree}
-              branchPrefix={preferences.gitBranchPrefix}
-              selectedModel={selectedModel}
-              openMenu={gitControlsMenu}
-              onOpenMenuChange={handleGitControlsMenuChange}
-              onSelectWorkspace={onSelectWorkspace}
-              onClosePanel={onClose}
-            />
-            <button type="button" className="eterx-work-panel-row" onClick={() => {
-              openWorkspaceReview(owner, { scope: 'working', selected: '', filter: '', showTree: true, hideViewed: false }); onClose();
-            }}><FileDiff size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Changes</span>
-              {changeCount > 0 && <span className="eterx-work-panel-meta">{changeCount}{changeTruncated ? '+' : ''}</span>}
-              {(hasTextStats || !changeCount) && <ChangeTotals added={totals.added} removed={totals.removed} />}
-            </button>
-          </section>}
-
-          {plan && (steps.length > 0 || plan.document?.trim()) && <section className="eterx-work-panel-section" aria-label="Task Plan">
-            <button type="button" className="eterx-work-panel-row" title={plan.goal} aria-expanded={planOpen} aria-controls={planOpen ? plansId : undefined} onClick={() => setPlanOpen(value => !value)}>
-              <ListChecks size={16} aria-hidden="true" /><span className="eterx-work-panel-label">{plan.status === 'proposed' ? 'Proposed plan' : 'Task plan'}</span>
-              {steps.length > 0 && <span className="eterx-work-panel-meta">{plan.status === 'proposed' ? `${steps.length} steps` : `${completeSteps}/${steps.length} done`}</span>}
-              <ChevronDown size={14} data-open={planOpen} aria-hidden="true" />
-            </button>
-            <ActivityDisclosure id={plansId} open={planOpen}>
-              <ul className="eterx-work-panel-plan">
-                {steps.map(step => {
-                  const active = planRunning && step.status === 'in_progress';
-                  const Icon = step.status === 'done' ? Check : step.status === 'skipped' ? CircleSlash
-                    : step.status === 'failed' ? CircleAlert : step.status === 'blocked' ? CircleDashed : active ? Loader2 : Circle;
-                  return <li key={step.id || step.step} className="eterx-work-panel-row" data-status={step.status}
-                    aria-current={active ? 'step' : undefined} aria-label={step.name + ', ' + step.status.replaceAll('_', ' ')} title={step.name}>
-                    <Icon size={13} className={active ? 'motion-safe:animate-spin' : undefined} aria-hidden="true" /><span className="eterx-work-panel-label">{step.name}</span>
-                  </li>;
-                })}
-              </ul>
-              <button type="button" className="eterx-work-panel-row" onClick={() => { addWorkspaceTab(owner, 'plan', { plan, planChatId: owner }); onClose(); }}>
-                <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Open full plan</span>
-              </button>
-            </ActivityDisclosure>
-          </section>}
-
-          <ScheduledWork chatId={chatId} disabled={!present} onViewTask={onViewScheduledTask} />
-
-          {hasAgents && <section ref={agentSection} className="eterx-work-panel-section" aria-label="Sub-Agents">
-            <div className="eterx-work-panel-agent-toolbar">
-              <button type="button" className="eterx-work-panel-row" aria-expanded={agentsOpen} aria-controls={agentsOpen ? agentsId : undefined} onClick={() => setAgentsOpen(value => !value)}>
-                <UsersRound size={16} aria-hidden="true" /><span className="eterx-work-panel-label">Sub-Agents</span>
-                {running > 0 && <span className="eterx-work-panel-status">{running} running</span>}
-                <ChevronDown size={14} data-open={agentsOpen} aria-hidden="true" />
-              </button>
-              {!showSwarm && (
-                <div ref={agentAnchor}>
-                  <button type="button" className="eterx-work-panel-icon-button" aria-label="Sub-agent options" title="Sub-agent options" aria-haspopup="dialog" aria-expanded={agentMenuOpen}
-                    onClick={() => setOpenMenu(agentMenuOpen ? null : 'agents')}><MoreHorizontal size={17} aria-hidden="true" /></button>
-                  {agentMenuOpen && <AdaptiveMenu portalAnchorRef={agentAnchor} menuRef={agentMenu} heightLimit={120}
-                    className="eterx-composer-popout eterx-status-popout eterx-work-panel-agent-menu" role="dialog" aria-label="Sub-agent options">
-                    <button type="button" className="eterx-status-menu-item" onClick={openSideAgents}><UsersRound className="eterx-status-menu-icon" aria-hidden="true" />Open Sub-Agents panel</button>
-                  </AdaptiveMenu>}
-                </div>
-              )}
-            </div>
-            <ActivityDisclosure id={agentsId} open={agentsOpen}>
-              <div className="eterx-work-panel-body" data-scroll-edges={agentScroll.edges}>
-                <div ref={agentScroll.scrollRef} className="eterx-work-panel-scroll eterx-work-panel-agent-scroll"
-                  role="region" aria-label="Sub-agent list" tabIndex={agentScroll.edges === 'none' ? undefined : 0} onScroll={agentScroll.sync}>
-                  <div ref={agentScroll.contentRef}>
-                    {showSwarm ? <button type="button" className="eterx-work-panel-row" onClick={openSideAgents}>
-                      <ArrowUpRight size={15} aria-hidden="true" /><span className="eterx-work-panel-label">Go to Swarm panel</span>
-                    </button> : <>
-                      {currentAgents.map(agentRow)}
-                      {previousAgents.length > 0 && <>
-                        <button type="button" className="eterx-work-panel-row eterx-work-panel-agent-history" aria-expanded={previousOpen} aria-controls={previousOpen ? previousId : undefined} onClick={() => setPreviousOpen(value => !value)}>
-                          <History size={16} aria-hidden="true" />
-                          <span className="eterx-work-panel-label">Previous agents</span>
-                          {failed > 0 && <span className="eterx-work-panel-failed">{failed} failed</span>}
-                          <span className="eterx-work-panel-meta">{previousAgents.length}</span><ChevronDown size={14} data-open={previousOpen} aria-hidden="true" />
-                        </button>
-                        <ActivityDisclosure id={previousId} open={previousOpen}>
-                          <div className="eterx-work-panel-agent-history-list">{previousAgents.map(agentRow)}</div>
-                        </ActivityDisclosure>
-                      </>}
-                    </>}
-                  </div>
-                </div>
-              </div>
-            </ActivityDisclosure>
-          </section>}
+          <WorkPanelGitControls
+            owner={owner}
+            chatId={chatId}
+            repoRoot={resolvedGitRoot}
+            fallbackBranch={summary?.branch}
+            status={gitStatus}
+            refreshStatus={refreshGitStatus}
+            showGitActions={showGitActions}
+            workspaceLocked={workspaceLocked}
+            canSwitchWorktree={canSwitchWorktree}
+            branchPrefix={preferences.gitBranchPrefix}
+            selectedModel={selectedModel}
+            openMenu={gitControlsMenu}
+            onOpenMenuChange={handleGitControlsMenuChange}
+            onSelectWorkspace={onSelectWorkspace}
+            onClosePanel={onClose}
+          >
+            {({ branch, actions }) => <WorkPanelSections layout={layout}
+              sections={{ ...sections, branch: hasRepository && branch, actions: hasRepository && actions }} />}
+          </WorkPanelGitControls>
         </div>
       </div>
     </div>
-
-    {context && context.contextWindow > 0 && <div className="eterx-work-panel-context" title={`${context.usedTokens.toLocaleString()} of ${context.contextWindow.toLocaleString()} tokens used`}>
-      <Gauge size={16} aria-hidden="true" /><span>Context</span>
-      <meter min={0} max={context.contextWindow} value={Math.min(context.usedTokens, context.contextWindow)} aria-label={context.isEstimated ? 'Estimated context usage' : 'Context usage'} />
-      <span>{tokenCount.format(context.usedTokens)} / {tokenCount.format(context.contextWindow)}</span>
-    </div>}
+    {present && menuPoint && <WorkPanelMenu point={menuPoint} layout={layout} onClose={() => setMenuPoint(null)} />}
   </motion.aside>;
 }

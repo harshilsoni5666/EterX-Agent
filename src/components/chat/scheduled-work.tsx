@@ -13,19 +13,22 @@ const statusLabels = {
   completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled',
 };
 
-export const ScheduledWork = memo(function ScheduledWork({ chatId, disabled, onViewTask }: {
-  chatId: string;
+export function useScheduledWork(chatId: string) {
+  const cache = useSyncExternalStore(subscribeScheduledTasks, readScheduledTaskCache, () => '');
+  return useMemo(() => parseScheduledTaskCache(cache)
+    .filter(task => task.originChatId === chatId || scheduledTaskChatId(task) === chatId)
+    .sort((a, b) => Number(hasActiveTaskSchedule(b)) - Number(hasActiveTaskSchedule(a)) ||
+      (a.scheduledTimestamp - b.scheduledTimestamp)), [cache, chatId]);
+}
+
+export const ScheduledWork = memo(function ScheduledWork({ tasks, disabled, onViewTask }: {
+  tasks: ScheduledTaskRecord[];
   disabled: boolean;
   onViewTask: (task: ScheduledTaskRecord) => void;
 }) {
   const headingId = useId();
   const listId = useId();
   const [open, setOpen] = useState(false);
-  const cache = useSyncExternalStore(subscribeScheduledTasks, readScheduledTaskCache, () => '');
-  const tasks = useMemo(() => parseScheduledTaskCache(cache)
-    .filter(task => task.originChatId === chatId || scheduledTaskChatId(task) === chatId)
-    .sort((a, b) => Number(hasActiveTaskSchedule(b)) - Number(hasActiveTaskSchedule(a)) ||
-      (a.scheduledTimestamp - b.scheduledTimestamp)), [cache, chatId]);
   if (!tasks.length) return null;
 
   return (

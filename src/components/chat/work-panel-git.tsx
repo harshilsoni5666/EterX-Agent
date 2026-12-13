@@ -5,11 +5,11 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
 } from 'react';
 import {
   AlertCircle,
@@ -97,26 +97,6 @@ function ActionIcon({
 
 export function MiddleTruncatedRef({ value, className }: { value: string; className?: string }) {
   const split = useMemo(() => splitForMiddleTruncate(value), [value]);
-  const headRef = useRef<HTMLSpanElement>(null);
-  const [overflowing, setOverflowing] = useState(false);
-
-  useLayoutEffect(() => {
-    const head = headRef.current;
-    if (!head || !split) {
-      setOverflowing(false);
-      return;
-    }
-    const measure = () => {
-      const next = head.scrollWidth > head.clientWidth + 1;
-      setOverflowing(prev => (prev === next ? prev : next));
-    };
-    const observer = new ResizeObserver(measure);
-    observer.observe(head);
-    if (head.parentElement) observer.observe(head.parentElement);
-    measure();
-    return () => observer.disconnect();
-  }, [split, value]);
-
   if (!split) {
     return (
       <span className={`eterx-work-panel-middle-ref ${className || ''}`} title={value}>
@@ -126,9 +106,9 @@ export function MiddleTruncatedRef({ value, className }: { value: string; classN
   }
 
   return (
-    <span className={`eterx-work-panel-middle-ref ${className || ''}`} title={value} data-overflow={overflowing}>
-      <span ref={headRef} className="eterx-work-panel-middle-head">{split.head}</span>
-      <span className="eterx-work-panel-middle-tail">{overflowing ? `…${split.tail}` : split.tail}</span>
+    <span className={`eterx-work-panel-middle-ref ${className || ''}`} title={value}>
+      <span className="eterx-work-panel-middle-head">{split.head}</span>
+      <span className="eterx-work-panel-middle-tail">{split.tail}</span>
     </span>
   );
 }
@@ -224,6 +204,7 @@ type InlineSuccess = {
 };
 
 type WorkPanelGitControlsProps = {
+  children: (controls: { branch: ReactNode; actions: ReactNode }) => ReactNode;
   owner: string;
   chatId: string;
   repoRoot: string;
@@ -242,6 +223,7 @@ type WorkPanelGitControlsProps = {
 };
 
 export function WorkPanelGitControls({
+  children,
   owner,
   chatId,
   repoRoot,
@@ -736,256 +718,258 @@ export function WorkPanelGitControls({
   const branchMenuId = useId();
   const actionMenuId = useId();
 
-  return (
-    <>
-      <div ref={branchAnchorRef} className="eterx-work-panel-select-wrap">
-        <button
-          type="button"
-          className="eterx-work-panel-row eterx-work-panel-select-row"
-          disabled={!showGitActions || busy}
-          title={activeBranch}
-          aria-label={`Branch: ${activeBranch}`}
-          aria-haspopup="dialog"
-          aria-expanded={branchOpen}
-          aria-controls={branchOpen ? branchMenuId : undefined}
-          onClick={() => {
-            setActionError('');
-            onOpenMenuChange(branchOpen ? null : 'branch');
-          }}
+  const branch = (
+    <div ref={branchAnchorRef} className="eterx-work-panel-select-wrap">
+      <button
+        type="button"
+        className="eterx-work-panel-row eterx-work-panel-select-row"
+        disabled={!showGitActions || busy}
+        title={activeBranch}
+        aria-label={`Branch: ${activeBranch}`}
+        aria-haspopup="dialog"
+        aria-expanded={branchOpen}
+        aria-controls={branchOpen ? branchMenuId : undefined}
+        onClick={() => {
+          setActionError('');
+          onOpenMenuChange(branchOpen ? null : 'branch');
+        }}
+      >
+        <span className="eterx-work-panel-select-label">
+          <GitBranch size={16} aria-hidden="true" />
+          <MiddleTruncatedRef value={activeBranch} />
+        </span>
+        <span className="eterx-work-panel-select-icon" aria-hidden="true">
+          <ChevronDown size={14} data-open={branchOpen} />
+        </span>
+      </button>
+
+      {branchOpen && (
+        <AdaptiveMenu
+          id={branchMenuId}
+          role="dialog"
+          aria-label="Branch picker"
+          className="eterx-work-panel-branch-menu"
+          portalAnchorRef={branchAnchorRef}
+          menuRef={branchMenuRef}
+          preferredSide="bottom"
+          allowFlip
+          heightLimit={310}
+          matchAnchorWidth
+          onClick={event => event.stopPropagation()}
         >
-          <span className="eterx-work-panel-select-label">
-            <GitBranch size={16} aria-hidden="true" />
-            <MiddleTruncatedRef value={activeBranch} />
-          </span>
-          <span className="eterx-work-panel-select-icon" aria-hidden="true">
-            <ChevronDown size={14} data-open={branchOpen} />
-          </span>
-        </button>
+          <label className="eterx-work-panel-branch-search">
+            <Search size={14} aria-hidden="true" />
+            <input
+              ref={branchSearchRef}
+              autoFocus
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Search refs"
+              placeholder="Search refs..."
+              value={branchQuery}
+              onChange={event => setBranchQuery(event.target.value)}
+              onKeyDown={handleBranchSearchKeyDown}
+            />
+            {branchQuery && (
+              <button
+                type="button"
+                className="eterx-work-panel-branch-clear"
+                aria-label="Clear branch search"
+                onClick={() => setBranchQuery('')}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </label>
 
-        {branchOpen && (
-          <AdaptiveMenu
-            id={branchMenuId}
-            role="dialog"
-            aria-label="Branch picker"
-            className="eterx-work-panel-branch-menu"
-            portalAnchorRef={branchAnchorRef}
-            menuRef={branchMenuRef}
-            preferredSide="bottom"
-            allowFlip
-            heightLimit={310}
-            matchAnchorWidth
-            onClick={event => event.stopPropagation()}
+          {branchesError && <p role="alert" className="eterx-work-panel-notice">{branchesError}</p>}
+
+          <div
+            ref={branchListRef}
+            className="eterx-work-panel-branch-list eterx-scrollbar"
+            data-menu-scroll-region
+            role="listbox"
+            aria-label="Git refs"
           >
-            <label className="eterx-work-panel-branch-search">
-              <Search size={14} aria-hidden="true" />
-              <input
-                ref={branchSearchRef}
-                autoFocus
-                autoComplete="off"
-                spellCheck={false}
-                aria-label="Search refs"
-                placeholder="Search refs..."
-                value={branchQuery}
-                onChange={event => setBranchQuery(event.target.value)}
-                onKeyDown={handleBranchSearchKeyDown}
-              />
-              {branchQuery && (
-                <button
-                  type="button"
-                  className="eterx-work-panel-branch-clear"
-                  aria-label="Clear branch search"
-                  onClick={() => setBranchQuery('')}
-                >
-                  <X size={12} aria-hidden="true" />
-                </button>
-              )}
-            </label>
-
-            {branchesError && <p role="alert" className="eterx-work-panel-notice">{branchesError}</p>}
-
-            <div
-              ref={branchListRef}
-              className="eterx-work-panel-branch-list eterx-scrollbar"
-              data-menu-scroll-region
-              role="listbox"
-              aria-label="Git refs"
-            >
-              {branchesLoading && !branches.length && (
-                <div className="eterx-work-panel-branch-empty">
-                  <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                  <span>Loading refs...</span>
-                </div>
-              )}
-              {!branchesLoading && !pickerOptions.length && (
-                <div className="eterx-work-panel-branch-empty">No refs found.</div>
-              )}
-              {pickerOptions.map((option, index) => {
-                const highlighted = index === highlightedIndex;
-                if (option.kind === 'create') {
-                  return (
-                    <button
-                      key={`create:${option.name}`}
-                      type="button"
-                      role="option"
-                      aria-selected={highlighted}
-                      data-highlighted={highlighted || undefined}
-                      className="eterx-work-panel-branch-option eterx-work-panel-branch-create"
-                      onMouseEnter={() => setHighlightedIndex(index)}
-                      onClick={() => void handleSelectPickerOption(option)}
-                    >
-                      <Plus size={14} aria-hidden="true" />
-                      <span className="eterx-work-panel-branch-create-text">
-                        Create new ref &ldquo;{option.name}&rdquo;
-                      </span>
-                    </button>
-                  );
-                }
-                const { branch, badge, disabled, disabledTitle } = option;
+            {branchesLoading && !branches.length && (
+              <div className="eterx-work-panel-branch-empty">
+                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                <span>Loading refs...</span>
+              </div>
+            )}
+            {!branchesLoading && !pickerOptions.length && (
+              <div className="eterx-work-panel-branch-empty">No refs found.</div>
+            )}
+            {pickerOptions.map((option, index) => {
+              const highlighted = index === highlightedIndex;
+              if (option.kind === 'create') {
                 return (
                   <button
-                    key={(branch.remote ? 'remote:' : 'local:') + branch.name}
+                    key={`create:${option.name}`}
                     type="button"
                     role="option"
-                    disabled={disabled}
-                    aria-selected={branch.current}
+                    aria-selected={highlighted}
                     data-highlighted={highlighted || undefined}
-                    data-current={branch.current || undefined}
-                    title={disabledTitle || branch.name}
-                    className="eterx-work-panel-branch-option"
+                    className="eterx-work-panel-branch-option eterx-work-panel-branch-create"
                     onMouseEnter={() => setHighlightedIndex(index)}
                     onClick={() => void handleSelectPickerOption(option)}
                   >
-                    <MiddleTruncatedRef value={branch.name} className="eterx-work-panel-branch-name" />
-                    {badge && <span className="eterx-work-panel-branch-badge">{badge}</span>}
+                    <Plus size={14} aria-hidden="true" />
+                    <span className="eterx-work-panel-branch-create-text">
+                      Create new ref &ldquo;{option.name}&rdquo;
+                    </span>
                   </button>
                 );
-              })}
-            </div>
-          </AdaptiveMenu>
-        )}
-      </div>
-
-      {showGitActions && (
-        <div
-          ref={actionAnchorRef}
-          role="group"
-          aria-label="Git actions"
-          className="eterx-work-panel-split-group"
-          data-open={actionsOpen || undefined}
-          data-busy={busy || undefined}
-        >
-          {busyState ? (
-            <button type="button" className="eterx-work-panel-row eterx-work-panel-split-primary" disabled>
-              <Loader2 size={15} className="animate-spin" aria-hidden="true" />
-              <span className="eterx-work-panel-label">{busyState.label}</span>
-              <ElapsedTimer startedAtMs={busyState.startedAtMs} />
-            </button>
-          ) : visibleSuccess ? (
-            <button
-              type="button"
-              className="eterx-work-panel-row eterx-work-panel-split-primary"
-              title={visibleSuccess.description || visibleSuccess.title}
-              onClick={() => {
-                if (visibleSuccess.url && typeof window !== 'undefined') {
-                  window.open(visibleSuccess.url, '_blank', 'noopener,noreferrer');
-                } else {
-                  setInlineSuccess(null);
-                }
-              }}
-            >
-              <Check size={15} className="eterx-work-panel-git-success-icon" aria-hidden="true" />
-              <span className="eterx-work-panel-label">{visibleSuccess.title}</span>
-              {visibleSuccess.url && <ExternalLink size={12} className="eterx-work-panel-git-external" aria-hidden="true" />}
-            </button>
-          ) : (
-            <Tooltip text={quickAction.disabled ? quickAction.hint : quickAction.label} side="bottom">
-              <button
-                type="button"
-                className="eterx-work-panel-row eterx-work-panel-split-primary"
-                aria-disabled={quickAction.disabled || undefined}
-                data-disabled={quickAction.disabled || undefined}
-                onClick={handleQuickActionClick}
-              >
-                <ActionIcon kind={quickAction.icon} provider={status?.provider} />
-                <span className="eterx-work-panel-label">{quickAction.label}</span>
-              </button>
-            </Tooltip>
-          )}
-
-          {!busyState && (
-            <>
-              <span className="eterx-work-panel-split-separator" aria-hidden="true" />
-              <Tooltip text="Git action options" side="bottom" disabled={actionsOpen}>
+              }
+              const { branch, badge, disabled, disabledTitle } = option;
+              return (
                 <button
+                  key={(branch.remote ? 'remote:' : 'local:') + branch.name}
                   type="button"
-                  className="eterx-work-panel-row eterx-work-panel-split-secondary"
-                  aria-label="Git action options"
-                  aria-haspopup="menu"
-                  aria-expanded={actionsOpen}
-                  aria-controls={actionsOpen ? actionMenuId : undefined}
-                  disabled={!status || (!hasAnyEnabledMenuItem && !menuItems.length)}
-                  onClick={() => {
-                    setActionError('');
-                    onOpenMenuChange(actionsOpen ? null : 'actions');
-                  }}
+                  role="option"
+                  disabled={disabled}
+                  aria-selected={branch.current}
+                  data-highlighted={highlighted || undefined}
+                  data-current={branch.current || undefined}
+                  title={disabledTitle || branch.name}
+                  className="eterx-work-panel-branch-option"
+                  onMouseEnter={() => setHighlightedIndex(index)}
+                  onClick={() => void handleSelectPickerOption(option)}
                 >
-                  <ChevronDown size={14} data-open={actionsOpen} aria-hidden="true" />
+                  <MiddleTruncatedRef value={branch.name} className="eterx-work-panel-branch-name" />
+                  {badge && <span className="eterx-work-panel-branch-badge">{badge}</span>}
                 </button>
-              </Tooltip>
-            </>
-          )}
-
-          {actionsOpen && (
-            <AdaptiveMenu
-              id={actionMenuId}
-              role="menu"
-              aria-label="Git action options"
-              className="eterx-work-panel-action-menu"
-              portalAnchorRef={actionAnchorRef}
-              menuRef={actionMenuRef}
-              preferredSide="bottom"
-              allowFlip
-              heightLimit={240}
-              matchAnchorWidth
-              onClick={event => event.stopPropagation()}
-              onKeyDown={event => {
-                if (event.key === 'Escape') {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onOpenMenuChange(null);
-                  actionAnchorRef.current?.querySelector<HTMLButtonElement>('.eterx-work-panel-split-secondary')?.focus({ preventScroll: true });
-                }
-              }}
-            >
-              {menuItems.map(item => {
-                const row = (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitem"
-                    aria-disabled={item.disabled || undefined}
-                    disabled={item.disabled}
-                    className="eterx-work-panel-action-menu-item"
-                    onClick={() => handleMenuItemClick(item)}
-                  >
-                    <ActionIcon kind={item.icon} provider={status?.provider} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-                if (item.disabled && item.disabledReason) {
-                  return (
-                    <Tooltip key={item.id} text={item.disabledReason} side="left">
-                      <span className="eterx-work-panel-action-disabled-wrap">{row}</span>
-                    </Tooltip>
-                  );
-                }
-                return row;
-              })}
-            </AdaptiveMenu>
-          )}
-        </div>
+              );
+            })}
+          </div>
+        </AdaptiveMenu>
+      )}
+    </div>
+  );
+  const actions = showGitActions && (
+    <div
+      ref={actionAnchorRef}
+      role="group"
+      aria-label="Git actions"
+      className="eterx-work-panel-split-group"
+      data-open={actionsOpen || undefined}
+      data-busy={busy || undefined}
+    >
+      {busyState ? (
+        <button type="button" className="eterx-work-panel-row eterx-work-panel-split-primary" disabled>
+          <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+          <span className="eterx-work-panel-label">{busyState.label}</span>
+          <ElapsedTimer startedAtMs={busyState.startedAtMs} />
+        </button>
+      ) : visibleSuccess ? (
+        <button
+          type="button"
+          className="eterx-work-panel-row eterx-work-panel-split-primary"
+          title={visibleSuccess.description || visibleSuccess.title}
+          onClick={() => {
+            if (visibleSuccess.url && typeof window !== 'undefined') {
+              window.open(visibleSuccess.url, '_blank', 'noopener,noreferrer');
+            } else {
+              setInlineSuccess(null);
+            }
+          }}
+        >
+          <Check size={15} className="eterx-work-panel-git-success-icon" aria-hidden="true" />
+          <span className="eterx-work-panel-label">{visibleSuccess.title}</span>
+          {visibleSuccess.url && <ExternalLink size={12} className="eterx-work-panel-git-external" aria-hidden="true" />}
+        </button>
+      ) : (
+        <Tooltip text={quickAction.disabled ? quickAction.hint : quickAction.label} side="bottom">
+          <button
+            type="button"
+            className="eterx-work-panel-row eterx-work-panel-split-primary"
+            aria-disabled={quickAction.disabled || undefined}
+            data-disabled={quickAction.disabled || undefined}
+            onClick={handleQuickActionClick}
+          >
+            <ActionIcon kind={quickAction.icon} provider={status?.provider} />
+            <span className="eterx-work-panel-label">{quickAction.label}</span>
+          </button>
+        </Tooltip>
       )}
 
+      {!busyState && (
+        <>
+          <span className="eterx-work-panel-split-separator" aria-hidden="true" />
+          <Tooltip text="Git action options" side="bottom" disabled={actionsOpen}>
+            <button
+              type="button"
+              className="eterx-work-panel-row eterx-work-panel-split-secondary"
+              aria-label="Git action options"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              aria-controls={actionsOpen ? actionMenuId : undefined}
+              disabled={!status || (!hasAnyEnabledMenuItem && !menuItems.length)}
+              onClick={() => {
+                setActionError('');
+                onOpenMenuChange(actionsOpen ? null : 'actions');
+              }}
+            >
+              <ChevronDown size={14} data-open={actionsOpen} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        </>
+      )}
+
+      {actionsOpen && (
+        <AdaptiveMenu
+          id={actionMenuId}
+          role="menu"
+          aria-label="Git action options"
+          className="eterx-work-panel-action-menu"
+          portalAnchorRef={actionAnchorRef}
+          menuRef={actionMenuRef}
+          preferredSide="bottom"
+          allowFlip
+          heightLimit={240}
+          matchAnchorWidth
+          onClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenMenuChange(null);
+              actionAnchorRef.current?.querySelector<HTMLButtonElement>('.eterx-work-panel-split-secondary')?.focus({ preventScroll: true });
+            }
+          }}
+        >
+          {menuItems.map(item => {
+            const row = (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                aria-disabled={item.disabled || undefined}
+                disabled={item.disabled}
+                className="eterx-work-panel-action-menu-item"
+                onClick={() => handleMenuItemClick(item)}
+              >
+                <ActionIcon kind={item.icon} provider={status?.provider} />
+                <span>{item.label}</span>
+              </button>
+            );
+            if (item.disabled && item.disabledReason) {
+              return (
+                <Tooltip key={item.id} text={item.disabledReason} side="left">
+                  <span className="eterx-work-panel-action-disabled-wrap">{row}</span>
+                </Tooltip>
+              );
+            }
+            return row;
+          })}
+        </AdaptiveMenu>
+      )}
+    </div>
+  );
+
+  return (
+    <>
+      {children({ branch, actions })}
       {actionError && (
         <div role="alert" className="eterx-work-panel-git-error">
           <AlertCircle size={13} aria-hidden="true" />
