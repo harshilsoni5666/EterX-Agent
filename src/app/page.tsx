@@ -1,6 +1,6 @@
 "use client";
 
-import { subscriptionCatalogPending, subscriptionModelThinking, subscriptionModelWireCapabilities, withSubscriptionModels } from '../lib/subscription-models-client';
+import { subscriptionModelLabel, subscriptionCatalogPending, subscriptionModelThinking, subscriptionModelWireCapabilities, withSubscriptionModels } from '../lib/subscription-models-client';
 import { readAgentModelPreference } from '../lib/agent-model-preferences';
 import { readModelFastRequest } from '../lib/model-fast-preferences';
 import { withFastRequestTags } from '../lib/agent/model-fast-mode';
@@ -1441,6 +1441,30 @@ const LIVE_POLL_STATUSES = new Set(['idle', 'running', 'completed', 'failed', 's
 
 export default function DeepWorkUIWrapper() {
   useImportSync();
+  useEffect(() => {
+    // Export only the public picker fields. Provider secrets stay in the desktop runtime.
+    const desktop = window as Window & { eterxRemoteCatalog?: () => unknown };
+    desktop.eterxRemoteCatalog = () => {
+      const selected = readRuntimeChatModelSelection();
+      const models = readRuntimeModelEntries().map(({ provider, modelId }) => {
+        const key = modelEntryKey(provider, modelId);
+        const capability = readRuntimeModelThinkingCapability(key);
+        const levels = getModelThinkingOptions(provider, modelId, capability).map(option =>
+          option.id === 'off' ? 'none' : option.id);
+        return {
+          key, provider, modelId,
+          label: subscriptionModelLabel(provider, modelId) || modelId,
+          isSubscription: isAccountModelProvider(provider),
+          contextWindow: resolveClientContextWindow(provider, modelId),
+          wireCapabilities: readRuntimeModelWireCapabilities(key),
+          thinking: { supported: levels.length > 0, levels,
+            defaultLevel: capability?.defaultLevel === 'off' ? 'none' : capability?.defaultLevel },
+        };
+      });
+      return { selected, models };
+    };
+    return () => { delete desktop.eterxRemoteCatalog; };
+  }, []);
   return (
     <FilePanelProvider>
       <DeepWorkUI />

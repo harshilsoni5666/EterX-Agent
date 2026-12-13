@@ -384,7 +384,14 @@ const remoteAccess = require('./remote-access')({
     if (!cookie?.value || !/^[a-zA-Z0-9_.:%-]{1,200}$/.test(cookie.value)) {
       throw new Error('Reload the desktop workspace to establish a session.');
     }
-    return { origin: url.origin, cookie: name + '=' + cookie.value };
+    const sender = mainWindow.webContents;
+    return {
+      origin: url.origin, cookie: name + '=' + cookie.value,
+      readCatalog: () => {
+        if (sender.isDestroyed() || !isTrustedRenderer(sender)) throw new Error('Desktop closed');
+        return sender.executeJavaScript('window.eterxRemoteCatalog?.()');
+      },
+    };
   },
 });
 require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: getWorkspaceWindow });

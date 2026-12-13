@@ -9,7 +9,7 @@ const methods = {
     'agents/list', 'settings/models', 'settings/agents', 'scheduled-tasks', 'live/models',
     'connectors/status', 'skills', 'code/files', 'code/browse', 'git', 'usage', 'usage/limits',
     'chat/media', 'preview']),
-  POST: new Set(['chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
+  POST: new Set(['remote/project', 'chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
     'agent/steer', 'agent/queue', 'agent/answer', 'agent/approval', 'agent/compact', 'agent/plan-mode',
     'agent/swarm-mode', 'agent/subagent-message', 'agent/proxy', 'agent/proxy-manager']),
   PUT: new Set(['chats', 'agent/approval', 'settings/agents']),
@@ -78,6 +78,13 @@ function createGateway({ config, getSession, updateDevices, channels }) {
         if (enabled && config.devices.includes(device)) return reply(res, 200, state);
         return reply(res, 401, {});
       } catch { return reply(res, 409, { error: 'Check channel configuration on the computer.' }); }
+    }
+    if (route === 'remote/models' && req.method === 'GET') {
+      const { readCatalog } = await getSession();
+      const catalog = await readCatalog();
+      if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+      if (!Array.isArray(catalog?.models)) return reply(res, 503, { error: 'The model picker is still loading on the computer.' });
+      return reply(res, 200, catalog);
     }
     if (!Object.hasOwn(methods, req.method) || !methods[req.method].has(route)) return reply(res, 404, {});
     // Forward only known paths to the current desktop runtime. Never trust client cookies or forwarding headers.
