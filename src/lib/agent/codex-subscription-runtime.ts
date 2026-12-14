@@ -30,7 +30,7 @@ export function isTrustedDesktopSubscriptionRequest(request: Request): boolean {
   return received.length === expected.length && timingSafeEqual(received, expected);
 }
 
-async function readBridgeJson(path: '/v1/models' | '/v1/connection-count', signal?: AbortSignal): Promise<unknown> {
+async function readBridgeJson(path: '/v1/models' | '/v1/catalog' | '/v1/connection-count', signal?: AbortSignal): Promise<unknown> {
   const bridge = initializeCodexBridge();
   if (!bridge || signal?.aborted) return undefined;
   const deadline = AbortSignal.timeout(2500);
@@ -53,9 +53,58 @@ async function readBridgeJson(path: '/v1/models' | '/v1/connection-count', signa
   });
 }
 
+export interface CodexSubscriptionCatalogModel {
+  id: string;
+  label: string;
+  defaultEffort: string | null;
+  efforts: string[];
+  imageInput: boolean;
+  fast?: boolean;
+}
+
+export interface CodexSubscriptionCatalog {
+  status: string;
+  catalogReady: boolean;
+  catalogError: string | null;
+  activeAccountId: string | null;
+  models: CodexSubscriptionCatalogModel[];
+}
+
 export async function readCodexSubscriptionModelIds(signal?: AbortSignal): Promise<string[]> {
   const models = await readBridgeJson('/v1/models', signal);
   return Array.isArray(models) ? models.filter(id => typeof id === 'string' && isConcreteModelId(id)) : [];
+}
+
+export async function readCodexSubscriptionCatalog(signal?: AbortSignal): Promise<CodexSubscriptionCatalog | null> {
+  const raw = await readBridgeJson('/v1/catalog', signal);
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  const models: CodexSubscriptionCatalogModel[] = Array.isArray(record.models)
+    ? record.models.flatMap((entry): CodexSubscriptionCatalogModel[] => {
+        if (!entry || typeof entry !== 'object') return [];
+        const item = entry as Record<string, unknown>;
+        const id = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!id || !isConcreteModelId(id)) return [];
+        const efforts = Array.isArray(item.efforts)
+          ? item.efforts.filter((effort): effort is string => typeof effort === 'string' && effort.trim().length > 0)
+          : [];
+        return [{
+          id,
+          label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id,
+          defaultEffort: typeof item.defaultEffort === 'string' && item.defaultEffort.trim() ? item.defaultEffort.trim() : null,
+          efforts,
+          imageInput: Boolean(item.imageInput),
+          ...(typeof item.fast === 'boolean' ? { fast: item.fast } : {}),
+        }];
+      })
+    : [];
+  return {
+    status: typeof record.status === 'string' ? record.status : 'disconnected',
+    catalogReady: Boolean(record.catalogReady),
+    catalogError: typeof record.catalogError === 'string' ? record.catalogError : null,
+    activeAccountId: typeof record.activeAccountId === 'string' ? record.activeAccountId : null,
+    models,
+  };
 }
 
 export async function readCodexConnectionCount() {

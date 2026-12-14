@@ -4,6 +4,7 @@ import { getAskUserResponseKey, isAskUserPrompt, isPendingAskUser } from './ask-
 import type { ThreadSnoozeState } from './agent/thread-snooze';
 
 export interface ChatFocusDisposition {
+  keepOpen?: boolean;
   focusSettled?: boolean;
   focusUpdatedAt?: number;
   focusWakeAt?: number | null;
@@ -27,6 +28,7 @@ export function mergeChatFocusDisposition(
     ? incoming : durable;
   const dismissedAt = Math.max(Number(durable.focusWokeDismissedAt || 0), Number(incoming.focusWokeDismissedAt || 0)) || undefined;
   return {
+    keepOpen: winner.keepOpen ?? durable.keepOpen,
     focusSettled: winner.focusSettled,
     focusUpdatedAt: winner.focusUpdatedAt,
     focusWakeAt: winner.focusWakeAt,

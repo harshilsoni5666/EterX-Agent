@@ -3526,6 +3526,7 @@ class AgentRegistry {
    */
   public getAllStatus(): Array<{
     chatId: string;
+    runId: string;
     status: string;
     startedAt: number;
     traceCount: number;
@@ -3543,6 +3544,7 @@ class AgentRegistry {
       .filter(([_, e]) => e.status === 'running' || (now - (e.completedAt || now)) < 300_000) // Show running + recently completed (5 min)
       .map(([chatId, e]) => ({
         chatId,
+        runId: e.runId,
         status: e.status,
         startedAt: e.startedAt,
         traceCount: e.traceBuffer.length,

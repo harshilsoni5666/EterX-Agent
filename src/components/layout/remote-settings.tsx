@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import * as Select from '@radix-ui/react-select';
-import { Check, ChevronRight, Cloud, ExternalLink, Globe, LoaderCircle, Network, QrCode, Smartphone, Wifi } from 'lucide-react';
+import { Check, ChevronRight, Cloud, ExternalLink, Globe, LoaderCircle, Network, QrCode, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import styles from './remote-settings.module.css';
 import panel from './settings-panel.module.css';
@@ -13,6 +13,7 @@ type State = {
   devices: { id: string; name: string; pairedAt: number; lastSeen: number }[];
   configured: boolean; online: boolean; disabling: boolean; stage: string; error: string;
   method?: string; url?: string; zones?: Zone[];
+  account?: { email: string; name?: string } | null;
   pairing?: { uri: string; expires: number } | null;
 };
 type Bridge = {
@@ -105,7 +106,7 @@ function PairPhone({ pairing, onAction }: {
 
 export function RemoteSettings() {
   const [state, setState] = useState<State>();
-  const [method, setMethod] = useState('lan');
+  const [method, setMethod] = useState('eterx-connect');
   const [address, setAddress] = useState('');
   const [token, setToken] = useState('');
   const [zones, setZones] = useState<Zone[]>([]);
@@ -147,7 +148,13 @@ export function RemoteSettings() {
     } catch (e) { setFailure(explain(e)); }
     finally { pending.current++; setBusy(''); }
   }
+  async function cancelOperation() {
+    const call = desktop()?.remoteAccess;
+    if (!call) return;
+    try { setState(await call({ action: 'cancel' })); } catch (e) { setFailure(explain(e)); }
+  }
   const network = (address ? state?.interfaces.find(n => n.address === address) : state?.interfaces[0])?.address ?? '';
+  const connectMode = method === 'eterx-connect';
   const cloud = method === 'cloudflare';
   const locked = !!busy || !!state?.stage;
   const phase = state?.online ? 2 : locked || state?.configured || zones.length ? 1 : 0;
@@ -171,19 +178,27 @@ export function RemoteSettings() {
     </ol>}
     {(failure || state?.error) && <p role="alert" className={styles.danger}>{failure || state?.error}</p>}
     {locked && <div role="status" className={styles.progress}>
-      <LoaderCircle className="animate-spin" size={16}/>{state?.stage || (busy === 'zones' ? 'Loading domains' : 'Updating remote access')}
+      <LoaderCircle className="animate-spin" size={16}/>
+      <span style={{ flex: 1 }}>{state?.stage || (busy === 'zones' ? 'Loading domains' : 'Updating remote access')}</span>
+      {state?.stage && <button type="button" onClick={() => void cancelOperation()}>Cancel</button>}
     </div>}
     {state && !state.configured && <fieldset disabled={locked} className={styles.stack}>
       <div className={styles.group}>
         {[
-          { id: 'lan', Icon: Network, title: 'Local network / VPN', text: 'Connect on the same trusted network or through your VPN.' },
+          { id: 'eterx-connect', Icon: ShieldCheck, title: 'Sign in with EterX-Connect', text: 'Sign in with Google for automatic HTTPS remote access—no Cloudflare account needed.' },
           { id: 'cloudflare', Icon: Cloud, title: 'My Cloudflare account', text: 'Connect over HTTPS with a domain managed by Cloudflare.' },
+          { id: 'lan', Icon: Network, title: 'Local network / VPN', text: 'Connect on the same trusted network or through your VPN.' },
         ].map(({ id, Icon, title, text }) => <button key={id} aria-pressed={method === id} className={styles.choice}
           onClick={() => { setMethod(id); setFailure(''); setToken(''); }}>
           <Icon size={19}/><span><strong>{title}</strong><small>{text}</small></span>{method === id && <Check size={16}/>}
         </button>)}
       </div>
-      {!cloud ? <>
+      {connectMode ? (
+        <>
+          <p>EterX will open Google sign-in in your browser, assign your private EterX-Connect HTTPS tunnel automatically, and sync with EterX Remote when signed into the same Google account.</p>
+          <p><strong>Early access:</strong> EterX-Connect is currently available to approved testers. To request access, open Help → Feedback / Bug Report from the EterX top menu and include the email address associated with your account. We’ll review your request and add approved testers.</p>
+        </>
+      ) : !cloud ? <>
         <RemoteSelect label="Network" value={network} onChange={setAddress} disabled={locked}
           placeholder={state.interfaces.length ? 'Choose a network' : 'Join a private network first'}
           options={state.interfaces.map(n => ({ ...n, value: n.address }))} />
@@ -200,27 +215,38 @@ export function RemoteSettings() {
         <p>EterX will install cloudflared on this computer and create a tunnel and DNS record in your account.</p>
       </>}
       <div className={styles.row}>
-        <button className={styles.primary} disabled={cloud ? zones.length ? !prefix.trim() : !token.trim() : !network}
-          onClick={() => cloud && !zones.length ? void act('zones', { token }) : void act('enable', { method, address: network, zone, prefix })}>
-          {cloud && !zones.length ? 'Connect Cloudflare' : cloud ? 'Set up tunnel' : 'Enable remote access'}
+        <button className={styles.primary} disabled={connectMode ? false : cloud ? zones.length ? !prefix.trim() : !token.trim() : !network}
+          onClick={() => {
+            if (connectMode) void act('enable', { method: 'eterx-connect' });
+            else if (cloud && !zones.length) void act('zones', { token });
+            else void act('enable', { method, address: network, zone, prefix });
+          }}>
+          {connectMode ? 'Sign in with EterX-Connect' : cloud && !zones.length ? 'Connect Cloudflare' : cloud ? 'Set up tunnel' : 'Enable remote access'}
         </button>
       </div>
     </fieldset>}
     {state?.configured && !locked && <>
       <div className={styles.group}>
         <div className={styles.item}>
-          {state.method === 'lan' ? <Network size={18}/> : <Cloud size={18}/>}
-          <span><strong>{state.method === 'lan' ? 'Local network / VPN' : 'Cloudflare Tunnel'}</strong><small>{state.url}</small></span>
+          {state.method === 'lan' ? <Network size={18}/> : state.method === 'eterx-connect' ? <ShieldCheck size={18}/> : <Cloud size={18}/>}
+          <span>
+            <strong>
+              {state.method === 'lan' ? 'Local network / VPN' : state.method === 'eterx-connect' ? 'EterX-Connect' : 'Cloudflare Tunnel'}
+            </strong>
+            {!!state.account?.email && <small>Signed in as {state.account.email}</small>}
+            <small>{state.url}</small>
+          </span>
           {state.online && !state.pairing && <button onClick={() => void act('pair')}><QrCode size={15}/>Pair phone</button>}
         </div>
       </div>
-      {!state.online && <div className={styles.stack}>
+      {!state.online && <div className={styles.row}>
         {state.method === 'cloudflare' && <details><summary>Replace Cloudflare token</summary>{tokenInput}</details>}
+        {state.method === 'eterx-connect' && <button onClick={() => void act('reauth')}>Sign in again</button>}
         <button onClick={() => void act('retry', { token })}>{state.disabling ? 'Retry cleanup' : 'Reconnect'}</button>
       </div>}
       {state.pairing && <PairPhone key={state.pairing.expires} pairing={state.pairing} onAction={action => void act(action)}/>}
       <h3>Paired phones</h3>
-      {!state.devices.length && <p>No phones paired yet.</p>}
+      {!state.devices.length && <p>{state.method === 'eterx-connect' ? 'Sign in with EterX-Connect on your phone to connect automatically, or tap Pair phone for QR.' : 'No phones paired yet.'}</p>}
       <div className={styles.group}>{state.devices.map(d => <div key={d.id} className={styles.item}>
         <Smartphone size={18}/><span><strong>{d.name}</strong><small>Last connected {new Date(d.lastSeen).toLocaleString()}</small></span>
         {confirm === d.id && <button onClick={() => setConfirm('')}>Cancel</button>}
@@ -228,7 +254,7 @@ export function RemoteSettings() {
           {confirm === d.id ? 'Confirm revoke' : 'Revoke'}</button>
       </div>)}</div>
       {!state.disabling && <div className={styles.stack}>
-        {confirm === 'disable' && <p>All phones will disconnect and need to pair again.{state.method === 'cloudflare' && ' EterX will delete its tunnel and DNS record.'}</p>}
+        {confirm === 'disable' && <p>All phones will disconnect and need to pair again.{(state.method === 'cloudflare' || state.method === 'eterx-connect') && ' EterX will delete its tunnel and DNS record.'}</p>}
         <div className={styles.row}>
           <button className={styles.danger} onClick={() => confirm === 'disable' ? void act('disable') : setConfirm('disable')}>
             {confirm === 'disable' ? 'Confirm disable' : 'Disable remote access'}</button>

@@ -2662,7 +2662,7 @@ export const Sidebar = React.memo<SidebarProps>(
     if (desktopPreferences.autoSettleAfterDays === null && !desktopPreferences.autoSettleOnPrMerge) return;
     const candidates = getFocusAutoSettleCandidates({
       items: focusGroups.attention.flatMap(chat => {
-        if (activeChatIds.has(chat.id)) return [];
+        if (chat.keepOpen || activeChatIds.has(chat.id)) return [];
         const detail = focusDetails.get(chat.id);
         const summary = developmentSummaries.get(chat.id);
         const prs = summary?.pullRequests ?? [];

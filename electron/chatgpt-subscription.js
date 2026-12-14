@@ -1114,6 +1114,18 @@ function createChatGptSubscription({
           .end(JSON.stringify(state().models.map(model => model.id)));
         return;
       }
+      if (request.method === 'GET' && request.url === '/v1/catalog') {
+        const snapshot = state();
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify({
+            status: snapshot.status,
+            catalogReady: Boolean(snapshot.catalogReady),
+            catalogError: snapshot.catalogError ?? null,
+            activeAccountId: snapshot.activeAccountId ?? null,
+            models: snapshot.models,
+          }));
+        return;
+      }
       if (request.method === 'GET' && request.url === '/v1/connection-count') {
         const count = (record?.profiles ?? []).filter(profile => profileStatus(profile) === 'connected').length;
         response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })

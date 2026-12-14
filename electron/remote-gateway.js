@@ -9,7 +9,7 @@ const methods = {
     'agents/list', 'settings/models', 'settings/agents', 'scheduled-tasks', 'live/models',
     'connectors/status', 'skills', 'code/files', 'code/browse', 'git', 'usage', 'usage/limits',
     'chat/media', 'preview']),
-  POST: new Set(['remote/project', 'chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
+  POST: new Set(['chats', 'chat/title', 'remote/project', 'chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
     'agent/steer', 'agent/queue', 'agent/answer', 'agent/approval', 'agent/compact', 'agent/plan-mode',
     'agent/swarm-mode', 'agent/subagent-message', 'agent/proxy', 'agent/proxy-manager']),
   PUT: new Set(['chats', 'agent/approval', 'settings/agents']),
@@ -34,30 +34,69 @@ function createGateway({ config, getSession, updateDevices, channels }) {
   const instance = secret();
   let pairing = null;
   let enabled = true;
-  async function pair(req, res) {
-    if (!pairing || !req.headers['content-type']?.startsWith('application/json')) {
-      return reply(res, 403, { error: 'Request a new code on the computer.' });
+  async function readPairBody(req, res) {
+    if (!req.headers['content-type']?.startsWith('application/json')) {
+      reply(res, 403, { error: 'Invalid pairing content type.' });
+      return null;
     }
     let body = '';
     req.setEncoding('utf8');
     for await (const chunk of req) {
       body += chunk;
-      if (body.length > 2048) return reply(res, 413, { error: 'Pairing request is too large.' });
+      if (body.length > 2048) {
+        reply(res, 413, { error: 'Pairing request is too large.' });
+        return null;
+      }
     }
-    let data;
-    try { data = JSON.parse(body); } catch { return reply(res, 400, { error: 'Invalid request.' }); }
+    try { return JSON.parse(body); } catch {
+      reply(res, 400, { error: 'Invalid request.' });
+      return null;
+    }
+  }
+
+  async function issuePairedDevice(res, rawName, connectDeviceId) {
+    const token = secret();
+    const cleanConnectId = typeof connectDeviceId === 'string' && connectDeviceId.trim()
+      ? connectDeviceId.replace(/[\x00-\x1f]/g, '').slice(0, 80)
+      : '';
+    const device = {
+      id: randomUUID(),
+      name: String(rawName || 'Phone').replace(/[\x00-\x1f]/g, '').slice(0, 48),
+      digest: hash(token).toString('hex'),
+      pairedAt: Date.now(),
+      lastSeen: Date.now(),
+      ...(cleanConnectId ? { connectDeviceId: cleanConnectId } : {}),
+    };
+    await updateDevices(devices => [
+      ...(cleanConnectId ? devices.filter(d => d.connectDeviceId !== cleanConnectId) : devices),
+      device,
+    ]);
+    if (enabled) reply(res, 201, { token, deviceId: device.id, computerId: config.id, name: os.hostname() });
+  }
+
+  async function pair(req, res) {
+    if (!pairing) return reply(res, 403, { error: 'Request a new code on the computer.' });
+    const data = await readPairBody(req, res);
+    if (!data) return;
     if (!enabled || !pairing || pairing.expires <= Date.now() || typeof data?.code !== 'string' ||
         !timingSafeEqual(hash(data.code), hash(pairing.code))) {
       return reply(res, 403, { error: 'This code is invalid, expired or already used. Scan a new one.' });
     }
     pairing = null;
-    const token = secret();
-    const device = {
-      id: randomUUID(), name: String(data.name || 'Phone').replace(/[\x00-\x1f]/g, '').slice(0, 48),
-      digest: hash(token).toString('hex'), pairedAt: Date.now(), lastSeen: Date.now(),
-    };
-    await updateDevices(devices => [...devices, device]);
-    if (enabled) reply(res, 201, { token, deviceId: device.id, computerId: config.id });
+    await issuePairedDevice(res, data.name);
+  }
+
+  async function connectPair(req, res) {
+    if (config.method !== 'eterx-connect' || !config.connectSecretDigest) {
+      return reply(res, 403, { error: 'EterX-Connect auto-pairing is not active on this computer.' });
+    }
+    const data = await readPairBody(req, res);
+    if (!data) return;
+    if (!enabled || typeof data?.secret !== 'string' || data.secret.length < 32 ||
+        !timingSafeEqual(hash(data.secret), Buffer.from(config.connectSecretDigest, 'hex'))) {
+      return reply(res, 403, { error: 'EterX-Connect device verification failed.' });
+    }
+    await issuePairedDevice(res, data.name || 'EterX Remote', data.deviceId);
   }
 
   async function handle(req, res) {
@@ -65,6 +104,7 @@ function createGateway({ config, getSession, updateDevices, channels }) {
     const route = req.url.split('?')[0].slice(5);
     if (route === 'remote/health' && req.method === 'GET') return reply(res, 200, { instance });
     if (route === 'remote/pair' && req.method === 'POST') return pair(req, res);
+    if (route === 'remote/connect-pair' && req.method === 'POST') return connectPair(req, res);
     const bearer = /^Bearer ([\w-]{43})$/.exec(req.headers.authorization || '');
     const digest = bearer && hash(bearer[1]);
     const device = digest && config.devices.find(d => timingSafeEqual(Buffer.from(d.digest, 'hex'), digest));
@@ -79,12 +119,44 @@ function createGateway({ config, getSession, updateDevices, channels }) {
         return reply(res, 401, {});
       } catch { return reply(res, 409, { error: 'Check channel configuration on the computer.' }); }
     }
+    if (route === 'remote/sidebar' && ['GET', 'PUT'].includes(req.method)) {
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const id = params.get('id');
+      const field = params.get('field');
+      const value = params.get('enabled');
+      const write = req.method === 'PUT';
+      if (write && (!id || !/^[a-zA-Z0-9_:.\-]{1,200}$/.test(id) ||
+          !['pinned-chat', 'archived-chat'].includes(field) || !['true', 'false'].includes(value))) return reply(res, 400, {});
+      const { sidebar } = await getSession();
+      if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+      const state = await sidebar(write ? { id, field, enabled: value === 'true' } : null);
+      if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+      return state ? reply(res, 200, state) : reply(res, 503, { error: 'Open the desktop sidebar and retry.' });
+    }
     if (route === 'remote/models' && req.method === 'GET') {
       const { readCatalog } = await getSession();
       const catalog = await readCatalog();
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
       if (!Array.isArray(catalog?.models)) return reply(res, 503, { error: 'The model picker is still loading on the computer.' });
       return reply(res, 200, catalog);
+    }
+    if (route === 'remote/providers' && ['GET', 'POST'].includes(req.method)) {
+      let body = null;
+      if (req.method === 'POST') {
+        if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 400, { error: 'Invalid request.' });
+        let raw = '';
+        req.setEncoding('utf8');
+        for await (const chunk of req) {
+          raw += chunk;
+          if (raw.length > 16384) return reply(res, 413, { error: 'Request body is too large.' });
+        }
+        try { body = raw ? JSON.parse(raw) : {}; } catch { return reply(res, 400, { error: 'Invalid JSON body.' }); }
+      }
+      const { providers } = await getSession();
+      if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+      const state = await providers(body);
+      if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
+      return state ? reply(res, 200, state) : reply(res, 503, { error: 'Providers are still initializing on the computer.' });
     }
     if (!Object.hasOwn(methods, req.method) || !methods[req.method].has(route)) return reply(res, 404, {});
     // Forward only known paths to the current desktop runtime. Never trust client cookies or forwarding headers.

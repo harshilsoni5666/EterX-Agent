@@ -1,0 +1,15 @@
+name = "eterx-connect"
+main = "worker.mjs"
+compatibility_date = "2025-01-01"
+
+[triggers]
+crons = ["0 */6 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "eterx-connect-db"
+database_id = "SET_BY_DEPLOY_SCRIPT"
+
+[vars]
+CONNECT_ROOT_DOMAIN = "harrsrssh.dpdns.org"
+CONNECT_BACKEND_ORIGIN = "https://connect.harrsrssh.dpdns.org"

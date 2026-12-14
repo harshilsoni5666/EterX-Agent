@@ -121,6 +121,11 @@ export function observeNativeProviderAccounts() {
   for (const provider of NATIVE_PROVIDERS) observeAccounts(provider, entry(state(), provider).saved);
 }
 
+/** Return the current persisted native-provider snapshot without probing remote endpoints. */
+export function readNativeProviderSnapshot(): NativeProviderSnapshot {
+  return buildSnapshot(state());
+}
+
 function save(runtime: Runtime, provider: NativeProvider, next: Saved) {
   const dir = directory(provider);
   mkdirSync(dir, { recursive: true, mode: 0o700 });

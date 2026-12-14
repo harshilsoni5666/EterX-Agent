@@ -387,9 +387,59 @@ const remoteAccess = require('./remote-access')({
     const sender = mainWindow.webContents;
     return {
       origin: url.origin, cookie: name + '=' + cookie.value,
-      readCatalog: () => {
+      sidebar: change => {
         if (sender.isDestroyed() || !isTrustedRenderer(sender)) throw new Error('Desktop closed');
-        return sender.executeJavaScript('window.eterxRemoteCatalog?.()');
+        return sender.executeJavaScript(`window.eterxRemoteSidebar?.(${JSON.stringify(change)})`);
+      },
+      readCatalog: async () => {
+        if (sender.isDestroyed() || !isTrustedRenderer(sender)) throw new Error('Desktop closed');
+        const catalog = await sender.executeJavaScript('window.eterxRemoteCatalog?.()');
+        if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.models)) return catalog;
+        const sub = chatGptSubscription?.state?.();
+        if (!sub || typeof sub !== 'object') return catalog;
+        const connected = sub.status === 'connected';
+        const subModels = connected && Array.isArray(sub.models) ? sub.models : [];
+        const existingCodexById = new Map(
+          catalog.models
+            .filter((entry) => entry?.provider === 'codex' && typeof entry.modelId === 'string')
+            .map((entry) => [entry.modelId, entry]),
+        );
+        const nonCodex = catalog.models.filter((entry) => entry?.provider !== 'codex');
+        const codexEntries = subModels.map((model) => {
+          const existing = existingCodexById.get(model.id);
+          const levels = Array.isArray(model.efforts)
+            ? model.efforts.filter((effort) => effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'xhigh')
+            : [];
+          const defaultLevel = levels.includes(model.defaultEffort) ? model.defaultEffort : levels[0];
+          const key = existing?.key || `codex:${model.id}`;
+          return {
+            ...(existing || {}),
+            key,
+            provider: 'codex',
+            modelId: model.id,
+            label: model.label || existing?.label || model.id,
+            isSubscription: true,
+            isDefault: Boolean(existing?.isDefault) || catalog.selected === key,
+            isFavorite: Boolean(existing?.isFavorite),
+            thinking: levels.length > 0
+              ? { supported: true, levels, ...(defaultLevel ? { defaultLevel } : {}) }
+              : { supported: false, levels: [] },
+            wireCapabilities: model.imageInput ? ['image'] : [],
+          };
+        });
+        const pending = Array.isArray(catalog.pending)
+          ? catalog.pending.filter((provider) => provider !== 'codex')
+          : [];
+        if (connected && !sub.catalogReady && subModels.length === 0) pending.push('codex');
+        return {
+          ...catalog,
+          models: [...codexEntries, ...nonCodex],
+          pending,
+        };
+      },
+      providers: body => {
+        if (sender.isDestroyed() || !isTrustedRenderer(sender)) throw new Error('Desktop closed');
+        return sender.executeJavaScript(`window.eterxRemoteProviders?.(${JSON.stringify(body ?? null)})`);
       },
     };
   },

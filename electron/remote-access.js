@@ -1,13 +1,15 @@
 'use strict';
-const { app, ipcMain, safeStorage } = require('electron');
+const { app, ipcMain, safeStorage, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const os = require('node:os');
+const { createHash, randomBytes, randomUUID } = require('node:crypto');
 const { createGateway, interfaces } = require('./remote-gateway');
 const cloud = require('./remote-cloudflare');
+const connectApi = require('./remote-connect');
 
 module.exports = function registerRemoteAccess({ getWindow, getSession, channels }) {
-  let config, gateway, child, monitor, controller, loading, pending, quitting = false;
+  let config, gateway, child, monitor, connectHeartbeat, controller, loading, pending, quitting = false;
   let stage = '', error = '', online = false;
   let writes = Promise.resolve();
   const file = () => path.join(app.getPath('userData'), 'remote-access.bin');
@@ -49,26 +51,33 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
       try { await persist(); } catch (e) { config.devices = previous; throw e; }
     });
   }
-  function stop() {
+  function stop(notifyOffline = false) {
     online = false;
     controller?.abort();
     clearInterval(monitor);
+    clearInterval(connectHeartbeat);
+    monitor = null;
+    connectHeartbeat = null;
     gateway?.close();
     gateway = null;
     const running = child;
     child = null;
     running?.kill();
+    if (notifyOffline && config?.method === 'eterx-connect' && config.sessionToken) {
+      void connectApi.offline({ sessionToken: config.sessionToken }).catch(() => {});
+    }
   }
   function status() {
     return {
       interfaces: interfaces(), stage, error, online,
       configured: !!config, method: config?.method, url: config?.url, disabling: !!config?.disabling,
+      account: config?.accountEmail ? { email: config.accountEmail, name: config.accountName || '' } : null,
       pairing: online ? gateway?.pairing : null,
       devices: (config?.devices || []).map(({ id, name, pairedAt, lastSeen }) => ({ id, name, pairedAt, lastSeen })),
     };
   }
   async function launch() {
-    stop();
+    stop(false);
     const c = config;
     controller = new AbortController();
     const { signal } = controller;
@@ -81,17 +90,32 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
     gateway = createGateway({ config: c, getSession, updateDevices, channels });
     c.port = await gateway.listen();
     signal.throwIfAborted();
-    c.url = c.method === 'lan' ? 'http://' + c.address + ':' + c.port : 'https://' + c.hostname;
-    await save();
-    if (c.method === 'cloudflare') {
+    if (c.method === 'eterx-connect') {
+      if (!c.connectSecret || !c.connectSecretDigest) {
+        c.connectSecret = randomBytes(32).toString('base64url');
+        c.connectSecretDigest = createHash('sha256').update(c.connectSecret).digest('hex');
+      }
       const executable = await cloud.connector(app.getPath('userData'), progress);
       signal.throwIfAborted();
-      if (!c.connectorToken) await cloud.provision(c, save, progress);
+      progress('Connecting EterX-Connect tunnel');
+      const provisioned = await connectApi.provision({
+        sessionToken: c.sessionToken,
+        port: c.port,
+        desktopId: c.id,
+        desktopName: os.hostname(),
+        connectSecret: c.connectSecret,
+        signal,
+      });
       signal.throwIfAborted();
+      c.tunnelId = provisioned.tunnelId;
+      c.hostname = provisioned.hostname;
+      c.url = provisioned.url;
+      c.connectorToken = provisioned.tunnelToken;
+      await save();
       progress('Starting connector');
       child = cloud.start(executable, c.connectorToken, exited => {
         if (child !== exited) return;
-        stop();
+        stop(true);
         error = 'The connector stopped. Retry to reconnect.';
       });
       progress('Checking HTTPS connection');
@@ -102,17 +126,52 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
         const up = await cloud.reachable(c.url, current.instance);
         if (gateway === current) online = up;
       }, 30000);
+      connectHeartbeat = setInterval(() => {
+        if (gateway === current && online && c.sessionToken) {
+          void connectApi.heartbeat({ sessionToken: c.sessionToken, desktopName: os.hostname() }).catch(() => {});
+        }
+      }, 600_000);
+      connectHeartbeat.unref?.();
+    } else {
+      c.url = c.method === 'lan' ? 'http://' + c.address + ':' + c.port : 'https://' + c.hostname;
+      await save();
+      if (c.method === 'cloudflare') {
+        const executable = await cloud.connector(app.getPath('userData'), progress);
+        signal.throwIfAborted();
+        if (!c.connectorToken) await cloud.provision(c, save, progress);
+        signal.throwIfAborted();
+        progress('Starting connector');
+        child = cloud.start(executable, c.connectorToken, exited => {
+          if (child !== exited) return;
+          stop(false);
+          error = 'The connector stopped. Retry to reconnect.';
+        });
+        progress('Checking HTTPS connection');
+        const current = gateway;
+        await cloud.ready(c.url, current.instance, signal);
+        signal.throwIfAborted();
+        monitor = setInterval(async () => {
+          const up = await cloud.reachable(c.url, current.instance);
+          if (gateway === current) online = up;
+        }, 30000);
+      }
     }
     signal.throwIfAborted();
     online = true;
   }
   async function disable() {
-    stop();
+    stop(false);
     if (!config) return;
     config.disabling = true;
     config.devices = [];
     await save();
-    if (config.method === 'cloudflare') await cloud.remove(config, save, progress);
+    if (config.method === 'cloudflare') {
+      await cloud.remove(config, save, progress);
+    } else if (config.method === 'eterx-connect' && config.sessionToken) {
+      progress('Removing EterX-Connect tunnel');
+      await connectApi.removeTunnel({ sessionToken: config.sessionToken }).catch(() => {});
+      await connectApi.signOut({ sessionToken: config.sessionToken }).catch(() => {});
+    }
     await fs.rm(file(), { force: true });
     config = null;
   }
@@ -120,10 +179,15 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
     if (stage || quitting) throw new Error('Please wait for the current operation.');
     error = '';
     stage = 'Preparing';
+    controller = new AbortController();
     try { await work(); }
     catch (e) {
-      stop();
-      error ||= e.code === 'EADDRINUSE' ? 'Remote port is in use. Close the other application and retry.' : e.message;
+      stop(true);
+      if (e?.name === 'AbortError' || e?.code === 'ABORT_ERR') {
+        error = '';
+      } else {
+        error ||= e.code === 'EADDRINUSE' ? 'Remote port is in use. Close the other application and retry.' : e.message;
+      }
     } finally { stage = ''; }
     return status();
   }
@@ -131,8 +195,29 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
     await load();
     const { action } = input;
     if (action === 'status') return status();
+    if (action === 'cancel' && stage && !quitting) {
+      controller?.abort();
+      pending = null;
+      gateway?.cancel();
+      return status();
+    }
     if (stage || quitting) throw new Error('Please wait for the current operation.');
     if (action === 'disable') return operation(disable);
+    if (action === 'reauth' && config?.method === 'eterx-connect') {
+      return operation(async () => {
+        progress('Sign in with Google in your browser');
+        const auth = await connectApi.signIn({
+          openExternal: url => shell.openExternal(url),
+          desktopName: os.hostname(),
+          signal: controller?.signal,
+        });
+        config.sessionToken = auth.sessionToken;
+        config.accountEmail = auth.user?.email || config.accountEmail;
+        config.accountName = auth.user?.name || config.accountName;
+        await save();
+        await launch();
+      });
+    }
     if (action === 'retry' && config) {
       if (input.token?.trim() && config.method === 'cloudflare') config.token = input.token.trim();
       return operation(config.disabling ? disable : launch);
@@ -148,6 +233,31 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
     }
     if (action === 'enable' && !config) {
       const base = { id: randomUUID(), devices: [] };
+      if (input.method === 'eterx-connect') {
+        return operation(async () => {
+          await secure();
+          progress('Sign in with Google in your browser');
+          const auth = await connectApi.signIn({
+            openExternal: url => shell.openExternal(url),
+            desktopName: os.hostname(),
+            signal: controller.signal,
+          });
+          const connectSecret = randomBytes(32).toString('base64url');
+          const connectSecretDigest = createHash('sha256').update(connectSecret).digest('hex');
+          config = {
+            ...base,
+            method: 'eterx-connect',
+            address: '127.0.0.1',
+            sessionToken: auth.sessionToken,
+            accountEmail: auth.user?.email || '',
+            accountName: auth.user?.name || '',
+            connectSecret,
+            connectSecretDigest,
+          };
+          try { await save(); } catch (e) { config = null; throw e; }
+          await launch();
+        });
+      }
       if (input.method === 'lan' && interfaces().some(i => i.address === input.address)) {
         config = { ...base, method: 'lan', address: input.address };
       } else if (input.method === 'cloudflare') {
@@ -188,7 +298,7 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
     shutdown() {
       if (quitting) return;
       quitting = true;
-      stop();
+      stop(true);
       if (config && !stage) void save().catch(() => {});
     },
   };

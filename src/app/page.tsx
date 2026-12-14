@@ -1,5 +1,11 @@
 "use client";
 
+import { formatModelName } from '../lib/agent/model-presentation';
+import { readSidebarPreferences, setSidebarEntries } from '../lib/sidebar-navigation-preferences';
+import { SUBSCRIPTION_PROVIDER_NAMES, NATIVE_PROVIDERS, NATIVE_PROVIDER_INFO } from '../lib/native-provider-contract';
+import { getDesktopSubscription } from '../lib/chatgpt-subscription-client';
+import { desktopAntigravity, readAntigravityState, requestAntigravity } from '../lib/antigravity-client';
+import { desktopNativeProvider, readNativeProviders, requestNativeProvider } from '../lib/native-provider-client';
 import { subscriptionModelLabel, subscriptionCatalogPending, subscriptionModelThinking, subscriptionModelWireCapabilities, withSubscriptionModels } from '../lib/subscription-models-client';
 import { readAgentModelPreference } from '../lib/agent-model-preferences';
 import { readModelFastRequest } from '../lib/model-fast-preferences';
@@ -1449,7 +1455,23 @@ export default function DeepWorkUIWrapper() {
   useImportSync();
   useEffect(() => {
     // Export only the public picker fields. Provider secrets stay in the desktop runtime.
-    const desktop = window as Window & { eterxRemoteCatalog?: () => unknown };
+    const desktop = window as Window & {
+      eterxRemoteCatalog?: () => unknown;
+      eterxRemoteSidebar?: (change?: { id: string; field: 'pinned-chat' | 'archived-chat'; enabled: boolean }) => unknown;
+      eterxRemoteProviders?: (req?: {
+        provider?: string;
+        action?: string;
+        accountId?: string;
+        label?: string;
+        apiKey?: string;
+        code?: string;
+      } | null) => Promise<unknown>;
+    };
+    desktop.eterxRemoteSidebar = change => {
+      if (change) setSidebarEntries(change.field, [change.id], change.enabled ? '1' : null);
+      const { pinnedChats, archivedChats } = readSidebarPreferences();
+      return { pinned: [...pinnedChats], archived: [...archivedChats] };
+    };
     desktop.eterxRemoteCatalog = () => {
       const selected = readRuntimeChatModelSelection();
       const models = readRuntimeModelEntries().map(({ provider, modelId }) => {
@@ -1459,7 +1481,7 @@ export default function DeepWorkUIWrapper() {
           option.id === 'off' ? 'none' : option.id);
         return {
           key, provider, modelId,
-          label: subscriptionModelLabel(provider, modelId) || modelId,
+          label: subscriptionModelLabel(provider, modelId) || formatModelName(modelId),
           isSubscription: isAccountModelProvider(provider),
           contextWindow: resolveClientContextWindow(provider, modelId),
           wireCapabilities: readRuntimeModelWireCapabilities(key),
@@ -1467,9 +1489,148 @@ export default function DeepWorkUIWrapper() {
             defaultLevel: capability?.defaultLevel === 'off' ? 'none' : capability?.defaultLevel },
         };
       });
-      return { selected, models };
+      const pending = Object.keys(SUBSCRIPTION_PROVIDER_NAMES).filter(subscriptionCatalogPending);
+      return { selected, models, pending };
     };
-    return () => { delete desktop.eterxRemoteCatalog; };
+    desktop.eterxRemoteProviders = async req => {
+      const electronApi = (window as Window & { electronAPI?: { openExternal?: (url: string) => Promise<unknown> } }).electronAPI;
+      const codexApi = getDesktopSubscription();
+      const antigravityAvailable = Boolean(desktopAntigravity());
+      const nativeAvailable = Boolean(desktopNativeProvider());
+      if (req?.provider && req?.action) {
+        const { provider, action, accountId, label, apiKey, code } = req;
+        if (provider === 'codex' && codexApi) {
+          if (action === 'sign-in') await codexApi.signIn(accountId);
+          else if (action === 'switch' && accountId) await codexApi.switchAccount(accountId, 'resume');
+          else if (action === 'sign-out' && accountId) await codexApi.disconnect(accountId);
+          else if (action === 'remove' && accountId) await codexApi.removeAccount(accountId);
+          else if (action === 'refresh') await codexApi.refreshModels();
+          else if (action === 'cancel') await codexApi.cancel();
+        } else if (provider === 'antigravity' && antigravityAvailable) {
+          const next = await requestAntigravity(
+            action as Parameters<typeof requestAntigravity>[0],
+            { accountId, label, code },
+          );
+          if (action === 'sign-in' && next?.authorizationUrl) {
+            void electronApi?.openExternal?.(next.authorizationUrl)?.catch(() => undefined);
+          }
+        } else if (NATIVE_PROVIDERS.includes(provider as typeof NATIVE_PROVIDERS[number]) && nativeAvailable) {
+          const typedProvider = provider as typeof NATIVE_PROVIDERS[number];
+          const snap = await requestNativeProvider({
+            provider: typedProvider,
+            action: action as Parameters<typeof requestNativeProvider>[0]['action'],
+            accountId,
+            label,
+            apiKey,
+          });
+          const url = snap?.providers[typedProvider]?.authorizationUrl;
+          if (action === 'sign-in' && url) {
+            void electronApi?.openExternal?.(url)?.catch(() => undefined);
+          }
+        }
+      }
+      const codexState = codexApi ? await codexApi.getState().catch(() => null) : null;
+      const antiState = antigravityAvailable ? (readAntigravityState() ?? await requestAntigravity('detect').catch(() => null)) : null;
+      const nativeSnap = nativeAvailable ? (readNativeProviders() ?? await requestNativeProvider({ action: 'detect' }).catch(() => null)) : null;
+
+      const providers = [
+        {
+          id: 'codex',
+          name: 'Codex',
+          installed: Boolean(codexState?.available),
+          version: null,
+          status: !codexState?.available
+            ? 'unavailable'
+            : codexState.authorizing
+              ? 'signing-in'
+              : codexState.status === 'connected'
+                ? 'connected'
+                : 'disconnected',
+          activity: codexState?.authorizing ? 'signing-in' : codexState?.accountAction ?? (codexState?.refreshing ? 'refreshing' : null),
+          authorizationUrl: null,
+          error: codexState?.error ?? codexState?.catalogError ?? null,
+          activeAccountId: codexState?.activeAccountId ?? null,
+          modelCount: codexState?.models?.length ?? 0,
+          canLinkCli: false,
+          canApiKey: false,
+          accounts: (codexState?.accounts ?? []).map(a => ({
+            id: a.id,
+            label: a.email || a.label || 'ChatGPT account',
+            email: a.email ?? null,
+            connected: a.status === 'connected',
+            status: a.status,
+          })),
+        },
+        {
+          id: 'antigravity',
+          name: 'Antigravity',
+          installed: Boolean(antiState?.version),
+          version: antiState?.version ?? null,
+          status: !antiState?.supported
+            ? 'unavailable'
+            : !antiState.version && antiState.cliChecked
+              ? 'not-installed'
+              : antiState.activity === 'signing-in'
+                ? 'signing-in'
+                : antiState.accounts?.some(a => a.connected)
+                  ? 'connected'
+                  : 'disconnected',
+          activity: antiState?.activity ?? null,
+          authorizationUrl: antiState?.authorizationUrl ?? null,
+          error: antiState?.error ?? null,
+          activeAccountId: antiState?.activeAccountId ?? null,
+          modelCount: antiState?.models?.length ?? 0,
+          canLinkCli: false,
+          canApiKey: false,
+          accounts: (antiState?.accounts ?? []).map(a => ({
+            id: a.id,
+            label: a.label,
+            email: null,
+            connected: a.connected,
+            runningTurns: a.runningTurns,
+          })),
+        },
+        ...NATIVE_PROVIDERS.map(id => {
+          const item = nativeSnap?.providers?.[id];
+          const meta = NATIVE_PROVIDER_INFO[id];
+          const isCli = id !== 'cursor';
+          const installed = !isCli || Boolean(item?.version);
+          return {
+            id,
+            name: meta.name,
+            installed,
+            version: item?.version ?? null,
+            status: !nativeAvailable
+              ? 'unavailable'
+              : !installed && item?.cliChecked
+                ? 'not-installed'
+                : item?.activity === 'sign-in'
+                  ? 'signing-in'
+                  : item?.accounts?.some(a => a.connected)
+                    ? 'connected'
+                    : 'disconnected',
+            activity: item?.activity ?? null,
+            authorizationUrl: item?.authorizationUrl ?? null,
+            error: item?.error ?? null,
+            activeAccountId: item?.activeAccountId ?? null,
+            modelCount: item?.models?.length ?? 0,
+            canLinkCli: Boolean(id === 'claude-code' && !item?.accounts?.some(a => a.linkedCli)),
+            canApiKey: Boolean(meta.apiKey),
+            accounts: (item?.accounts ?? []).map(a => ({
+              id: a.id,
+              label: a.label,
+              email: null,
+              connected: a.connected,
+              method: a.method,
+              runningTurns: a.runningTurns,
+              linkedCli: a.linkedCli,
+            })),
+          };
+        }),
+      ];
+      return { updatedAt: Date.now(), actionsSupported: true, providers };
+    };
+    return () => { delete desktop.eterxRemoteCatalog; delete desktop.eterxRemoteSidebar; delete desktop.eterxRemoteProviders; };
   }, []);
   return (
     <FilePanelProvider>
@@ -2211,6 +2372,7 @@ function DeepWorkUI() {
         titleState: chat.titleState,
         focusSettled: chat.focusSettled,
         focusUpdatedAt: chat.focusUpdatedAt,
+        keepOpen: chat.keepOpen,
         focusWakeAt: chat.focusWakeAt,
         focusWokeDismissedAt: chat.focusWokeDismissedAt,
         runLocation: chat.runLocation,
@@ -2230,6 +2392,7 @@ function DeepWorkUI() {
         && prior.titleState === chat.titleState
         && prior.focusSettled === chat.focusSettled
         && prior.focusUpdatedAt === chat.focusUpdatedAt
+        && prior.keepOpen === chat.keepOpen
         && prior.focusWakeAt === chat.focusWakeAt
         && prior.focusWokeDismissedAt === chat.focusWokeDismissedAt
         && prior.importOrigin === chat.importOrigin
@@ -7515,12 +7678,11 @@ function DeepWorkUI() {
                 Number(currentChat.updatedAt || 0),
                 Number(durableChat.updatedAt || 0),
               ),
-              ...(currentChat.summaryOnly && traceLogsRef.current.length === 0 ? { summaryOnly: true } : {}),
+              // Polling may have populated the visible feed while the summary
+              // was hydrating. Preserve those actions in the full-history merge.
+              summaryOnly: Boolean(currentChat.summaryOnly && traceLogsRef.current.length === 0),
             }
-          : currentChat;
-        if (visibleRevision.summaryOnly && visibleRevision.traceLogs !== traceLogsRef.current) {
-          visibleRevision.traceLogs = [];
-        }
+          : currentChat.summaryOnly ? { ...currentChat, traceLogs: [] } : currentChat;
         const hydratedChat = mergeConcurrentChatRevisions(durableChat, visibleRevision);
         if (workspaceSelectionsRef.current.has(chatId)) hydratedChat.workspacePath = workspaceSelectionsRef.current.get(chatId)!;
         let finalChat: ChatSession | undefined;
@@ -7537,7 +7699,7 @@ function DeepWorkUI() {
         }));
 
         if (activeChatIdRef.current === chatId) {
-          setTraceLogs(canonicalizeClientTraceLogs(hydratedChat.traceLogs || [], chatId));
+          setTraceLogs(finalChat?.traceLogs ?? canonicalizeClientTraceLogs(hydratedChat.traceLogs || [], chatId));
           setActiveWorkspacePath(hydratedChat.workspacePath || null);
           reconcileImportedChatComposer(finalChat || hydratedChat);
         }
@@ -7747,8 +7909,22 @@ function DeepWorkUI() {
       activeComposerSurfaceRef.current = 'main';
       activeChatIdRef.current = id;
       setActiveChatId(id);
+      const attached = activePollersRef.current.has(id);
+      // Summary excerpts are incomplete. A background poller can already be
+      // past the first tools, so replay that run when opening its summary.
       setTraceLogs(chat.summaryOnly ? [] : canonicalizeClientTraceLogs(chat.traceLogs || [], id));
       void hydrateChatHistory(id);
+      if (attached && chat.summaryOnly) {
+        const generation = pollGenerationRef.current.get(id);
+        const runId = pollRunIdRef.current.get(id);
+        void fetchAgentPoll(id, -1, 8000, undefined, runId, true).then(snapshot => {
+          if (activeChatIdRef.current !== id || pollGenerationRef.current.get(id) !== generation ||
+              (runId && snapshot.runId !== runId) || stoppingChatsRef.current.has(id)) return;
+          setChatLogsById(id, logs => mergeAgentPollSnapshot(logs, snapshot, id));
+        }).catch(() => catchUpPollersRef.current.get(id)?.());
+      } else if (attached) {
+        catchUpPollersRef.current.get(id)?.();
+      }
       const workspacePath = workspaceSelectionsRef.current.has(id)
         ? workspaceSelectionsRef.current.get(id)! : chat.workspacePath || null;
       setActiveWorkspacePath(workspacePath);
@@ -7785,7 +7961,9 @@ function DeepWorkUI() {
 
       if (canRecoverAgentPoll(id)) {
         const observedPollGeneration = pollGenerationRef.current.get(id) || 0;
-        fetchAgentPoll(id, -1, 5000)
+        // Opening a remotely started chat needs a fresh snapshot, independent
+        // of any older multiplexed subscription for this chat.
+        fetchAgentPoll(id, -1, 5000, undefined, undefined, true)
           .then(data => {
             const currentChat = chatsRef.current.find(candidate => candidate.id === id);
             if (!currentChat || !canRecoverAgentPoll(id, observedPollGeneration)) return;
@@ -7803,6 +7981,7 @@ function DeepWorkUI() {
                   previousLogs => mergeAgentPollSnapshot(previousLogs, data, id),
                 );
               }
+              runningChatsRef.current = new Set(runningChatsRef.current).add(id);
               setRunningChats(prev => new Set(prev).add(id));
               startPolling(id, getPollCursor(data), data.startedAt, data.runId);
             } else if (isTerminalAgentStatus(data.status)) {

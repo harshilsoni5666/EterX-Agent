@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { rejectCrossOrigin } from '../../agent/_shared';
 import { probeConnectedAntigravityUsage } from '../../../../lib/agent/antigravity/provider';
-import { refreshNativeUsageLimits } from '../../../../lib/agent/native-provider/accounts';
+import { readNativeProviderSnapshot, refreshNativeUsageLimits } from '../../../../lib/agent/native-provider/accounts';
+import { readCodexSubscriptionCatalog } from '../../../../lib/agent/codex-subscription-runtime';
 import { readLocalCodexUsageLimits } from '../../../../lib/usage/codex-limits';
 
 export const runtime = 'nodejs';
@@ -9,20 +10,33 @@ export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'no-store' };
 
 async function collectProviderLimits(force: boolean, signal: AbortSignal) {
-  const [codex, antigravity, native] = await Promise.all([
+  const [codex, codexCatalog, antigravity, native] = await Promise.all([
     readLocalCodexUsageLimits({ force, signal }).catch(() => null),
+    readCodexSubscriptionCatalog(signal).catch(() => null),
     probeConnectedAntigravityUsage(force, undefined, signal).catch(() => null),
-    (force ? refreshNativeUsageLimits(signal) : Promise.resolve(null)).catch(() => null),
+    (force ? refreshNativeUsageLimits(signal) : Promise.resolve(readNativeProviderSnapshot())).catch(() => null),
   ]);
 
   return {
     updatedAt: Date.now(),
-    codex,
+    codex: codex || codexCatalog
+      ? {
+          ...(codex ?? {}),
+          ...(codexCatalog
+            ? {
+                subscriptionStatus: codexCatalog.status,
+                catalogReady: codexCatalog.catalogReady,
+                models: codexCatalog.models,
+              }
+            : {}),
+        }
+      : null,
     antigravity: antigravity
       ? {
           activeAccountId: antigravity.activeAccountId,
           version: antigravity.version,
           accounts: antigravity.accounts,
+          models: antigravity.models,
         }
       : null,
     native: native?.providers ?? null,
