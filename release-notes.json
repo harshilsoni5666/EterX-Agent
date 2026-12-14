@@ -1,18 +1,59 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.62",
-  "summary": "Kept browser previews available through EterX window reloads, clarified queued steering status, and tightened browser tab lifecycle handling.",
+  "version": "0.1.63",
+  "summary": "Introduced one-click EterX-Connect pairing and expanded EterX Remote with live desktop catalogs, provider status, mobile settings, and activity notifications. Improved the Work Panel, browser previews, Computer Use recovery, and desktop updates.",
   "sections": [
+    {
+      "kind": "new",
+      "items": [
+        {
+          "title": "Sign in with EterX-Connect",
+          "description": "Connect EterX Agent on your computer and EterX Remote on your phone with Google sign-in. EterX automatically provisions a private HTTPS tunnel and pairs your devices, without manual domain, DNS, or QR setup."
+        },
+        {
+          "title": "Mobile settings and activity notifications",
+          "description": "Added mobile controls for Notifications, General, Appearance, Feed Layout, Keyboard, Threads, Providers, Client Storage, and About, plus live Android progress and completion alerts."
+        },
+        {
+          "title": "Desktop provider status on mobile",
+          "description": "Paired phones can now view live connection and account details for Codex, Antigravity, Claude Code, Grok Build, and Cursor."
+        },
+        {
+          "title": "More controls in the Work Panel",
+          "description": "Added movable and hideable sections, editor and project-script launchers, and usage meters, with easier access to scheduled tasks and project folders."
+        }
+      ]
+    },
     {
       "kind": "improved",
       "items": [
         {
-          "title": "Browser previews persist through workspace reloads",
-          "description": "Preserved open browser tabs and floating previews when the EterX window navigates or reloads. Previews are hidden during the transition and can be shown again when the workspace returns."
+          "title": "Keep existing remote access options",
+          "description": "Cloudflare setups with your own account and Local network / VPN pairing remain available alongside EterX-Connect."
         },
         {
-          "title": "Clear status for queued steering messages",
-          "description": "Added a visible Waiting for steer label while a queued instruction is waiting for the active agent turn to reach its next handoff."
+          "title": "Private, per-device connections",
+          "description": "Each paired phone receives its own revocable access token through a verified EterX-Connect handshake. Tunnels inactive for 14 days are cleaned up automatically."
+        },
+        {
+          "title": "Faster mobile model picker",
+          "description": "Reduced screen-opening delays, limited unnecessary store updates, and deferred background catalog refreshes until navigation settles."
+        },
+        {
+          "title": "Desktop-matched mobile feed",
+          "description": "Updated tool icons, file badges, and disclosure animations to better match the EterX Agent desktop experience."
+        },
+        {
+          "title": "More reliable browser and Computer Use workflows",
+          "description": "Made shared browser previews the default for web tasks and improved native window selection, startup, and recovery across desktop platforms."
+        },
+        {
+          "title": "More dependable desktop updates",
+          "description": "Improved restart persistence, download retries, and recovery across Windows, macOS, and Linux."
+        },
+        {
+          "title": "Clearer chat and workspace controls",
+          "description": "Refined the Work Panel, chat headers, focus behavior, usage-limit views, and composer and activity styling."
         }
       ]
     },
@@ -20,8 +61,20 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "One preview no longer closes its sibling tabs",
-          "description": "Separated workspace navigation from browser cleanup so a page reload no longer destroys every preview owned by the window. Closing one tab or stopping its navigation leaves other open previews running; crashed or closed renderers still release their browser views."
+          "title": "Mobile model lists stay current",
+          "description": "Removed hardcoded subscription-model fallbacks and chat-history scraping. Mobile now reads live Codex, Antigravity, and native-provider catalogs from the desktop, and clears stale cached entries."
+        },
+        {
+          "title": "More accurate provider usage limits",
+          "description": "Fixed stale limits after account changes and restored missing Antigravity usage information."
+        },
+        {
+          "title": "Open chats remain available",
+          "description": "Kept chats marked to stay open out of automatic focus settling and preserved active run identifiers in desktop status."
+        },
+        {
+          "title": "More reliable update retries",
+          "description": "Fixed downloads that showed 100% after an incomplete retry, overlapping Windows updates, and macOS recovery and Linux AppImage staging issues."
         }
       ]
     }
