@@ -1,3 +1,4 @@
+import fs from 'fs-extra';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { capturePlatformScreen } from './platform-screen';
@@ -38,7 +39,7 @@ export async function readPlatformScreenText(): Promise<PlatformOcrResult> {
     };
   }
 
-  const screenshot = await capturePlatformScreen('ocr', { target: 'fullscreen' });
+  const screenshot = await capturePlatformScreen('ocr', { target: 'fullscreen', keepFile: true });
   if (!screenshot) {
     return {
       available: false,
@@ -58,7 +59,7 @@ export async function readPlatformScreenText(): Promise<PlatformOcrResult> {
       .split(/\r?\n/)
       .slice(1)
       .map(line => line.split('\t'))
-      .filter(columns => columns.length >= 12 && columns[11]?.trim())
+      .filter(columns => columns.length >= 12 && columns[0] === '5' && columns[11]?.trim() && Number(columns[10]) >= 0)
       .map(columns => ({
         text: columns[11].trim(),
         left: Number(columns[6]) || 0,
@@ -76,5 +77,7 @@ export async function readPlatformScreenText(): Promise<PlatformOcrResult> {
       words: [],
       error: `OCR failed: ${String(error?.message || error).slice(0, 300)}`,
     };
+  } finally {
+    await fs.remove(screenshot.path).catch(() => {});
   }
 }

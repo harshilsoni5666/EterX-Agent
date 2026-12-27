@@ -20,7 +20,6 @@ export async function GET(req: NextRequest) {
   try {
     const tab = await browser.getReadyTab(id);
     if (req.signal.aborted) return new Response(null, { status: 204 });
-    const viewerId = addPreviewViewer(access.owner, id);
     const encoder = new TextEncoder();
     let cleanup = () => {};
     // Retain one frame while the reader is busy. A static page may never send a second one.
@@ -39,6 +38,7 @@ export async function GET(req: NextRequest) {
           if (event.type === 'closed') cleanup();
         };
         const sink: PreviewStreamSink = {
+          framesEnabled: req.nextUrl.searchParams.get('frames') !== '0',
           sendEvent,
           sendFrame(jpeg) {
             if (!active) return;
@@ -46,6 +46,7 @@ export async function GET(req: NextRequest) {
             flushFrame(controller);
           },
         };
+        const viewerId = addPreviewViewer(access.owner, id, sink);
         const unsubscribe = getPreviewManager().subscribe(event => {
           if (event.type === 'control' && event.sessionId === id) sendEvent({ type: 'control', control: event.control });
         });
@@ -64,6 +65,7 @@ export async function GET(req: NextRequest) {
           try { controller.close(); } catch {}
         };
         req.signal.addEventListener('abort', cleanup, { once: true });
+        if (req.signal.aborted) { cleanup(); return; }
         sendEvent({ type: 'ready', viewerId, session: getPreviewManager().getSession(id) ?? target.session });
         const chooser = tab.pendingChooser();
         if (chooser) sendEvent({ type: 'fileChooser', ...chooser });

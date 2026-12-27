@@ -157,7 +157,7 @@ async function refresh(target: Cache, config: NonNullable<ReturnType<typeof read
   }
 }
 
-export async function readAppPresentation(): Promise<PresentationRead> {
+export async function readAppPresentation(options?: { allowStale?: boolean }): Promise<PresentationRead> {
   const disabled = /^(?:0|false|off)$/i.test(process.env.ETERX_APP_UPDATES_ENABLED?.trim() ?? '');
   const config = disabled ? undefined : readPostHogConfig();
   if (!config) return { data: EMPTY_PRESENTATION, refreshAfterMs: 900_000, announcementsCurrent: true };
@@ -176,7 +176,9 @@ export async function readAppPresentation(): Promise<PresentationRead> {
   if (!current.pending && Date.now() >= current.refreshAt) {
     current.pending = refresh(current, config).finally(() => { current.pending = undefined; });
   }
-  await current.pending;
+  // Availability checks sit on the send/stream hot path; serve cached or
+  // disk-restored policy immediately and let PostHog refresh in the background.
+  if (!options?.allowStale) await current.pending;
   const announcementsCurrent = current.failures === 0 && current.refreshedAt > 0;
   let data = announcementsCurrent ? current.data : {
     ...EMPTY_PRESENTATION,
@@ -194,7 +196,7 @@ export async function readAppPresentation(): Promise<PresentationRead> {
 export async function providerAvailabilitySignal(value: unknown, signal?: AbortSignal) {
   const provider = providerName(value);
   if (!provider) return signal;
-  const { data } = await readAppPresentation();
+  const { data } = await readAppPresentation({ allowStale: true });
   if (data.disabledProviders.includes(provider)) throw new ProviderUnavailableError(provider);
   let controller = providerSessions.get(provider);
   if (!controller) {

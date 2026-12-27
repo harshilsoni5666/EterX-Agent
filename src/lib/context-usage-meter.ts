@@ -8,10 +8,13 @@ const providerUsageMetricsFromTrace = (usage: any) => {
   if (!usage || usage.type !== 'model_usage') return undefined;
   const measured = readModelUsage(usage);
   return {
-    cacheHitRatio: measured.cacheMeasured && measured.inputMeasured && measured.promptTokens > 0
-      ? measured.cachedTokens / measured.promptTokens : undefined,
+    scope: usage.usageScope === 'turn' ? 'turn' as const : 'request' as const,
+    cacheHitRatio: measured.cacheMeasuredInputTokens > 0 ? measured.cachedTokens / measured.cacheMeasuredInputTokens : undefined,
+    unreportedInputTokens: measured.cacheMeasured && measured.inputMeasured
+      ? Math.max(0, measured.promptTokens - measured.cacheMeasuredInputTokens) : undefined,
     cachedInputTokens: measured.cacheMeasured ? measured.cachedTokens : undefined,
-    uncachedInputTokens: measured.cacheMeasured ? measured.uncachedPromptTokens : undefined,
+    uncachedInputTokens: measured.cacheMeasured && measured.inputMeasured
+      ? Math.max(0, measured.cacheMeasuredInputTokens - measured.cachedTokens) : undefined,
     outputTokens: measured.visibleOutputTokens,
     reasoningTokens: measured.reasoningMeasured ? measured.reasoningTokens : undefined,
     cacheWriteTokens: measured.cacheWriteTokens,
@@ -318,8 +321,28 @@ export const measureContextHistory = (logs: any[]) => {
   const cacheReceipt = orderedLogs[cacheIndex];
   const followingPayload = cacheReceipt ? orderedLogs.findLast((log, index) => index > cacheIndex
     && (validPayload(log) || log.type === 'context_compaction')) : null;
-  const latestCacheUsage = contextTraceMatchesBoundary(cacheReceipt, orderedLogs.findLast(isContextTurnBoundary))
-    && (!followingPayload || sameContextRequest(cacheReceipt, followingPayload)) ? cacheReceipt : null;
+  const turnBoundary = orderedLogs.findLast(isContextTurnBoundary);
+  const sameLegacyTurn = cacheReceipt?.usageScope === 'turn' && followingPayload?.type === 'context_usage'
+    && !cacheReceipt.contextRequestId && !followingPayload.contextRequestId && cacheReceipt.runId
+    && cacheReceipt.runId === followingPayload.runId && contextMeasurementModel(cacheReceipt) === contextMeasurementModel(followingPayload);
+  const currentReceipt = contextTraceMatchesBoundary(cacheReceipt, turnBoundary)
+    && (!followingPayload || sameContextRequest(cacheReceipt, followingPayload) || sameLegacyTurn) ? cacheReceipt : null;
+  const nativeSample = latestContextUsage?.nativeCacheUsage && contextTraceMatchesBoundary(latestContextUsage, turnBoundary)
+    && (!currentReceipt || sameContextRequest(currentReceipt, latestContextUsage))
+    ? { ...latestContextUsage, type: 'model_usage', usage: latestContextUsage.nativeCacheUsage,
+      cacheDiagnostics: currentReceipt?.cacheDiagnostics,
+      usageScope: latestContextUsage.nativeCacheScope } : null;
+  // A partial SDK result can omit cache data available on the last individual
+  // model call. Keep the two scopes distinct and never bill this sample.
+  const latestCacheUsage = nativeSample && !readModelUsage(currentReceipt).cacheMeasured && readModelUsage(nativeSample).cacheMeasured
+    ? nativeSample : currentReceipt;
+  if (authoritative?.nativeContextMeasured && currentReceipt?.usageScope === 'turn'
+    && sameContextRequest(authoritative, currentReceipt)) {
+    // The SDK's final context already contains the rendered answer. A turn's
+    // cumulative input can span many calls and cannot replace this count.
+    displayTokens = Math.max(0, displayTokens - liveOutputEstimateTokens);
+    liveEstimateTokens = Math.max(0, liveEstimateTokens - liveOutputEstimateTokens);
+  }
 
   return { displayTokens, measuredContextWindow, authoritative, latestContextUsage, latestProviderUsage, latestCacheUsage,
     latestCompactionEvent, latestModelLog, latestBreakdown, providerMeasured, hasEstimatedDelta,
@@ -335,6 +358,9 @@ function contextCacheStatus(usage: any, metrics: ReturnType<typeof providerUsage
       label: `Cache hit ${formatContextUsagePercent(cacheHitRatio * 100)}`,
       detail: `${Math.round(metrics!.cachedInputTokens!).toLocaleString()} input tokens served from cache for ${subject}.`,
     };
+  }
+  if (metrics?.cachedInputTokens !== undefined && cacheHitRatio === undefined) {
+    return { label: 'Cache reported', detail: `${metrics.cachedInputTokens.toLocaleString()} cached tokens for ${subject}. The input total is unavailable.` };
   }
   if (metrics?.cacheWriteTokens) {
     return { label: 'Cache written', detail: `${metrics.cacheWriteTokens.toLocaleString()} input tokens written to cache for ${subject}.` };
@@ -359,12 +385,17 @@ export const readContextUsageMeter = (logs: any[], draft = '', selectedModel?: {
   const selectedModelKey = contextMeasurementModel(selectedModel) || contextMeasurementModel(latestModelLog);
   const measurementModelKey = contextMeasurementModel(authoritative);
   const usingPreviousModel = Boolean(selectedModelKey && authoritative && selectedModelKey !== measurementModelKey);
-  const providerMeasured = history.providerMeasured && !usingPreviousModel;
+  const nativeMeasured = authoritative?.nativeContextMeasured === true && !usingPreviousModel;
+  const providerMeasured = (history.providerMeasured || nativeMeasured) && !usingPreviousModel;
   const cachedUsage = contextMeasurementModel(latestCacheUsage) === selectedModelKey ? latestCacheUsage : null;
   const cacheMetrics = providerUsageMetricsFromTrace(cachedUsage);
   const cacheMode = String(cachedUsage?.cacheMode || (!usingPreviousModel ? latestContextUsage?.cacheMode : '') || '');
-  const cacheStatus = contextCacheStatus(cachedUsage, cacheMetrics, cacheMode, running && !usingPreviousModel,
-    latestCompactionEvent?.phase === 'compacted' && sameContextRequest(latestCompactionEvent, cachedUsage));
+  const sessionReused = cachedUsage?.cacheDiagnostics?.nativeSessionReused ?? cachedUsage?.nativeSessionReused;
+  const cacheStatus = {
+    ...contextCacheStatus(cachedUsage, cacheMetrics, cacheMode, running && !usingPreviousModel,
+      latestCompactionEvent?.phase === 'compacted' && sameContextRequest(latestCompactionEvent, cachedUsage)),
+    ...(typeof sessionReused === 'boolean' && { sessionReused }),
+  };
 
   const matchingPayload = sameContextRequest(latestProviderUsage, latestContextUsage);
   const localInputEstimate = Number(latestProviderUsage
@@ -392,10 +423,14 @@ export const readContextUsageMeter = (logs: any[], draft = '', selectedModel?: {
     : 'runtime_estimate';
   const requestEstimate = Number(latestProviderUsage?.contextEstimatedTokens
     ?? (matchingPayload ? latestContextUsage?.usedTokens : 0));
-  const providerInput = providerMeasured ? readModelUsage(latestProviderUsage).promptTokens : 0;
+  const providerInput = history.providerMeasured && !usingPreviousModel ? readModelUsage(latestProviderUsage).promptTokens : 0;
   const formatTokens = (tokens: number) => Math.round(tokens).toLocaleString('en-US');
   const measurementNote = usingPreviousModel
     ? 'Estimated from the retained context. The selected model may count it differently.'
+    : nativeMeasured
+      ? aggregateSource === 'provider_plus_live_estimate'
+        ? 'Provider-reported session context plus an estimate for new content.'
+        : 'Provider-reported session context.'
     : providerMeasured
       ? requestEstimate > 0 && Math.abs(requestEstimate - providerInput) >= Math.max(1_000, requestEstimate * 0.02)
         ? `The provider measured ${formatTokens(providerInput)} input tokens. The request estimate was ${formatTokens(requestEstimate)}.`
@@ -413,13 +448,13 @@ export const readContextUsageMeter = (logs: any[], draft = '', selectedModel?: {
     contextWindow: measuredContextWindow,
     modelContextWindow: Number(latestContextUsage?.modelContextWindow || 0) || undefined,
     requestedContextWindow: Number(latestContextUsage?.requestedContextWindow || 0) || undefined,
-    isEstimated: !providerMeasured || draftTokens > 0 || hasEstimatedDelta,
+    isEstimated: aggregateSource !== 'provider',
     aggregateSource,
     measurementNote,
     breakdownSource: breakdown ? 'serialized_payload' as const : 'unavailable' as const,
     providerMetrics: cacheMetrics,
     cacheStatus,
-    providerInputTokens: providerMeasured ? readModelUsage(latestProviderUsage).promptTokens : undefined,
+    providerInputTokens: history.providerMeasured && !usingPreviousModel ? providerInput : undefined,
     localEstimatedTokens: Number(latestContextUsage?.localEstimatedTokens || 0) || undefined,
     hasDraftEstimate: draftTokens > 0,
   };

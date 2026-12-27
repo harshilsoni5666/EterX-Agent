@@ -48,7 +48,7 @@ export function FocusFolder<T extends { id: string }>({
   }), [key]);
   React.useEffect(() => {
     if (!menuOpen) return;
-    const frame = requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('button')?.focus());
+    const frame = requestAnimationFrame(() => menu.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true }));
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !menu.current?.contains(event.target) && !anchor.current?.contains(event.target)) setMenuOpen(false);
     };
@@ -123,7 +123,7 @@ export function FocusFolder<T extends { id: string }>({
             event.preventDefault();
             const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
             const index = items.indexOf(document.activeElement as HTMLButtonElement);
-            items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+            items[(index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus({ preventScroll: true });
           }}>
           <button type="button" role="menuitem" className="eterx-sidebar-action-item" onClick={() => { closeMenu(); onCreate(); }}>
             <Plus size={14} aria-hidden="true" /> New chat

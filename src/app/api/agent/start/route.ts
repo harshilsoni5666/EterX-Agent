@@ -151,7 +151,7 @@ export async function POST(req: NextRequest) {
     const effectivePrompt = promptWithAttachmentFallback;
     const effectiveMode = isBuilderChat ? getAgentBuilderMode(safeMode) : safeMode;
 
-    await agentRegistry.waitForStoppedRunToSettle(chatId, 5000);
+    await agentRegistry.waitForStoppedRunToSettle(chatId, 2000);
 
     const result = withTelemetryScope({}, () => agentRegistry.startAgent(
       chatId,

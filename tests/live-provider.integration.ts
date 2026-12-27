@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_OPENAI_LIVE_MODEL,
   DEFAULT_DEEPGRAM_THINK_MODEL,
-  getLiveModelOptions,
   isLiveModelForProvider,
   isOpenAIRealtimeModel,
   readDeepgramGrantCredential,
@@ -17,12 +15,6 @@ import {
   parseElevenLabsAudioFormat,
 } from '../src/lib/live/provider-live';
 
-const openAiModels = getLiveModelOptions('openai-realtime').map(model => model.value);
-assert.equal(DEFAULT_OPENAI_LIVE_MODEL, 'gpt-realtime-2.1');
-assert.ok(openAiModels.includes('gpt-realtime'));
-assert.ok(openAiModels.includes('gpt-realtime-mini'));
-assert.ok(openAiModels.includes('gpt-realtime-2.1'));
-assert.ok(openAiModels.includes('gpt-realtime-2.1-mini'));
 assert.equal(isLiveModelForProvider('openai-realtime', 'gpt-realtime'), true);
 assert.equal(isLiveModelForProvider('openai-realtime', 'gpt-realtime-2025-08-28'), true);
 assert.equal(isLiveModelForProvider('openai-realtime', 'gpt-realtime-2.1'), true);

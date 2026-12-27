@@ -221,7 +221,7 @@ export function ProjectFolderPicker({
   return (
     <AdaptiveMenu
       fade
-      className={[styles.surface, styles.popover, className].filter(Boolean).join(' ')}
+      className={[styles.surface, styles.popover, 'eterx-frosted-overlay', className].filter(Boolean).join(' ')}
       data-project-picker=""
       heightLimit={360}
       minPreferredSpace={160}

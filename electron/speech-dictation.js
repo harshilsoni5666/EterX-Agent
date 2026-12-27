@@ -11,10 +11,14 @@ const { SpeechModelStore } = require('./speech-model-store');
 const { TranscribeProcess } = require('./transcribe-process');
 
 const SAMPLE_RATE = 16000;
+const FIRST_PREVIEW_SAMPLES = Math.round(SAMPLE_RATE * 1.2);
+const LARGE_FIRST_PREVIEW_SAMPLES = SAMPLE_RATE * 2;
 const PREVIEW_INTERVAL_SAMPLES = Math.round(SAMPLE_RATE * 2.4);
 const LARGE_PREVIEW_INTERVAL_SAMPLES = SAMPLE_RATE * 4;
 const MAX_WINDOW_SAMPLES = SAMPLE_RATE * 14;
-const PAUSE_SAMPLES = Math.round(SAMPLE_RATE * 0.6);
+const MAX_BUFFERED_SAMPLES = SAMPLE_RATE * 120;
+const PAUSE_SAMPLES = Math.round(SAMPLE_RATE * 0.55);
+const TAIL_SAMPLES = Math.round(SAMPLE_RATE * 0.25);
 const SPEECH_FRAME_SAMPLES = Math.round(SAMPLE_RATE * 0.03);
 const LEAD_IN_SAMPLES = Math.round(SAMPLE_RATE * 0.15);
 const MIN_AUDIO_CONTEXT = 256;
@@ -26,9 +30,8 @@ function delay(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
 
-function wavFromPcm16(samples) {
-  const pcm = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
-  const wav = Buffer.allocUnsafe(44 + pcm.length);
+function wavHeader(pcm) {
+  const wav = Buffer.allocUnsafe(44);
   wav.write('RIFF', 0);
   wav.writeUInt32LE(36 + pcm.length, 4);
   wav.write('WAVE', 8);
@@ -42,12 +45,11 @@ function wavFromPcm16(samples) {
   wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
   wav.writeUInt32LE(pcm.length, 40);
-  pcm.copy(wav, 44);
   return wav;
 }
 
 function multipartInferenceBody(samples, language, prompt) {
-  const wav = wavFromPcm16(samples);
+  const pcm = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
   // Whisper's encoder has one position per 20 ms. Leave a block of padding
   // on short clips without running its full 30-second encoder window.
   const positions = samples.length / (SAMPLE_RATE / 50);
@@ -67,7 +69,7 @@ function multipartInferenceBody(samples, language, prompt) {
     chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`));
   }
   chunks.push(Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="dictation.wav"\r\nContent-Type: audio/wav\r\n\r\n`));
-  chunks.push(wav);
+  chunks.push(wavHeader(pcm), pcm);
   chunks.push(Buffer.from(`\r\n--${boundary}--\r\n`));
   return { boundary, body: Buffer.concat(chunks) };
 }
@@ -97,10 +99,17 @@ async function serverReady(port, requestPath) {
 function hasSpeechEnergy(samples, start, end) {
   let energy = 0;
   for (let index = start; index < end; index++) {
-    const value = samples[index] / 32768;
+    const value = samples[index];
     energy += value * value;
   }
-  return energy / (end - start) >= MIN_RMS ** 2;
+  return energy >= (end - start) * (MIN_RMS * 32768) ** 2;
+}
+
+function lastAudibleSample(samples) {
+  for (let end = samples.length; end > 0; end -= SPEECH_FRAME_SAMPLES) {
+    if (hasSpeechEnergy(samples, Math.max(0, end - SPEECH_FRAME_SAMPLES), end)) return end;
+  }
+  return 0;
 }
 
 function firstSpeechSample(samples) {
@@ -252,8 +261,8 @@ class SpeechDictation {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => {
       diagnostics = (diagnostics + String(chunk || '')).slice(-4000);
-      const message = String(chunk || '').trim();
-      if (message) this.log(`[whisper.cpp] ${message.slice(0, 800)}`);
+      // logToFile is synchronous. Keep routine decoder output off the UI thread.
+      if (/\b(error|failed|fatal)\b/i.test(String(chunk))) this.log(`[whisper.cpp] ${String(chunk).trim().slice(0, 800)}`);
     });
     child.once('exit', (code, signal) => {
       if (this.server !== child) return;
@@ -285,7 +294,7 @@ class SpeechDictation {
           this.serverModel = model.id;
           return;
         }
-        await delay(250);
+        await delay(Date.now() - startedAt < 2500 ? 80 : 250);
       }
       if (this.server === child) await this.terminateServer();
     } catch (error) {
@@ -321,6 +330,10 @@ class SpeechDictation {
     if (this.closed) throw new Error('Local speech recognition is shutting down.');
     if (this.pendingStart !== request) return;
 
+    // The model is on disk. Capture the first words while the native engine
+    // loads, without ever recording through a first-time download.
+    request.acceptAudio = true;
+    this.emit(request, { type: 'capture-ready' });
     this.serverStarting = (async () => {
       await this.terminateServer();
       this.transcribe.stop();
@@ -364,7 +377,16 @@ class SpeechDictation {
       if (previous) this.emit(previous, { type: 'stopped' });
     }
     const previousStop = this.stop(null, false, null, true);
-    const request = { owner, ownerId: owner.id, sessionId, modelId: model.id, engine: model.engine, revision: 0, controller: new AbortController() };
+    const largeModel = model.engine === 'whisper.cpp' ? /^(large|medium)/.test(model.family) : model.bytes >= 1_000_000_000;
+    const previewInterval = largeModel ? LARGE_PREVIEW_INTERVAL_SAMPLES : PREVIEW_INTERVAL_SAMPLES;
+    const request = {
+      owner, ownerId: owner.id, sessionId, revision: 0, controller: new AbortController(),
+      modelId: model.id, engine: model.engine, language: modelLanguage, acceptAudio: false,
+      chunks: [], sampleCount: 0, lastVoiceEnd: 0, inference: null,
+      firstPreview: largeModel ? LARGE_FIRST_PREVIEW_SAMPLES : FIRST_PREVIEW_SAMPLES,
+      previewInterval, inferenceInterval: previewInterval,
+      committedText: '', transcript: '', cachedWindow: null, stopping: false, cancelled: false,
+    };
     this.pendingStart = request;
     await previousStop;
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
@@ -377,17 +399,10 @@ class SpeechDictation {
     }
     if (this.pendingStart !== request || owner.isDestroyed()) return { started: false, cancelled: true };
     this.pendingStart = null;
-    const largeModel = model.engine === 'whisper.cpp' ? /^(large|medium)/.test(model.family) : model.bytes >= 1_000_000_000;
-    const previewInterval = largeModel ? LARGE_PREVIEW_INTERVAL_SAMPLES : PREVIEW_INTERVAL_SAMPLES;
-    this.session = {
-      owner, ownerId: owner.id, sessionId, revision: request.revision,
-      modelId: model.id, engine: model.engine,
-      language: modelLanguage, chunks: [], sampleCount: 0,
-      samplesSinceInference: 0, inference: null, inferencePending: false,
-      previewInterval, inferenceInterval: previewInterval,
-      committedText: '', transcript: '', cachedWindow: null, stopping: false, cancelled: false,
-    };
-    this.emit(this.session, { type: 'ready' });
+    request.acceptAudio = true;
+    this.session = request;
+    this.emit(request, { type: 'ready' });
+    this.scheduleInference(request);
     return { started: true, sessionId, supported: true, engine: model.engine, model: model.id, local: true };
   }
 
@@ -399,46 +414,67 @@ class SpeechDictation {
 
   reset(owner, sessionId, revision) {
     if (!Number.isSafeInteger(revision) || revision < 0) return;
-    const pending = this.pendingStart;
-    if (pending?.ownerId === owner.id && pending.sessionId === sessionId) {
-      pending.revision = Math.max(pending.revision, revision);
-    }
-    const active = this.session?.sessionId === sessionId ? this.session : this.drainingSessions.get(sessionId);
+    const active = this.pendingStart?.sessionId === sessionId ? this.pendingStart
+      : this.session?.sessionId === sessionId ? this.session : this.drainingSessions.get(sessionId);
     if (!active || active.ownerId !== owner.id || active.sessionId !== sessionId || revision <= active.revision) return;
     active.revision = revision;
     active.chunks = [];
     active.sampleCount = 0;
-    active.samplesSinceInference = 0;
+    active.lastVoiceEnd = 0;
     active.committedText = '';
     active.transcript = '';
     active.cachedWindow = null;
-    active.inferencePending = false;
     active.inference?.controller.abort();
   }
 
   push(owner, payload, sessionId, revision) {
-    const active = this.session;
-    if (!active || active.cancelled || active.ownerId !== owner.id || active.stopping || active.sessionId !== sessionId || active.revision !== revision) return;
+    const active = this.session || this.pendingStart;
+    if (!active?.acceptAudio || active.cancelled || active.ownerId !== owner.id || active.stopping || active.sessionId !== sessionId || active.revision !== revision) return;
     if (!(payload instanceof ArrayBuffer) && !ArrayBuffer.isView(payload)) return;
-    if (payload.byteLength > SAMPLE_RATE * 2 * 5) return;
-    const bytes = payload instanceof ArrayBuffer ? Buffer.from(payload) : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
-    if (!bytes.length || bytes.length % 2 !== 0) return;
-    const copy = new Int16Array(bytes.length / 2);
-    for (let index = 0; index < copy.length; index++) copy[index] = bytes.readInt16LE(index * 2);
-    active.chunks.push(copy);
-    active.sampleCount += copy.length;
-    active.samplesSinceInference += copy.length;
-    // Keep unprocessed audio instead of silently dropping the oldest words.
-    if (active.sampleCount > SAMPLE_RATE * 120) {
-      // Stop capture and drain the queue on slower hardware instead of
-      // discarding spoken words when a large model falls behind real time.
-      active.stopping = true;
-      this.emit(active, { type: 'capture-limit', text: 'Finishing buffered dictation…' });
+    if (!payload.byteLength || payload.byteLength % 2 || payload.byteLength > SAMPLE_RATE * 2 * 5) return;
+    if (active.sampleCount >= MAX_BUFFERED_SAMPLES + SAMPLE_RATE * 5) return;
+    // Electron already cloned the worklet's PCM. Keep that allocation and
+    // copy only views into a larger or unaligned backing buffer.
+    const buffer = payload instanceof ArrayBuffer ? payload : payload.buffer;
+    const offset = payload instanceof ArrayBuffer ? 0 : payload.byteOffset;
+    const samples = buffer.byteLength === payload.byteLength
+      ? new Int16Array(buffer)
+      : new Int16Array(new Uint8Array(buffer, offset, payload.byteLength).slice().buffer);
+    const audible = lastAudibleSample(samples);
+    if (audible) active.lastVoiceEnd = active.sampleCount + audible;
+    active.chunks.push(samples);
+    active.sampleCount += samples.length;
+    if (!active.lastVoiceEnd && active.sampleCount > SAMPLE_RATE / 2) {
+      this.consumeSamples(active, active.sampleCount - LEAD_IN_SAMPLES);
       return;
     }
-    if (active.samplesSinceInference >= active.inferenceInterval) {
-      active.samplesSinceInference = 0;
+    // Leave room for the last packet while the renderer flushes the worklet.
+    if (!active.limitReached && active.sampleCount >= MAX_BUFFERED_SAMPLES) {
+      active.limitReached = true;
+      this.emit(active, { type: 'capture-limit', text: 'Finishing buffered dictation…' });
+    }
+    this.scheduleInference(active);
+  }
+
+  scheduleInference(active) {
+    if (active !== this.session || active.cancelled || active.stopping || !active.lastVoiceEnd) return;
+    const paused = active.sampleCount - active.lastVoiceEnd >= PAUSE_SAMPLES;
+    if (active.inference) {
+      // Remember a completed phrase even if the user starts the next one
+      // before this preview finishes on a slow CPU.
+      if (paused && active.inference.sampleCount >= active.lastVoiceEnd) active.inference.commitWindow = true;
+      return;
+    }
+    const covered = active.cachedWindow?.samples || 0;
+    const due = active.sampleCount - covered >= (covered ? active.inferenceInterval : active.firstPreview);
+    if (paused || active.sampleCount >= MAX_WINDOW_SAMPLES || (due && active.lastVoiceEnd > covered)) {
       void this.infer(active, false);
+    } else if (active.engine === 'whisper.cpp' && active.language === 'auto' && !this.serverHasAudioContext
+      && !active.primeStarted && active.lastVoiceEnd >= SAMPLE_RATE / 4) {
+      // Overlap the one-time language detector setup with the first phrase.
+      // No model work on permission requests or an idle microphone.
+      active.primeStarted = true;
+      void this.infer(active, false, true);
     }
   }
 
@@ -456,17 +492,20 @@ class SpeechDictation {
 
   consumeSamples(active, count) {
     active.cachedWindow = null;
+    active.lastVoiceEnd = Math.max(0, active.lastVoiceEnd - count);
     active.sampleCount -= count;
-    while (count > 0 && active.chunks.length) {
-      const chunk = active.chunks[0];
+    let consumed = 0;
+    while (count > 0 && consumed < active.chunks.length) {
+      const chunk = active.chunks[consumed];
       if (chunk.length <= count) {
         count -= chunk.length;
-        active.chunks.shift();
+        consumed++;
       } else {
-        active.chunks[0] = chunk.slice(count);
+        active.chunks[consumed] = chunk.subarray(count);
         count = 0;
       }
     }
+    if (consumed) active.chunks.splice(0, consumed);
   }
 
   async decode(samples, language, prompt, signal) {
@@ -485,39 +524,37 @@ class SpeechDictation {
     return result.text.replace(/\s+/g, ' ').trim();
   }
 
-  async infer(active, final) {
-    if (active.cancelled) return;
-    if (active.inference) {
-      active.inferencePending = true;
-      return;
-    }
+  async infer(active, final, primeOnly = false) {
+    if (active.cancelled || active.inference) return;
     const revision = active.revision;
-    const window = this.flattenedSamples(active);
-    if (!window.length || (!final && window.length < active.previewInterval)) return;
-    const capped = window.length === MAX_WINDOW_SAMPLES;
-    const samples = capped ? window.subarray(0, findWindowEnd(window)) : window;
-    const endsWithPause = samples.length >= active.previewInterval
-      && firstSpeechSample(samples.subarray(samples.length - PAUSE_SAMPLES)) === -1;
+    if (!active.sampleCount) return;
+    const capped = active.sampleCount >= MAX_WINDOW_SAMPLES;
+    const endsWithPause = active.sampleCount - active.lastVoiceEnd >= PAUSE_SAMPLES;
     const commitWindow = final || capped || endsWithPause;
-    // A stopped microphone may leave exactly the window already shown live.
-    // Commit that result without running the large model over it a second time.
-    if (active.cachedWindow?.revision === revision && active.cachedWindow.samples === samples.length) {
+    // A pause or the final flush often adds only silence to a live preview.
+    // Reuse it before allocating another window or running the model again.
+    if (active.cachedWindow?.revision === revision && active.cachedWindow.hasText && active.cachedWindow.samples >= active.lastVoiceEnd) {
       if (commitWindow) {
         active.committedText = active.transcript;
-        this.consumeSamples(active, samples.length);
-        this.emit(active, { type: final ? 'final' : 'partial', text: active.transcript });
+        this.consumeSamples(active, active.sampleCount);
+        if (final) this.emit(active, { type: 'final', text: active.transcript });
       }
       return;
     }
+    const window = this.flattenedSamples(active);
+    const samples = capped ? window.subarray(0, findWindowEnd(window)) : window;
+    const audioEnd = active.lastVoiceEnd ? Math.min(samples.length, active.lastVoiceEnd + TAIL_SAMPLES) : samples.length;
     const speechStart = firstSpeechSample(samples);
     if (samples.length < SAMPLE_RATE * 0.16 || speechStart === -1) {
-      if (commitWindow) this.consumeSamples(active, samples.length);
+      this.consumeSamples(active, commitWindow ? samples.length : Math.max(0, samples.length - LEAD_IN_SAMPLES));
+      if (capped && !final) this.scheduleInference(active);
       return;
     }
     if (final) this.emit(active, { type: 'processing' });
     const inferenceStarted = Date.now();
     const controller = new AbortController();
-    const inference = { controller, commitWindow, sampleCount: samples.length, warming: false, superseded: false };
+    const { promise: done, resolve: complete } = Promise.withResolvers();
+    const inference = { controller, done, commitWindow, sampleCount: samples.length, warming: false, superseded: false };
     active.inference = inference;
     let timedOut = false;
     const timeout = setTimeout(() => {
@@ -533,10 +570,11 @@ class SpeechDictation {
         inference.warming = false;
         if (inference.superseded) return;
       }
+      if (primeOnly) return;
       controller.signal.throwIfAborted();
       // Keep a lead-in for word starts and give language detection speech
       // near the beginning even if the user paused before speaking.
-      const audio = samples.subarray(Math.max(0, speechStart - LEAD_IN_SAMPLES));
+      const audio = samples.subarray(Math.max(0, speechStart - LEAD_IN_SAMPLES), audioEnd);
       const text = await (active.engine === 'transcribe.cpp'
         ? this.transcribe.decode(active.modelId, audio, active.language, controller.signal)
         : this.decode(audio, active.language, active.committedText, controller.signal));
@@ -544,17 +582,24 @@ class SpeechDictation {
       controller.signal.throwIfAborted();
       // Every event is a full snapshot. A revised partial replaces the current
       // window; only non-overlapping audio windows are committed permanently.
-      active.transcript = [active.committedText, text].filter(Boolean).join(' ');
-      // Reuse an in-flight result when it covers all audio at stop. If more
-      // audio arrived, retain the window so the final decode can finish words
-      // across that boundary instead of cutting the utterance in two.
-      if (commitWindow || (active.stopping && active.sampleCount === samples.length)) {
-        active.committedText = active.transcript;
-        this.consumeSamples(active, samples.length);
-      } else {
-        active.cachedWindow = { revision, samples: samples.length };
+      const previous = active.transcript;
+      if (text || !active.cachedWindow) {
+        const space = active.committedText && text && !/^[,.;:!?…。，、！？：；]/u.test(text)
+          && !(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u.test(active.committedText)
+            && /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text));
+        active.transcript = active.committedText + (space ? ' ' : '') + text;
       }
-      this.emit(active, { type: final ? 'final' : 'partial', text: active.transcript });
+      const coversSpeech = active.lastVoiceEnd <= samples.length;
+      const paused = active.sampleCount - active.lastVoiceEnd >= PAUSE_SAMPLES;
+      if (commitWindow || (text && (inference.commitWindow || (coversSpeech && (active.stopping || paused))))) {
+        active.committedText = active.transcript;
+        this.consumeSamples(active, coversSpeech ? active.sampleCount : samples.length);
+      } else {
+        active.cachedWindow = { revision, samples: samples.length, hasText: Boolean(text) };
+      }
+      if (final || active.transcript !== previous) {
+        this.emit(active, { type: final ? 'final' : 'partial', text: active.transcript });
+      }
     } catch (error) {
       if (!active.cancelled && revision === active.revision && (timedOut || !controller.signal.aborted)) {
         const message = timedOut
@@ -567,16 +612,16 @@ class SpeechDictation {
     } finally {
       clearTimeout(timeout);
       active.inference = null;
+      complete();
       // Slow CPUs should spend their time on new audio, rather than repeatedly
       // transcribing the same growing partial window on every audio interval.
-      if (!controller.signal.aborted && !inference.superseded) {
+      if (!primeOnly && !controller.signal.aborted && !inference.superseded) {
         const elapsedSamples = Math.ceil((Date.now() - inferenceStarted) / 1000 * SAMPLE_RATE);
         active.inferenceInterval = Math.max(active.previewInterval, Math.min(MAX_WINDOW_SAMPLES, elapsedSamples));
       }
-      if (active.inferencePending && !active.stopping && !active.cancelled) {
-        active.inferencePending = false;
-        void this.infer(active, false);
-      }
+      // Re-evaluate the current backlog once. A busy decoder never queues
+      // a series of obsolete previews for the same utterance.
+      this.scheduleInference(active);
     }
   }
 
@@ -608,7 +653,7 @@ class SpeechDictation {
     }
     if (active.stopPromise) return active.stopPromise;
     const decoding = active.inference;
-    if (decoding && !decoding.commitWindow && active.sampleCount > decoding.sampleCount) {
+    if (decoding && !decoding.commitWindow && active.lastVoiceEnd > decoding.sampleCount) {
       // The final decode needs the complete utterance. Keep a running warmup,
       // but cancel a preview that would only transcribe the same audio twice.
       decoding.superseded = true;
@@ -623,11 +668,12 @@ class SpeechDictation {
         active.inference?.controller.abort();
       }, FINISH_TIMEOUT_MS);
       try {
-        if (active.inference) this.emit(active, { type: 'processing' });
-        while (active.inference && !active.cancelled) await delay(50);
-        active.inferencePending = false;
+        if (decoding) {
+          this.emit(active, { type: 'processing' });
+          await decoding.done;
+        }
         while (active.sampleCount > 0 && !active.cancelled) await this.infer(active, true);
-        if (emitStopped) this.emit(active, { type: 'stopped' });
+        if (emitStopped) this.emit(active, { type: 'stopped', completed: true });
         return true;
       } finally {
         clearTimeout(timeout);

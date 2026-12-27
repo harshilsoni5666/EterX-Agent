@@ -38,7 +38,7 @@ export const LIVE_PROVIDER_OPTIONS: LiveProviderOption[] = [
     provider: 'model-voice',
     keyProvider: '',
     label: 'Any configured model',
-    description: 'Speak to any model added in Models, including local and custom providers, and run real agent tasks',
+    description: 'Speak to a model from a connected API, subscription or local server and run agent tasks',
     transport: 'model-voice',
     browserAuth: 'none',
     supportsVision: false,
@@ -96,47 +96,6 @@ export const LIVE_PROVIDER_OPTIONS: LiveProviderOption[] = [
   },
 ];
 
-export const LIVE_PROVIDER_MODELS: Record<string, LiveModelOption[]> = {
-  'model-voice': [
-    { value: 'auto', label: 'Use selected chat model', description: 'Uses the exact model selected in the chat composer' },
-  ],
-  'agent-live-convo': [
-    { value: 'auto', label: 'Auto (Latest Gemini Live Model)', tag: 'AUTO', description: 'Uses the newest compatible Live model returned by Gemini' },
-    { value: 'gemini-3.8-live', label: 'Gemini 3.8 Live', tag: 'LIVE', description: 'Native realtime audio with fixed latency' },
-    { value: 'gemini-3.8-live-extended-thinking', label: 'Gemini 3.8 Live Extended Thinking', tag: 'THINKING', description: 'Native realtime audio with configurable reasoning and asynchronous tools' },
-    { value: 'gemini-3.1-flash-live-preview', label: 'Gemini 3.1 Flash Live Preview', tag: 'LIVE', description: 'Native realtime audio and multimodal model' },
-  ],
-  'openai-realtime': [
-    { value: 'auto', label: 'Auto (GPT Realtime 2.1)', tag: 'AUTO', description: 'Uses the current OpenAI realtime model' },
-    { value: 'gpt-realtime-2.1', label: 'GPT Realtime 2.1', tag: 'REALTIME', description: 'OpenAI reasoning realtime audio model over WebRTC' },
-    { value: 'gpt-realtime-2.1-mini', label: 'GPT Realtime 2.1 Mini', tag: 'REALTIME', description: 'OpenAI lower-cost reasoning realtime audio model over WebRTC' },
-    { value: 'gpt-realtime-2', label: 'GPT Realtime 2', tag: 'REALTIME', description: 'OpenAI reasoning realtime audio model over WebRTC' },
-    { value: 'gpt-realtime', label: 'GPT Realtime', tag: 'REALTIME', description: 'OpenAI realtime audio model over WebRTC' },
-    { value: 'gpt-realtime-mini', label: 'GPT Realtime Mini', tag: 'REALTIME', description: 'OpenAI cost-efficient realtime audio model over WebRTC' },
-    { value: 'gpt-realtime-1.5', label: 'GPT Realtime 1.5', tag: 'REALTIME', description: 'OpenAI realtime audio model over WebRTC' },
-  ],
-  'grok-realtime': [
-    { value: 'auto', label: 'Auto (Grok Voice Latest)', tag: 'AUTO', description: 'Uses xAI’s recommended realtime voice model' },
-    { value: 'grok-voice-latest', label: 'Grok Voice Latest', tag: 'VOICE', description: 'xAI’s best direct WebSocket voice experience' },
-    { value: 'grok-voice-3.0', label: 'Grok Voice 3.0', tag: 'VOICE', description: 'xAI flagship speech-to-speech model' },
-  ],
-  'deepgram-voice-agent': [
-    { value: 'auto', label: 'Auto (Flux General English)', tag: 'AUTO', description: 'Uses Deepgram Flux for conversational listening' },
-    { value: 'flux-general-en', label: 'Flux General English', tag: 'LISTEN', description: 'Deepgram Flux conversational turn detection and transcription' },
-    { value: 'flux-general-multi', label: 'Flux General Multilingual', tag: 'LISTEN', description: 'Deepgram Flux multilingual conversational turn detection and transcription' },
-    { value: 'nova-3', label: 'Nova-3', tag: 'LISTEN', description: 'Deepgram Nova-3 speech recognition' },
-    { value: 'nova-2', label: 'Nova-2', tag: 'LISTEN', description: 'Deepgram Nova-2 speech recognition' },
-  ],
-  'elevenlabs-convai': [
-    { value: 'auto', label: 'Auto (Agent Configuration)', tag: 'AUTO', description: 'Uses the selected ElevenLabs agent configuration' },
-    { value: 'agent-default', label: 'Agent Default', tag: 'AGENT', description: 'The LLM, voice, and turn settings configured on the agent' },
-  ],
-};
-
-export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-3.1-flash-live-preview';
-export const DEFAULT_OPENAI_LIVE_MODEL = 'gpt-realtime-2.1';
-export const DEFAULT_XAI_LIVE_MODEL = 'grok-voice-latest';
-export const DEFAULT_DEEPGRAM_LISTEN_MODEL = 'flux-general-en';
 export const DEFAULT_DEEPGRAM_SPEAK_MODEL = 'aura-2-thalia-en';
 export const DEFAULT_DEEPGRAM_THINK_MODEL = 'gpt-5-mini';
 export const DEEPGRAM_MAX_RECONNECT_ATTEMPTS = 3;
@@ -207,11 +166,6 @@ export const getLiveProvider = (value: unknown): LiveProviderOption => {
 
 export const normalizeLiveProvider = (value: unknown): LiveProviderOption => getLiveProvider(value);
 
-export const getLiveModelOptions = (providerValue: unknown): LiveModelOption[] => {
-  const provider = getLiveProvider(providerValue);
-  return [...(LIVE_PROVIDER_MODELS[provider.value] || LIVE_PROVIDER_MODELS['agent-live-convo'])];
-};
-
 export const isLiveModelForProvider = (providerValue: unknown, modelValue: unknown): boolean => {
   const model = String(modelValue || '').trim();
   if (model === 'auto') return true;
@@ -221,12 +175,12 @@ export const isLiveModelForProvider = (providerValue: unknown, modelValue: unkno
   if (provider.provider === 'gemini') return isGeminiLiveModel(model);
   if (provider.provider === 'openai') return isOpenAIRealtimeModel(model);
   if (provider.provider === 'grok') return /^grok-voice(?:-[a-z0-9.-]+)?$/i.test(model);
-  return getLiveModelOptions(provider.value).some(option => option.value === model);
+  return provider.provider === 'elevenlabs' && model === 'agent-default';
 };
 
 export const normalizeGeminiLiveModelName = (value: unknown): string => {
-  const model = String(value || DEFAULT_GEMINI_LIVE_MODEL).trim();
-  if (!model) return `models/${DEFAULT_GEMINI_LIVE_MODEL}`;
+  const model = String(value || '').trim();
+  if (!model || model === 'auto') return '';
   return model.startsWith('models/') ? model : `models/${model}`;
 };
 

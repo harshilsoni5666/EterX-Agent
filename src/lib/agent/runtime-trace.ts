@@ -7,14 +7,31 @@ const DEFAULT_TRACE_ARCHIVES = 3;
 const MAX_PENDING_TRACE_CHARS = 4 * 1024 * 1024;
 const TRACE_WRITE_BATCH_CHARS = 256 * 1024;
 interface PendingTraceWrite { target: string; jsonLine: string; readable: string; chars: number }
-const pendingTraceWrites: PendingTraceWrite[] = [];
-let pendingTraceChars = 0;
-let traceWriteActive = false;
-let droppedTraceRecords = 0;
+type TraceWriter = {
+  pending: PendingTraceWrite[];
+  chars: number;
+  active: boolean;
+  dropped: number;
+};
+// Keep file rotation and appends serialized across API bundles and reloads.
+const traceGlobal = globalThis as typeof globalThis & { __eterxTraceWriter?: TraceWriter };
+const writer: TraceWriter = traceGlobal.__eterxTraceWriter ??= {
+  pending: [], chars: 0, active: false, dropped: 0,
+};
+
+async function appendTraceBatch(target: string, body: string): Promise<void> {
+  await rotateTraceIfNeeded(target, Buffer.byteLength(body));
+  try {
+    await fs.appendFile(target, body, 'utf8');
+  } catch (error: any) {
+    if (error?.code !== 'ENOENT') throw error;
+    await fs.ensureDir(path.dirname(target));
+    await fs.appendFile(target, body, 'utf8');
+  }
+}
 
 async function drainTraceWrites(): Promise<void> {
-  if (traceWriteActive) return;
-  traceWriteActive = true;
+  const pendingTraceWrites = writer.pending;
   try {
     while (pendingTraceWrites.length) {
       const first = pendingTraceWrites[0];
@@ -24,32 +41,29 @@ async function drainTraceWrites(): Promise<void> {
       // Rotation and writes remain serialized, but a busy group of agents
       // shares directory/stat/append work instead of adding one promise and
       // several filesystem operations per token to an unbounded queue.
-      while (pendingTraceWrites.length && pendingTraceWrites[0].target === first.target && chars < TRACE_WRITE_BATCH_CHARS) {
-        const record = pendingTraceWrites.shift()!;
-        pendingTraceChars -= record.chars;
+      let consumed = 0;
+      while (consumed < pendingTraceWrites.length && pendingTraceWrites[consumed].target === first.target && chars < TRACE_WRITE_BATCH_CHARS) {
+        const record = pendingTraceWrites[consumed++];
         chars += record.chars;
         json.push(record.jsonLine);
         if (record.readable) readable.push(record.readable);
       }
-      if (droppedTraceRecords) {
-        json.unshift(`${JSON.stringify({ ts: new Date().toISOString(), kind: 'trace_backpressure', omittedRecords: droppedTraceRecords })}\n`);
-        droppedTraceRecords = 0;
+      pendingTraceWrites.splice(0, consumed);
+      writer.chars -= chars;
+      if (writer.dropped) {
+        json.unshift(`${JSON.stringify({ ts: new Date().toISOString(), kind: 'trace_backpressure', omittedRecords: writer.dropped })}\n`);
+        writer.dropped = 0;
       }
       try {
-        await fs.ensureDir(path.dirname(first.target));
-        const jsonBody = json.join('');
-        await rotateTraceIfNeeded(first.target, Buffer.byteLength(jsonBody));
-        await fs.appendFile(first.target, jsonBody, 'utf8');
+        await appendTraceBatch(first.target, json.join(''));
         if (readable.length) {
           const readableTarget = first.target.replace(/\.jsonl$/i, '-readable.md');
-          const readableBody = readable.join('');
-          await rotateTraceIfNeeded(readableTarget, Buffer.byteLength(readableBody));
-          await fs.appendFile(readableTarget, readableBody, 'utf8');
+          await appendTraceBatch(readableTarget, readable.join(''));
         }
       } catch { /* Diagnostics must never block agent execution or its durable transcript. */ }
     }
   } finally {
-    traceWriteActive = false;
+    writer.active = false;
   }
 }
 
@@ -59,31 +73,43 @@ async function drainTraceWrites(): Promise<void> {
  * It is deliberately fire-and-forget and never affects the agent loop.
  */
 export function writeRuntimeTrace(kind: string, data: Record<string, unknown>): void {
-  if (pendingTraceChars >= MAX_PENDING_TRACE_CHARS || pendingTraceWrites.length >= 4096) {
-    droppedTraceRecords += 1;
+  if (writer.chars >= MAX_PENDING_TRACE_CHARS || writer.pending.length >= 4096) {
+    writer.dropped++;
     return;
   }
+  try {
+    enqueueTrace(kind, data);
+  } catch {
+    // A malformed diagnostic payload must not interrupt a live response.
+    writer.dropped++;
+  }
+}
+
+function enqueueTrace(kind: string, data: Record<string, unknown>) {
   const target = String(process.env.ETERX_TRACE_FILE || getEterxWorkspaceDir('logs', 'syn-live.jsonl')).trim();
   const traceData = kind === 'model_request'
-    ? process.env.ETERX_TRACE_FULL_PAYLOAD === '1' ? data : summarizeModelRequest(data)
-    : boundTraceValue(data);
+    ? redact(process.env.ETERX_TRACE_FULL_PAYLOAD === '1' ? data : summarizeModelRequest(data), false)
+    : redact(data, true);
   const record = {
     ts: new Date().toISOString(),
     kind,
-    ...redact(traceData),
+    ...traceData,
   };
   const resolvedTarget = path.resolve(target);
   const jsonLine = `${JSON.stringify(record)}\n`;
   const readable = process.env.ETERX_TRACE_READABLE === '1' ? formatReadableRecord(record) : '';
 
   const chars = jsonLine.length + readable.length;
-  if (pendingTraceChars + chars > MAX_PENDING_TRACE_CHARS) {
-    droppedTraceRecords += 1;
+  if (writer.chars + chars > MAX_PENDING_TRACE_CHARS) {
+    writer.dropped++;
     return;
   }
-  pendingTraceWrites.push({ target: resolvedTarget, jsonLine, readable, chars });
-  pendingTraceChars += chars;
-  void drainTraceWrites();
+  writer.pending.push({ target: resolvedTarget, jsonLine, readable, chars });
+  writer.chars += chars;
+  if (writer.active) return;
+  writer.active = true;
+  // Gather synchronous bursts before the first filesystem operation.
+  setImmediate(() => { void drainTraceWrites(); });
 }
 
 function summarizeModelRequest(data: Record<string, unknown>): Record<string, unknown> {
@@ -110,6 +136,7 @@ function summarizeModelRequest(data: Record<string, unknown>): Record<string, un
   const identity = Object.fromEntries(scalarKeys
     .filter(key => ['string', 'number', 'boolean'].includes(typeof data[key]))
     .map(key => [key, data[key]]));
+  const messageStats = requestStats(messages);
 
   return {
     ...identity,
@@ -118,30 +145,36 @@ function summarizeModelRequest(data: Record<string, unknown>): Record<string, un
       requestKeys: Object.keys(request).sort(),
       messageCount: messages.length,
       toolCount: tools.length || Number(data.toolCount) || 0,
-      messageTextChars: countStringChars(messages),
-      systemChars: countStringChars(system),
+      messageTextChars: messageStats.chars,
+      systemChars: requestStats(system).chars,
       toolSchemaChars: estimateJsonChars(tools),
-      attachmentParts: countAttachmentParts(messages),
+      attachmentParts: messageStats.attachments,
     },
   };
 }
 
-function countStringChars(value: unknown, seen = new WeakSet<object>()): number {
-  if (typeof value === 'string') return value.length;
-  if (!value || typeof value !== 'object' || seen.has(value as object)) return 0;
-  seen.add(value as object);
-  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + countStringChars(item, seen), 0);
-  return Object.values(value as Record<string, unknown>)
-    .reduce<number>((sum, item) => sum + countStringChars(item, seen), 0);
-}
-
-function countAttachmentParts(value: unknown, seen = new WeakSet<object>()): number {
-  if (!value || typeof value !== 'object' || seen.has(value as object)) return 0;
-  seen.add(value as object);
-  if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + countAttachmentParts(item, seen), 0);
-  const record = value as Record<string, unknown>;
-  const current = record.inlineData || record.fileData || record.image_url || record.input_audio ? 1 : 0;
-  return current + Object.values(record).reduce<number>((sum, item) => sum + countAttachmentParts(item, seen), 0);
+function requestStats(value: unknown) {
+  const seen = new WeakSet<object>();
+  const totals = { chars: 0, attachments: 0 };
+  const visit = (item: unknown) => {
+    if (typeof item === 'string') {
+      totals.chars += item.length;
+      return;
+    }
+    if (!item || typeof item !== 'object' || seen.has(item) || ArrayBuffer.isView(item)) return;
+    seen.add(item);
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child);
+      return;
+    }
+    const record = item as Record<string, unknown>;
+    if (record.inlineData || record.fileData || record.image_url || record.input_audio) totals.attachments++;
+    for (const key in record) {
+      if (Object.prototype.hasOwnProperty.call(record, key)) visit(record[key]);
+    }
+  };
+  visit(value);
+  return totals;
 }
 
 function estimateJsonChars(value: unknown): number {
@@ -150,24 +183,6 @@ function estimateJsonChars(value: unknown): number {
   } catch {
     return 0;
   }
-}
-
-function boundTraceValue(value: unknown, depth = 0): any {
-  if (typeof value === 'string') {
-    if (value.length <= 16_000) return value;
-    return `${value.slice(0, 12_000)}\n...[${value.length - 14_000} trace chars omitted]...\n${value.slice(-2_000)}`;
-  }
-  if (depth >= 10) return '[TRACE_DEPTH_LIMIT]';
-  if (Array.isArray(value)) {
-    const bounded = value.slice(0, 100).map(item => boundTraceValue(item, depth + 1));
-    if (value.length > 100) bounded.push(`[${value.length - 100} trace items omitted]`);
-    return bounded;
-  }
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>);
-    return Object.fromEntries(entries.slice(0, 120).map(([key, item]) => [key, boundTraceValue(item, depth + 1)]));
-  }
-  return value;
 }
 
 async function rotateTraceIfNeeded(target: string, incomingBytes: number): Promise<void> {
@@ -220,21 +235,35 @@ function formatReadableRecord(record: Record<string, any>): string {
   return lines.join('');
 }
 
-function redact(value: unknown): any {
+function redact(value: unknown, bounded: boolean, depth = 0): any {
   if (typeof value === 'string') {
-    return value
+    const text = bounded && value.length > 16_000
+      ? `${value.slice(0, 12_000)}\n...[${value.length - 14_000} trace chars omitted]...\n${value.slice(-2_000)}`
+      : value;
+    return text
       .replace(/(AIza[0-9A-Za-z_-]{20,})/g, '[REDACTED_GOOGLE_KEY]')
       .replace(/(sk-[A-Za-z0-9_-]{20,})/g, '[REDACTED_API_KEY]')
       .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED_TOKEN]');
   }
-  if (Array.isArray(value)) return value.map(redact);
+  if (bounded && depth >= 10) return '[TRACE_DEPTH_LIMIT]';
+  if (Array.isArray(value)) {
+    const length = bounded ? Math.min(100, value.length) : value.length;
+    const result = new Array(length);
+    for (let index = 0; index < length; index++) result[index] = redact(value[index], bounded, depth + 1);
+    if (length < value.length) result.push(`[${value.length - length} trace items omitted]`);
+    return result;
+  }
   if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
-      if (/^(?:api[-_]?key|authorization|access[-_]?token|refresh[-_]?token|secret|password|credential)$/i.test(key)) {
-        return [key, '[REDACTED_SECRET]'];
-      }
-      return [key, redact(item)];
-    }));
+    const result: Record<string, unknown> = Object.create(null);
+    let count = 0;
+    for (const key in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+      if (bounded && count++ >= 120) break;
+      result[key] = /^(?:api[-_]?key|authorization|access[-_]?token|refresh[-_]?token|secret|password|credential)$/i.test(key)
+        ? '[REDACTED_SECRET]'
+        : redact((value as Record<string, unknown>)[key], bounded, depth + 1);
+    }
+    return result;
   }
   return value;
 }

@@ -1,5 +1,6 @@
 import OpenAISDK from 'openai';
 import AnthropicSDK from '@anthropic-ai/sdk';
+import { sendCachedMessages } from './provider-prompt-cache';
 
 type FetchImplementation = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -48,8 +49,9 @@ export class Anthropic extends AnthropicSDK {
   }
 
   override fetchWithTimeout(url: RequestInfo, init: RequestInit | undefined, ms: number, controller: AbortController): Promise<Response> {
-    return ms === 0
-      ? fetchWithoutDeadline(this.fetchOverride || globalThis.fetch, url, init, controller)
-      : super.fetchWithTimeout(url, init, ms, controller);
+    const send = (options?: RequestInit) => ms === 0
+      ? fetchWithoutDeadline(this.fetchOverride || globalThis.fetch, url, options, controller)
+      : super.fetchWithTimeout(url, options, ms, controller);
+    return init && typeof url === 'string' ? sendCachedMessages(url, init, send) : send(init);
   }
 }

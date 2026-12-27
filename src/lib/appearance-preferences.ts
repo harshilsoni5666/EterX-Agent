@@ -11,14 +11,32 @@ export type DiffPalette = typeof DIFF_PALETTE_OPTIONS[number]['value'];
 
 export const UI_CONTRAST = { min: 100, max: 150, step: 5 } as const;
 
+export const DEFAULT_SEND_BUTTON_COLOR = '#346BF1';
+export const DEFAULT_STOP_BUTTON_COLOR = 'default' as const;
+
+export const COMPOSER_ACTION_SWATCHES = [
+  { name: 'Blue', value: '#346BF1' },
+  { name: 'Indigo', value: '#4F46E5' },
+  { name: 'Violet', value: '#7C3AED' },
+  { name: 'Emerald', value: '#10B981' },
+  { name: 'Amber', value: '#F59E0B' },
+  { name: 'Rose', value: '#E11D48' },
+  { name: 'Light', value: '#E5E5E5' },
+  { name: 'Charcoal', value: '#292929' },
+] as const;
+
 export type AppearancePreferences = {
   uiContrast: number;
   diffPalette: DiffPalette;
+  sendButtonColor: string;
+  stopButtonColor: string;
 };
 
 export const DEFAULT_APPEARANCE: AppearancePreferences = {
   uiContrast: UI_CONTRAST.min,
   diffPalette: 'classic',
+  sendButtonColor: DEFAULT_SEND_BUTTON_COLOR,
+  stopButtonColor: DEFAULT_STOP_BUTTON_COLOR,
 };
 
 type DiffTone = {
@@ -57,6 +75,63 @@ export function normalizeDiffPalette(value: unknown): DiffPalette {
   return DIFF_PALETTE_OPTIONS.find(option => option.value === value)?.value ?? DEFAULT_APPEARANCE.diffPalette;
 }
 
+export function normalizeHexColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const raw = value.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) return `#${raw.toUpperCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+    return `#${Array.from(raw, digit => digit + digit).join('').toUpperCase()}`;
+  }
+  return undefined;
+}
+
+export function normalizeSendButtonColor(value: unknown): string {
+  return normalizeHexColor(value) ?? DEFAULT_SEND_BUTTON_COLOR;
+}
+
+export function normalizeStopButtonColor(value: unknown): string {
+  if (value === DEFAULT_STOP_BUTTON_COLOR) return DEFAULT_STOP_BUTTON_COLOR;
+  return normalizeHexColor(value) ?? DEFAULT_STOP_BUTTON_COLOR;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ];
+}
+
+function relativeLuminance(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map(channel => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function getContrastingInk(hex: string): '#111111' | '#FFFFFF' {
+  const normalized = normalizeHexColor(hex);
+  if (!normalized) return '#FFFFFF';
+  return relativeLuminance(normalized) > 0.179 ? '#111111' : '#FFFFFF';
+}
+
+function mixHexColor(hex: string, target: '#000000' | '#FFFFFF', amount: number): string {
+  const [r1, g1, b1] = hexToRgb(hex);
+  const [r2, g2, b2] = hexToRgb(target);
+  const channel = (a: number, b: number) => Math.round(a + (b - a) * amount).toString(16).padStart(2, '0').toUpperCase();
+  return `#${channel(r1, r2)}${channel(g1, g2)}${channel(b1, b2)}`;
+}
+
+export function getButtonHoverColor(hex: string): string {
+  const normalized = normalizeHexColor(hex);
+  if (!normalized) return hex;
+  const luminance = relativeLuminance(normalized);
+  if (luminance < 0.05) return mixHexColor(normalized, '#FFFFFF', 0.14);
+  if (luminance > 0.5) return mixHexColor(normalized, '#000000', 0.08);
+  return mixHexColor(normalized, '#000000', 0.12);
+}
+
 export function normalizeAppearancePreferences(value: unknown): AppearancePreferences {
   const stored = value && typeof value === 'object' ? value as Partial<AppearancePreferences> : {};
   const contrast = typeof stored.uiContrast === 'number' && Number.isFinite(stored.uiContrast)
@@ -65,6 +140,8 @@ export function normalizeAppearancePreferences(value: unknown): AppearancePrefer
   return {
     uiContrast: Math.min(UI_CONTRAST.max, Math.max(UI_CONTRAST.min, contrast)),
     diffPalette: normalizeDiffPalette(stored.diffPalette),
+    sendButtonColor: normalizeSendButtonColor(stored.sendButtonColor),
+    stopButtonColor: normalizeStopButtonColor(stored.stopButtonColor),
   };
 }
 
@@ -72,9 +149,28 @@ export function getDiffColors(theme: ResolvedTheme, palette: DiffPalette = DEFAU
   return DIFF_COLORS[palette][theme];
 }
 
-export function appearanceVariables({ uiContrast, diffPalette }: AppearancePreferences) {
+export function appearanceVariables({
+  uiContrast,
+  diffPalette,
+  sendButtonColor,
+  stopButtonColor,
+}: AppearancePreferences) {
+  const resolvedSend = normalizeSendButtonColor(sendButtonColor);
+  const resolvedStop = normalizeStopButtonColor(stopButtonColor);
   const properties: Record<`--${string}`, string> = {
     '--ui-contrast-boost': `${uiContrast - UI_CONTRAST.min}%`,
+    '--composer-send-surface': resolvedSend,
+    '--composer-send-hover': getButtonHoverColor(resolvedSend),
+    '--composer-send-ink': getContrastingInk(resolvedSend),
+    '--composer-stop-surface': resolvedStop === DEFAULT_STOP_BUTTON_COLOR
+      ? 'var(--composer-stop-default-surface)'
+      : resolvedStop,
+    '--composer-stop-hover': resolvedStop === DEFAULT_STOP_BUTTON_COLOR
+      ? 'var(--composer-stop-default-hover)'
+      : getButtonHoverColor(resolvedStop),
+    '--composer-stop-ink': resolvedStop === DEFAULT_STOP_BUTTON_COLOR
+      ? 'var(--composer-stop-default-ink)'
+      : getContrastingInk(resolvedStop),
   };
   for (const theme of ['light', 'dark'] as const) {
     const colors = getDiffColors(theme, diffPalette);

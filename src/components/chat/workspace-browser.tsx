@@ -48,7 +48,7 @@ import {
   type BrowserHistoryItem,
 } from '../../lib/browser-history';
 import { FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
-import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
+import { previewMiniPlayerStore, useLocalServerDiscovery, usePreviewSelector } from '../../lib/preview-mini-player-store';
 import {
   PREVIEW_VIEWPORT_PRESETS,
   type PreviewColorScheme,
@@ -113,13 +113,16 @@ export function WorkspaceBrowser({
   const api = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
   const hasDesktopRuntime = Boolean(api?.workspaceBrowserCreate);
 
-  const previewSnap = usePreviewState();
+  const previewChat = usePreviewSelector(snapshot => snapshot.chatId);
+  const defaultRuntime = usePreviewSelector(snapshot => snapshot.defaultPreviewRuntime);
   const runtime: PreviewRuntime = hasDesktopRuntime &&
-    (tab.browserRuntime === 'desktop' || (!tab.browserRuntime && previewSnap.defaultPreviewRuntime !== 'server'))
+    (tab.browserRuntime === 'desktop' || (!tab.browserRuntime && defaultRuntime !== 'server'))
     ? 'desktop' : 'server';
   const serverSessionId = runtime === 'server' && tab.previewId ? tab.previewId : 'srv_' + tab.id;
-  const serverSession = previewSnap.chatId === owner ? previewSnap.sessions.find(session => session.id === serverSessionId) : undefined;
-  const servers = previewSnap.chatId === owner ? previewSnap.servers : [];
+  const serverSession = usePreviewSelector(snapshot => snapshot.chatId === owner
+    ? snapshot.sessions.find(session => session.id === serverSessionId) : undefined);
+  const serverPointer = usePreviewSelector(snapshot => snapshot.recentPointers[serverSessionId]);
+  const servers = usePreviewSelector(snapshot => snapshot.chatId === owner ? snapshot.servers : undefined);
   const viewerId = useRef<string | undefined>(undefined);
 
   const [state, setState] = useState<BrowserState>(initial);
@@ -155,16 +158,9 @@ export function WorkspaceBrowser({
     const outside = (event: PointerEvent) => {
       if (!optionsRef.current?.contains(event.target as Node)) setMoreOpen(false);
     };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setMoreOpen(false);
-      optionsRef.current?.querySelector('button')?.focus();
-    };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape);
     return () => {
       document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape);
     };
   }, [moreOpen]);
   useLayoutEffect(() => {
@@ -175,7 +171,7 @@ export function WorkspaceBrowser({
     const initialFocus = menu.querySelector('input') || menu.querySelector<HTMLElement>('button:enabled');
     initialFocus?.focus({ preventScroll: true });
   }, [moreOpen, section]);
-  useEffect(() => { if (occluded) setMoreOpen(false); }, [occluded]);
+  useEffect(() => { if (occluded || !workspaceVisible) { setMoreOpen(false); setSuggestions(false); } }, [occluded, workspaceVisible]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 3500);
@@ -186,6 +182,10 @@ export function WorkspaceBrowser({
   const [profile, setProfile] = useState('');
   const [serverOpening, setServerOpening] = useState(false);
   const [serverError, setServerError] = useState('');
+  const showingLocalServers = runtime === 'server'
+    ? !serverSession || serverSession.url === 'about:blank' || !!serverError || !!state.error
+    : !!state.error || !state.url;
+  useLocalServerDiscovery(owner, workspaceVisible && showingLocalServers);
   const [zoom, setZoom] = useState(serverSession?.zoom ?? 1);
   const [colorScheme, setColorScheme] = useState<PreviewColorScheme>(serverSession?.colorScheme ?? 'system');
   const [viewportPreset, setViewportPreset] = useState<PreviewViewportPreset>(
@@ -240,13 +240,13 @@ export function WorkspaceBrowser({
   }, [runtime, serverSession, state.zoom, state.preset, state.colorScheme]);
 
   useEffect(() => {
-    if (runtime !== 'server' || serverSession || !tab.url || tab.browserNavigation || previewSnap.chatId !== owner) return;
+    if (runtime !== 'server' || serverSession || !tab.url || tab.browserNavigation || previewChat !== owner) return;
     // Links opened in an existing browser tab carry their own navigation request.
     if (!lastURL.current) {
       lastURL.current = tab.url;
       void command('navigate', tab.url);
     }
-  }, [runtime, serverSession?.id, tab.id, tab.url, tab.browserNavigation, owner, previewSnap.chatId]);
+  }, [runtime, serverSession?.id, tab.id, tab.url, tab.browserNavigation, owner, previewChat]);
 
   // Desktop Electron WebContentsView lifecycle
   useEffect(() => {
@@ -356,6 +356,8 @@ export function WorkspaceBrowser({
     if (runtime !== 'desktop' || !ready || !workspaceVisible || !viewport.current || !api?.workspaceBrowserBounds) return;
     let disposed = false;
     let overlayVisible = false;
+    const modalSelector = 'dialog[open][aria-modal="true"]';
+    let modalOpen = Boolean(document.querySelector(modalSelector));
     let previewLoaded = false;
     let previousBounds = '';
     let captureRevision = 0;
@@ -403,7 +405,8 @@ export function WorkspaceBrowser({
         clearTimeout(previewTimer);
         setPageFrame(null);
       }
-      const blocked = !isAppVisible() || (overlay && previewLoaded);
+      // The native browser view sits above Chromium's dialog top layer.
+      const blocked = !isAppVisible() || (overlay && previewLoaded) || modalOpen;
       const rect = viewport.current?.getBoundingClientRect();
       const bounds =
         !blocked && flags.url && !flags.error && rect
@@ -425,16 +428,26 @@ export function WorkspaceBrowser({
     scheduleViewport.current = schedule;
     const resize = new ResizeObserver(schedule);
     resize.observe(viewport.current);
+    const hasDialogElement = (node: Node) =>
+      node instanceof Element && (node.tagName === 'DIALOG' || node.getElementsByTagName('dialog').length > 0);
     const mutations = new MutationObserver((records) => {
-      if (
-        records.some((record) =>
-          [...record.addedNodes, ...record.removedNodes].some(
-            (node) =>
-              node instanceof HTMLElement &&
-              (node.matches('[role="dialog"], [aria-modal="true"]') || node.querySelector('[role="dialog"], [aria-modal="true"]')),
-          ),
-        )
-      ) {
+      let relevant = false;
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (hasDialogElement(node)) { relevant = true; break; }
+        }
+        if (relevant) break;
+        if (modalOpen) {
+          for (const node of record.removedNodes) {
+            if (hasDialogElement(node)) { relevant = true; break; }
+          }
+          if (relevant) break;
+        }
+      }
+      if (!relevant) return;
+      const nextModalOpen = Boolean(document.querySelector(modalSelector));
+      if (nextModalOpen !== modalOpen) {
+        modalOpen = nextModalOpen;
         schedule();
       }
     });
@@ -749,6 +762,7 @@ export function WorkspaceBrowser({
             onBlur={() => setSuggestions(false)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
+                if (suggestions) { event.preventDefault(); event.stopPropagation(); }
                 setSuggestions(false);
                 setSelectedSuggestion(-1);
               } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -838,7 +852,14 @@ export function WorkspaceBrowser({
           </button>
         </Tooltip>
 
-        <div ref={optionsRef} className="relative">
+        <div ref={optionsRef} className="relative" onKeyDown={event => {
+          if (event.key === 'Escape' && moreOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            setMoreOpen(false);
+            optionsRef.current?.querySelector('button')?.focus();
+          }
+        }}>
           <Tooltip side="top" text="Browser options" disabled={moreOpen}>
             <button
               type="button"
@@ -951,7 +972,14 @@ export function WorkspaceBrowser({
         {(state.loading || serverOpening) && <div className="eterx-workspace-loading-line" />}
       </form>
 
-      {findOpen && <form className="eterx-preview-find" onSubmit={event => {
+      {findOpen && <form className="eterx-preview-find" onKeyDown={event => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setFindOpen(false);
+          if (runtime === 'desktop') void command('clearFind');
+        }
+      }} onSubmit={event => {
         event.preventDefault();
         if (findText) void command('find', findText);
       }}>
@@ -975,11 +1003,11 @@ export function WorkspaceBrowser({
         {runtime === 'server' ? (
           serverSession && serverSession.url !== 'about:blank' && !serverError && !state.error ? (
             <ServerBrowserSurface key={serverSessionId} previewId={serverSessionId} viewport={serverSession.viewport}
-              control={serverSession.control} pointer={previewSnap.recentPointers[serverSessionId] || serverSession.lastPointer}
+              control={serverSession.control} pointer={serverPointer || serverSession.lastPointer}
               onViewerChange={id => { viewerId.current = id; }}
               annotating={pickingElement} onAnnotation={selection => void annotateRegion(selection)} />
           ) : (
-            <PreviewEmptyState ready={ready && !serverOpening} error={serverError || state.error} servers={servers}
+            <PreviewEmptyState ready={ready && !serverOpening} error={serverError || state.error} servers={servers ?? []}
               history={history} onOpenUrl={url => navigate(url)} onStopServer={server => void handleStopLocalServer(server)}
               onRetry={() => navigate(lastRequestedUrl.current || value || tab.url)} />
           )
@@ -999,7 +1027,7 @@ export function WorkspaceBrowser({
               <PreviewEmptyState
                 ready={ready}
                 error={state.error}
-                servers={servers}
+                servers={servers ?? []}
                 history={history}
                 onOpenUrl={(url) => navigate(url)}
                 onStopServer={server => void handleStopLocalServer(server)}

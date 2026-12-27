@@ -11,6 +11,7 @@ import { useAntigravity } from '../../lib/antigravity-client';
 import { useChatGptSubscription } from '../../lib/chatgpt-subscription-client';
 import { setModelFavorite, useModelFavorites } from '../../lib/model-favorites';
 import { useNativeProviders } from '../../lib/native-provider-client';
+import { useModelCatalogPending } from '../../lib/model-catalog-client';
 import { isNativeProvider, NATIVE_PROVIDERS, type SubscriptionProvider } from '../../lib/native-provider-contract';
 import { subscriptionCatalogPending } from '../../lib/subscription-models-client';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
@@ -39,7 +40,6 @@ type ChatModelPickerProps<Model extends PickerModel> = {
   anchorRef: RefObject<HTMLDivElement | null>;
   openBelow: boolean;
   models: Model[];
-  loading: boolean;
   permission?: ComposerPermissionState;
   onOpenApiSettings?: () => void;
   onOpenSubscriptionSettings?: (provider: SubscriptionProvider) => void;
@@ -141,7 +141,7 @@ function ProviderTooltip({ label, detail, visible, children }: {
 }
 
 export function ChatModelPicker<Model extends PickerModel>({
-  id, anchorRef, openBelow, models, loading, permission, onOpenApiSettings, onOpenSubscriptionSettings,
+  id, anchorRef, openBelow, models, permission, onOpenApiSettings, onOpenSubscriptionSettings,
   selectedModel, browsedViews, onBrowseView, scrollPositions,
   providerLabels, getThinkingOptions, getThinkingLevel, getFastMode,
   onSelectModel, onSelectThinking, onChangeFastMode, onClose,
@@ -166,7 +166,7 @@ export function ChatModelPicker<Model extends PickerModel>({
 
   const catalog = useMemo(() => groupModelsByProvider(models), [models]);
   const catalogProviders = useMemo(() => new Set(catalog.map(item => item.provider)), [catalog]);
-  const providerConnected = (provider: MainAgentProvider) => {
+  const providerConnected = useCallback((provider: MainAgentProvider) => {
     if (provider === 'codex' && codex) return codex.available && codex.status === 'connected';
     if (provider === 'antigravity' && antigravity) return antigravity.supported && antigravity.connected;
     if (isNativeProvider(provider)) {
@@ -177,9 +177,10 @@ export function ChatModelPicker<Model extends PickerModel>({
       }
     }
     return catalogProviders.has(provider);
-  };
+  }, [antigravity, catalogProviders, codex, native]);
   const getSetupHint = (provider: MainAgentProvider) => {
-    if (!isAccountModelProvider(provider)) return loading ? 'Checking for models…' : 'Configure this provider in API settings.';
+    if (!isAccountModelProvider(provider)) return provider === activeView && loading
+      ? 'Checking for models…' : 'Configure this provider in API settings.';
     if (provider === 'codex') return codex?.status === 'consent-required'
       ? 'Finish connecting your ChatGPT account in Settings.' : 'Connect your ChatGPT account in Settings.';
     if (provider === 'cursor') return 'Connect your Cursor account in Settings.';
@@ -194,24 +195,42 @@ export function ChatModelPicker<Model extends PickerModel>({
     return 'Connect an account in Settings to load models.';
   };
   const subscriptionSource = source === 'subscription';
-  const providers: readonly MainAgentProvider[] = subscriptionSource ? SUBSCRIPTION_PROVIDERS
-    : [...MODEL_PROVIDER_ORDER].sort((left, right) => Number(catalogProviders.has(right)) - Number(catalogProviders.has(left)));
-  const groups = catalog.filter(item => isAccountModelProvider(item.provider) === subscriptionSource && providerConnected(item.provider));
+  const providers: readonly MainAgentProvider[] = useMemo(
+    () => subscriptionSource
+      ? SUBSCRIPTION_PROVIDERS
+      : [...MODEL_PROVIDER_ORDER].sort((left, right) => Number(catalogProviders.has(right)) - Number(catalogProviders.has(left))),
+    [catalogProviders, subscriptionSource],
+  );
+  const groups = useMemo(
+    () => catalog.filter(item => isAccountModelProvider(item.provider) === subscriptionSource && providerConnected(item.provider)),
+    [catalog, providerConnected, subscriptionSource],
+  );
   const modelNames = useMemo(() => getModelPickerNames(models), [models]);
   const query = search.trim();
-  const matchingGroups = query ? filterModelGroups(groups, query, providerLabels) : [];
-  const matchCount = matchingGroups.reduce((count, item) => count + item.models.length, 0);
+  const matchingGroups = useMemo(
+    () => (query ? filterModelGroups(groups, query, providerLabels) : []),
+    [groups, providerLabels, query],
+  );
+  const matchCount = useMemo(
+    () => matchingGroups.reduce((count, item) => count + item.models.length, 0),
+    [matchingGroups],
+  );
   const browsedView = browsedViews[source];
   const activeView = browsedView === 'favorites' || (browsedView && providers.includes(browsedView)) ? browsedView
     : groups.find(item => item.provider === selectedModel?.provider)?.provider
       ?? providers.find(provider => catalogProviders.has(provider) && providerConnected(provider))
       ?? providers[0];
   const provider = activeView === 'favorites' ? null : activeView;
-  const group = groups.find(item => item.provider === provider);
+  const loading = useModelCatalogPending(provider);
+  const group = useMemo(
+    () => groups.find(item => item.provider === provider),
+    [groups, provider],
+  );
   const showingFavorites = !query && activeView === 'favorites';
-  const favoriteModels = showingFavorites
-    ? groups.flatMap(item => item.models.filter(model => favoriteKeys.has(model.optionKey)))
-    : undefined;
+  const favoriteModels = useMemo(
+    () => (showingFavorites ? groups.flatMap(item => item.models.filter(model => favoriteKeys.has(model.optionKey))) : undefined),
+    [favoriteKeys, groups, showingFavorites],
+  );
   const activeModel = selectedModel && !paused.has(selectedModel.provider) && providerConnected(selectedModel.provider) ? selectedModel : null;
   const activeModelName = activeModel ? modelNames.get(activeModel.optionKey) ?? activeModel.label : undefined;
   const reasoningOptions = activeModel ? getThinkingOptions(activeModel) : [];
@@ -242,10 +261,11 @@ export function ChatModelPicker<Model extends PickerModel>({
         )
       : undefined;
     if (!selectedItem) {
-      setRailIndicatorTop(null);
+      setRailIndicatorTop(prev => (prev === null ? prev : null));
       return;
     }
-    setRailIndicatorTop(selectedItem.offsetTop + selectedItem.offsetHeight / 2 - 10);
+    const nextTop = selectedItem.offsetTop + selectedItem.offsetHeight / 2 - 10;
+    setRailIndicatorTop(prev => (prev === nextTop ? prev : nextTop));
   }, [activeView, providers, query, source]);
 
   const focusTrigger = useCallback(() => {
@@ -432,7 +452,7 @@ export function ChatModelPicker<Model extends PickerModel>({
   const setupSubscription = isAccountModelProvider(setupProvider) ? setupProvider : null;
   const setupNeeded = Boolean(setupProvider && !providerConnected(setupProvider));
   const waitingForModels = Boolean(setupProvider && (setupSubscription
-    ? !setupNeeded && subscriptionCatalogPending(setupSubscription) && !(setupSubscription === 'codex' && codex?.catalogError)
+    ? subscriptionCatalogPending(setupSubscription) && !(setupSubscription === 'codex' && codex?.catalogError)
     : loading));
   const openSetup = setupSubscription ? onOpenSubscriptionSettings && (() => onOpenSubscriptionSettings(setupSubscription)) : onOpenApiSettings;
   const sourceLabel = subscriptionSource ? 'subscription' : 'API';

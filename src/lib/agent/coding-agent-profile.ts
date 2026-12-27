@@ -1,4 +1,6 @@
 import { PREVIEW_GUIDANCE } from '../preview/tool-names';
+import { DEVICE_GUIDANCE } from '../devices/contracts';
+import { canDelegateDesktop, usesLiveComputer, usesNativeScreenshots } from './builtin-agent-tool-policy';
 import type { ProjectContext } from './schemas';
 import { buildRuntimePlatformPrompt } from './runtime/platform-context';
 import { executionPolicyForTools } from './execution-operating-policy';
@@ -53,7 +55,14 @@ export function buildCodingAgentRootPrompt(options: CodingRootPromptOptions): st
   const mode = getCodingMode(runtimeContext.agentProfile)!;
   const available = new Set(toolNames.split(',').map(name => name.trim()));
   const support = [
-    available.has('computer') || available.has('screen_agent') ? 'Use computer and screen_agent for authorized native app work, including desktop UI evidence. Select an exact window, prefer fresh accessibility tokens, and inspect the returned state after input. Use workspace tools for code changes. Computer Use settings still apply; tool availability does not grant host access.' : '',
+    available.has('computer') && canDelegateDesktop() && !usesLiveComputer()
+      ? 'You may delegate a multi-step native UI goal via computer live_task. Keep code edits, commands and follow-up verification with the coding model. Use direct screenshots for precise inspection.' : '',
+    available.has('computer') && usesLiveComputer()
+      ? 'Use computer with action live_task only for the native UI portion. Specify the app and visible result to verify. Continue coding with workspace tools after the live task returns.'
+      : (available.has('computer') || available.has('screen_agent')) && usesNativeScreenshots()
+        ? 'Use see for the primary display. Inspect the screenshot after each input. End with session_stop and use workspace tools for code changes.'
+      : available.has('computer') || available.has('screen_agent') ? 'Use computer and screen_agent for authorized native app work, including desktop UI evidence. Select an exact window, prefer fresh accessibility tokens, and inspect the returned state after input. Use workspace tools for code changes. Computer Use settings still apply; tool availability does not grant host access.' : '',
+    available.has('device') ? DEVICE_GUIDANCE : '',
     available.has('preview_open') ? PREVIEW_GUIDANCE : '',
     available.has('web_search') ? 'Use web_search for changing external facts or documentation that local evidence cannot settle.' : '',
     available.has('image_generator') ? 'Use image_generator for requested raster assets. Follow the current image route and use the saved paths it returns when integrating assets into the project.' : '',

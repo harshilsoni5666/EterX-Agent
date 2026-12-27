@@ -6,6 +6,7 @@ import { normalizeScheduledTask, SCHEDULED_TASKS_STORAGE_KEY, type ScheduledFocu
 export const SCHEDULED_TASKS_WAKE_EVENT = 'eterx-scheduled-tasks-wake';
 
 let latestSnapshot: ScheduledTaskSnapshot | undefined;
+let latestTasksJson = '';
 let refreshInFlight: Promise<ScheduledTaskRecord[]> | undefined;
 const taskWrites = new Set<Promise<unknown>>();
 
@@ -31,8 +32,12 @@ export function parseScheduledTaskCache(raw: string): ScheduledTaskRecord[] {
 }
 
 function publish(snapshot: ScheduledTaskSnapshot) {
-  if (!latestSnapshot || snapshot.savedAt >= latestSnapshot.savedAt) latestSnapshot = snapshot;
-  appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, JSON.stringify(latestSnapshot.tasks));
+  if (!latestSnapshot || snapshot.savedAt > latestSnapshot.savedAt ||
+    (!snapshot.savedAt && !latestSnapshot.savedAt && (snapshot.tasks.length > 0 || latestSnapshot.tasks.length > 0))) {
+    latestSnapshot = snapshot;
+    latestTasksJson = JSON.stringify(snapshot.tasks);
+  }
+  appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, latestTasksJson);
   return latestSnapshot.tasks;
 }
 
@@ -40,8 +45,10 @@ export class ScheduledTaskRequestError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-async function requestSnapshot(init: RequestInit) {
-  const response = await requestJson('/api/scheduled-tasks', { cache: 'no-store', ...init }, 15_000);
+async function requestSnapshot(init: RequestInit, known?: ScheduledTaskSnapshot) {
+  const url = known?.savedAt ? `/api/scheduled-tasks?since=${known.savedAt}` : '/api/scheduled-tasks';
+  const response = await requestJson(url, { cache: 'no-store', ...init }, 15_000);
+  if (response.status === 204 && known) return known;
   const snapshot = await response.json().catch(() => null);
   if (!response.ok || !Array.isArray(snapshot?.tasks) || !Number.isFinite(snapshot?.savedAt)) {
     throw new ScheduledTaskRequestError(snapshot?.error || 'Unable to sync scheduled tasks.', response.status);
@@ -53,7 +60,7 @@ export function refreshScheduledTasks() {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
       await appStorageReady;
-      let snapshot = await requestSnapshot({ method: 'GET' });
+      let snapshot = await requestSnapshot({ method: 'GET' }, latestSnapshot);
       if (!snapshot.savedAt && !snapshot.tasks.length) {
         const legacyTasks = parseScheduledTaskCache(readScheduledTaskCache());
         if (legacyTasks.length) snapshot = await requestSnapshot({

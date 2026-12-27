@@ -87,6 +87,12 @@ export interface MonitorSubscriptionOptions {
   includeVisual?: boolean;
 }
 
+export function monitorFrameKey(event: MonitorEvent): string | undefined {
+  if (event.type === 'browser_screenshot' || event.type === 'desktop_screenshot' || event.type === 'live_frame') {
+    return event.chatId === undefined ? event.type : `${event.type}:${event.chatId}`;
+  }
+}
+
 // ─── Global action counter (persists for session) ─────────────────────────────
 let _globalActionCount = 0;
 let _currentAppName: string | null = null;
@@ -95,7 +101,7 @@ let _isUserInControl = false;
 class AgentMonitorEmitter extends EventEmitter {
   private static instance: AgentMonitorEmitter;
   private subscribers = new Set<(event: MonitorEvent) => void>();
-  private recentEvents: MonitorEvent[] = [];
+  private recentEvents = new Map<MonitorEvent | string, MonitorEvent>();
   private readonly MAX_RECENT = 1000;
   private heartbeatTimer: NodeJS.Timeout | null = null;
 
@@ -138,7 +144,7 @@ class AgentMonitorEmitter extends EventEmitter {
     this.subscribers.add(cb);
     this.startHeartbeat();
     // Replay last 80 events for new subscribers
-    const recent = this.recentEvents.slice(-80);
+    const recent = this.getRecent(80);
     for (const ev of recent) {
       try { cb(ev); } catch { }
     }
@@ -173,7 +179,7 @@ class AgentMonitorEmitter extends EventEmitter {
   }
 
   getRecent(limit = 200): MonitorEvent[] {
-    return this.recentEvents.slice(-limit);
+    return Array.from(this.recentEvents.values()).slice(-limit);
   }
 
   getRecentForChat(
@@ -181,9 +187,12 @@ class AgentMonitorEmitter extends EventEmitter {
     limit = 200,
     options: Pick<MonitorSubscriptionOptions, 'includeGlobal' | 'includeVisual'> = {}
   ): MonitorEvent[] {
-    return this.recentEvents
-      .filter(event => this.eventMatchesScope(event, chatId, options))
-      .slice(-limit);
+    if (!chatId) return this.getRecent(limit);
+    const matches: MonitorEvent[] = [];
+    for (const event of this.recentEvents.values()) {
+      if (this.eventMatchesScope(event, chatId, options)) matches.push(event);
+    }
+    return matches.slice(-limit);
   }
 
   getStats() {
@@ -192,7 +201,7 @@ class AgentMonitorEmitter extends EventEmitter {
       currentApp: _currentAppName,
       userInControl: _isUserInControl,
       subscribers: this.subscribers.size,
-      recentCount: this.recentEvents.length,
+      recentCount: this.recentEvents.size,
     };
   }
 
@@ -210,23 +219,20 @@ class AgentMonitorEmitter extends EventEmitter {
       frameData: partial.frameData && partial.frameData.length <= 8_000_000 ? partial.frameData : undefined,
     };
 
-    if (event.type === 'browser_screenshot' || event.type === 'desktop_screenshot' || event.type === 'live_frame') {
-      // Retain only the latest frame for each chat/type so reconnect replay works
-      // without allowing image history to dominate server memory.
-      this.recentEvents = this.recentEvents.filter(existing => (
-        existing.type !== event.type || existing.chatId !== event.chatId
-      ));
-    }
-    this.recentEvents.push(event);
-    if (this.recentEvents.length > this.MAX_RECENT) {
-      this.recentEvents = this.recentEvents.slice(-this.MAX_RECENT);
-    }
+    // Reinsert replacement frames at their latest position in replay order.
+    const frameKey = monitorFrameKey(event);
+    if (frameKey) this.recentEvents.delete(frameKey);
+    this.recentEvents.set(frameKey ?? event, event);
+    if (this.recentEvents.size > this.MAX_RECENT) this.recentEvents.delete(this.recentEvents.keys().next().value!);
 
     writeRuntimeTrace('monitor_event', event as unknown as Record<string, unknown>);
 
-    // Use setImmediate to never block caller
+    // A subscriber joining after emission already gets this event in replay.
+    if (!this.subscribers.size) return;
+    const recipients = Array.from(this.subscribers);
     setImmediate(() => {
-      for (const cb of this.subscribers) {
+      for (const cb of recipients) {
+        if (!this.subscribers.has(cb)) continue;
         try { cb(event); } catch { }
       }
     });
@@ -408,4 +414,6 @@ class AgentMonitorEmitter extends EventEmitter {
   }
 }
 
-export const monitorEmitter = AgentMonitorEmitter.getInstance();
+// The capture owner and its SSE consumers may be in different route bundles.
+const monitorGlobal = globalThis as typeof globalThis & { __eterxMonitorEmitter?: AgentMonitorEmitter };
+export const monitorEmitter = monitorGlobal.__eterxMonitorEmitter ??= AgentMonitorEmitter.getInstance();

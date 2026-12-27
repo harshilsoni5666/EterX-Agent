@@ -51,7 +51,9 @@ export async function GET(req: NextRequest) {
   const originError = rejectCrossOrigin(req);
   if (originError) return originError;
   try {
-    return NextResponse.json(await loadScheduledTaskSnapshot(), { headers });
+    const since = Number(req.nextUrl.searchParams.get('since'));
+    const snapshot = await loadScheduledTaskSnapshot(since);
+    return snapshot ? NextResponse.json(snapshot, { headers }) : new NextResponse(null, { status: 204, headers });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Unable to load scheduled tasks.' }, { status: 500, headers });
   }

@@ -19,6 +19,7 @@ export type ChatGptAccount = {
   id: string;
   label: string;
   email: string | null;
+  planLabel?: string | null;
   status: ConnectionStatus | 'pending';
   usage?: ChatGptObservedUsage | null;
 };
@@ -35,6 +36,15 @@ export type ChatGptObservedUsage = {
 };
 export type ChatGptSwitchMode = 'idle' | 'stop' | 'resume';
 
+export type ChatGptStorageIssue = {
+  kind: 'unavailable' | 'read-failed' | 'decrypt-failed' | 'corrupt' | 'bridge-unavailable';
+  message: string;
+  canRetry: boolean;
+  canReset: boolean;
+  hasBackup?: boolean;
+  backend?: string;
+};
+
 type ChatGptSubscriptionState = {
   available: boolean;
   status: ConnectionStatus;
@@ -43,7 +53,7 @@ type ChatGptSubscriptionState = {
   authorizing: boolean;
   authorizingAccountId: string | null;
   canCancel: boolean;
-  accountAction: 'switching' | 'disconnecting' | 'removing' | null;
+  accountAction: 'switching' | 'disconnecting' | 'removing' | 'resetting' | null;
   models: ChatGptModel[];
   catalogReady: boolean;
   catalogRevision: number;
@@ -51,6 +61,7 @@ type ChatGptSubscriptionState = {
   catalogError: string | null;
   usage: ChatGptObservedUsage | null;
   planWelcomePending: boolean;
+  storageIssue?: ChatGptStorageIssue | null;
   error: string | null;
 };
 
@@ -64,6 +75,8 @@ type DesktopSubscription = {
   disconnect: (profileId: string) => Promise<ChatGptSubscriptionState | null>;
   disconnectAll: () => Promise<ChatGptSubscriptionState | null>;
   dismissPlanWelcome: () => Promise<ChatGptSubscriptionState | null>;
+  retry?: () => Promise<ChatGptSubscriptionState | null>;
+  resetStore?: () => Promise<ChatGptSubscriptionState | null>;
   onChange: (listener: (value: ChatGptSubscriptionState) => void) => () => void;
 };
 
@@ -72,7 +85,14 @@ let snapshot: ChatGptSubscriptionState | null = null;
 const unavailable: ChatGptSubscriptionState = {
   available: false, status: 'disconnected', accounts: [], activeAccountId: null, authorizing: false,
   authorizingAccountId: null, canCancel: false, accountAction: null, models: [], catalogReady: false,
-  catalogRevision: 0, refreshing: false, catalogError: null, usage: null, planWelcomePending: false, error: null,
+  catalogRevision: 0, refreshing: false, catalogError: null, usage: null, planWelcomePending: false,
+  storageIssue: {
+    kind: 'bridge-unavailable',
+    message: 'Could not reach the EterX desktop service for ChatGPT accounts. Click Retry to reconnect.',
+    canRetry: true,
+    canReset: false,
+  },
+  error: null,
 };
 
 export function getDesktopSubscription(): DesktopSubscription | undefined {
@@ -94,6 +114,8 @@ export function watchChatGptSubscription() {
   if (!api) return;
   let active = true;
   let heardUpdate = false;
+  let retry: number | undefined;
+  let retryDelay = 2_000;
   const update = (state: ChatGptSubscriptionState | null) => {
     if (!active) return;
     const previous = snapshot;
@@ -102,19 +124,31 @@ export function watchChatGptSubscription() {
     if (!previous || previous.available !== snapshot.available || previous.status !== snapshot.status
       || previous.activeAccountId !== snapshot.activeAccountId || previous.catalogRevision !== snapshot.catalogRevision
       || previous.authorizing !== snapshot.authorizing || previous.refreshing !== snapshot.refreshing
-      || previous.catalogError !== snapshot.catalogError) {
+      || previous.catalogError !== snapshot.catalogError
+      || previous.storageIssue?.kind !== snapshot.storageIssue?.kind) {
       window.dispatchEvent(new CustomEvent('eterx-settings-updated', { detail: { type: 'chatgpt-subscription-updated' } }));
     }
   };
   const unsubscribe = api.onChange(state => {
     heardUpdate = true;
+    window.clearTimeout(retry);
     update(state);
   });
-  void api.getState().then(
-    state => { if (!heardUpdate) update(state); },
-    () => { if (!heardUpdate) update(unavailable); },
-  );
-  return () => { active = false; unsubscribe(); };
+  const load = async () => {
+    const state = await api.getState().catch(() => null);
+    if (!active || heardUpdate) return;
+    if (state) {
+      update(state);
+      return;
+    }
+    // Give the desktop process time to initialize. If it stays unavailable,
+    // leave the loading state and keep trying quietly until IPC recovers.
+    if (!snapshot && retryDelay >= 8_000) update(null);
+    retry = window.setTimeout(load, retryDelay);
+    retryDelay = Math.min(60_000, retryDelay * 2);
+  };
+  void load();
+  return () => { active = false; window.clearTimeout(retry); unsubscribe(); };
 }
 
 const currentModels = () => snapshot?.available && snapshot.status === 'connected' ? snapshot.models : [];
@@ -135,7 +169,7 @@ export function codexCatalogPending(): boolean {
   if (!snapshot) return true;
   if (!snapshot.available) return false;
   if (snapshot.status !== 'connected') return snapshot.authorizing;
-  return !snapshot.models.length && (!snapshot.catalogReady || snapshot.refreshing || Boolean(snapshot.catalogError));
+  return !snapshot.models.length && (!snapshot.catalogReady || snapshot.refreshing) && !snapshot.catalogError;
 }
 
 export function codexModelLabel(modelId: string): string | undefined {
@@ -208,8 +242,7 @@ export function codexModelThinking(modelId: string): ModelThinkingCapabilities |
 export function codexThinkingCatalog(): Record<string, ModelThinkingCapabilities> {
   const capabilities: Record<string, ModelThinkingCapabilities> = {};
   for (const model of currentModels()) {
-    const thinking = codexModelThinking(model.id);
-    if (thinking) capabilities[modelEntryKey('codex', model.id)] = thinking;
+    capabilities[modelEntryKey('codex', model.id)] = buildCodexModelThinking(model);
   }
   return capabilities;
 }

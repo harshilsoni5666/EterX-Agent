@@ -1,11 +1,31 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
-import { ChevronRight, LockKeyhole, RefreshCw } from 'lucide-react';
+import * as Select from '@radix-ui/react-select';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
+import { previewMiniPlayerStore, usePreviewSelector } from '../../lib/preview-mini-player-store';
+import {
+  AppWindow,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Globe,
+  LockKeyhole,
+  Monitor,
+  RefreshCw,
+  ScanEye,
+  Shield,
+  Sparkles,
+  Video,
+  type LucideIcon,
+} from 'lucide-react';
+import type { ComputerControl } from '../../lib/computer-control';
+import { ComputerModelPicker } from './computer-model-picker';
+import { useComputerConnections } from './use-computer-connections';
 import styles from './computer-use-settings.module.css';
 
-type AccessSetting = 'browserAccess' | 'computerUse' | 'autoReview';
+type AccessSetting = 'browserAccess' | 'computerUse';
 
 interface DesktopRuntimeStatus {
   platform?: string;
@@ -17,12 +37,102 @@ interface DesktopRuntimeStatus {
 }
 
 interface ComputerUseSettingsProps {
-  settings: Record<AccessSetting, boolean>;
+  settings: Record<AccessSetting, boolean> & { computerControl: ComputerControl; liveConvoModel: string; liveConvoProvider: string };
+  onControlChange: (settings: ComputerControl) => void;
   runtimeMessage: string;
   accessError?: string;
   platform: string;
   onSettingChange: (key: AccessSetting, value: boolean) => void;
 }
+
+type SelectOption = {
+  value: string;
+  label: string;
+  description?: string;
+  Icon?: LucideIcon;
+};
+
+function ModernSettingsSelect({
+  id,
+  value,
+  options,
+  onChange,
+  ariaLabel,
+  className,
+}: {
+  id: string;
+  value: string;
+  options: readonly SelectOption[];
+  onChange: (value: string) => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const selected = options.find(option => option.value === value);
+  const SelectedIcon = selected?.Icon;
+  return (
+    <Select.Root value={value} onValueChange={onChange}>
+      <Select.Trigger
+        id={id}
+        aria-label={ariaLabel}
+        className={className ? `${styles.selectTrigger} ${className}` : styles.selectTrigger}
+      >
+        <span className={styles.selectValue}>
+          {SelectedIcon && <SelectedIcon size={14} className={styles.selectOptionIcon} aria-hidden="true" />}
+          <Select.Value>{selected?.label}</Select.Value>
+        </span>
+        <Select.Icon asChild>
+          <ChevronDown size={14} className={styles.selectChevron} aria-hidden="true" />
+        </Select.Icon>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Content
+          position="popper"
+          sideOffset={6}
+          collisionPadding={12}
+          align="end"
+          className={styles.selectMenu}
+        >
+          <Select.Viewport className={styles.selectViewport}>
+            {options.map(option => {
+              const Icon = option.Icon;
+              const active = option.value === value;
+              return (
+                <Select.Item
+                  key={option.value}
+                  value={option.value}
+                  data-active={active}
+                  className={styles.selectOption}
+                >
+                  {Icon && <Icon size={14} className={styles.selectOptionIcon} aria-hidden="true" />}
+                  <span className={styles.selectOptionCopy}>
+                    <Select.ItemText>{option.label}</Select.ItemText>
+                    {option.description && (
+                      <span className={styles.selectOptionDescription}>{option.description}</span>
+                    )}
+                  </span>
+                  <Select.ItemIndicator className={styles.selectCheck}>
+                    <Check size={14} aria-hidden="true" />
+                  </Select.ItemIndicator>
+                </Select.Item>
+              );
+            })}
+          </Select.Viewport>
+        </Select.Content>
+      </Select.Portal>
+    </Select.Root>
+  );
+}
+
+const BROWSER_RUNTIME_OPTIONS: readonly SelectOption[] = [
+  { value: 'auto', label: 'Automatic', description: 'Pick the best browser runtime', Icon: Sparkles },
+  { value: 'desktop', label: 'Desktop browser', description: 'Open inside EterX desktop window', Icon: AppWindow },
+  { value: 'server', label: 'Isolated browser', description: 'Use a sandboxed server browser', Icon: Shield },
+];
+
+const SCREENSHOT_DRIVER_OPTIONS: readonly SelectOption[] = [
+  { value: 'native', label: 'EterX built-in', description: 'Primary display · no extra driver', Icon: Monitor },
+  { value: 'cua', label: 'Cua Driver', description: 'Window targeting and UI controls', Icon: Cpu },
+];
 
 function AccessRow({
   id,
@@ -65,9 +175,35 @@ export function ComputerUseSettings({
   accessError,
   platform,
   onSettingChange,
+  onControlChange,
 }: ComputerUseSettingsProps) {
+  const control = settings.computerControl;
+  const showScreenshots = control.mode !== 'live';
+  const usesDesktopModel = (settings.computerUse && control.mode !== 'screenshots') || control.standalone;
+  const supportsNative = ['win32', 'windows', 'mac', 'darwin', 'linux'].includes(platform);
+  const builtIn = supportsNative && control.screenshotDriver === 'native';
+  const showCua = showScreenshots && !builtIn;
+  const connection = useComputerConnections(true, control.liveModel);
+  const native = connection.native;
+  const modelState = !usesDesktopModel ? 'Optional'
+    : !native || connection.loading ? 'Checking…'
+    : !native.ready ? 'Needs setup'
+    : !connection.current && connection.choices.length ? 'Choose model'
+    : connection.error ? 'Needs setup'
+    : 'Ready';
+  const liveSelection = settings.liveConvoModel !== 'auto' ? settings.liveConvoModel
+    : settings.liveConvoProvider === 'agent-live-convo' ? 'auto'
+    : settings.liveConvoProvider === 'openai-realtime' ? connection.choices.find(item => item.input === 'realtime')?.key
+    : settings.liveConvoProvider === 'model-voice' ? connection.chat?.key : undefined;
+  const modes = [
+    { id: 'auto', title: 'Automatic', Icon: Monitor, detail: 'The agent chooses per task' },
+    { id: 'screenshots', title: 'Screenshots', Icon: ScanEye, detail: 'Your current model acts' },
+    { id: 'live', title: 'Dedicated model', Icon: Video, detail: 'Delegate desktop steps' },
+  ] as const;
   const [refreshing, setRefreshing] = useState(false);
-  const preview = usePreviewState();
+  const autoShowFloatingPreview = usePreviewSelector(state => state.autoShowFloatingPreview);
+  const defaultPreviewRuntime = usePreviewSelector(state => state.defaultPreviewRuntime);
+  const sessions = usePreviewSelector(state => state.sessions);
   useEffect(() => previewMiniPlayerStore.initialize(), []);
   const [desktopBusy, setDesktopBusy] = useState(false);
   const [desktopMessage, setDesktopMessage] = useState('');
@@ -76,7 +212,7 @@ export function ComputerUseSettings({
   const statusRequest = useRef(0);
   const hasStatus = useRef(false);
   const driver = desktopRuntime?.driver;
-  const sharedCount = preview.sessions.filter(session => session.runtime === 'server').length;
+  const sharedCount = sessions.filter(session => session.runtime === 'server').length;
   const platformId = desktopRuntime?.platform || platform;
   const platformLabel: Record<string, string> = {
     win32: 'Windows', windows: 'Windows', darwin: 'macOS', mac: 'macOS', linux: 'Linux', unknown: 'Detecting…',
@@ -117,23 +253,23 @@ export function ComputerUseSettings({
   }, []);
 
   useEffect(() => {
-    if (desktopBusy || refreshing) return;
+    if (!showCua || desktopBusy || refreshing) return;
     const controller = new AbortController();
     let pending = false;
     const refresh = async () => {
-      if (pending || document.visibilityState === 'hidden') return;
+      if (pending || !isAppVisible()) return;
       pending = true;
       try { await refreshDesktop(false, controller.signal); } finally { pending = false; }
     };
     // Manual requests already returned the latest driver state. Resume on
     // the next poll instead of immediately starting another probe.
     if (!hasStatus.current) void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, 8000);
+    const stopPolling = subscribeVisibleInterval(refresh, 8000);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      stopPolling();
     };
-  }, [refreshDesktop, desktopBusy, refreshing]);
+  }, [refreshDesktop, desktopBusy, refreshing, showCua]);
 
   const setupDesktop = async (action: 'start' | 'permissions') => {
     statusRequest.current += 1;
@@ -163,7 +299,8 @@ export function ComputerUseSettings({
     setRefreshing(true);
     try {
       setDesktopMessage('');
-      await refreshDesktop(true);
+      connection.refresh();
+      if (showCua) await refreshDesktop(true);
     } catch {
       setDesktopMessage('Could not refresh desktop status. Try Refresh again.');
     } finally {
@@ -176,7 +313,7 @@ export function ComputerUseSettings({
       <div className={styles.intro}>
         <p>Manage browser and desktop access on this device.</p>
         <button type="button" className={styles.refreshButton} onClick={() => void refresh()} disabled={refreshing || desktopBusy}>
-          <RefreshCw size={13} aria-hidden="true" />
+          <RefreshCw size={13} className={refreshing ? styles.spin : undefined} aria-hidden="true" />
           {refreshing ? 'Refreshing…' : 'Refresh status'}
         </button>
       </div>
@@ -184,114 +321,232 @@ export function ComputerUseSettings({
       <section className={styles.section} aria-labelledby="computer-browser-heading">
         <div className={styles.sectionHeader}>
           <h4 id="computer-browser-heading">Browser control</h4>
-          <span className={styles.status} data-ready={settings.browserAccess}>{browserState}</span>
+          <span className={styles.status} data-ready={settings.browserAccess} data-tone={settings.browserAccess ? 'ready' : 'neutral'}>{browserState}</span>
         </div>
-        <AccessRow
-          id="computer-browser-access"
-          title="Allow browser control"
-          description="Let EterX navigate pages and interact with browser tabs."
-          enabled={settings.browserAccess}
-          onChange={value => onSettingChange('browserAccess', value)}
-        />
-        <AccessRow
-          id="computer-floating-preview"
-          title="Floating browser preview"
-          description="Show an agent’s browser preview anywhere in the app when the side workspace is closed."
-          enabled={preview.autoShowFloatingPreview}
-          onChange={value => previewMiniPlayerStore.setAutoShowFloatingPreview(value)}
-        />
-        <div className={styles.session}>
-          <label htmlFor="computer-preview-runtime" className={styles.label}>Default browser for new tabs</label>
-          <p className={styles.description}>Agents use shared, isolated tabs. This setting applies to tabs you open manually.</p>
-          <select id="computer-preview-runtime" className={styles.button} value={preview.defaultPreviewRuntime}
-            onChange={event => previewMiniPlayerStore.setDefaultPreviewRuntime(
-              event.target.value as typeof preview.defaultPreviewRuntime,
-            )}>
-            <option value="auto">Automatic</option>
-            <option value="desktop">Desktop browser</option>
-            <option value="server">Isolated browser</option>
-          </select>
-        </div>
-        <div data-settings-search-target="browser-session" tabIndex={-1} className={styles.session}>
-          <span className={styles.label}>Shared browser</span>
-          <p className={styles.description}>The browser starts when an agent opens a page. Use Take control in the preview to interact, then release it to continue.</p>
-          <p className={styles.runtimeMessage} role="status">{runtimeMessage || (sharedCount ? sharedCount + ' shared tabs in this chat' : 'No shared tabs open')}</p>
+        <div className={styles.card}>
+          <AccessRow
+            id="computer-browser-access"
+            title="Allow browser control"
+            description="Let EterX navigate pages and interact with browser tabs."
+            enabled={settings.browserAccess}
+            onChange={value => onSettingChange('browserAccess', value)}
+          />
+          <AccessRow
+            id="computer-floating-preview"
+            title="Floating browser preview"
+            description="Show an agent’s browser preview anywhere in the app when the side workspace is closed."
+            enabled={autoShowFloatingPreview}
+            onChange={value => previewMiniPlayerStore.setAutoShowFloatingPreview(value)}
+          />
+          <div className={styles.selectRow}>
+            <div className={styles.copy}>
+              <label htmlFor="computer-preview-runtime" className={styles.label}>Default browser for new tabs</label>
+              <p className={styles.description}>Agents use shared, isolated tabs. This setting applies to tabs you open manually.</p>
+            </div>
+            <ModernSettingsSelect
+              id="computer-preview-runtime"
+              ariaLabel="Default browser for new tabs"
+              value={defaultPreviewRuntime}
+              options={BROWSER_RUNTIME_OPTIONS}
+              onChange={value => previewMiniPlayerStore.setDefaultPreviewRuntime(value as typeof defaultPreviewRuntime)}
+            />
+          </div>
+          <div data-settings-search-target="browser-session" tabIndex={-1} className={styles.rowStack}>
+            <div className={styles.sessionHeading}>
+              <span className={styles.label}>Shared browser</span>
+              <span className={styles.sessionBadge} data-active={sharedCount > 0}>
+                <Globe size={11} aria-hidden="true" />
+                {sharedCount ? `${sharedCount} active` : 'Idle'}
+              </span>
+            </div>
+            <p className={styles.description}>The browser starts when an agent opens a page. Use Take control in the preview to interact, then release it to continue.</p>
+            <p className={styles.runtimeMessage} role="status">{runtimeMessage || (sharedCount ? sharedCount + ' shared tabs in this chat' : 'No shared tabs open')}</p>
+          </div>
         </div>
       </section>
 
       <section className={styles.section} aria-labelledby="computer-desktop-heading">
         <div className={styles.sectionHeader}>
-          <h4 id="computer-desktop-heading">Desktop control</h4>
-          <span className={styles.status} data-ready={settings.computerUse && !unavailable && driver?.healthy}>{desktopState}</span>
+          <h4 id="computer-desktop-heading">Agent desktop control</h4>
+          <span className={styles.status} data-ready={settings.computerUse} data-tone={settings.computerUse ? 'ready' : 'neutral'}>{settings.computerUse ? 'On' : 'Off'}</span>
         </div>
-        <AccessRow
-          id="computer-desktop-access"
-          title="Allow computer actions"
-          description="Let General and Coding Heavy view the screen and interact with native apps. Agent tool settings and task access also apply."
-          enabled={settings.computerUse}
-          onChange={value => onSettingChange('computerUse', value)}
-        />
-        {accessError && <p className={styles.notice} role="alert">{accessError}</p>}
-        <p className={styles.hint}>Desktop work uses screenshots with your selected model. Choose a model that accepts images and tools. The agent captures the screen, acts, and captures the result automatically. The blue border stays active between actions until the agent ends desktop control or the task finishes. Press Escape to stop it. Browser control has its own connection and access setting.</p>
-        {statusError && <p className={styles.notice} role="status">{statusError} Try Refresh status.</p>}
-        {!statusError && !checkingDesktop && !driver?.healthy && (
-          <div className={styles.session}>
-            <p className={styles.description}>{driver?.message || 'Set up desktop access on this device.'}</p>
-            {firstHint && firstHint !== driver?.message && <p className={styles.hint}>{firstHint}</p>}
-            <div className={styles.actions}>
-              {driver?.installed && !driver.daemonRunning && (
-                <button type="button" className={styles.button} disabled={desktopBusy || refreshing} onClick={() => void setupDesktop('start')}>Start desktop service</button>
-              )}
-              {driver?.installed && ['darwin', 'mac'].includes(platformId) && (
-                <button type="button" className={styles.button} disabled={desktopBusy || refreshing} onClick={() => void setupDesktop('permissions')}>Open macOS permissions</button>
-              )}
-              {!driver?.installed && <a className={styles.button} href="https://cua.ai/docs/cua-driver/quickstart" target="_blank" rel="noopener noreferrer">Desktop setup guide</a>}
+        <div className={styles.card}>
+          <AccessRow
+            id="computer-desktop-access"
+            title="Allow computer actions"
+            description="Allow General and Coding Heavy to operate native apps. Agent tools and task permissions still apply."
+            enabled={settings.computerUse}
+            onChange={value => onSettingChange('computerUse', value)}
+          />
+          {accessError && <div className={styles.rowNotice}><p className={styles.notice} role="alert">{accessError}</p></div>}
+          <div data-settings-search-target="computer-agent-mode" tabIndex={-1} className={styles.rowStack}>
+            <span className={styles.label} id="computer-mode-label">Agent control mode</span>
+            <div className={styles.modes} role="group" aria-labelledby="computer-mode-label">
+              {modes.map(({ id, title, detail, Icon }) => {
+                const active = control.mode === id;
+                return (
+                  <button key={id} type="button" aria-pressed={active} className={styles.mode}
+                    onClick={() => onControlChange({ ...control, mode: id })}>
+                    <span className={styles.modeTop}>
+                      <span className={styles.modeIcon}><Icon size={15} aria-hidden="true" /></span>
+                      {active && <span className={styles.modeCheck} aria-hidden="true"><Check size={12} /></span>}
+                    </span>
+                    <span className={styles.modeTitle}>{title}</span>
+                    <small>{detail}</small>
+                  </button>
+                );
+              })}
             </div>
+            <p className={styles.hint}>{control.mode === 'auto'
+              ? 'The agent chooses between reading screenshots itself and asking the Computer Use model to handle desktop steps.'
+              : control.mode === 'live' ? 'Your main model keeps the coding task. The Computer Use model handles desktop steps and reports the result or where it stopped.'
+              : 'Your current model reads a screenshot after each action. Choose a model that supports images and tools.'}</p>
+            <p className={styles.subtleHint}>The separate Computer Use button above Usage is <strong>{control.standalone ? 'on' : 'off'}</strong>. Change it in General. It works independently of agent access.</p>
           </div>
-        )}
-        {desktopMessage && <p className={styles.runtimeMessage} role="status">{desktopMessage}</p>}
-        <details className={styles.details}>
-          <summary data-settings-search-target="computer-connection-details">
-            <ChevronRight className={styles.disclosureIcon} size={14} aria-hidden="true" />
-            <span>Connection details</span>
-            <span className={styles.runtimeSummary}>{unavailable ? 'Status unavailable' : driver?.healthy ? 'Desktop runtime ready' : driver?.installed ? 'Setup required' : 'Runtime information'}</span>
-          </summary>
-          <dl className={styles.metadata}>
-            {[
-              ['Operating system', platformLabel[platformId] || platformId],
-              ['Shared browser', browserState],
-              ['Desktop driver', driverState],
-              ['Service', unavailable ? 'Unknown' : checkingDesktop ? 'Checking…' : driver?.daemonRunning ? 'Running' : 'Stopped'],
-              ['Screen provider', unavailable ? 'Unknown' : driver?.installed ? 'Cua Driver' : desktopRuntime ? 'Not configured' : 'Checking…'],
-              ['Input provider', unavailable ? 'Unknown' : driver?.installed ? 'Cua Driver' : desktopRuntime ? 'Not configured' : 'Checking…'],
-            ].map(([label, value]) => (
-              <div className={styles.metadataRow} key={label}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-          </dl>
-          {!statusError && checks.map((check, index) => (
-            <p key={`${check.name}-${index}`} className={styles.notice}>{check.message || check.name}{check.hint ? ` ${check.hint}` : ''}</p>
-          ))}
-        </details>
+        </div>
       </section>
+
+      <section className={styles.section} aria-labelledby="computer-live-heading" data-settings-search-target="computer-model" tabIndex={-1}>
+        <div className={styles.sectionHeader}>
+          <h4 id="computer-live-heading">Computer Use model</h4>
+          <span
+            className={styles.status}
+            data-ready={modelState === 'Ready'}
+            data-tone={modelState === 'Ready' ? 'ready' : modelState === 'Needs setup' ? 'warning' : 'neutral'}
+          >
+            {modelState}
+          </span>
+        </div>
+        <div className={`${styles.card} ${styles.cardOverflow}`}>
+          <div className={styles.rowStack}>
+            <p className={styles.description}>Choose the default for delegated and standalone tasks. Connect models in API, Subscription or Live Convo settings. You can override this choice for one standalone task.</p>
+            <ComputerModelPicker connection={connection} liveSelection={liveSelection}
+              onChange={liveModel => onControlChange({ ...control, liveModel })} />
+            {control.mode === 'auto' && connection.input === 'text' && <p className={styles.hint}>
+              Automatic mode also allows your chat model to take screenshots directly. Choose Dedicated model to use only screen text for delegated control.
+            </p>}
+            {connection.error && usesDesktopModel && <p className={styles.notice} role="status">{connection.error}</p>}
+            {native && (usesDesktopModel || builtIn) && <p className={native.ready ? styles.hint : styles.notice}>{native.message}</p>}
+            {(native?.accessibility === false || native?.recording === false) && <div className={styles.actions}>
+              {native.accessibility === false && <button className={styles.button} type="button" onClick={() => void connection.permissions('accessibility')}>Open Accessibility</button>}
+              {native.recording === false && <button className={styles.button} type="button" onClick={() => void connection.permissions('screen')}>Open Screen Recording</button>}
+            </div>}
+          </div>
+        </div>
+      </section>
+
+      {showScreenshots && <section className={styles.section} aria-labelledby="computer-driver-heading">
+        <div className={styles.sectionHeader}>
+          <h4 id="computer-driver-heading">Screenshot control</h4>
+          {builtIn ? (
+            <span className={styles.status} data-ready={native?.ready} data-tone={native?.ready ? 'ready' : native ? 'warning' : 'neutral'}>
+              {native?.ready ? 'Ready' : native ? 'Needs setup' : 'Checking…'}
+            </span>
+          ) : (
+            <span
+              className={styles.status}
+              data-ready={settings.computerUse && !unavailable && driver?.healthy}
+              data-tone={settings.computerUse && !unavailable && driver?.healthy ? 'ready' : unavailable || (driver?.installed && !driver?.healthy) ? 'warning' : 'neutral'}
+            >
+              {desktopState}
+            </span>
+          )}
+        </div>
+        <div className={styles.card}>
+          {supportsNative && (
+            <div data-settings-search-target="computer-screenshot-driver" tabIndex={-1} className={styles.selectRow}>
+              <div className={styles.copy}>
+                <label className={styles.label} htmlFor="screenshot-driver">Screenshot provider</label>
+                <p className={styles.description}>
+                  {builtIn
+                    ? 'Primary display control without installing an external driver.'
+                    : 'Window targeting and accessibility controls via Cua Driver.'}
+                </p>
+              </div>
+              <ModernSettingsSelect
+                id="screenshot-driver"
+                ariaLabel="Screenshot provider"
+                value={control.screenshotDriver}
+                options={SCREENSHOT_DRIVER_OPTIONS}
+                className={styles.driverSelect}
+                onChange={value => onControlChange({ ...control, screenshotDriver: value === 'native' ? 'native' : 'cua' })}
+              />
+            </div>
+          )}
+          <div className={styles.rowStack}>
+            {builtIn ? (
+              <p className={styles.description}>EterX shares the primary display with the current model after approval. The model uses screenshot pixels to control the mouse and keyboard. No driver installation is required.</p>
+            ) : (
+              <>
+                <p className={styles.description}>Cua Driver captures the selected window and supplies its controls. The driver starts on demand when installed.</p>
+                {statusError && <p className={styles.notice} role="status">{statusError} Try Refresh status.</p>}
+                {!statusError && !checkingDesktop && !driver?.healthy && (
+                  <div className={styles.inlineAlert}>
+                    <p className={styles.description}>{driver?.message || 'Set up desktop access on this device.'}</p>
+                    {firstHint && firstHint !== driver?.message && <p className={styles.hint}>{firstHint}</p>}
+                    <div className={styles.actions}>
+                      {supportsNative && <button type="button" className={`${styles.button} ${styles.primaryButton}`} onClick={() => onControlChange({ ...control, screenshotDriver: 'native' })}>Use EterX built-in</button>}
+                      {driver?.installed && !driver.daemonRunning && (
+                        <button type="button" className={styles.button} disabled={desktopBusy || refreshing} onClick={() => void setupDesktop('start')}>Start desktop service</button>
+                      )}
+                      {driver?.installed && ['darwin', 'mac'].includes(platformId) && (
+                        <button type="button" className={styles.button} disabled={desktopBusy || refreshing} onClick={() => void setupDesktop('permissions')}>Open macOS permissions</button>
+                      )}
+                      {!driver?.installed && <a className={styles.button} href="https://cua.ai/docs/cua-driver/quickstart" target="_blank" rel="noopener noreferrer">Desktop setup guide</a>}
+                    </div>
+                  </div>
+                )}
+                {desktopMessage && <p className={styles.runtimeMessage} role="status">{desktopMessage}</p>}
+                <details className={styles.details}>
+                  <summary data-settings-search-target="computer-connection-details">
+                    <ChevronRight className={styles.disclosureIcon} size={14} aria-hidden="true" />
+                    <span>Connection details</span>
+                    <span className={styles.runtimeSummary}>{unavailable ? 'Status unavailable' : driver?.healthy ? 'Desktop runtime ready' : driver?.installed ? 'Setup required' : 'Runtime information'}</span>
+                  </summary>
+                  <dl className={styles.metadata}>
+                    {[
+                      ['Operating system', platformLabel[platformId] || platformId],
+                      ['Shared browser', browserState],
+                      ['Desktop driver', driverState],
+                      ['Service', unavailable ? 'Unknown' : checkingDesktop ? 'Checking…' : driver?.daemonRunning ? 'Running' : 'Stopped'],
+                      ['Screen provider', unavailable ? 'Unknown' : driver?.installed ? 'Cua Driver' : desktopRuntime ? 'Not configured' : 'Checking…'],
+                      ['Input provider', unavailable ? 'Unknown' : driver?.installed ? 'Cua Driver' : desktopRuntime ? 'Not configured' : 'Checking…'],
+                    ].map(([label, value]) => (
+                      <div className={styles.metadataRow} key={label}>
+                        <dt>{label}</dt>
+                        <dd>{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {!statusError && checks.map((check, index) => (
+                    <p key={`${check.name}-${index}`} className={styles.notice}>{check.message || check.name}{check.hint ? ` ${check.hint}` : ''}</p>
+                  ))}
+                </details>
+              </>
+            )}
+          </div>
+        </div>
+      </section>}
 
       <section className={styles.section} aria-labelledby="computer-permissions-heading">
         <div className={styles.sectionHeader}>
           <h4 id="computer-permissions-heading">Safety & permissions</h4>
         </div>
-        <AccessRow
-          id="computer-permission-review"
-          title="Permission review"
-          description="Review sensitive desktop actions before they run."
-          enabled={settings.autoReview}
-          onChange={value => onSettingChange('autoReview', value)}
-        />
-        <p className={styles.permissionNote}>
-          <LockKeyhole size={13} aria-hidden="true" />
-          <span>Desktop actions follow the active task’s access permissions and this device’s operating-system permissions.</span>
-        </p>
+        <div className={styles.card}>
+          <AccessRow
+            id="computer-permission-review"
+            title="Permission review"
+            description="Ask before EterX presses Enter or a save shortcut in built-in and delegated sessions. Sensitive inputs still require review."
+            enabled={control.review}
+            onChange={review => onControlChange({ ...control, review })}
+          />
+          <div className={styles.permissionRow}>
+            <p className={styles.permissionNote}>
+              <LockKeyhole size={13} aria-hidden="true" />
+              <span>The blue border marks active control. Press Escape to stop. Delegated and standalone tasks always ask before sharing and let you review each input. Browser access is separate.</span>
+            </p>
+          </div>
+        </div>
       </section>
     </div>
   );

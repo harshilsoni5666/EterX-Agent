@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { agentRegistry } from '../../../../lib/agent/agent-registry';
 import { isTrustedDesktopSubscriptionRequest } from '../../../../lib/agent/codex-subscription-runtime';
 import { getActiveDirectChatRuns } from '../../../../lib/agent/manual-compaction';
+import { activeCodexSessions, interruptCodexSessions } from '../../../../lib/agent/native-provider/codex-runtime';
+import { discardNativeSessions } from '../../../../lib/agent/native-provider/conversation';
 import { globalSubAgentSpawner } from '../../../../lib/agent/roles/sub_agent';
 import {
   beginSubscriptionHandoff, endSubscriptionHandoff, isSubscriptionHandoff,
@@ -24,6 +26,7 @@ async function stopRunningAgents(): Promise<boolean> {
   for (const run of direct) run.controls?.cancel();
 
   const stopped = Promise.all([
+    interruptCodexSessions().then(() => true),
     ...chats.map(run => agentRegistry.waitForStoppedRunToSettle(run.chatId, 15_000)),
     ...direct.map(async run => { await run.finished; return true; }),
     ...workers.map(async worker => { await worker.promise?.catch(() => undefined); return true; }),
@@ -61,11 +64,15 @@ export async function POST(request: NextRequest) {
 
   const workers = runningWorkers();
   const direct = getActiveDirectChatRuns();
-  const activeWork = runningMainAgents().length + workers.length + direct.length;
+  const nativeSessions = activeCodexSessions();
+  const activeWork = Math.max(runningMainAgents().length + workers.length + direct.length, nativeSessions.length);
   if (mode === 'idle' && activeWork > 0) return NextResponse.json({ held: false, activeWork });
   if (!beginSubscriptionHandoff(id, mode)) return jsonError('Another account change is already in progress.', 409);
+  // Unbind idle app-servers. Running turns keep their explicit handoff lease.
+  discardNativeSessions('codex');
 
   const models = new Set(agentRegistry.getRunningCodexModels());
+  for (const session of nativeSessions) models.add(session.model);
   for (const run of direct) if (run.controls?.codexModel) models.add(run.controls.codexModel);
   for (const worker of workers) {
     const context = worker.originContext as typeof worker.originContext & { selectedModelProvider?: string; selectedModelName?: string };

@@ -89,6 +89,7 @@ export class ToolResultCompactor {
           ? terminalOutputPageChars(args.maxOutputChars) : MAX_COMPACT_SIZE);
       }
     }
+    if (toolName === 'device' && result?.vision) return result;
     if (toolName === 'computer' || toolName === 'screen_agent') {
       const desktop = splitComputerToolResult(toolName, result);
       const output = this.compactComputerResult(desktop.output, MAX_COMPACT_SIZE);

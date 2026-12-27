@@ -251,6 +251,12 @@ export function classifyToolSemantics(toolName: string, args: Record<string, any
     };
   }
 
+  if (name === 'device') {
+    const observes = ['list', 'inspect', 'screenshot'].includes(normalizeAction(args));
+    return { effect: observes ? 'observation' : 'external_action', isMutation: false, isVerification: false,
+      isExternalSideEffect: !observes, isRefreshSensitive: true, materialOnSuccess: true };
+  }
+
   if (name.startsWith('preview_') || name === 'screen_agent' || name === 'computer' || name === 'screenshot_capture') {
     const action = normalizeAction(args);
     const desktop = name === 'computer' || name === 'screen_agent';

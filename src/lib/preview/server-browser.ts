@@ -16,6 +16,7 @@ import { getPreviewManager } from './manager';
 import { ServerBrowserPage } from './server-browser-page';
 
 export interface PreviewStreamSink {
+  framesEnabled?: boolean;
   sendFrame: (jpeg: Buffer) => void;
   sendEvent: (event: Record<string, unknown>) => void;
 }
@@ -51,6 +52,7 @@ export class ServerBrowserService {
   private readonly contexts = new Map<string, Promise<BrowserContext>>();
   private readonly closingContexts = new Map<string, Promise<void>>();
   private readonly streamSinks = new Map<string, Set<PreviewStreamSink>>();
+  private readonly frameChanges = new WeakMap<PreviewStreamSink, Promise<void>>();
   private browserExecutable: Promise<string> | null = null;
   private ephemeralBrowser: Promise<Browser> | null = null;
 
@@ -144,7 +146,9 @@ export class ServerBrowserService {
         this.emit(id, { type: 'cursor', pointer });
       },
       onFrame: jpeg => {
-        for (const sink of this.streamSinks.get(id) || []) sink.sendFrame(jpeg);
+        for (const sink of this.streamSinks.get(id) || []) {
+          if (sink.framesEnabled !== false) sink.sendFrame(jpeg);
+        }
       },
       onDialog: dialog => {
         manager.updateSession(id, { activeDialog: dialog });
@@ -244,16 +248,61 @@ export class ServerBrowserService {
   }
 
   async attachSink(id: string, sink: PreviewStreamSink): Promise<void> {
-    const tab = await this.getReadyTab(id);
+    await this.getReadyTab(id);
     if (!getPreviewManager().getSession(id)) throw new PreviewUnavailableError('The preview has closed.');
     const set = this.streamSinks.get(id) ?? new Set<PreviewStreamSink>();
     this.streamSinks.set(id, set);
+    if (set.has(sink)) return;
     set.add(sink);
+    if (sink.framesEnabled === false) return;
+    sink.framesEnabled = false;
     try {
-      const initial = await tab.attachStreamSubscriber();
-      if (initial.initialFrame && set.has(sink)) sink.sendFrame(initial.initialFrame);
+      await this.setSinkFrames(id, sink, true);
     } catch (error) {
       await this.detachSink(id, sink);
+      throw error;
+    }
+  }
+
+  private receivesFrames(sink: PreviewStreamSink) {
+    return sink.framesEnabled !== false;
+  }
+
+  // Keep the control and dialog channel open while a viewer is hidden.
+  // Screen recording and other viewers own independent screencast leases.
+  async setSinkFrames(id: string, sink: PreviewStreamSink, enabled: boolean) {
+    // A delayed attach can finish after a minimize/restore. Serialize only
+    // this viewer's changes, leaving input and other viewers independent.
+    const prior = this.frameChanges.get(sink);
+    const change = prior
+      ? prior.catch(() => {}).then(() => this.updateSinkFrames(id, sink, enabled))
+      : this.updateSinkFrames(id, sink, enabled);
+    this.frameChanges.set(sink, change);
+    try {
+      await change;
+    } finally {
+      if (this.frameChanges.get(sink) === change) this.frameChanges.delete(sink);
+    }
+  }
+
+  private async updateSinkFrames(id: string, sink: PreviewStreamSink, enabled: boolean) {
+    if (enabled === this.receivesFrames(sink)) return;
+    sink.framesEnabled = enabled;
+    const tab = this.pages.get(id);
+    const set = this.streamSinks.get(id);
+    if (!tab || !set?.has(sink)) return;
+    if (!enabled) {
+      await tab.detachStreamSubscriber();
+      return;
+    }
+    try {
+      const initial = await tab.attachStreamSubscriber();
+      if (initial.initialFrame && set.has(sink) && this.receivesFrames(sink)) sink.sendFrame(initial.initialFrame);
+    } catch (error) {
+      if (set.has(sink) && this.receivesFrames(sink)) {
+        sink.framesEnabled = false;
+        await tab.detachStreamSubscriber().catch(() => {});
+      }
       throw error;
     }
   }
@@ -262,7 +311,7 @@ export class ServerBrowserService {
     const set = this.streamSinks.get(id);
     if (!set?.delete(sink)) return;
     if (!set.size) this.streamSinks.delete(id);
-    await this.pages.get(id)?.detachStreamSubscriber().catch(() => {});
+    if (sink.framesEnabled !== false) await this.pages.get(id)?.detachStreamSubscriber().catch(() => {});
   }
 
   async closeTab(id: string): Promise<boolean> {

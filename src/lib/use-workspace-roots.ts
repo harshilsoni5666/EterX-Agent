@@ -9,8 +9,10 @@ export function useWorkspaceRoots(owner: string, workspacePath: string | null | 
   const workspaceLogs = useTraceSelection(workspacePath ? empty : logs, isWorkspaceTouchTrace);
   const touches = useMemo(() => workspacePath ? [] : collectWorkspaceTouches(workspaceLogs, owner), [workspaceLogs, owner, workspacePath]);
   const explicitRoots = useMemo(() => workspacePath ? [workspacePath] : [], [workspacePath]);
-  const touched = workspacePath ? [] : [...touches, ...openedPaths.map(path => ({ path, kind: 'file' as const })), ...folders.map(path => ({ path, kind: 'directory' as const }))];
-  const signature = JSON.stringify({ chatId: owner, workspacePath: workspacePath || null, touched });
+  const signature = useMemo(() => {
+    const touched = workspacePath ? [] : [...touches, ...openedPaths.map(path => ({ path, kind: 'file' as const })), ...folders.map(path => ({ path, kind: 'directory' as const }))];
+    return JSON.stringify({ chatId: owner, workspacePath: workspacePath || null, touched });
+  }, [owner, workspacePath, touches, openedPaths, folders]);
   const basis = owner + ':' + (workspacePath || '');
   const key = owner + ':' + signature;
   const [resolved, setResolved] = useState<{ key: string; basis: string; roots: string[]; error: string } | null>(null);
@@ -33,5 +35,5 @@ export function useWorkspaceRoots(owner: string, workspacePath: string | null | 
   // during an asynchronous resolution. Explicit folders can display immediately.
   // Keep still-supported folders mounted while this same chat gains a new file.
   const retained = resolved?.basis === basis ? resolved.roots : empty;
-  return resolved?.key === key ? { roots: resolved.roots, error: resolved.error, loading: false } : { roots: workspacePath ? explicitRoots : retained, error: '', loading: !!(owner || workspacePath || touched.length) };
+  return resolved?.key === key ? { roots: resolved.roots, error: resolved.error, loading: false } : { roots: workspacePath ? explicitRoots : retained, error: '', loading: !!(owner || workspacePath || touches.length || openedPaths.length || folders.length) };
 }

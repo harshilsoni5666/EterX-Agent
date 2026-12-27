@@ -40,7 +40,8 @@ import {
   type BluetoothDevice,
   type BluetoothSnapshot,
 } from '../../lib/bluetooth-settings';
-import { captureMicrophone } from '../../lib/microphone';
+import { captureMicrophone, microphoneIssue, requireMicrophonePermission, type MicrophoneIssue } from '../../lib/microphone';
+import { MicrophoneHelpDialog } from '../ui/microphone-help-dialog';
 import styles from './voice-audio-settings.module.css';
 
 type VoiceBridge = {
@@ -128,6 +129,7 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
 }) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceError, setDeviceError] = useState('');
+  const [micHelp, setMicHelp] = useState<{ issue: MicrophoneIssue; retry: 'access' | 'preview' } | null>(null);
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [activePreview, setActivePreview] = useState<PreviewKind | null>(null);
   const [snapshot, setSnapshot] = useState<BluetoothSnapshot | null>(null);
@@ -141,27 +143,57 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
   const [showAllDevices, setShowAllDevices] = useState(false);
   const mounted = useRef(false);
   const requests = useRef({ media: 0, bluetooth: 0 });
-  const prevConnectedKeys = useRef('');
+  const prevConnectedKeys = useRef<string | null>(null);
+  const lastBluetoothUpdate = useRef(0);
   const audioRefreshTimer = useRef<number | undefined>(undefined);
+  const mediaRead = useRef<Promise<void> | null>(null);
   const preview = useRef<AudioPreview | null>(null);
   const level = useRef<HTMLMeterElement>(null);
 
-  const refreshDevices = useCallback(async () => {
-    const request = ++requests.current.media;
-    try {
-      const media = navigator.mediaDevices;
-      if (!media?.enumerateDevices) throw new Error('Audio device selection is available in the EterX desktop app.');
-      const next = await media.enumerateDevices();
-      if (mounted.current && requests.current.media === request) setDevices(next);
-    } catch (error) {
-      if (mounted.current && requests.current.media === request) {
-        setDeviceError(error instanceof Error ? error.message : 'Audio devices could not be listed.');
+  const refreshDevices = useCallback(() => {
+    requests.current.media++;
+    if (mediaRead.current) return mediaRead.current;
+    // Focus, Bluetooth and devicechange can describe the same transition.
+    // Coalesce a burst and repeat once if the device list changed mid-read.
+    mediaRead.current = Promise.resolve().then(async () => {
+      try {
+        while (mounted.current) {
+          const request = requests.current.media;
+          try {
+            const media = navigator.mediaDevices;
+            if (!media?.enumerateDevices) throw new Error('Audio device selection is available in the EterX desktop app.');
+            const next = await media.enumerateDevices();
+            if (!mounted.current || requests.current.media !== request) continue;
+            setDevices(previous => previous.length === next.length && previous.every((device, index) => {
+              const current = next[index];
+              return device.deviceId === current.deviceId && device.kind === current.kind &&
+                device.groupId === current.groupId && device.label === current.label;
+            }) ? previous : next);
+          } catch (error) {
+            if (!mounted.current || requests.current.media !== request) continue;
+            setDeviceError(error instanceof Error ? error.message : 'Audio devices could not be listed.');
+          }
+          break;
+        }
+      } finally {
+        mediaRead.current = null;
       }
-    }
+    });
+    return mediaRead.current;
   }, []);
+
+  const scheduleAudioRefresh = useCallback((delay: number) => {
+    window.clearTimeout(audioRefreshTimer.current);
+    audioRefreshTimer.current = window.setTimeout(() => {
+      audioRefreshTimer.current = undefined;
+      if (mounted.current) void refreshDevices();
+    }, delay);
+  }, [refreshDevices]);
 
   const applyBluetoothSnapshot = useCallback((next: BluetoothSnapshot | null) => {
     if (!mounted.current || !next) return;
+    if (next.updatedAt && next.updatedAt < lastBluetoothUpdate.current) return;
+    if (next.updatedAt) lastBluetoothUpdate.current = next.updatedAt;
     setSnapshot(next);
     setBluetoothLoading(false);
     setBluetoothError(next.error || '');
@@ -172,20 +204,17 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
       .map(device => device.id)
       .sort()
       .join('|');
-    if (prevConnectedKeys.current && connectedKey !== prevConnectedKeys.current) {
+    if (prevConnectedKeys.current !== null && connectedKey !== prevConnectedKeys.current) {
       void refreshDevices();
-      window.clearTimeout(audioRefreshTimer.current);
-      audioRefreshTimer.current = window.setTimeout(() => {
-        if (mounted.current) void refreshDevices();
-      }, 750);
+      scheduleAudioRefresh(750);
     }
     prevConnectedKeys.current = connectedKey;
-  }, [refreshDevices]);
+  }, [refreshDevices, scheduleAudioRefresh]);
 
   const refreshBluetooth = useCallback(async (scan = false) => {
     const api = bridge();
     const request = ++requests.current.bluetooth;
-    if (!api?.subscribeVoiceBluetooth && !api?.getVoiceBluetoothDevices) {
+    if (!api?.subscribeVoiceBluetooth && !api?.getVoiceBluetoothState && !api?.getVoiceBluetoothDevices) {
       if (mounted.current) setBluetoothLoading(false);
       return;
     }
@@ -239,18 +268,30 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
     const generations = requests.current;
     const api = bridge();
     mounted.current = true;
+    let disposed = false;
+    let receivedPush = false;
     void refreshDevices();
 
     const unsubscribePush = api?.onVoiceBluetoothState?.(next => {
+      if (disposed) return;
+      receivedPush = true;
+      // Native events are ordered even when the system clock moves back.
+      lastBluetoothUpdate.current = next.updatedAt || 0;
       applyBluetoothSnapshot(next);
     });
 
     if (api?.subscribeVoiceBluetooth) {
+      const request = ++generations.bluetooth;
       setBluetoothLoading(true);
       void api.subscribeVoiceBluetooth()
-        .then(initial => applyBluetoothSnapshot(initial))
+        .then(initial => {
+          if (disposed || request !== generations.bluetooth) return;
+          if (!receivedPush || (initial?.updatedAt || 0) > lastBluetoothUpdate.current) {
+            applyBluetoothSnapshot(initial);
+          }
+        })
         .catch(() => {
-          if (mounted.current) {
+          if (!disposed && !receivedPush && request === generations.bluetooth) {
             setBluetoothLoading(false);
             setBluetoothError('Could not connect to system Bluetooth.');
           }
@@ -268,6 +309,7 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
     window.addEventListener('focus', onFocus);
 
     return () => {
+      disposed = true;
       mounted.current = false;
       generations.media++;
       generations.bluetooth++;
@@ -289,9 +331,7 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
   async function requestMicrophone(deviceId?: string) {
     const permission = await bridge()?.requestLiveMediaPermissions?.();
     if (!mounted.current) return;
-    if (permission?.microphone === 'denied' || permission?.microphone === 'restricted') {
-      throw new Error('Allow EterX to use the microphone in system privacy settings.');
-    }
+    requireMicrophonePermission(permission?.microphone);
     return captureMicrophone(deviceId);
   }
 
@@ -303,7 +343,10 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
       stream = await requestMicrophone();
       if (mounted.current) await refreshDevices();
     } catch (error) {
-      if (mounted.current) setDeviceError(error instanceof Error ? error.message : 'Audio device access was unavailable.');
+      if (!mounted.current) return;
+      const issue = microphoneIssue(error);
+      if (issue) setMicHelp({ issue, retry: 'access' });
+      else setDeviceError(error instanceof Error ? error.message : 'Audio device access was unavailable.');
     } finally {
       stream?.getTracks().forEach(track => track.stop());
       if (mounted.current) setPermissionBusy(false);
@@ -366,7 +409,9 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
     } catch (error) {
       if (!mounted.current || (current && preview.current !== current)) return;
       stopPreview();
-      setDeviceError(error instanceof Error ? error.message : 'The audio check could not start.');
+      const issue = kind === 'microphone' && microphoneIssue(error);
+      if (issue) setMicHelp({ issue, retry: 'preview' });
+      else setDeviceError(error instanceof Error ? error.message : 'The audio check could not start.');
     }
   }
 
@@ -427,7 +472,7 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
         setPermissionHelp(Boolean(result.permissionHelp));
       } else {
         await refreshDevices();
-        window.setTimeout(() => { if (mounted.current) void refreshDevices(); }, 650);
+        if (mounted.current) scheduleAudioRefresh(650);
       }
     } catch {
       if (mounted.current) setBluetoothError('Bluetooth action failed. Check that the device is powered on and nearby.');
@@ -648,6 +693,8 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
 
   return (
     <div className={styles.sections}>
+      {micHelp && <MicrophoneHelpDialog issue={micHelp.issue} onDismiss={() => setMicHelp(null)}
+        onRetry={() => { void (micHelp.retry === 'preview' ? playPreview('microphone') : allowAudioAccess()); }} />}
       <section aria-label="Audio devices">
         <div className={styles.heading}>
           <h3>Audio devices</h3>

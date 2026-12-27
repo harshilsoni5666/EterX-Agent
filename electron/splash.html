@@ -4,48 +4,45 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>EterX</title>
+  <style>html, body { margin: 0; background: #000000; overflow: hidden; }</style>
   <script>
     var params = new URLSearchParams(window.location.search);
     var theme = params.get('theme') === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', theme);
-    document.documentElement.setAttribute('data-splash-backdrop', params.get('backdrop') === 'native' ? 'native' : 'solid');
-    document.documentElement.style.colorScheme = theme;
+    document.documentElement.style.colorScheme = 'dark';
   </script>
   <link rel="stylesheet" href="splash.css" />
 </head>
 <body>
   <main id="startup" class="eterx-startup" aria-label="EterX startup" aria-busy="true">
     <div class="eterx-startup-drag" aria-hidden="true"></div>
-    <div class="eterx-startup-content">
-      <img id="splash-logo" class="eterx-startup-logo" alt="" draggable="false" />
-      <h1 class="eterx-startup-title">Welcome to EterX</h1>
-      <div class="eterx-startup-status" role="status"><span id="startup-spinner" class="eterx-startup-spinner" aria-hidden="true"></span><span id="startup-message">Loading EterX</span></div>
+    <div class="eterx-startup-logo-wrap" aria-hidden="true">
+      <img id="splash-logo" class="eterx-startup-logo" src="splash-logo.png" width="512" height="336" alt="" draggable="false" />
+      <span class="eterx-startup-logo-shimmer" aria-hidden="true"></span>
     </div>
-    <button id="reload-app" class="eterx-startup-reload" type="button" hidden>Reload app</button>
+    <div id="startup-recovery" class="eterx-startup-recovery" role="alert" hidden>
+      <span class="eterx-startup-recovery-message">Couldn’t start EterX</span>
+      <button id="reload-app" class="eterx-startup-reload" type="button">Reload app</button>
+    </div>
   </main>
   <script>
-    document.getElementById('splash-logo').src = params.get('icon') || '';
-    var reloadButton = document.getElementById('reload-app');
     if (params.get('recovery') === 'true') {
       document.getElementById('startup').setAttribute('aria-busy', 'false');
-      document.getElementById('startup-spinner').remove();
-      document.getElementById('startup-message').textContent = 'Couldn’t start EterX';
-      reloadButton.hidden = false;
-    } else {
-      setTimeout(function () { reloadButton.hidden = false; }, 15000);
+      document.getElementById('startup-recovery').hidden = false;
+      var reloadButton = document.getElementById('reload-app');
+      reloadButton.addEventListener('click', async function () {
+        reloadButton.disabled = true;
+        reloadButton.textContent = 'Reloading…';
+        try {
+          await window.electronAPI.reloadApp();
+        } catch (error) {
+          console.error('[Startup] Reload failed:', error);
+        } finally {
+          reloadButton.disabled = false;
+          reloadButton.textContent = 'Reload app';
+        }
+      });
     }
-    reloadButton.addEventListener('click', async function () {
-      reloadButton.disabled = true;
-      reloadButton.textContent = 'Reloading…';
-      try {
-        await window.electronAPI.reloadApp();
-      } catch (error) {
-        console.error('[Startup] Reload failed:', error);
-      } finally {
-        reloadButton.disabled = false;
-        reloadButton.textContent = 'Reload app';
-      }
-    });
   </script>
 </body>
 </html>

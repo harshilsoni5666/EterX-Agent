@@ -18,6 +18,8 @@ export type AntigravityTurnUsage = {
 export type AntigravityAccount = {
   id: string;
   label: string;
+  email?: string | null;
+  planLabel?: string | null;
   connected: boolean;
   runningTurns: number;
   lastTurn: AntigravityTurnUsage | null;
@@ -47,6 +49,7 @@ export type AntigravityState = {
   activeAccountId: string | null;
   accounts: AntigravityAccount[];
   models: AntigravityModel[];
+  catalogPending?: boolean;
   capabilities: { image: boolean; audio: boolean; embeddedContext: boolean };
   activity: 'checking-cli' | 'installing' | 'signing-in' | 'refreshing' | 'signing-out' | 'switching' | 'removing' | null;
   activityAccountId: string | null;
@@ -63,6 +66,7 @@ export type AntigravityAction = typeof ANTIGRAVITY_ACTIONS[number];
 
 export type AntigravityRequest = {
   action: AntigravityAction;
+  refreshCatalog?: boolean;
   accountId?: string;
   label?: string;
   code?: string;

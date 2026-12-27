@@ -6,7 +6,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   terminalTransfer: (from, to) => ipcRenderer.invoke('chat-terminal-transfer', from, to),
   workspaceFolderRoot: (options) => ipcRenderer.invoke('workspace-folder-root', options),
   workspaceFolderRoots: (options) => ipcRenderer.invoke('workspace-folder-roots', options),
-  workspaceFolderList: (path, offset, showHidden) => ipcRenderer.invoke('workspace-folder-list', path, offset, showHidden),
+  workspaceFolderList: (path, offset, showHidden, limit) => ipcRenderer.invoke('workspace-folder-list', path, offset, showHidden, limit),
+  workspaceFolderOnlyChild: (path, showHidden) => ipcRenderer.invoke('workspace-folder-only-child', path, showHidden),
   workspaceBrowserCreate: (id, theme) => ipcRenderer.invoke('workspace-browser-create', id, theme),
   workspaceBrowserCapture: (id) => ipcRenderer.invoke('workspace-browser-capture', id),
   workspaceBrowserPreview: (id) => ipcRenderer.invoke('workspace-browser-preview', id),
@@ -15,8 +16,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   workspaceFilesUnwatch: (id) => ipcRenderer.send('workspace-files-unwatch', id),
   workspaceOpenApps: (refresh = false) => ipcRenderer.invoke('workspace-open-apps', refresh === true),
   workspaceOpenFile: (path, application) => ipcRenderer.invoke('workspace-open-file', path, application),
-  workspaceReviewList: (root, scope, baseRef) => ipcRenderer.invoke('workspace-review-list', root, scope, baseRef),
-  workspaceReviewDiff: (root, path, scope, expanded, baseRef) => ipcRenderer.invoke('workspace-review-diff', root, path, scope, expanded, baseRef),
+  workspaceReviewCommits: (root) => ipcRenderer.invoke('workspace-review-commits', root),
+  workspaceReviewList: (root, scope, baseRef, commitSha) => ipcRenderer.invoke('workspace-review-list', root, scope, baseRef, commitSha),
+  workspaceReviewDiff: (root, path, scope, expanded, baseRef, commitSha) => ipcRenderer.invoke('workspace-review-diff', root, path, scope, expanded, baseRef, commitSha),
   onWorkspaceFilesEvent: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('workspace-files-event', listener);
@@ -71,8 +73,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
   writeClipboardPng: (dataUrl) => ipcRenderer.invoke('clipboard-write-png', String(dataUrl ?? '')),
   readClipboardText: () => ipcRenderer.invoke('clipboard-read-text'),
   readClipboardImage: () => ipcRenderer.invoke('clipboard-read-image'),
+  computerTaskStatus: panel => ipcRenderer.invoke('computer-task-status', panel),
+  openComputerBar: () => ipcRenderer.invoke('computer-bar-open'),
+  closeComputerBar: () => ipcRenderer.invoke('computer-bar-close'),
+  getComputerBarState: () => ipcRenderer.invoke('computer-bar-state'),
+  focusMainFromComputerBar: (tab) => ipcRenderer.invoke('computer-bar-focus-main', tab),
+  resizeComputerBar: (options) => ipcRenderer.send('computer-bar-resize', options),
+  moveComputerBar: (pos) => ipcRenderer.send('computer-bar-move', pos),
+  setComputerBarRunning: (running) => ipcRenderer.send('computer-bar-set-running', Boolean(running)),
+  onComputerBarVisibility: (callback) => {
+    const listener = (_event, visible) => callback(Boolean(visible));
+    ipcRenderer.on('computer-bar-visibility', listener);
+    return () => ipcRenderer.removeListener('computer-bar-visibility', listener);
+  },
+  onComputerBarOpenSettings: (callback) => {
+    const listener = (_event, tab) => callback(String(tab || 'computer'));
+    ipcRenderer.on('computer-bar-open-settings', listener);
+    return () => ipcRenderer.removeListener('computer-bar-open-settings', listener);
+  },
   requestLiveMediaPermissions: () => ipcRenderer.invoke('live-media-permissions'),
-  showMicrophonePermissionHelp: () => ipcRenderer.invoke('microphone-permission-help'),
+  openMicrophoneSettings: (panel) => ipcRenderer.invoke('microphone-settings-open', panel),
   getVoiceBluetoothState: () => ipcRenderer.invoke('voice-bluetooth-state'),
   subscribeVoiceBluetooth: () => ipcRenderer.invoke('voice-bluetooth-subscribe'),
   unsubscribeVoiceBluetooth: () => ipcRenderer.invoke('voice-bluetooth-unsubscribe'),
@@ -129,6 +149,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     disconnect: profileId => ipcRenderer.invoke('chatgpt-subscription-disconnect', profileId),
     disconnectAll: () => ipcRenderer.invoke('chatgpt-subscription-disconnect-all'),
     dismissPlanWelcome: () => ipcRenderer.invoke('chatgpt-subscription-dismiss-plan-welcome'),
+    retry: () => ipcRenderer.invoke('chatgpt-subscription-retry'),
+    resetStore: () => ipcRenderer.invoke('chatgpt-subscription-reset-store'),
     onChange: callback => {
       const listener = (_event, state) => callback(state);
       ipcRenderer.on('chatgpt-subscription-changed', listener);

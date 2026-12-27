@@ -55,6 +55,8 @@
 .eterx-dev-content.has-detail .eterx-dev-browser { display: none; }
 .eterx-dev-reader { padding: 11px 14px 20px; }
 .eterx-dev-reader:focus { outline: none; }
+.eterx-dev-reader-nav { display: contents; }
+.eterx-dev-reader-nav > span { display: none; }
 .eterx-dev-controls { padding: 9px 10px 5px; }
 .eterx-dev-search { flex: 1; display: flex; align-items: center; gap: 7px; padding-left: 10px; padding-right: 4px; border: 1px solid var(--ws-control-border, var(--ws-border)); border-radius: 9px; color: var(--ws-muted); transition: border-color 140ms ease, background-color 140ms ease; }
 .eterx-dev-search:focus-within { border-color: color-mix(in srgb, var(--ws-text) 20%, transparent); background: var(--ws-hover); outline: none; }
@@ -210,6 +212,44 @@
   .eterx-dev-content.has-detail .eterx-dev-browser { display: flex; flex: 0 0 38%; border-right: 1px solid var(--ws-border); }
   .eterx-dev-reader { padding-inline: 20px; }
 }
+
+/* A retained issue or request in a hidden tab must not hide the current
+   repository controls. The standalone Development page keeps its split. */
+.eterx-git-overview:has(> .eterx-dev-tab-panel:not([hidden]) .eterx-dev-content.has-detail)
+  > :is(.eterx-git-toolbar, .eterx-git-root, .eterx-git-branch-bar, .eterx-git-remote-bar,
+        .eterx-git-nav, .eterx-git-footer, .eterx-git-notice.is-warning),
+.eterx-dev-tab-panel .eterx-dev:has(> .eterx-dev-content.has-detail)
+  > :is(.eterx-dev-scope, .eterx-dev-account, .eterx-dev-account-form),
+.eterx-dev-tab-panel .eterx-dev-content.has-detail .eterx-dev-browser,
+.eterx-dev-tab-panel .eterx-dev-skeleton-detail-pane { display: none; }
+.eterx-dev-tab-panel .eterx-dev-reader {
+  padding: 0 var(--git-gutter) 24px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.eterx-git-workspace .eterx-dev-reader-nav {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  margin: 0 calc(-1 * var(--git-gutter)) 14px;
+}
+.eterx-git-workspace .eterx-dev-reader-nav > span {
+  display: block;
+  font-size: 12px;
+  color: var(--ws-muted);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.eterx-dev-tab-panel .eterx-dev-reader :is(.eterx-dev-detail-heading, .eterx-dev-transition) { flex-wrap: wrap; }
+.eterx-dev-tab-panel .eterx-dev-meta, .eterx-dev-tab-panel .eterx-dev-item small { font-size: 12px; }
+.eterx-dev-tab-panel .eterx-dev-item strong { font-size: 13px; font-weight: 550; }
+.eterx-dev-tab-panel .eterx-dev-patch { max-height: none; }
+.eterx-dev-tab-panel .eterx-dev-patch-line { font: 12px/1.75 var(--font-mono); }
+.eterx-dev-tab-panel .eterx-dev-patch-line > code { font: inherit; }
+.eterx-dev-tab-panel .eterx-dev-controls > form { min-width: 0; }
+.eterx-dev-tab-panel .eterx-dev-controls > button { flex-shrink: 0; }
 
 
 /* Modern dropdowns, action menus, searchable pickers, and toolbar controls */
@@ -715,6 +755,11 @@
 
 .eterx-dev-file-stats .is-removed {
   color: var(--ws-removed, var(--dev-pop-removed));
+}
+
+.eterx-dev-file-viewed {
+  color: var(--dev-pop-added);
+  font-size: 10.5px;
 }
 
 .eterx-dev-file-count {

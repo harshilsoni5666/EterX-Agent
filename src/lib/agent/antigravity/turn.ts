@@ -6,7 +6,9 @@ import { meterModelResponse } from '../../usage/ledger';
 import { observeSubscriptionAccountUse } from '../../telemetry/runtime';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
 import type { MainAgentThinkingLevel } from '../model-routing';
-import { buildNativeTurnPrompt, waitForNative } from '../native-provider/shared';
+import { nativeConversationPrompts, waitForNative } from '../native-provider/shared';
+import { beginNativeConversation, type NativeConversation } from '../native-provider/conversation';
+import { acpTokenCounts, createAcpUsageTracker, mergeNativeTotals } from '../native-provider/usage';
 import { acpNativeMcp, openNativeMcp, type NativeMcpTool } from '../native-provider/tools';
 import { NativeProviderTurnFailure, type NativeTurnFailureLimit } from '../native-provider/types';
 import { allowsPlanningTool, planModeForContext } from '../plan-mode';
@@ -18,11 +20,12 @@ import {
   readAntigravityClientTextFile,
   readAntigravityToolSchema,
 } from './client-files';
-import { recordAntigravityLimit, recordAntigravityUsage, withAntigravitySession } from './provider';
+import { antigravityConversationIdentity, recordAntigravityLimit, recordAntigravityUsage, withAntigravitySession } from './provider';
 import { ANTIGRAVITY_AGENT, antigravityUsageFile, prepareAntigravityTurnWorkspace, waitForAntigravityMcpReady } from './profiles';
 import { modelThinking, selectSessionModel, selectSessionThinking, setSessionMode } from './session-config';
 import {
   antigravityStepIndex,
+  antigravityUsageBoundary,
   parseAntigravityDiagnostic,
   readAntigravityTurnOutcome,
   readAntigravityTurnUsage,
@@ -36,17 +39,25 @@ type Turn = {
   chatId?: string;
   model: string;
   prompt: string;
+  historyPrompt?: string;
   instruction: string;
+  staticInstruction?: string;
   runtimeContext?: string;
+  runtimeSections?: Record<string, string>;
   history?: History[];
   attachments?: Attachment[];
+  requireImageInput?: boolean;
   thinking?: MainAgentThinkingLevel;
   signal?: AbortSignal;
   onPromptAccepted?: () => void;
+  registerSteerHandler?: (handler: (steer: { id: string; text: string; attachments?: Attachment[]; direct?: boolean }) => Promise<'accepted' | 'declined'> | 'accepted' | 'declined') => (() => void) | void;
+  registerInterruptHandler?: (handler: () => Promise<void> | void) => (() => void) | void;
+  onSteerStatus?: (id: string, status: 'completed' | 'declined' | 'cancelled') => void;
   onToolActivity?: () => void;
   onText?: (text: string) => void;
   onThought?: (text: string) => void;
   onContextUsage?: Trace;
+  onPrepared?: (system: string, prompt: string, tools: unknown[], accountId: string) => void;
   auxiliary?: boolean;
   agent?: {
     context: ProjectContext;
@@ -78,6 +89,9 @@ export const ANTIGRAVITY_CORE_TOOLS = [
   'preview_status',
   'preview_snapshot',
   'preview_act',
+  'device',
+  'computer',
+  'screen_agent',
   'task_decomposer',
   'task_checkpoint',
   'context_memory',
@@ -179,6 +193,91 @@ export function antigravityInputSchema(value: unknown): unknown {
   return schema;
 }
 
+export type AntigravityPromptSteerBoundaryAction =
+  | 'none'
+  | 'defer'
+  | 'finalize_prior_reply'
+  | 'mark_reply_complete'
+  | 'release_deferred'
+  | 'finalize_reply'
+  | 'finalize_substantive_reply';
+
+/**
+ * Mirrors T3 Code's `createAntigravityPromptSteerBoundary`: `agy acp` ends each
+ * model reply with `usage_update`. When a mid-turn prompt steer arrives while
+ * a reply is in flight, `agy acp` may finish that reply first and then answer
+ * the steer in a follow-up reply inside the same turn.
+ */
+export function createAntigravityPromptSteerBoundary() {
+  let replyOpen = false;
+  let answeringSteer = false;
+  let replyEndsInText = false;
+  let answeredSteer = false;
+  let awaitingOwnToolCall = false;
+  return {
+    onSteerQueued(input: { previousPromptSettled: boolean; hasPendingSteers: boolean; hasAssistantReply: boolean }): AntigravityPromptSteerBoundaryAction {
+      if (!replyOpen && !input.hasPendingSteers && (input.hasAssistantReply || answeredSteer)) {
+        answeringSteer = true;
+        return 'finalize_prior_reply';
+      }
+      if (replyOpen || input.hasPendingSteers || !input.previousPromptSettled) {
+        return 'defer';
+      }
+      answeringSteer = true;
+      return 'none';
+    },
+    onSessionUpdate(input: {
+      sessionUpdate: string;
+      hasPendingSteers: boolean;
+      hasCompletedPreSteerReply: boolean;
+    }): AntigravityPromptSteerBoundaryAction {
+      if (input.sessionUpdate === 'usage_update') {
+        replyOpen = false;
+        const answered = replyEndsInText;
+        replyEndsInText = false;
+        const previousReplyComplete = awaitingOwnToolCall && !answered;
+        awaitingOwnToolCall = answered;
+        if (input.hasPendingSteers) return 'mark_reply_complete';
+        if (previousReplyComplete) return 'finalize_substantive_reply';
+        if (!answeringSteer || !answered) return 'none';
+        answeringSteer = false;
+        answeredSteer = true;
+        return 'finalize_reply';
+      }
+      if (
+        input.sessionUpdate !== 'agent_message_chunk' &&
+        input.sessionUpdate !== 'agent_thought_chunk' &&
+        input.sessionUpdate !== 'tool_call' &&
+        input.sessionUpdate !== 'tool_call_update'
+      ) {
+        return 'none';
+      }
+      replyOpen = true;
+      answeredSteer = false;
+      if (input.sessionUpdate === 'agent_message_chunk') replyEndsInText = true;
+      if (input.sessionUpdate === 'tool_call' || input.sessionUpdate === 'tool_call_update') {
+        replyEndsInText = false;
+      }
+      const previousReplyComplete =
+        awaitingOwnToolCall &&
+        (input.sessionUpdate === 'agent_message_chunk' || input.sessionUpdate === 'agent_thought_chunk');
+      awaitingOwnToolCall = false;
+      if (!input.hasCompletedPreSteerReply || !input.hasPendingSteers) {
+        return previousReplyComplete ? 'finalize_substantive_reply' : 'none';
+      }
+      answeringSteer = true;
+      return 'release_deferred';
+    },
+    resetTurn() {
+      replyOpen = false;
+      answeringSteer = false;
+      replyEndsInText = false;
+      answeredSteer = false;
+      awaitingOwnToolCall = false;
+    },
+  };
+}
+
 export function createAntigravityResponseTracker(options: {
   onText?: (delta: string) => void;
   onToolActivity?: () => void;
@@ -235,12 +334,15 @@ export function parseAntigravityResetTimestamp(
   if (details.resetDelay) {
     let totalMs = 0;
     let matched = false;
-    for (const part of details.resetDelay.matchAll(/(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+    for (const part of details.resetDelay.matchAll(/(\d+(?:\.\d+)?)\s*(days?|hours?|minutes?|seconds?|mins?|secs?|hrs?|ms|us|µs|μs|ns|[dhms])/gi)) {
       const value = Number(part[1]);
       if (!Number.isFinite(value) || value < 0) continue;
       matched = true;
       const unit = part[2]!.toLowerCase();
-      if (unit.startsWith('d')) totalMs += value * 86_400_000;
+      if (unit === 'ns') totalMs += value / 1_000_000;
+      else if (unit === 'us' || unit === 'µs' || unit === 'μs') totalMs += value / 1_000;
+      else if (unit === 'ms') totalMs += value;
+      else if (unit.startsWith('d')) totalMs += value * 86_400_000;
       else if (unit.startsWith('h')) totalMs += value * 3_600_000;
       else if (unit.startsWith('m')) totalMs += value * 60_000;
       else if (unit.startsWith('s')) totalMs += value * 1_000;
@@ -377,27 +479,10 @@ async function attachmentBlocks(files: Attachment[], capabilities: any, canReadF
 }
 
 export function antigravityMeasuredUsage(response: any) {
-  const raw = response?.usage ?? response?._meta?.usage ?? response?._meta?.antigravity?.usage;
-  if (!raw || typeof raw !== 'object') return undefined;
-  const cachedRead = raw.cachedReadTokens ?? raw.cacheReadTokens ?? raw.cachedInputTokens;
-  const cachedWrite = raw.cachedWriteTokens ?? raw.cacheWriteTokens;
-  // ACP `usage.inputTokens` for Gemini excludes cached reads; add them so prompt_tokens reflects total prompt context.
-  const baseInput = raw.inputTokens ?? raw.promptTokens ?? raw.input_tokens;
-  const combinedInput = typeof raw.inputTokens === 'number' && raw.promptTokens == null && raw.prompt_tokens == null
-    ? raw.inputTokens
-      + (typeof cachedRead === 'number' && Number.isFinite(cachedRead) && cachedRead >= 0 ? cachedRead : 0)
-      + (typeof cachedWrite === 'number' && Number.isFinite(cachedWrite) && cachedWrite >= 0 ? cachedWrite : 0)
-    : baseInput;
-  const counts: Record<string, unknown> = {
-    prompt_tokens: combinedInput,
-    completion_tokens: raw.outputTokens ?? raw.completionTokens ?? raw.output_tokens,
-    total_tokens: raw.totalTokens ?? raw.total_tokens,
-    cached_tokens: cachedRead,
-    cache_write_tokens: cachedWrite,
-    reasoning_tokens: raw.thoughtTokens ?? raw.reasoningTokens,
-  };
-  const usage = Object.fromEntries(Object.entries(counts).filter(([, value]) => typeof value === 'number' && Number.isFinite(value) && value >= 0));
-  return Object.keys(usage).length ? usage : undefined;
+  const meta = mergeNativeTotals(acpTokenCounts(response?._meta?.usage, true),
+    acpTokenCounts(response?._meta?.antigravity?.usage, true));
+  return mergeNativeTotals(acpTokenCounts(response?.usage, true),
+    mergeNativeTotals(meta, acpTokenCounts(response?.usageMetadata, true)));
 }
 
 export type AntigravityPermissionScope = {
@@ -430,31 +515,25 @@ function unwrapMcpTarget(name: string, raw: any): { targetName: string; targetAr
 
 function resolveAntigravityMcpToolName(call: any, tools: ReadonlyMap<string, NativeMcpTool>): string | undefined {
   const raw = call?.rawInput;
+  if (typeof raw?.CommandLine === 'string') return undefined;
   const meta = call?._meta;
   const mcpMeta = meta?.mcp;
   const title = typeof call?.title === 'string' ? call.title.trim() : '';
-  const server = raw?.ServerName ?? raw?.serverName ?? raw?.server
-    ?? meta?.serverName ?? meta?.server ?? mcpMeta?.serverName ?? mcpMeta?.server;
-  const rawTool = raw?.ToolName ?? raw?.toolName ?? raw?.tool
-    ?? meta?.toolName ?? meta?.tool ?? mcpMeta?.toolName ?? mcpMeta?.tool;
+  const server = meta?.serverName ?? meta?.server ?? mcpMeta?.serverName ?? mcpMeta?.server ?? raw?.ServerName ?? raw?.serverName;
+  const rawTool = meta?.toolName ?? meta?.tool ?? mcpMeta?.toolName ?? mcpMeta?.tool ?? raw?.ToolName ?? raw?.toolName;
   if (server === ANTIGRAVITY_AGENT && typeof rawTool === 'string' && rawTool.trim()) {
     return rawTool.trim();
   }
-  const titleMcpMatch = /\bmcp_eterx_([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title)
-    ?? /^(?:Run(?:ning)?|Call(?:ing)?|MCP Tool(?::|\s)+)\s*eterx[/:]([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title);
+  const titleMcpMatch = /^(?:Run(?:ning)?|Call(?:ing)?)\s+mcp_eterx_([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)\??$/i.exec(title)
+    ?? /^(?:Run(?:ning)?|Call(?:ing)?|MCP Tool(?::|\s)+)\s*eterx[/:]([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)\??$/i.exec(title);
   if (titleMcpMatch?.[1]) {
     return titleMcpMatch[1];
   }
   if (/^MCP Tool\b/i.test(title) && !server) {
-    const directTitleMatch = /^MCP Tool(?::|\s)+([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)/i.exec(title)?.[1];
+    const directTitleMatch = /^MCP Tool(?::|\s)+([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)$/i.exec(title)?.[1];
     if (directTitleMatch && (tools.has(directTitleMatch) || directTitleMatch === 'tool_search' || directTitleMatch === 'tool_call')) {
       return directTitleMatch;
     }
-  }
-  const callId = typeof call?.toolCallId === 'string' ? call.toolCallId.trim() : '';
-  const callIdCandidate = /^(?:call_)?mcp_eterx_([a-zA-Z0-9_]+)/i.exec(callId)?.[1];
-  if (callIdCandidate && (tools.has(callIdCandidate) || callIdCandidate === 'tool_search' || callIdCandidate === 'tool_call')) {
-    return callIdCandidate;
   }
   return undefined;
 }
@@ -564,9 +643,8 @@ export function antigravityPermission(
   const isSearchTitle = /^(?:(?:Run(?:ning)?|Search(?:ing)?|List(?:ing)?|Find(?:ing)?)\s+)?(?:client_(?:list_dir|find_by_name|grep_search)|list_dir|find_by_name|grep_search)\b/i.test(title);
   const isReadRequest = !name && (isReadTitle || call?.kind === 'read');
   const isSearchRequest = !name && (isSearchTitle || call?.kind === 'search');
-  const workspaceReadEnabled = tools.size === 0
-    || tools.has('workspace_run_command')
-    || tools.has('workspace_edit_file');
+  const workspaceReadEnabled = tools.size > 0
+    && (tools.has('workspace_run_command') || tools.has('workspace_edit_file'));
   const effectiveSearchPath = requestedPath === undefined && isSearchRequest && workspaceReadEnabled && scope?.cwd && scope.allowedRoots?.length
     ? scope.cwd
     : requestedPath;
@@ -615,7 +693,7 @@ export async function runAntigravityTurn(turn: Turn) {
   const controller = new AbortController();
   const signal = turn.signal ? AbortSignal.any([turn.signal, controller.signal]) : controller.signal;
   const context = turn.agent?.context;
-  let runtimeWorkspace: Awaited<ReturnType<typeof prepareAntigravityTurnWorkspace>> | undefined;
+  let active: NativeConversation | undefined;
   try {
     signal.throwIfAborted();
     let selectedWorkspace: string | undefined;
@@ -651,6 +729,16 @@ export async function runAntigravityTurn(turn: Turn) {
       onText: turn.onText,
       onToolActivity: turn.onToolActivity,
     });
+    const steerBoundary = createAntigravityPromptSteerBoundary();
+    const pendingSteerIds = new Set<string>();
+    let hasCompletedPreSteerReply = false;
+    const tokenUsage = createAcpUsageTracker((used, size, usage, nativeCacheScope) => {
+      if (used === undefined || !turn.onContextUsage) return;
+      turn.onContextUsage({ type: 'context_usage', provider: 'antigravity', model: turn.model,
+        usedTokens: used, contextWindow: size, modelContextWindow: size, nativeContextMeasured: true,
+        nativeCacheUsage: usage, nativeCacheScope, nativeSessionReused: active?.reused,
+        providerCalibrationApplied: true, timestamp: Date.now() });
+    });
     let promptStarted = false;
     let promptAccepted = false;
     let completedClientReads = 0;
@@ -659,6 +747,7 @@ export async function runAntigravityTurn(turn: Turn) {
     const rejectedToolLabels = new Set<string>();
     let failedToolCalls = 0;
     const planMode = context ? planModeForContext(context) : false;
+    const openClientReadCalls = new Map<string, string>();
     const servedClientReadPaths = new Set<string>();
     const completedTools = new Set<string>();
     const pendingTools = new Set<ReturnType<NativeMcpTool['execute']>>();
@@ -675,6 +764,7 @@ export async function runAntigravityTurn(turn: Turn) {
         ...tool,
         inputSchema: rawSchema,
         async execute(args: unknown) {
+          signal.throwIfAborted();
           acceptPrompt();
           tracker.beginToolActivity();
           let cleanArgs = args;
@@ -705,7 +795,11 @@ export async function runAntigravityTurn(turn: Turn) {
       };
     });
     const tools = new Map(definitions.map(tool => [tool.name, tool]));
-    runtimeWorkspace = await prepareAntigravityTurnWorkspace(selectedWorkspace);
+    const identity = antigravityConversationIdentity();
+    const conversation = active = beginNativeConversation('antigravity', identity.id, turn, signal, definitions,
+      { identity, selectedWorkspace, extraDirectories, planMode });
+    const runtimeWorkspace = conversation.session.workspace ??= await prepareAntigravityTurnWorkspace(selectedWorkspace, turn.chatId);
+    if (conversation.reused) tokenUsage.resume(conversation.session.totals);
     const allowedAttachmentFiles = (turn.attachments || [])
       .map(file => (file.path && path.isAbsolute(file.path) ? path.resolve(file.path) : ''))
       .filter(Boolean);
@@ -721,7 +815,7 @@ export async function runAntigravityTurn(turn: Turn) {
       maxProxySchemaBytes: 24_000,
       directToolNames: ANTIGRAVITY_CORE_TOOLS,
       autoDirectLimit: 10,
-    });
+    }, conversation);
     const guidance = buildAntigravityGuidance({
       tools,
       exposedToolNames: bridge?.toolNames ?? [],
@@ -731,7 +825,7 @@ export async function runAntigravityTurn(turn: Turn) {
     });
     const fullInstruction = [turn.instruction, guidance].filter(Boolean).join('\n\n');
     return await withAntigravitySession({
-      cwd: runtimeWorkspace.cwd, signal,
+      cwd: runtimeWorkspace.cwd, signal, conversation,
       turn: {
         systemPromptAppend: fullInstruction || undefined,
         mcpServers: bridge ? [acpNativeMcp(bridge)] : [],
@@ -767,13 +861,27 @@ export async function runAntigravityTurn(turn: Turn) {
             }
             const rawTitle = typeof call?.title === 'string' ? call.title.trim() : '';
             if (rawTitle) rejectedToolLabels.add(rawTitle.slice(0, 80));
-            tracker.beginToolActivity();
+            tracker.noteToolActivity();
           }
           return decision;
         },
       },
       onUpdate(update) {
         if (!promptStarted || signal.aborted) return;
+        const boundaryAction = steerBoundary.onSessionUpdate({
+          sessionUpdate: String(update.sessionUpdate || ''),
+          hasPendingSteers: pendingSteerIds.size > 0,
+          hasCompletedPreSteerReply,
+        });
+        if (boundaryAction === 'mark_reply_complete') {
+          hasCompletedPreSteerReply = true;
+        } else if (
+          boundaryAction === 'release_deferred' &&
+          (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk')
+        ) {
+          hasCompletedPreSteerReply = false;
+          if (tracker.promptTextAdded()) tracker.beginToolActivity();
+        }
         const delta = extractSessionUpdateText(update);
         switch (update.sessionUpdate) {
           case 'agent_message_chunk':
@@ -781,91 +889,204 @@ export async function runAntigravityTurn(turn: Turn) {
             tracker.recordText(delta);
             break;
           case 'agent_thought_chunk': acceptPrompt(); if (delta) turn.onThought?.(delta); break;
-          case 'tool_call':
+          case 'tool_call': {
             acceptPrompt();
             tracker.beginToolActivity();
+            const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+            const target = extractAntigravityRequestedPath(update);
+            const title = typeof update.title === 'string' ? update.title : '';
+            if (callId && typeof target === 'string' && /client_view_file/i.test(title)) {
+              openClientReadCalls.set(callId, normalizeReadKey(target, runtimeWorkspace!.cwd));
+            }
             break;
+          }
           case 'tool_call_update': {
             acceptPrompt();
-            if (update.status === 'failed' || update.status === 'cancelled') {
+            const callId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+            const exitCode = update.rawOutput?.exitCode ?? update.rawOutput?.exit_code ?? update._meta?.exitCode;
+            const nonZeroExit = update.status === 'completed' && typeof exitCode === 'number' && exitCode !== 0;
+            if (update.status === 'failed' || update.status === 'cancelled' || nonZeroExit) {
               const title = typeof update.title === 'string' ? update.title : '';
               const target = extractAntigravityRequestedPath(update);
-              const repairedRead = /client_view_file/i.test(title) && typeof target === 'string'
-                && servedClientReadPaths.has(normalizeReadKey(target, runtimeWorkspace!.cwd));
+              const readKey = (callId ? openClientReadCalls.get(callId) : undefined)
+                ?? (typeof target === 'string' && /client_view_file/i.test(title) ? normalizeReadKey(target, runtimeWorkspace!.cwd) : undefined);
+              const repairedRead = Boolean(readKey && servedClientReadPaths.delete(readKey));
               if (!repairedRead) {
                 failedToolCalls++;
                 tracker.noteToolActivity();
               }
             }
-            break;
-          }
-          case 'usage_update': {
-            const { used, size } = update;
-            if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(size) && size > 0) {
-              turn.onContextUsage?.({ type: 'context_usage', provider: 'antigravity', model: turn.model,
-                usedTokens: used, contextWindow: size, modelContextWindow: size, providerCalibrationApplied: true, timestamp: Date.now() });
+            if (callId && (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')) {
+              openClientReadCalls.delete(callId);
             }
             break;
           }
+          case 'token_usage':
+          case 'usage_update':
+            tokenUsage.update(update);
+            break;
         }
       },
     }, async (client, { accountId, info, session, appended, spawnedAt }) => {
-      await setSessionMode(client, session, planMode ? 'plan' : 'default');
-      const current = await selectSessionModel(client, session, turn.model);
-      await selectSessionThinking(client, current, turn.model, turn.thinking);
-      if (bridge) {
-        await Promise.allSettled([
-          bridge.waitForToolsList(5_000),
-          waitForAntigravityMcpReady(accountId, spawnedAt, signal, 1_500),
-        ]);
+      if (!conversation.reused) {
+        await setSessionMode(client, session, planMode ? 'plan' : 'default');
+        const current = await selectSessionModel(client, session, turn.model);
+        await selectSessionThinking(client, current, turn.model, turn.thinking);
       }
-      const runtimeContext = runtimeWorkspace!.isolated && tools.size
-        ? [turn.runtimeContext, `Isolated scratch working directory: ${runtimeWorkspace!.cwd}`].filter(Boolean).join('\n\n')
-        : turn.runtimeContext;
-      const prompt: Content[] = [{ type: 'text',
-        text: buildNativeTurnPrompt({ ...turn, runtimeContext }, appended ? undefined : fullInstruction) }];
+      if (bridge && !conversation.reused) {
+        const toolsReady = await bridge.waitForToolsList(5_000).then(() => true, () => false);
+        if (!toolsReady) {
+          await waitForAntigravityMcpReady(accountId, spawnedAt, signal, 1_500);
+        }
+      }
+      const runtimeSections = runtimeWorkspace.isolated && tools.size ? {
+        ...(turn.runtimeSections ?? (turn.runtimeContext ? { 'run-context': turn.runtimeContext } : {})),
+        'run-context:scratch': `Isolated scratch working directory: ${runtimeWorkspace.cwd}`,
+      } : turn.runtimeSections;
+      const { fullPrompt, prompt: text } = nativeConversationPrompts({ ...turn, runtimeSections },
+        conversation, appended ? undefined : fullInstruction);
+      turn.onPrepared?.(appended ? fullInstruction : '', fullPrompt, bridge?.declarations ?? [], accountId);
+      const prompt: Content[] = [{ type: 'text', text }];
       prompt.push(...await attachmentBlocks(turn.attachments || [], info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
-      const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {
-        const file = antigravityUsageFile(accountId, client.sessionId);
-        let nextPrompt = prompt;
-        let usage: ReturnType<typeof antigravityMeasuredUsage>;
-        let previousStep = -1;
-        let continued = false;
-        let continuedWithoutProgress = false;
-        let retriedHttp404 = false;
-        let retriedRejection = false;
-        promptStarted = true;
-
-        for (;;) {
-          signal.throwIfAborted();
-          previousStep = file ? antigravityStepIndex(file) : -1;
-          const workBeforePrompt = completedTools.size;
-          const readsBeforePrompt = completedClientReads;
-          const rejectionsBeforePrompt = rejectedPermissions;
-          const nonMcpRejectionsBeforePrompt = rejectedNonMcpPermissions;
-          const failuresBeforePrompt = failedToolCalls;
-          rejectedToolLabels.clear();
-          tracker.beginPrompt();
-          const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
-          if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
-          signal.throwIfAborted();
-          if (pendingTools.size) await waitForNative(Promise.allSettled(pendingTools), signal);
-
-          const wireMessage = result.error && typeof result.error === 'object' && 'message' in result.error
-            ? result.error.message : result.error;
-          const diagnostic = typeof wireMessage === 'string' ? wireMessage : undefined;
-          const outcome = file ? readAntigravityTurnOutcome(file, previousStep) : undefined;
-          const effectiveDiagnostic = outcome?.errorPayload ?? diagnostic;
-          const parsedDiagnostic = effectiveDiagnostic ? parseAntigravityDiagnostic(effectiveDiagnostic) : undefined;
-          if (parsedDiagnostic?.http404 && outcome?.reachedModel && !retriedHttp404 && result.stopReason !== 'refusal') {
-            retriedHttp404 = true;
-            continued = true;
-            nextPrompt = [{ type: 'text', text: CONTINUE }];
-            continue;
+      const file = antigravityUsageFile(accountId, client.sessionId);
+      const unregisterInterrupt = turn.registerInterruptHandler?.(() => {
+        conversation.invalidate();
+        client.cancelPrompt();
+      });
+      const unregisterSteer = turn.registerSteerHandler?.(async steer => {
+        if (signal.aborted || !promptStarted) return 'declined';
+        conversation.invalidate();
+        const blocks: Content[] = [{ type: 'text', text: steer.text }];
+        if (steer.attachments?.length) {
+          try {
+            blocks.push(...await attachmentBlocks(steer.attachments, info.agentCapabilities?.promptCapabilities, Boolean(bridge)));
+          } catch {
+            return 'declined';
           }
-          const failure = antigravityTurnFailure(result.stopReason, effectiveDiagnostic, parsedDiagnostic);
-          if (failure || result.error != null) {
-            const limitDetails = antigravityLimitFailureDetails(accountId, result.stopReason, effectiveDiagnostic, parsedDiagnostic);
+        }
+        const action = steerBoundary.onSteerQueued({
+          previousPromptSettled: !client.isPromptStarted(),
+          hasPendingSteers: pendingSteerIds.size > 0,
+          hasAssistantReply: tracker.promptTextAdded(),
+        });
+        if (action === 'finalize_prior_reply' && tracker.promptTextAdded()) {
+          tracker.beginToolActivity();
+        }
+        pendingSteerIds.add(steer.id);
+        try {
+          const result = await client.steerPrompt(blocks);
+          if (result === 'accepted') {
+            turn.onSteerStatus?.(steer.id, 'completed');
+          }
+          return result;
+        } finally {
+          pendingSteerIds.delete(steer.id);
+          if (pendingSteerIds.size === 0) hasCompletedPreSteerReply = false;
+        }
+      });
+      try {
+        const { response: usage, usageId } = await meterModelResponse('antigravity', turn.model, async () => {
+          let nextPrompt = prompt;
+          const boundary = file && conversation.reused ? antigravityUsageBoundary(file) : undefined;
+          const turnStartStep = boundary?.step ?? (file ? antigravityStepIndex(file) : -1);
+          let previousStep = turnStartStep;
+          let continued = false;
+          let continuedWithoutProgress = false;
+          let retriedHttp404 = false;
+          let retriedRejection = false;
+          const MAX_CONTINUATIONS = 12;
+          promptStarted = true;
+
+          for (let iteration = 0; ; iteration++) {
+            signal.throwIfAborted();
+            if (iteration > MAX_CONTINUATIONS) {
+              throw new AntigravityTurnFailure('Antigravity exceeded the continuation limit before completing the response.');
+            }
+            previousStep = file ? antigravityStepIndex(file) : -1;
+            const workBeforePrompt = completedTools.size;
+            const readsBeforePrompt = completedClientReads;
+            const rejectionsBeforePrompt = rejectedPermissions;
+            const nonMcpRejectionsBeforePrompt = rejectedNonMcpPermissions;
+            const failuresBeforePrompt = failedToolCalls;
+            rejectedToolLabels.clear();
+            steerBoundary.resetTurn();
+            hasCompletedPreSteerReply = false;
+            tracker.beginPrompt();
+            const result = await client.prompt(nextPrompt, 15 * 60_000, { onAccepted: acceptPrompt });
+            tokenUsage.finishPrompt(antigravityMeasuredUsage(result));
+            if (result.stopReason === 'cancelled') throw new Error('CANCELLED_BY_USER');
+            signal.throwIfAborted();
+            if (pendingTools.size) await waitForNative(Promise.allSettled(pendingTools), signal);
+
+            const wireMessage = result.error && typeof result.error === 'object' && 'message' in result.error
+              ? result.error.message : result.error;
+            const diagnostic = typeof wireMessage === 'string' ? wireMessage : undefined;
+            const outcome = file ? readAntigravityTurnOutcome(file, turnStartStep) : undefined;
+            const effectiveDiagnostic = outcome?.errorPayload ?? diagnostic;
+            const parsedDiagnostic = effectiveDiagnostic ? parseAntigravityDiagnostic(effectiveDiagnostic) : undefined;
+            if (parsedDiagnostic?.http404 && outcome?.reachedModel && !retriedHttp404 && result.stopReason !== 'refusal') {
+              retriedHttp404 = true;
+              continued = true;
+              nextPrompt = [{ type: 'text', text: CONTINUE }];
+              continue;
+            }
+            const failure = antigravityTurnFailure(result.stopReason, effectiveDiagnostic, parsedDiagnostic);
+            if (failure || result.error != null) {
+              const limitDetails = antigravityLimitFailureDetails(accountId, result.stopReason, effectiveDiagnostic, parsedDiagnostic);
+              if (limitDetails) {
+                recordAntigravityLimit(accountId, {
+                  kind: limitDetails.class === 'usage_limit' ? 'plan' : 'request',
+                  code: limitDetails.code,
+                  retryAt: limitDetails.resetAt ?? undefined,
+                  message: failure,
+                });
+              }
+              throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.', limitDetails);
+            }
+            const hadNonMcpRejection = rejectedNonMcpPermissions > nonMcpRejectionsBeforePrompt;
+            const canRecoverRejection = !retriedRejection && hadNonMcpRejection && Boolean(bridge && tools.size > 0);
+            const decision = evaluateAntigravityPromptContinuation({
+              stopReason: result.stopReason,
+              hasPendingInput: hasPendingInput(),
+              promptTextAdded: tracker.promptTextAdded(),
+              toolActivityChangedSinceLastText: tracker.toolActivityChangedSinceLastText(),
+              progressed: completedTools.size > workBeforePrompt || completedClientReads > readsBeforePrompt,
+              hadRejection: rejectedPermissions > rejectionsBeforePrompt,
+              hadFailedTool: failedToolCalls > failuresBeforePrompt,
+              continuedWithoutProgress,
+              canRecoverRejection,
+            });
+            continuedWithoutProgress = decision.nextContinuedWithoutProgress;
+            if (decision.action === 'break') break;
+            continued = true;
+            if (rejectedPermissions > rejectionsBeforePrompt && canRecoverRejection) {
+              retriedRejection = true;
+              const deniedList = [...rejectedToolLabels].join(', ') || 'that client tool';
+              const eterxAlternatives = bridge!.toolNames.filter(item => item !== 'tool_call').join(', ');
+              nextPrompt = [{
+                type: 'text',
+                text: `${deniedList} is denied by the EterX host. Retry this step using EterX MCP tools (${eterxAlternatives}) or \`client_view_file\` on files inside ${runtimeWorkspace!.cwd}, and do not call disabled built-in host tools.`,
+              }];
+              continue;
+            }
+            nextPrompt = [{ type: 'text', text: CONTINUE }];
+          }
+
+          promptStarted = false;
+          const usage = tokenUsage.totals();
+          // A total-only ACP reply must not hide cache counts available in
+          // the native session. Never import previous turns without a cursor.
+          const usageFile = !usage || usage.cached_tokens === undefined || usage.prompt_tokens === undefined
+            || usage.cache_measured_input_tokens !== undefined
+            || (continued && usage.completion_tokens === undefined) ? file : undefined;
+          if (usageFile && !conversation.eligible && info.agentCapabilities?.sessionCapabilities?.close != null) {
+            await client.closeSession(2_000);
+          }
+          signal.throwIfAborted();
+          const postOutcome = file ? readAntigravityTurnOutcome(file, turnStartStep) : undefined;
+          const failure = antigravityTurnFailure(undefined, postOutcome?.errorPayload, postOutcome);
+          if (failure) {
+            const limitDetails = antigravityLimitFailureDetails(accountId, undefined, postOutcome?.errorPayload, postOutcome);
             if (limitDetails) {
               recordAntigravityLimit(accountId, {
                 kind: limitDetails.class === 'usage_limit' ? 'plan' : 'request',
@@ -874,71 +1095,37 @@ export async function runAntigravityTurn(turn: Turn) {
                 message: failure,
               });
             }
-            throw new AntigravityTurnFailure(failure ?? 'Antigravity stopped before completing the response.', limitDetails);
+            throw new AntigravityTurnFailure(failure, limitDetails);
           }
-          usage = antigravityMeasuredUsage(result) ?? usage;
-
-          const hadNonMcpRejection = rejectedNonMcpPermissions > nonMcpRejectionsBeforePrompt;
-          const canRecoverRejection = !retriedRejection && hadNonMcpRejection && Boolean(bridge && tools.size > 0);
-          const decision = evaluateAntigravityPromptContinuation({
-            stopReason: result.stopReason,
-            hasPendingInput: hasPendingInput(),
-            promptTextAdded: tracker.promptTextAdded(),
-            toolActivityChangedSinceLastText: tracker.toolActivityChangedSinceLastText(),
-            progressed: completedTools.size > workBeforePrompt || completedClientReads > readsBeforePrompt,
-            hadRejection: rejectedPermissions > rejectionsBeforePrompt,
-            hadFailedTool: failedToolCalls > failuresBeforePrompt,
-            continuedWithoutProgress,
-            canRecoverRejection,
-          });
-          continuedWithoutProgress = decision.nextContinuedWithoutProgress;
-          if (decision.action === 'break') break;
-          continued = true;
-          if (rejectedPermissions > rejectionsBeforePrompt && canRecoverRejection) {
-            retriedRejection = true;
-            const deniedList = [...rejectedToolLabels].join(', ') || 'that client tool';
-            const eterxAlternatives = bridge!.toolNames.filter(item => item !== 'tool_call').join(', ');
-            nextPrompt = [{
-              type: 'text',
-              text: `${deniedList} is denied by the EterX host. Retry this step using EterX MCP tools (${eterxAlternatives}) or \`client_view_file\` on files inside ${runtimeWorkspace!.cwd}, and do not call disabled built-in host tools.`,
-            }];
-            continue;
+          void previousStep;
+          const recorded = usageFile && (!conversation.reused || boundary)
+            ? readAntigravityTurnUsage(usageFile, boundary) : undefined;
+          if (!recorded) return usage;
+          if (usage && recorded.prompt_tokens === usage.prompt_tokens) {
+            if (usage.cache_measured_input_tokens !== undefined && recorded.prompt_tokens_details) return recorded;
+            return { ...recorded, ...usage, ...(usage.cached_tokens !== undefined
+              ? { prompt_tokens_details: { cached_tokens: usage.cached_tokens } } : {}) };
           }
-          nextPrompt = [{ type: 'text', text: CONTINUE }];
+          if (usage?.prompt_tokens !== undefined && usage.prompt_tokens > recorded.prompt_tokens) return usage;
+          return recorded;
+        }, usage => ({ usage }), signal);
+        observeSubscriptionAccountUse('antigravity', accountId);
+        recordAntigravityUsage(accountId, turn.model, usage, !turn.auxiliary);
+        const finalText = tracker.finalText();
+        if (!finalText && !hasPendingInput()) {
+          throw new AntigravityTurnFailure('Antigravity completed the turn without a text response.');
         }
-
-        promptStarted = false;
-        const usageFile = !usage || continued ? file : undefined;
-        if (usageFile && info.agentCapabilities?.sessionCapabilities?.close != null) {
-          await client.request('session/close', { sessionId: client.sessionId }, 2_000).catch(() => undefined);
-        }
-        signal.throwIfAborted();
-        const postOutcome = file ? readAntigravityTurnOutcome(file, previousStep) : undefined;
-        const failure = antigravityTurnFailure(undefined, postOutcome?.errorPayload, postOutcome);
-        if (failure) {
-          const limitDetails = antigravityLimitFailureDetails(accountId, undefined, postOutcome?.errorPayload, postOutcome);
-          if (limitDetails) {
-            recordAntigravityLimit(accountId, {
-              kind: limitDetails.class === 'usage_limit' ? 'plan' : 'request',
-              code: limitDetails.code,
-              retryAt: limitDetails.resetAt ?? undefined,
-              message: failure,
-            });
-          }
-          throw new AntigravityTurnFailure(failure, limitDetails);
-        }
-        return (usageFile ? readAntigravityTurnUsage(usageFile) : undefined) ?? usage;
-      }, usage => ({ usage }), signal);
-      observeSubscriptionAccountUse('antigravity', accountId);
-      recordAntigravityUsage(accountId, turn.model, usage, !turn.auxiliary);
-      const finalText = tracker.finalText();
-      if (!finalText && !hasPendingInput()) {
-        throw new AntigravityTurnFailure('Antigravity completed the turn without a text response.');
+        conversation.session.totals = tokenUsage.snapshot();
+        if (!hasPendingInput() && !pendingTools.size) conversation.complete(finalText);
+        return { text: finalText, usage: usage ? { ...usage, eterxUsageId: usageId } : undefined,
+          nativeSessionReused: conversation.reused };
+      } finally {
+        unregisterSteer?.();
+        unregisterInterrupt?.();
       }
-      return { text: finalText, usage: usage ? { ...usage, eterxUsageId: usageId } : undefined };
     });
   } finally {
+    await active?.release();
     controller.abort();
-    await runtimeWorkspace?.dispose();
   }
 }

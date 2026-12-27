@@ -99,6 +99,8 @@ export class ServerBrowserPage {
   private screencastSubscribers = 0;
   private screencastRunning = false;
   private stillRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private frameEpoch = 0;
+  private initialStill?: Promise<Buffer | null>;
   private lastFrameBuffer: Buffer | null = null;
   private lastFrameWidth = 1280;
   private lastFrameHeight = 800;
@@ -324,7 +326,8 @@ export class ServerBrowserPage {
       await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
       cdp.on('Page.screencastFrame', payload => {
         void cdp.send('Page.screencastFrameAck', { sessionId: payload.sessionId }).catch(() => {});
-        if (this.closed) return;
+        if (this.closed || (!this.screencastSubscribers && !this.recording)) return;
+        this.frameEpoch++;
         if (this.stillRecoveryTimer) {
           clearTimeout(this.stillRecoveryTimer);
           this.stillRecoveryTimer = null;
@@ -370,9 +373,12 @@ export class ServerBrowserPage {
   async attachStreamSubscriber(): Promise<{ initialFrame: Buffer | null; width: number; height: number }> {
     this.screencastSubscribers += 1;
     await this.syncScreencast();
-    if (!this.lastFrameBuffer) {
-      const shot = await this.captureJpegSnapshot().catch(() => null);
-      if (shot && !this.lastFrameBuffer) {
+    if (!this.closed && this.screencastSubscribers && !this.lastFrameBuffer) {
+      const epoch = this.frameEpoch;
+      const pending = this.initialStill ??= this.captureJpegSnapshot().catch(() => null);
+      const shot = await pending;
+      if (this.initialStill === pending) this.initialStill = undefined;
+      if (shot && !this.closed && epoch === this.frameEpoch && this.screencastSubscribers && !this.lastFrameBuffer) {
         this.lastFrameBuffer = shot;
         this.lastFrameWidth = this.viewport.width;
         this.lastFrameHeight = this.viewport.height;
@@ -387,16 +393,28 @@ export class ServerBrowserPage {
 
   async detachStreamSubscriber(): Promise<void> {
     this.screencastSubscribers = Math.max(0, this.screencastSubscribers - 1);
+    if (!this.screencastSubscribers) {
+      this.frameEpoch++;
+      this.initialStill = undefined;
+      if (this.stillRecoveryTimer) clearTimeout(this.stillRecoveryTimer);
+      this.stillRecoveryTimer = null;
+      // A paused tab may navigate before a new viewer attaches. Do not
+      // replay the previous page's frame when a fresh still is needed.
+      if (!this.recording) this.lastFrameBuffer = null;
+    }
     await this.syncScreencast();
   }
 
   private scheduleStillFrameRecovery(): void {
+    if (this.closed || !this.screencastSubscribers) return;
+    const epoch = ++this.frameEpoch;
+    this.initialStill = undefined;
     if (this.stillRecoveryTimer) clearTimeout(this.stillRecoveryTimer);
     this.stillRecoveryTimer = setTimeout(async () => {
       this.stillRecoveryTimer = null;
       if (this.closed || this.screencastSubscribers === 0) return;
       const jpeg = await this.captureJpegSnapshot().catch(() => null);
-      if (jpeg && !this.closed && this.screencastSubscribers > 0) {
+      if (jpeg && !this.closed && epoch === this.frameEpoch && this.screencastSubscribers > 0 && !this.lastFrameBuffer?.equals(jpeg)) {
         this.lastFrameBuffer = jpeg;
         this.lastFrameWidth = this.viewport.width;
         this.lastFrameHeight = this.viewport.height;
@@ -1082,6 +1100,7 @@ export class ServerBrowserPage {
     const recording = this.recording;
     if (!recording) return null;
     this.recording = null;
+    if (!this.screencastSubscribers) this.lastFrameBuffer = null;
     await this.syncScreencast();
     const result = await recording.finish();
     if (!result) return null;

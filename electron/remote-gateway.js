@@ -6,10 +6,10 @@ const os = require('node:os');
 
 const methods = {
   GET: new Set(['chats', 'agent/active', 'agent/approval', 'agent/terminal', 'agent/proxy-manager',
-    'agents/list', 'settings/models', 'settings/agents', 'scheduled-tasks', 'live/models',
+    'agents/list', 'settings/models', 'settings/agents', 'remote/keys', 'scheduled-tasks', 'live/models',
     'connectors/status', 'skills', 'code/files', 'code/browse', 'git', 'usage', 'usage/limits',
     'chat/media', 'preview']),
-  POST: new Set(['chats', 'chat/title', 'remote/project', 'chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
+  POST: new Set(['chats', 'chat/title', 'remote/project', 'remote/keys', 'chat', 'media/upload', 'code/files', 'scheduled-tasks', 'agent/poll', 'agent/stop',
     'agent/steer', 'agent/queue', 'agent/answer', 'agent/approval', 'agent/compact', 'agent/plan-mode',
     'agent/swarm-mode', 'agent/subagent-message', 'agent/proxy', 'agent/proxy-manager']),
   PUT: new Set(['chats', 'agent/approval', 'settings/agents']),
@@ -31,7 +31,22 @@ function reply(res, status, data) {
 
 function createGateway({ config, getSession, updateDevices, channels }) {
   const sessions = new Map();
+  function revokeDevice(id) {
+    for (const [res, owner] of sessions) if (owner === id) res.destroy();
+  }
   const instance = secret();
+  const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30_000 });
+  const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30_000 });
+  let cachedSession = null;
+  const resolveSession = async () => {
+    const now = Date.now();
+    if (cachedSession && cachedSession.expiresAt > now) return cachedSession.value;
+    const value = await getSession();
+    if (enabled && value?.origin && value?.cookie) {
+      cachedSession = { value, expiresAt: now + 5_000 };
+    }
+    return value;
+  };
   let pairing = null;
   let enabled = true;
   async function readPairBody(req, res) {
@@ -57,7 +72,7 @@ function createGateway({ config, getSession, updateDevices, channels }) {
   async function issuePairedDevice(res, rawName, connectDeviceId) {
     const token = secret();
     const cleanConnectId = typeof connectDeviceId === 'string' && connectDeviceId.trim()
-      ? connectDeviceId.replace(/[\x00-\x1f]/g, '').slice(0, 80)
+      ? connectDeviceId.replace(/[\x00-\x1f]/g, '').trim().slice(0, 80)
       : '';
     const device = {
       id: randomUUID(),
@@ -67,10 +82,21 @@ function createGateway({ config, getSession, updateDevices, channels }) {
       lastSeen: Date.now(),
       ...(cleanConnectId ? { connectDeviceId: cleanConnectId } : {}),
     };
-    await updateDevices(devices => [
-      ...(cleanConnectId ? devices.filter(d => d.connectDeviceId !== cleanConnectId) : devices),
-      device,
-    ]);
+    const replacedIds = [];
+    await updateDevices(devices => {
+      const kept = [];
+      for (const existing of devices) {
+        if (cleanConnectId && existing?.connectDeviceId === cleanConnectId) {
+          if (existing?.id) replacedIds.push(existing.id);
+          continue;
+        }
+        kept.push(existing);
+      }
+      return [...kept, device];
+    });
+    for (const oldId of replacedIds) {
+      revokeDevice(oldId);
+    }
     if (enabled) reply(res, 201, { token, deviceId: device.id, computerId: config.id, name: os.hostname() });
   }
 
@@ -83,7 +109,7 @@ function createGateway({ config, getSession, updateDevices, channels }) {
       return reply(res, 403, { error: 'This code is invalid, expired or already used. Scan a new one.' });
     }
     pairing = null;
-    await issuePairedDevice(res, data.name);
+    await issuePairedDevice(res, data.name, data.deviceId || req.headers['x-eterx-device-id']);
   }
 
   async function connectPair(req, res) {
@@ -96,7 +122,7 @@ function createGateway({ config, getSession, updateDevices, channels }) {
         !timingSafeEqual(hash(data.secret), Buffer.from(config.connectSecretDigest, 'hex'))) {
       return reply(res, 403, { error: 'EterX-Connect device verification failed.' });
     }
-    await issuePairedDevice(res, data.name || 'EterX Remote', data.deviceId);
+    await issuePairedDevice(res, data.name || 'EterX Remote', data.deviceId || req.headers['x-eterx-device-id']);
   }
 
   async function handle(req, res) {
@@ -127,14 +153,14 @@ function createGateway({ config, getSession, updateDevices, channels }) {
       const write = req.method === 'PUT';
       if (write && (!id || !/^[a-zA-Z0-9_:.\-]{1,200}$/.test(id) ||
           !['pinned-chat', 'archived-chat'].includes(field) || !['true', 'false'].includes(value))) return reply(res, 400, {});
-      const { sidebar } = await getSession();
+      const { sidebar } = await resolveSession();
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
       const state = await sidebar(write ? { id, field, enabled: value === 'true' } : null);
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
       return state ? reply(res, 200, state) : reply(res, 503, { error: 'Open the desktop sidebar and retry.' });
     }
     if (route === 'remote/models' && req.method === 'GET') {
-      const { readCatalog } = await getSession();
+      const { readCatalog } = await resolveSession();
       const catalog = await readCatalog();
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
       if (!Array.isArray(catalog?.models)) return reply(res, 503, { error: 'The model picker is still loading on the computer.' });
@@ -152,24 +178,34 @@ function createGateway({ config, getSession, updateDevices, channels }) {
         }
         try { body = raw ? JSON.parse(raw) : {}; } catch { return reply(res, 400, { error: 'Invalid JSON body.' }); }
       }
-      const { providers } = await getSession();
+      const { providers } = await resolveSession();
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
-      const state = await providers(body);
+      let state;
+      try {
+        state = await providers(body);
+      } catch (error) {
+        return reply(res, Number(error?.status) || 409, {
+          error: String(error?.message || 'Could not update the provider connection.'),
+        });
+      }
       if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
       return state ? reply(res, 200, state) : reply(res, 503, { error: 'Providers are still initializing on the computer.' });
     }
     if (!Object.hasOwn(methods, req.method) || !methods[req.method].has(route)) return reply(res, 404, {});
     // Forward only known paths to the current desktop runtime. Never trust client cookies or forwarding headers.
-    const { origin, cookie } = await getSession();
+    const { origin, cookie } = await resolveSession();
     if (!enabled || !config.devices.includes(device)) return reply(res, 401, {});
     device.lastSeen = Date.now();
     const headers = { cookie, 'x-eterx-client': 'mobile' };
     for (const h of ['accept', 'content-type', 'content-length', 'prefer', 'range']) {
       if (req.headers[h]) headers[h] = req.headers[h];
     }
-    const request = (origin.startsWith('https:') ? https : http).request(origin + req.url, {
+    const isHttps = origin.startsWith('https:');
+    const request = (isHttps ? https : http).request(origin + req.url, {
       method: req.method, headers, timeout: 180000,
+      agent: isHttps ? httpsAgent : httpAgent,
     }, upstream => {
+      if (upstream.statusCode === 401 || upstream.statusCode === 403) cachedSession = null;
       if (upstream.statusCode >= 300 && upstream.statusCode < 400) {
         upstream.resume();
         return reply(res, 502, { error: 'Unexpected desktop redirect.' });
@@ -185,9 +221,15 @@ function createGateway({ config, getSession, updateDevices, channels }) {
       upstream.on('error', () => res.destroy()).pipe(res);
     });
     sessions.set(res, device.id);
-    res.on('close', () => { sessions.delete(res); request.destroy(); });
+    res.on('close', () => {
+      sessions.delete(res);
+      if (!res.writableEnded) request.destroy();
+    });
     request.on('timeout', () => request.destroy());
-    request.on('error', () => reply(res, 502, { error: 'Desktop runtime is unavailable.' }));
+    request.on('error', () => {
+      cachedSession = null;
+      reply(res, 502, { error: 'Desktop runtime is unavailable.' });
+    });
     req.on('error', () => request.destroy()).pipe(request);
   }
   const server = http.createServer({ headersTimeout: 15000, requestTimeout: 120000 }, (req, res) => {
@@ -207,8 +249,16 @@ function createGateway({ config, getSession, updateDevices, channels }) {
       const query = new URLSearchParams({ host: config.url, name: os.hostname(), code: pairing.code });
       return { uri: 'eterx://pair?' + query, expires: pairing.expires };
     },
-    revoke(id) { for (const [res, owner] of sessions) if (owner === id) res.destroy(); },
-    close() { enabled = false; pairing = null; server.close(); server.closeAllConnections(); },
+    revoke: revokeDevice,
+    close() {
+      enabled = false;
+      pairing = null;
+      cachedSession = null;
+      server.close();
+      server.closeAllConnections();
+      httpAgent.destroy();
+      httpsAgent.destroy();
+    },
   };
 }
 module.exports = { createGateway, interfaces };

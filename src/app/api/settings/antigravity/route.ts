@@ -10,11 +10,11 @@ export const runtime = 'nodejs';
 
 export async function POST(request: NextRequest) {
   if (!isTrustedDesktopSubscriptionRequest(request)) return jsonError('Desktop authorization is required.', 403);
-  const { action, accountId, label, code, binaryPath, revision } = await readJsonObject(request);
+  const { action, accountId, label, code, binaryPath, revision, refreshCatalog } = await readJsonObject(request);
   if (!ANTIGRAVITY_ACTIONS.includes(action) || (accountId !== undefined && !isAntigravityAccountId(accountId))) return jsonError('Invalid Antigravity connection action.');
   try {
     return NextResponse.json(await antigravityAction({
-      action, accountId,
+      action, accountId, refreshCatalog: action === 'watch' && refreshCatalog === true,
       label: typeof label === 'string' ? label.trim().slice(0, 80) : undefined,
       code: typeof code === 'string' && code.length <= 8192 ? code : undefined,
       binaryPath: action === 'binary' && typeof binaryPath === 'string' ? binaryPath.slice(0, 1024) : undefined,

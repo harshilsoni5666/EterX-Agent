@@ -4,6 +4,7 @@ import { PREVIEW_GUIDANCE, PREVIEW_TOOL_NAMES } from '../preview/tool-names';
 export const CODE_AGENT_TOOLS = [
   'workspace_edit_file', 'workspace_run_command', 'scheduled_tasks', 'wait_timer',
   ...PREVIEW_TOOL_NAMES,
+  'device',
   'computer', 'screen_agent', 'spawn_sub_agent', 'task_decomposer', 'task_checkpoint',
   'get_skill_guidelines', 'context_memory', 'web_search', 'image_asset_search', 'image_generator', 'video_generator',
 ] as const;

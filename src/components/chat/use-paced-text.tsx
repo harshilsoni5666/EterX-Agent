@@ -24,11 +24,13 @@ const PlaybackContext = createContext<{ history: PlaybackHistory; owners: Map<st
 /** The initial transcript and anything received while details were closed are
  * already read. Only text first mounted in its arrival commit can type in. */
 export function TextPlaybackScope({ logs, children }: { logs: any[]; children: React.ReactNode }) {
-  const { entries, owners } = useMemo(() => {
+  const committed = useRef<{ entries: PlaybackEntry[]; owners: Map<string, string> } | null>(null);
+  const snapshot = useMemo(() => {
+    const previous = committed.current;
     let owner = 'preamble';
     let turn = 0;
     const entries: PlaybackEntry[] = [];
-    const owners = new Map<string, string>();
+    let ownersChanged = !previous;
     for (const log of logs) {
       if (isFeedTurnBoundary(log)) {
         owner = `turn:${++turn}`;
@@ -36,16 +38,34 @@ export function TextPlaybackScope({ logs, children }: { logs: any[]; children: R
       }
       if (log?.type !== 'answer' && log?.type !== 'work_note') continue;
       const id = getTextPlaybackId(log);
-      entries.push({ id, owner, text: String(log.text || '') });
-      owners.set(id, owner);
+      const text = String(log.text || '');
+      const prior = previous?.entries[entries.length];
+      if (prior && prior.id === id && prior.owner === owner) {
+        entries.push(prior.text === text ? prior : { id, owner, text });
+      } else {
+        ownersChanged = true;
+        entries.push({ id, owner, text });
+      }
     }
+    // The context describes ownership. A token extending an existing entry
+    // does not need to invalidate every historical answer and work note.
+    const owners = previous && !ownersChanged && entries.length === previous.entries.length
+      ? previous.owners : new Map(entries.map(entry => [entry.id, entry.owner] as const));
     return { entries, owners };
   }, [logs]);
+  const { entries, owners } = snapshot;
   const [history] = useState<PlaybackHistory>(() => createPlaybackHistory(entries));
   useLayoutEffect(() => {
-    // Replace cumulative snapshots; retaining every prefix grows quadratically.
-    for (const entry of entries) rememberPlaybackSource(history, entry);
-  }, [entries, history]);
+    // Replay a changed suffix in order, including duplicate IDs in recovered
+    // transcripts. The initializer already recorded the first commit.
+    const previous = committed.current;
+    if (previous) {
+      let index = 0;
+      while (index < entries.length && previous.entries[index] === entries[index]) index++;
+      for (; index < entries.length; index++) rememberPlaybackSource(history, entries[index]);
+    }
+    committed.current = snapshot;
+  }, [entries, history, snapshot]);
   const value = useMemo(() => ({ history, owners }), [history, owners]);
   return <PlaybackContext.Provider value={value}>{children}</PlaybackContext.Provider>;
 }
@@ -55,11 +75,11 @@ const jobs = new Set<PlaybackJob>();
 let frame: number | null = null;
 let lastFrame = 0;
 
-// A single frame source for visible prose, capped at 30 updates/second. No
-// per-character timers, DOM measurements, or animation queues per agent.
+// A single frame source for visible prose at up to 60fps. No per-character
+// timers, DOM measurements, or animation queues per agent.
 function tick(now: number) {
   frame = null;
-  if (now - lastFrame >= 32) {
+  if (now - lastFrame >= 15) {
     lastFrame = now;
     for (const job of jobs) if (!job(now)) jobs.delete(job);
   }
@@ -120,7 +140,7 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
       rememberPlaybackRender(history, playbackId, owner || 'preamble', text);
     }
   }, [enabled, history, playbackId, owner, text]);
-  const state = useRef({ target: text, shown, revealed: shown, animate: live || shown !== text, visible: null as boolean | null, reduced: false, last: 0, carry: 0, rate: 200 });
+  const state = useRef({ target: text, shown, revealed: shown, animate: live || shown !== text, live, visible: null as boolean | null, reduced: false, last: 0, carry: 0, rate: 1800 });
   const job = useMemo<PlaybackJob>(() => now => {
     const current = state.current;
     if (current.visible === null && isAppVisible() && !current.reduced) return true;
@@ -132,17 +152,23 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
     }
     const remaining = current.target.length - current.shown.length;
     if (remaining <= 0) return false;
-    if (current.target.length > 6000 && now - current.last < 64) return true;
-    const elapsed = current.last ? Math.min(64, Math.max(0, now - current.last)) : 32;
+    const elapsed = current.last ? Math.min(48, Math.max(1, now - current.last)) : 16;
     current.last = now;
-    // Advance a bounded number of glyphs each frame, including after source
-    // completion. A blocked frame or expired deadline must never dump the tail.
-    const desiredRate = Math.min(2800, 200 + remaining * 1.9);
-    // Ease speed changes when a provider delivers a large chunk. Do not let a
-    // stalled frame accumulate a visible burst of the whole remaining answer.
-    current.rate += (desiredRate - current.rate) * (1 - Math.exp(-elapsed / 120));
+    // Live tokens paint near-instantly on the next 60fps frame (while keeping
+    // surrogate-pair and inline link-chip boundaries intact). Large bursts
+    // sweep smoothly at high speed instead of lagging behind the model.
+    if (current.live && remaining <= 240) {
+      const end = safePrefixEnd(current.target, current.target.length);
+      current.shown = current.target.slice(0, end);
+      current.revealed = current.shown;
+      current.carry = 0;
+      setShown(current.shown);
+      return end < current.target.length;
+    }
+    const desiredRate = Math.min(24000, 1800 + remaining * 12);
+    current.rate += (desiredRate - current.rate) * (1 - Math.exp(-elapsed / 60));
     current.carry += current.rate * elapsed / 1000;
-    const budget = Math.min(64, Math.floor(current.carry));
+    const budget = Math.min(512, Math.floor(current.carry));
     current.carry -= Math.floor(current.carry);
     if (budget < 1) return true;
     const end = safePrefixEnd(current.target, Math.min(current.target.length, current.shown.length + budget));
@@ -155,6 +181,7 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
   useLayoutEffect(() => {
     const current = state.current;
     const wasCaughtUp = current.target === current.shown;
+    current.live = live;
     current.animate ||= live;
     current.target = text;
     if (!enabled) { cancel(job); current.shown = text; return; }

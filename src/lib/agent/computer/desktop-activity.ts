@@ -2,13 +2,23 @@ import { createHash, randomUUID } from 'crypto';
 import fs from 'fs-extra';
 import path from 'path';
 import { getEterxDataDir } from '../storage-paths';
-import { isComputerUseDisabled } from '../builtin-agent-tool-policy';
+import { isComputerUseDisabled, usesLiveComputer, usesNativeScreenshots } from '../builtin-agent-tool-policy';
+
+export type ComputerFrame = { data: string; width: number; height: number };
+export type ComputerTask = {
+  standalone: boolean; goal: string; live: boolean; model: string;
+  review: boolean;
+  textOnly?: boolean;
+  shareResult?: boolean;
+  checkAccess: () => void;
+};
 
 export type DesktopActivity = {
   visible: boolean;
   signal?: AbortSignal;
   assertActive: () => Promise<void>;
   openTarget?: (kind: 'url' | 'path', target: string) => Promise<unknown>;
+  frame?: (step?: object, signal?: AbortSignal) => Promise<ComputerFrame>;
   finish: () => Promise<void>;
 };
 
@@ -19,11 +29,13 @@ function desktopError(message: string, reason = 'connection_unavailable'): Error
 }
 
 /** Owns the OS overlay and its emergency-stop channel for a desktop session. */
-export async function beginDesktopActivity(context: any): Promise<DesktopActivity> {
+export async function beginDesktopActivity(context: any, task?: ComputerTask, startupSignal?: AbortSignal): Promise<DesktopActivity> {
   const upstream: AbortSignal | undefined = context?.abortSignal || context?.signal;
-  upstream?.throwIfAborted();
+  const opening = upstream && startupSignal ? AbortSignal.any([upstream, startupSignal]) : startupSignal || upstream;
+  opening?.throwIfAborted();
   const descriptorPath = path.join(getEterxDataDir(), '.temp', 'desktop-control-bridge.json');
   if (!(await fs.pathExists(descriptorPath))) {
+    if (task) throw new Error('Start the EterX desktop app on Windows, macOS or Linux to use this feature.');
     if (process.env.ETERX_DESKTOP_PARENT_PID) throw new Error('Desktop stop controls are unavailable. Reopen the EterX desktop app before controlling the screen.');
     // A standalone web/server deployment has no Electron display surface.
     return { visible: false, signal: upstream, assertActive: async () => { upstream?.throwIfAborted(); }, finish: async () => {} };
@@ -48,26 +60,28 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
   const controller = new AbortController();
   const heartbeatController = new AbortController();
   let finished = false;
+  let ending: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   let pulsePending: Promise<void> | undefined;
   let lastPulseAt = Date.now();
   let connectionGraceMs = 6000;
   const finish = async () => {
-    if (finished) return;
+    if (finished) return ending;
     // Invalidate pending replies BEFORE ending the lease. A late timeout or
     // lease_ended reply must never stop the chat or a newer desktop session.
     finished = true;
     if (timer) clearInterval(timer);
     heartbeatController.abort();
     upstream?.removeEventListener('abort', onUpstreamAbort);
-    await request('end').catch(() => {});
+    ending = request('end').then(() => {}, () => {});
+    return ending;
   };
   const stop = (reason: string, message: string) => {
     if (finished || controller.signal.aborted) return;
     controller.abort(desktopError(message, reason));
     // A transport failure is a desktop error, never a user stop of the whole
     // chat (which would also cancel browser and coding work).
-    if (reason === 'user_escape') {
+    if (reason === 'user_escape' && !task?.standalone) {
       void import('../roles/sub_agent').then(({ cancelAgent }) => cancelAgent(chatId)).catch(() => {});
     }
     void finish();
@@ -82,8 +96,17 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
     if (pulsePending) return pulsePending;
     pulsePending = (async () => {
       if (finished) throw desktopError('Desktop activity has ended.', 'lease_ended');
-      if (upstream?.aborted || await context?.isCancelled?.() === true) stop('task_ended', 'The task ended its desktop session.');
-      if (isComputerUseDisabled()) stop('access_disabled', 'Computer Use was turned off in Settings.');
+      const cancelled = async (value: unknown) => value === true || (typeof value === 'function' && await value.call(context) === true);
+      if (upstream?.aborted || await cancelled(context?.isCancelled)
+          || (context?.runIsCancelled !== context?.isCancelled && await cancelled(context?.runIsCancelled))) {
+        stop('task_ended', 'The task ended its desktop session.');
+      }
+      if (task) {
+        try { task.checkAccess(); }
+        catch { stop('access_disabled', 'Computer Use access or model settings changed.'); }
+      } else if (isComputerUseDisabled() || usesNativeScreenshots() || (context?.agentId !== 'live' && usesLiveComputer())) {
+        stop('access_disabled', 'Desktop access or the screenshot provider changed in Settings.');
+      }
       controller.signal.throwIfAborted();
       const result = await request('pulse', 2000, {}, heartbeatController.signal);
       if (finished) return;
@@ -93,9 +116,12 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
     return pulsePending;
   };
   try {
-    const initial = await request('begin', 25_000, {}, upstream);
+    task?.checkAccess();
+    const initial = await request('begin', task ? 90_000 : 25_000, task ? { task } : {}, opening);
     checkStop(initial);
-    upstream?.throwIfAborted();
+    if (task && !initial.supportsFrames) throw new Error('Restart the updated EterX desktop app before using live control.');
+    opening?.throwIfAborted();
+    task?.checkAccess();
     connectionGraceMs = Math.max(1000, Math.min(6000, Number(initial.leaseTimeoutMs || 15_000) / 2));
     lastPulseAt = Date.now();
     upstream?.addEventListener('abort', onUpstreamAbort, { once: true });
@@ -106,7 +132,7 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
           stop('connection_unavailable', 'The desktop activity connection was lost. Native input stopped; reconnect desktop control before continuing.');
         }
       });
-    }, 250);
+    }, 1000);
     timer.unref();
   } catch (error) {
     await finish();
@@ -114,6 +140,18 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
   }
   return {
     visible: true,
+    frame: task ? async (step, signal) => {
+      task.checkAccess();
+      upstream?.throwIfAborted();
+      controller.signal.throwIfAborted();
+      if (finished) throw desktopError('Desktop activity has ended.');
+      const result = await request(step ? 'input' : 'frame', step ? 65_000 : 10_000, { step },
+        signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
+      checkStop(result);
+      task.checkAccess();
+      if (finished || !result.data || !result.width || !result.height) throw desktopError('No desktop image is available.');
+      return result;
+    } : undefined,
     signal: upstream ? AbortSignal.any([upstream, controller.signal]) : controller.signal,
     assertActive: async () => {
       try { await pulse(); }
@@ -124,7 +162,7 @@ export async function beginDesktopActivity(context: any): Promise<DesktopActivit
       if (finished) throw desktopError('Desktop activity has ended.', 'lease_ended');
       controller.signal.throwIfAborted();
     },
-    openTarget: async (kind, target) => {
+    openTarget: task ? undefined : async (kind, target) => {
       upstream?.throwIfAborted();
       controller.signal.throwIfAborted();
       const result = await request('open_target', 12_000, { kind, target });

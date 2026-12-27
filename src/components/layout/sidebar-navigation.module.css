@@ -180,6 +180,7 @@
 :global(.eterx-sidebar-shell) :is(.iconButton, .sectionHeading, .projectTitle, .newChat, .chatRow, .showMore):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--sidebar-strong-text) 55%, transparent) !important;
   outline-offset: -2px;
+  box-shadow: none !important;
 }
 
 @media (hover: hover) {

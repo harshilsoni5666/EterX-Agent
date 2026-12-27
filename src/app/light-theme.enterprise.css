@@ -4501,8 +4501,7 @@
    from their dark surfaces. Give every send path the same decisive light-
    theme contrast, including a readable disabled state. */
 :root[data-theme="light"] .eterx-proxy-input-wrapper .eterx-proxy-send-button,
-:root[data-theme="light"] .eterx-project-conversation-send,
-:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:not(:disabled) {
+:root[data-theme="light"] .eterx-project-conversation-send {
   border: 0 !important;
   background: #292929 !important;
   background-color: #292929 !important;
@@ -4511,15 +4510,29 @@
   box-shadow: none !important;
 }
 
+:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:not(:disabled) {
+  border: 0 !important;
+  background: var(--composer-send-surface, #346BF1) !important;
+  background-color: var(--composer-send-surface, #346BF1) !important;
+  color: var(--composer-send-ink, #FFFFFF) !important;
+  opacity: 1 !important;
+  box-shadow: none !important;
+}
+
 :root[data-theme="light"] .eterx-proxy-input-wrapper .eterx-proxy-send-button:hover:not(:disabled),
 :root[data-theme="light"] .eterx-proxy-input-wrapper .eterx-proxy-send-button:focus-visible:not(:disabled),
 :root[data-theme="light"] .eterx-project-conversation-send:hover:not(:disabled),
-:root[data-theme="light"] .eterx-project-conversation-send:focus-visible:not(:disabled),
-:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:hover:not(:disabled),
-:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:focus-visible:not(:disabled) {
+:root[data-theme="light"] .eterx-project-conversation-send:focus-visible:not(:disabled) {
   background: #373737 !important;
   background-color: #373737 !important;
   color: #FFFFFF !important;
+}
+
+:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:hover:not(:disabled),
+:root[data-theme="light"] .eterx-composer-shell .eterx-live-message-send-button:focus-visible:not(:disabled) {
+  background: var(--composer-send-hover, #2E5ED4) !important;
+  background-color: var(--composer-send-hover, #2E5ED4) !important;
+  color: var(--composer-send-ink, #FFFFFF) !important;
 }
 
 :root[data-theme="light"] .eterx-proxy-input-wrapper .eterx-proxy-send-button:disabled,
@@ -4683,15 +4696,23 @@
    Keep its resting, hover, focus, active, and stopping states visually
    identical so it never flashes through the generic pale/gray button rules. */
 :root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop,
-:root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop:hover,
-:root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop:focus-visible,
-:root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop:active,
 :root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop:disabled,
 html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop {
   border-color: transparent !important;
-  background: var(--chat-primary-action, #000000) !important;
-  background-color: var(--chat-primary-action, #000000) !important;
-  color: #FFFFFF !important;
+  background: var(--composer-stop-surface, var(--composer-stop-default-surface, #000000)) !important;
+  background-color: var(--composer-stop-surface, var(--composer-stop-default-surface, #000000)) !important;
+  color: var(--composer-stop-ink, var(--composer-stop-default-ink, #FFFFFF)) !important;
+  opacity: 1 !important;
+  box-shadow: none !important;
+  transition: none !important;
+  transform: none !important;
+}
+
+:root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop:not(:disabled):is(:hover, :focus-visible, :active) {
+  border-color: transparent !important;
+  background: var(--composer-stop-hover, var(--composer-stop-default-hover, #272727)) !important;
+  background-color: var(--composer-stop-hover, var(--composer-stop-default-hover, #272727)) !important;
+  color: var(--composer-stop-ink, var(--composer-stop-default-ink, #FFFFFF)) !important;
   opacity: 1 !important;
   box-shadow: none !important;
   transition: none !important;
@@ -4700,8 +4721,8 @@ html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls 
 
 :root[data-theme="light"] body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop .eterx-composer-stop-icon,
 html.light body .eterx-composer-shell .eterx-composer-main .eterx-chat-controls button.eterx-composer-stop-button.eterx-composer-action-stop .eterx-composer-stop-icon {
-  color: #FFFFFF !important;
-  background-color: #FFFFFF !important;
+  color: var(--composer-stop-ink, var(--composer-stop-default-ink, #FFFFFF)) !important;
+  background-color: var(--composer-stop-ink, var(--composer-stop-default-ink, #FFFFFF)) !important;
   opacity: 1 !important;
 }
 

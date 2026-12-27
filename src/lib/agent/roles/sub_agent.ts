@@ -26,6 +26,7 @@ import { formatSubAgentLiveAction } from '../../sub-agent-live-action';
 
 type SubAgentRuntimeState = {
   cancelFlags: Map<string, boolean>;
+  cancelListeners?: Map<string, Set<() => void>>;
   emergencyStopped: boolean;
   pauseStates: Map<string, AgentPauseState>;
   closeFlags: Map<string, boolean>;
@@ -253,6 +254,35 @@ function safeAgentSegment(value: string, fallback: string): string {
 // === PER-CHAT CANCELLATION FLAGS ===
 // Each chat has its own cancel flag. Stopping one chat doesn't kill another.
 const cancelFlags = sharedRuntime.cancelFlags;
+const cancelListeners = sharedRuntime.cancelListeners ??= new Map<string, Set<() => void>>();
+
+/** One-shot notifications share the same scope and lifetime as cancelFlags. */
+export function onProjectCancelled(projectId: string, listener: () => void): () => void {
+  if (isCancelled(projectId)) {
+    listener();
+    return () => {};
+  }
+  let listeners = cancelListeners.get(projectId);
+  if (!listeners) {
+    listeners = new Set();
+    cancelListeners.set(projectId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size && cancelListeners.get(projectId) === listeners) cancelListeners.delete(projectId);
+  };
+}
+
+function notifyProjectCancellation(projectId: string) {
+  const listeners = cancelListeners.get(projectId);
+  if (!listeners) return;
+  cancelListeners.delete(projectId);
+  for (const listener of listeners) {
+    try { listener(); } catch (error) { console.warn('[SubAgent] Cancellation handler failed', error); }
+  }
+  listeners.clear();
+}
 
 // === PER-AGENT PAUSE/CLOSE CONTROLS ===
 // Control keys use the immutable spawned-agent ID when available. Agent names
@@ -566,6 +596,8 @@ export function cancelAgent(chatId: string) {
   const resolvedProjectId = resolveProjectId(chatId);
   cancelFlags.set(chatId, true);
   cancelFlags.set(resolvedProjectId, true);
+  notifyProjectCancellation(chatId);
+  if (resolvedProjectId !== chatId) notifyProjectCancellation(resolvedProjectId);
   globalSubAgentSpawner.abortProject(resolvedProjectId);
   swarmCoordinator.cancelProject(resolvedProjectId);
 
@@ -590,6 +622,7 @@ export function cancelAllSubAgents() {
   for (const key of cancelFlags.keys()) {
     cancelFlags.set(key, true);
   }
+  for (const projectId of [...cancelListeners.keys()]) notifyProjectCancellation(projectId);
   globalSubAgentSpawner.abortAll();
   // Wake paused agents so they can see the global cancellation immediately.
   for (const state of agentPauseStates.values()) state.resolver?.();
@@ -2103,7 +2136,7 @@ export class SubAgentSpawner {
 
   /** A waiting parent lends its provider slot and resource claims to the queue.
    * Reacquire both before allowing it to run tools or synthesize child evidence. */
-  public async joinChildren(context: ProjectContext, selectedIds?: string[]): Promise<void> {
+  public async joinChildren(context: ProjectContext, selectedIds?: string[], wake?: AbortSignal): Promise<void> {
     const parentId = (context as any).subAgentId as string | undefined;
     const instance = parentId ? this.activeAgents.get(parentId) : undefined;
     const matches = (run: BackgroundSubAgentRun) => isSameProjectScope(run.projectId, context.projectId)
@@ -2122,7 +2155,19 @@ export class SubAgentSpawner {
           if ((context as any).abortSignal?.aborted || isCancelled(context.projectId)) throw new Error('CANCELLED_BY_USER');
           const runs = [...this.backgroundPromises.values()].filter(matches);
           if (!runs.length) break;
-          await Promise.allSettled(runs.map(run => run.promise));
+          const completed = Promise.allSettled(runs.map(run => run.promise));
+          if (!wake) { await completed; continue; }
+          // Main may need to respond to a steer while children keep working.
+          // Leave their evidence unread until the next completion boundary.
+          if (wake.aborted) return;
+          let resume!: () => void;
+          const interrupted = new Promise<void>(resolve => {
+            resume = resolve;
+            wake.addEventListener('abort', resume, { once: true });
+          });
+          try { await Promise.race([completed, interrupted]); }
+          finally { wake.removeEventListener('abort', resume); }
+          if (wake.aborted) return;
         }
       };
       const releaseParentLease = (context as any).withReleasedProviderLease;

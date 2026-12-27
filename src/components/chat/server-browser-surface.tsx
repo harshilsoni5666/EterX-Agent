@@ -8,6 +8,8 @@ import type {
 } from '../../lib/preview/contracts';
 import { readPreviewStream } from '../../lib/preview/stream-packets';
 import { previewDownloadUrl, previewJson } from '../../lib/preview-client';
+import { useAppVisibility } from '../../lib/app-visibility';
+import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { AgentBrowserCursor } from './agent-browser-cursor';
 
 type Coord = { x: number; y: number };
@@ -36,6 +38,14 @@ export function ServerBrowserSurface({
   const fileInput = useRef<HTMLInputElement>(null);
   const controlButton = useRef<HTMLButtonElement>(null);
   const viewer = useRef<string | undefined>(undefined);
+  const appVisible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const showFrames = appVisible && paneVisible;
+  const visible = useRef(showFrames);
+  const frameRevision = useRef(0);
+  const [connectedViewer, setConnectedViewer] = useState<string>();
+  const requestedFrames = useRef(true);
+  const resumePaint = useRef<() => void>(undefined);
   const queue = useRef<Record<string, unknown>[]>([]);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sending = useRef(false);
@@ -63,11 +73,43 @@ export function ServerBrowserSurface({
   const interactive = current.owner === 'human' && current.generation === ownedGeneration;
 
   useLayoutEffect(() => {
+    visible.current = showFrames;
+    if (showFrames) resumePaint.current?.();
+  }, [showFrames]);
+
+  useEffect(() => {
+    if (!connectedViewer || connectedViewer !== viewer.current || requestedFrames.current === showFrames) return;
+    // Keep the same viewer ID and control generation. Closing the connection
+    // on minimize would release human control and discard pending dialogs.
+    const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 1500;
+    const update = async () => {
+      if (controller.signal.aborted || connectedViewer !== viewer.current) return;
+      requestedFrames.current = showFrames;
+      try {
+        await previewJson(streamUrl, {
+          action: 'frames', viewerId: connectedViewer, enabled: showFrames, revision: ++frameRevision.current,
+        }, AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]));
+      } catch {
+        if (!controller.signal.aborted && connectedViewer === viewer.current) {
+          retryTimer = setTimeout(update, retryDelay);
+          retryDelay = Math.min(30_000, retryDelay * 2);
+        }
+      }
+    };
+    void update();
+    return () => { controller.abort(); clearTimeout(retryTimer); };
+  }, [connectedViewer, showFrames, streamUrl]);
+
+  useLayoutEffect(() => {
     const stage = stageRef.current;
     if (!stage) return;
     const resize = () => {
       const scale = Math.min(stage.clientWidth / viewport.width, stage.clientHeight / viewport.height);
-      setSize({ width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) });
+      const width = Math.round(viewport.width * scale);
+      const height = Math.round(viewport.height * scale);
+      setSize(previous => previous.width === width && previous.height === height ? previous : { width, height });
     };
     resize();
     const observer = new ResizeObserver(resize);
@@ -80,31 +122,38 @@ export function ServerBrowserSurface({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame: Uint8Array<ArrayBuffer> | undefined;
     let decoding = false;
+    let streamGeneration = 0;
+    let waitingForVisibility = false;
 
     async function paint() {
-      if (decoding || !frame || controller.signal.aborted) return;
+      if (decoding || !frame || !visible.current || controller.signal.aborted) return;
       decoding = true;
       const bytes = frame;
+      const generation = streamGeneration;
       frame = undefined;
+      let bitmap: ImageBitmap | undefined;
       try {
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+        bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
         const canvas = canvasRef.current;
-        if (canvas && !controller.signal.aborted && bytes) {
+        if (canvas && !controller.signal.aborted && generation === streamGeneration && visible.current) {
           if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
           if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
           canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
           setStatus('live');
         }
-        bitmap.close();
       } catch { /* A later frame can replace an invalid image. */ }
       finally {
+        bitmap?.close();
         decoding = false;
         if (frame) void paint();
       }
     }
 
     function resetViewer() {
+      streamGeneration++;
       viewer.current = undefined;
+      setConnectedViewer(undefined);
+      frame = undefined;
       observer.current?.(undefined);
       setOwnedGeneration(undefined);
       setLocalPointer(undefined);
@@ -119,7 +168,10 @@ export function ServerBrowserSurface({
       setStatus('connecting');
       setError('');
       try {
-        const response = await fetch(streamUrl, { cache: 'no-store', signal: controller.signal });
+        requestedFrames.current = visible.current;
+        const url = visible.current ? streamUrl : streamUrl + '&frames=0';
+        const response = await fetch(url, { cache: 'no-store', signal: controller.signal });
+        if (controller.signal.aborted) return;
         if (!response.ok || !response.body) {
           const body = await response.json().catch(() => null);
           setError(body?.error || 'The preview could not connect.');
@@ -128,6 +180,7 @@ export function ServerBrowserSurface({
         }
         const decoder = new TextDecoder();
         await readPreviewStream(response.body, (kind, payload) => {
+          if (controller.signal.aborted) return;
           if (kind === 'frame') {
             frame = payload;
             void paint();
@@ -136,6 +189,7 @@ export function ServerBrowserSurface({
           const msg = JSON.parse(decoder.decode(payload));
           if (msg.type === 'ready') {
             viewer.current = String(msg.viewerId);
+            setConnectedViewer(viewer.current);
             observer.current?.(viewer.current);
             const session = msg.session as PreviewSessionSnapshot;
             setStreamControl(session.control);
@@ -167,13 +221,26 @@ export function ServerBrowserSurface({
       } finally {
         if (!controller.signal.aborted) {
           resetViewer();
-          timer = setTimeout(() => void connect(), 1500);
+          if (visible.current) {
+            timer = setTimeout(() => {
+              timer = undefined;
+              if (visible.current) void connect();
+              else waitingForVisibility = true;
+            }, 1500);
+          } else waitingForVisibility = true;
         }
       }
     }
 
+    resumePaint.current = () => {
+      if (waitingForVisibility) {
+        waitingForVisibility = false;
+        void connect();
+      } else void paint();
+    };
     void connect();
     return () => {
+      resumePaint.current = undefined;
       controller.abort();
       resetViewer();
       clearTimeout(timer);

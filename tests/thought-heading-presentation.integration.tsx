@@ -26,8 +26,8 @@ async function main() {
   assert.equal(resolveToolTraceIcon({ type: 'thought_stream' }), Brain);
   assert.equal(resolveToolTraceIcon({ type: 'thought' }), Brain);
 
-  // 2. Explicit Markdown titles retain precedence, while plain-text Google/Antigravity
-  //    reasoning streams surface the latest meaningful prose line as the heading.
+  // 2. Only explicit Markdown titles and provider title fields become headings;
+  //    raw reasoning prose stays out of single-line headers.
   assert.equal(
     getThoughtEventHeading({
       type: 'thought_stream',
@@ -43,10 +43,10 @@ async function main() {
       text: 'The current stylesheet import order places component-level styles after global definitions, potentially causing specificity collisions.',
       isStreaming: true,
     }),
-    'The current stylesheet import order places component-level styles after global definitions, potentially causing specificity collisions.',
+    '',
   );
 
-  // Code fences and tiny initial single-token fragments do not become noisy headings.
+  // Code fences, plain prose lines, and short fragments do not become noisy headings.
   assert.equal(
     getThoughtEventHeading({
       type: 'thought_stream',
@@ -61,7 +61,7 @@ async function main() {
       text: 'Inspecting CSS rules:\n```css\n.eterx-activity-shimmer { width: 100%; }\n```',
       isStreaming: true,
     }),
-    'Inspecting CSS rules:',
+    '',
   );
   assert.equal(
     getThoughtEventHeading({
@@ -72,17 +72,25 @@ async function main() {
     '',
   );
 
-  // Snake_case identifiers inside plain prose stay intact.
+  // Snake_case identifiers inside explicit titles stay intact while inline code backticks are stripped.
+  assert.equal(
+    getThoughtEventHeading({
+      type: 'thought_stream',
+      text: '**Checking `thought_stream_lifecycle` and activity_feed_rules next**',
+      isStreaming: true,
+    }),
+    'Checking thought_stream_lifecycle and activity_feed_rules next',
+  );
   assert.equal(
     getThoughtEventHeading({
       type: 'thought_stream',
       text: 'Checking `thought_stream_lifecycle` and activity_feed_rules next.',
       isStreaming: true,
     }),
-    'Checking thought_stream_lifecycle and activity_feed_rules next.',
+    '',
   );
 
-  // Provider metadata still wins over plain-text fallback when no Markdown heading is present.
+  // Provider metadata still wins when no Markdown heading is present.
   assert.equal(
     getThoughtEventHeading({
       type: 'thought_stream',
@@ -102,7 +110,18 @@ async function main() {
         isStreaming: true,
       },
     ]),
-    'The current stylesheet import order places component-level styles after global definitions.',
+    '',
+  );
+  assert.equal(
+    getRecentThoughtHeading([
+      { type: 'command', toolName: 'workspace_run_command', command: 'git status', isStreaming: false, exitCode: 0 },
+      {
+        type: 'thought_stream',
+        text: '**Auditing CSS cascade**\nThe current stylesheet import order places component-level styles after global definitions.',
+        isStreaming: true,
+      },
+    ]),
+    'Auditing CSS cascade',
   );
 
   // 3. In action groups, active thinking uses the Brain icon instead of the previous tool icon,
@@ -134,8 +153,36 @@ async function main() {
     assert.ok(headerMatch, 'ActionSequenceSummary header should render');
     assert.match(headerMatch[0], /lucide-brain/, `Group header must show Brain icon when thinking (showThinkingInContainer=${showThinkingInContainer})`);
     assert.doesNotMatch(headerMatch[0], /lucide-square-terminal|lucide-list-tree/, 'Group header must not keep previous tool or list icon while thinking');
-    assert.match(headerMatch[0], /The current stylesheet import order places component-level styles/);
+    assert.match(headerMatch[0], />Thinking</);
+    assert.doesNotMatch(headerMatch[0], /The current stylesheet import order places component-level styles/);
   }
+
+  // Explicit Markdown titles still surface in the active group header.
+  const explicitTitleGroupHtml = renderToStaticMarkup(
+    <FilePanelProvider>
+      <ShowThinkingInContainerContext.Provider value={false}>
+        <ThinkingProcess
+          logs={[
+            { type: 'command', toolName: 'workspace_run_command', command: 'npm test', isStreaming: false, exitCode: 0 },
+            {
+              type: 'thought_stream',
+              text: '**Auditing CSS cascade**\nThe current stylesheet import order places component-level styles after global definitions.',
+              uiOnly: true,
+              isStreaming: true,
+              streamState: 'open',
+            },
+          ]}
+          isThinking
+          isLast
+          showLiveIndicator
+        />
+      </ShowThinkingInContainerContext.Provider>
+    </FilePanelProvider>,
+  );
+  const explicitHeader = explicitTitleGroupHtml.match(/class="eterx-action-sequence-header[\s\S]*?<\/button>/);
+  assert.ok(explicitHeader);
+  assert.match(explicitHeader[0], /lucide-brain/);
+  assert.match(explicitHeader[0], />Auditing CSS cascade</);
 
   // Once the group settles, the summary header returns to the tool icon rather than Brain.
   const settledGroupHtml = renderToStaticMarkup(
@@ -164,8 +211,8 @@ async function main() {
   assert.match(settledHeader[0], /lucide-square-terminal/);
   assert.doesNotMatch(settledHeader[0], /lucide-brain/);
 
-  // 4. When thinking container is hidden, standalone Google/Antigravity reasoning renders the
-  //    Brain icon alongside the live real-text heading.
+  // 4. When thinking container is hidden, standalone reasoning without a title renders the
+  //    Brain icon with the clean "Thinking" fallback rather than raw prose.
   const hiddenContainerLiveThoughtHtml = renderToStaticMarkup(
     <FilePanelProvider>
       <ShowThinkingInContainerContext.Provider value={false}>
@@ -189,7 +236,8 @@ async function main() {
   assert.match(hiddenContainerLiveThoughtHtml, /eterx-live-working-indicator/);
   assert.match(hiddenContainerLiveThoughtHtml, /lucide-brain/);
   assert.match(hiddenContainerLiveThoughtHtml, /eterx-activity-shimmer/);
-  assert.match(hiddenContainerLiveThoughtHtml, /The current stylesheet import order places component-level styles after global definitions/);
+  assert.match(hiddenContainerLiveThoughtHtml, />Thinking</);
+  assert.doesNotMatch(hiddenContainerLiveThoughtHtml, /The current stylesheet import order places component-level styles after global definitions/);
 
   console.log('thought-heading-presentation integration checks passed');
 }

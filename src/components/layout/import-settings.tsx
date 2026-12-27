@@ -5,6 +5,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Select from '@radix-ui/react-select';
 import { ArrowDownToLine, ArrowRight, BookOpen, Check, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Folder, FolderOpen, FolderPlus, Loader2, MessageSquare, Plug, RefreshCw, Search, Settings2, ShieldCheck, Upload, Users, X } from 'lucide-react';
 import { importRequest, IMPORT_UPDATED_EVENT, notifyImportChange, waitForImportJob } from '../../lib/imports/client';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { CATEGORY_LABELS, DEFAULT_IMPORT_SELECTION, IMPORT_CATEGORIES, IMPORT_LABELS, IMPORT_PROVIDERS, type ImportCategory, type ImportItemSummary, type ImportJob, type ImportPreview, type ImportProvider, type ImportReport, type ImportSelection, type ImportStatus } from '../../lib/imports/types';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import styles from './import-settings.module.css';
@@ -70,21 +71,36 @@ export function ImportSettings() {
   const controller = useRef<AbortController | null>(null);
   const statusRef = useRef(status);
   statusRef.current = status;
+  const loadRevision = useRef(0);
   const load = useCallback(async () => {
+    const revision = ++loadRevision.current;
     const next = await importRequest<ImportStatus>(undefined, controller.current?.signal);
-    if (mounted.current) { setStatus(next); setLoadError(''); }
+    if (mounted.current && revision === loadRevision.current) { setStatus(next); setLoadError(''); }
     return next;
   }, []);
   useEffect(() => {
     mounted.current = true;
     controller.current = new AbortController();
-    const refresh = () => { void load().catch(reason => { if (mounted.current && reason.name !== 'AbortError') setLoadError(reason.message); }); };
+    let reading = false;
+    let again = false;
+    const signal = controller.current.signal;
+    const refresh = () => {
+      if (signal.aborted || !isAppVisible()) return;
+      if (reading) { again = true; return; }
+      reading = true;
+      void load().catch(reason => {
+        if (!signal.aborted && reason.name !== 'AbortError') setLoadError(reason.message);
+      }).finally(() => {
+        reading = false;
+        if (again) { again = false; refresh(); }
+      });
+    };
     refresh();
     window.addEventListener(IMPORT_UPDATED_EVENT, refresh);
     const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('eterx-imports') : null;
     if (channel) channel.onmessage = refresh;
-    const timer = window.setInterval(refresh, 15_000);
-    return () => { mounted.current = false; controller.current?.abort(); window.clearInterval(timer); window.removeEventListener(IMPORT_UPDATED_EVENT, refresh); channel?.close(); };
+    const stopPolling = subscribeVisibleInterval(refresh, 15_000);
+    return () => { mounted.current = false; controller.current?.abort(); stopPolling(); window.removeEventListener(IMPORT_UPDATED_EVENT, refresh); channel?.close(); };
   }, [load]);
 
   const run = async (work: () => Promise<void>) => {

@@ -78,6 +78,26 @@ export function subscribeAppVisibility(listener: () => void): () => void {
 
 const getServerSnapshot = () => true;
 
+/** A presentation timer has no work while minimized. Its owner still chooses
+ * the initial load and can supply a different refresh for visibility changes. */
+export function subscribeVisibleInterval(tick: () => void, periodMs: number, resume = tick): () => void {
+  let timer: number | undefined;
+  const update = () => {
+    window.clearInterval(timer);
+    timer = undefined;
+    if (isAppVisible()) timer = window.setInterval(tick, periodMs);
+  };
+  const stop = subscribeAppVisibility(() => {
+    update();
+    if (isAppVisible()) resume();
+  });
+  update();
+  return () => {
+    window.clearInterval(timer);
+    stop();
+  };
+}
+
 export function useAppVisibility(): boolean {
   return useSyncExternalStore(subscribeAppVisibility, isAppVisible, getServerSnapshot);
 }

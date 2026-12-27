@@ -4,6 +4,7 @@ const os = require('os');
 const { randomUUID } = require('crypto');
 const { dataRoot } = require('./storage-layout');
 const { observeWorkspaceBrowserLifecycle } = require('./workspace-browser-lifecycle');
+const { listWorkspaceFolder, onlyWorkspaceSubfolder } = require('./workspace-folders');
 
 // Applied once per document by Chromium. No page script, polling, or scroll
 // handlers are needed, and the media queries follow the native app theme.
@@ -547,20 +548,12 @@ exports.registerWorkspacePanel = ({ ipcMain, app, getWindow }) => {
     authorize(event);
     return require('./workspace-roots').resolveWorkspaceRoots(options);
   });
-  ipcMain.handle('workspace-folder-list', async (event, directory, offset = 0, showHidden = false) => {
+  ipcMain.handle('workspace-folder-list', async (event, directory, offset = 0, showHidden = false, limit = 300) => {
     authorize(event);
-    if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error('Choose a folder first.');
-    const items = (await fs.readdir(directory, { withFileTypes: true }))
-      .filter(item => showHidden || (!item.name.startsWith('.') && !['node_modules', '__pycache__'].includes(item.name)));
-    const entries = await Promise.all(items.map(async item => {
-      const filePath = path.join(directory, item.name);
-      // stat follows Unix symlinks and Windows directory junctions. Broken
-      // links remain visible as files so one link cannot break the listing.
-      const isDirectory = item.isDirectory() || (item.isSymbolicLink() && await fs.stat(filePath).then(stat => stat.isDirectory(), () => false));
-      return { name: item.name, path: filePath, type: isDirectory ? 'directory' : 'file' };
-    }));
-    entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
-    const start = Math.max(0, Math.floor(Number(offset) || 0));
-    return { entries: entries.slice(start, start + 300), more: start + 300 < entries.length };
+    return listWorkspaceFolder(directory, offset, showHidden, limit);
+  });
+  ipcMain.handle('workspace-folder-only-child', async (event, directory, showHidden = false) => {
+    authorize(event);
+    return onlyWorkspaceSubfolder(directory, showHidden);
   });
 };

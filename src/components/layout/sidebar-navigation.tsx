@@ -10,6 +10,7 @@ import { subscribeAppStorageKeys } from '../../lib/client-storage';
 import { getClientPlatform } from '../../lib/platform';
 import { syncSidebarTitleOverflows, type buildSidebarNavigation, type SidebarChat, type SidebarPreferences, type SidebarProject } from '../../lib/sidebar-navigation';
 import { isSidebarExpansionPreference, readSidebarExpandedGroups, saveSidebarProject, setSidebarEntries, setSidebarOption } from '../../lib/sidebar-navigation-preferences';
+import { scrollSidebarItemIntoView } from '../../lib/sidebar-pointer';
 import { openLocalFilePath } from '../chat/local-file-link';
 import { Tooltip } from '../ui/tooltip';
 import styles from './sidebar-navigation.module.css';
@@ -361,7 +362,7 @@ function SidebarProjectRow<T extends SidebarChat>({
     const frame = window.requestAnimationFrame(() => {
       const button = titleButton.current;
       if (!button) return;
-      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      scrollSidebarItemIntoView(button);
       button.focus({ preventScroll: true });
       onReveal();
     });
@@ -517,6 +518,33 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
   }, []);
   const firstProject = model.pinnedProjects[0] ?? model.sections.find(section => section.projects.length)?.projects[0] ?? model.visibleProjects[0];
   const showFirstProject = !Array.from(activeChatIds).some(Boolean);
+  const [autoExpandedProjects, setAutoExpandedProjects] = React.useState<ReadonlySet<string>>(() => new Set());
+  const defaultExpandedKeys = React.useMemo(() => {
+    if (!model.byProject) return [] as string[];
+    const keys: string[] = [];
+    const allProjects = [
+      ...model.pinnedProjects,
+      ...model.sections.flatMap(section => section.projects),
+      ...model.visibleProjects,
+    ];
+    for (const project of allProjects) {
+      if (project.chats.some(chat => activeChatIds.has(chat.id))) {
+        keys.push(`project:${project.key}`);
+      }
+    }
+    if (showFirstProject && firstProject) keys.push(`project:${firstProject.key}`);
+    return keys;
+  }, [activeChatIds, firstProject, model.byProject, model.pinnedProjects, model.sections, model.visibleProjects, showFirstProject]);
+  const defaultExpandedKeySet = React.useMemo(() => new Set(defaultExpandedKeys), [defaultExpandedKeys]);
+  React.useEffect(() => {
+    if (defaultExpandedKeys.length === 0) return;
+    setAutoExpandedProjects(current => {
+      if (defaultExpandedKeys.every(key => current.has(key))) return current;
+      const next = new Set(current);
+      for (const key of defaultExpandedKeys) next.add(key);
+      return next;
+    });
+  }, [defaultExpandedKeys]);
   const focusProjectList = () => {
     window.requestAnimationFrame(() => {
       const heading = history.current?.querySelector<HTMLButtonElement>(
@@ -525,13 +553,16 @@ export function SidebarHistory<T extends SidebarChat>({ model, preferences, acti
       heading?.focus({ preventScroll: true });
     });
   };
-  const renderProject = (project: SidebarProject<T>) => (
-    <SidebarProjectRow key={project.key} project={project} preferences={preferences} activeChatIds={activeChatIds} runningChats={runningChats}
-      chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined} expandedGroups={expandedGroups}
-      reveal={project.key === revealProjectKey} onReveal={onRevealProject}
-      initiallyExpanded={showFirstProject && firstProject === project} onScope={onScope}
-      onCreate={onCreate} renderChat={renderChat} onError={setError} onProjectMoved={focusProjectList} />
-  );
+  const renderProject = (project: SidebarProject<T>) => {
+    const projectGroupKey = `project:${project.key}`;
+    return (
+      <SidebarProjectRow key={project.key} project={project} preferences={preferences} activeChatIds={activeChatIds} runningChats={runningChats}
+        chats={model.byProject ? model.projectsByPath.get(project.key) ?? [] : undefined} expandedGroups={expandedGroups}
+        reveal={project.key === revealProjectKey} onReveal={onRevealProject}
+        initiallyExpanded={defaultExpandedKeySet.has(projectGroupKey) || autoExpandedProjects.has(projectGroupKey)} onScope={onScope}
+        onCreate={onCreate} renderChat={renderChat} onError={setError} onProjectMoved={focusProjectList} />
+    );
+  };
   const renderList = (chats: T[]) => <SidebarChatList chats={chats} activeChatIds={activeChatIds} renderChat={renderChat} />;
   return (
     <div ref={history} className={styles.history}>

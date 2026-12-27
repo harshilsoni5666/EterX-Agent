@@ -1,6 +1,6 @@
 import { isPreviewTool } from '../../../preview/tool-names';
 import type { ToolDefinition } from '../../schemas';
-import { isConfiguredToolAllowed, isComputerUseDisabled, isBrowserAccessDisabled } from '../../builtin-agent-tool-policy';
+import { isConfiguredToolAllowed, isComputerUseDisabled, isBrowserAccessDisabled, usesLiveComputer } from '../../builtin-agent-tool-policy';
 import { swarmCoordinator, SWARM_LIMITS } from '../../swarm-coordinator';
 import { allowsPlanningTool, planModeForContext } from '../../plan-mode';
 
@@ -18,12 +18,14 @@ export const DEFAULT_MAIN_AGENT_ALLOWED_CAPABILITIES = [
   'tool.utility',
   'network.public',
   'browser.control',
+  'device.control',
   'agent.spawn',
   'code.dynamic',
   'communication.connected',
 ];
 
 const CAPABILITY_BY_TOOL: Record<string, string> = {
+  device: 'device.control',
   context_memory: 'memory.manage',
   web_search: 'network.public',
   image_asset_search: 'network.public',
@@ -100,10 +102,15 @@ export function enforceToolCapability(
   if (!isConfiguredToolAllowed(toolName, context)) {
     return {
       allowed: false,
-      reason: `${toolName} is disabled for this agent in Settings > Agents. Use the currently enabled tools.`,
+      reason: `${toolName} is disabled for this agent. Right-click the agent in the composer menu to enable it, or use the currently enabled tools.`,
     };
   }
   const capability = isPreviewTool(toolName) ? 'browser.control' : CAPABILITY_BY_TOOL[toolName] || inferCapability(toolName);
+  if (capability === 'device.control' && (context?.allowDeviceControl === false || context?.isUserProxy ||
+    context?.isSubAgent || context?.subAgentId || context?.agentRuntime === 'agent_builder' ||
+    (['connect', 'setup'].includes(_args?.action) && (context?.networkPolicy === 'deny' || context?.allowNetwork === false)))) {
+    return { allowed: false, capability, reason: 'Mobile device access is unavailable in this task.' };
+  }
   if (capability === 'browser.control' && (isBrowserAccessDisabled() || context?.allowBrowserControl === false)) {
     return { allowed: false, capability, reason: 'Browser control is disabled. Desktop access does not enable browser control.' };
   }
@@ -115,6 +122,16 @@ export function enforceToolCapability(
     return { allowed: false, capability, reason: 'Computer Use is disabled for this task. Enable it in Settings > Computer and allow desktop access for this agent.' };
   }
 
+  if ((capability === 'host.control' || capability === 'host.screenshot') && context?.agentId !== 'live') {
+    const liveOnly = usesLiveComputer();
+    if (liveOnly && (toolName === 'screenshot_capture' || (toolName === 'screen_agent' && _args?.action !== 'session_stop'))) {
+      return { allowed: false, capability, reason: 'A dedicated desktop model is selected. Give computer one live_task with a goal.' };
+    }
+    if (toolName === 'computer' && (liveOnly || _args?.action === 'live_task') && (!isConfiguredToolAllowed('screen_agent', context)
+      || context?.allowNetwork === false || context?.networkPolicy === 'deny')) {
+      return { allowed: false, capability, reason: 'Delegated desktop tasks require Computer actions and network access.' };
+    }
+  }
   if (capability === 'host.control' && _args) {
     const selectsWindow = _args.pid != null && _args.window_id != null &&
       ['connect', 'focus_app', 'see', 'session_start', 'see_window'].includes(_args.action);

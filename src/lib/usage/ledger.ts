@@ -27,9 +27,11 @@ function openLedger() {
     CREATE INDEX IF NOT EXISTS receipts_at ON receipts(at);
   `);
   return {
+    db,
     insert: db.prepare('INSERT OR IGNORE INTO receipts (id, at, provider, model, metrics, rate) VALUES (?, ?, ?, ?, ?, ?)'),
     setRate: db.prepare('UPDATE receipts SET rate = ? WHERE id = ? AND rate IS NULL'),
     range: db.prepare('SELECT id, at, provider, model, metrics, rate FROM receipts WHERE at BETWEEN ? AND ? ORDER BY at'),
+    revision: db.prepare('SELECT COUNT(*) AS count, COALESCE(MAX(at), 0) AS maxAt FROM receipts'),
   };
 }
 const ledger = () => state.__eterxUsageLedger ??= openLedger();
@@ -194,9 +196,9 @@ export async function* meterModelStream(provider: string, model: string,
   }
 }
 
-function savedUsageReceipts(chats: unknown[], start: number, end: number, recorded: Set<string>) {
+function savedUsageReceipts(chats: Iterable<unknown>, start: number, end: number, recorded: Set<string>) {
   const receipts = new Map<string, any>();
-  for (const chat of chats as any[]) {
+  for (const chat of chats as Iterable<any>) {
     if (!Array.isArray(chat?.traceLogs)) continue;
     for (const log of chat.traceLogs) {
       if (log?.type !== 'model_usage') continue;
@@ -219,7 +221,18 @@ function materializeGroups(groups: UsageGroups): UsageBucket[] {
   return Array.from(groups.values(), ({ bucket, rates }) => ({ ...bucket, rates: Array.from(rates.values()) }));
 }
 
-export function usageBuckets(start: number, end: number, timeZone: string, savedChats: unknown[]): { buckets: UsageBucket[]; recent: RecentUsage } {
+const ledgerGlobals = globalThis as typeof globalThis & { __eterxUsageRateRevision?: number };
+
+export function getUsageLedgerRevision(): string {
+  try {
+    const row = ledger().revision.get() as { count?: number; maxAt?: number } | undefined;
+    return `${row?.count ?? 0}:${row?.maxAt ?? 0}:${ledgerGlobals.__eterxUsageRateRevision ?? 0}`;
+  } catch {
+    return `${Date.now()}`;
+  }
+}
+
+export function usageBuckets(start: number, end: number, timeZone: string, savedChats: Iterable<unknown>): { buckets: UsageBucket[]; recent: RecentUsage } {
   const store = ledger();
   const prices = currentRates().providers;
   const formatter = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', calendar: 'iso8601' });
@@ -256,7 +269,7 @@ export function usageBuckets(start: number, end: number, timeZone: string, saved
     bucket.cached += m.cached;
     bucket.written += m.written;
     bucket.reasoning += m.reasoning;
-    bucket.observedCacheInput += m.cacheMeasured ? m.input : 0;
+    bucket.observedCacheInput += m.cacheMeasured ? m.observedCacheInput ?? m.input : 0;
     bucket[value.basis]++;
     bucket.cost += value.cost ?? 0;
     bucket.saving += value.saving;
@@ -294,11 +307,24 @@ export function usageBuckets(start: number, end: number, timeZone: string, saved
     if (!item.rate && rate && basis !== 'unpriced') ratesToSave.push([JSON.stringify(rate), String(item.id)]);
   }
 
-  // Release the SELECT cursor before updating the same table.
-  try {
-    for (const [rate, id] of ratesToSave) store.setRate.run(rate, id);
-  } catch (error) {
-    console.warn('[Usage] Could not save matched rates', error);
+  // Release the SELECT cursor before updating the same table in a single transaction.
+  if (ratesToSave.length) {
+    try {
+      const db = (store as any).db;
+      const inTx = (() => {
+        try { db?.exec?.('BEGIN'); return Boolean(db?.exec); } catch { return false; }
+      })();
+      try {
+        for (const [rate, id] of ratesToSave) store.setRate.run(rate, id);
+        if (inTx) db.exec('COMMIT');
+        ledgerGlobals.__eterxUsageRateRevision = (ledgerGlobals.__eterxUsageRateRevision ?? 0) + 1;
+      } catch (inner) {
+        if (inTx) { try { db.exec('ROLLBACK'); } catch { /* ignore */ } }
+        throw inner;
+      }
+    } catch (error) {
+      console.warn('[Usage] Could not save matched rates', error);
+    }
   }
 
   // Saved measurements fill gaps in the ledger without rewriting chats or usage history.

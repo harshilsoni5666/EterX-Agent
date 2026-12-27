@@ -58,6 +58,14 @@ export function ProxyChatModelPicker({ selection, entries, onSelect }: {
         && previous.transform === next.transform ? previous : next);
     };
     const schedule = () => { if (!frame) frame = window.requestAnimationFrame(update); };
+    const handleScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      schedule();
+    };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!event.buttons) return;
+      schedule();
+    };
     update();
     const selected = menuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]');
     (selected || menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]'))?.focus({ preventScroll: true });
@@ -69,14 +77,14 @@ export function ProxyChatModelPicker({ selection, entries, onSelect }: {
     const owner = triggerRef.current?.closest('.eterx-proxy-chat-window');
     if (owner) observer.observe(owner);
     window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, true);
-    window.addEventListener('pointermove', schedule);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('pointermove', handlePointerMove);
     return () => {
       window.cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      window.removeEventListener('pointermove', schedule);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('pointermove', handlePointerMove);
     };
   }, [open]);
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CalendarDays, ChevronRight, Download, Info, Layers, RefreshCw } from 'lucide-react';
 import { ProviderIconAsset } from '../ui/provider-icon';
-import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { useAntigravity } from '../../lib/antigravity-client';
 import { useNativeProviders } from '../../lib/native-provider-client';
 import { dayKey, dateOfDay, daysEndingAt, selectUsageBuckets, summarizeRange, summarizeRates, type UsageReport, type UsageScope, type UsageTotals } from '../../lib/usage/summary';
@@ -90,10 +90,8 @@ function useUsageReport(active: boolean) {
       return;
     }
     void refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    const unsubscribe = subscribeAppVisibility(() => { if (isAppVisible()) void refresh(); });
+    const unsubscribe = subscribeVisibleInterval(refresh, 30_000);
     return () => {
-      window.clearInterval(timer);
       unsubscribe();
       inFlight.current?.abort();
       inFlight.current = null;

@@ -11,7 +11,7 @@ import {
 
 export const ANTIGRAVITY_USAGE_MIN_VERSION = '1.5.22';
 const USAGE_TOKEN_FILENAMES = ['antigravity-oauth-token'] as const;
-const USAGE_PROBE_TIMEOUT_MS = 20_000;
+const USAGE_PROBE_TIMEOUT_MS = 30_000;
 
 interface AntigravityUsageBucketRaw {
   id?: unknown;
@@ -53,15 +53,29 @@ export interface AntigravityUsageProbeInput {
     command: string,
     args: string[],
     options: { cwd: string; env: NodeJS.ProcessEnv; signal: AbortSignal },
-  ) => Promise<{ code: number | null; stdout: string }>;
+  ) => Promise<{ code: number | null; stdout: string; stderr?: string }>;
 }
 
 const REMOVED_ENV_KEYS = new Set([
   'GEMINI_HOME',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
+  'GOOGLE_APPLICATION_CREDENTIALS',
+  'GOOGLE_CLOUD_PROJECT',
+  'GOOGLE_CLOUD_LOCATION',
+  'GOOGLE_CLOUD_REGION',
+  'GOOGLE_GENAI_USE_VERTEXAI',
+  'GOOGLE_GENAI_USE_ENTERPRISE',
+  'GCLOUD_PROJECT',
+  'CLOUDSDK_CORE_PROJECT',
+  'AGY_ACP_CCPA_PROJECT',
+  'AGY_ACP_ENABLE_OAUTH',
   'AGY_OAUTH_TOKEN',
   'CLAUDECODE',
+  'BROWSER',
+  'ELECTRON_RUN_AS_NODE',
+  'CHROME_CRASHPAD_PIPE_NAME',
+  'DISPLAY',
 ]);
 
 export function compareSemver(left: string, right: string): number {
@@ -91,6 +105,7 @@ export function isAntigravityUsageSupported(version: string | null | undefined):
 }
 
 async function resolveCaBundlePath(baseEnv: NodeJS.ProcessEnv): Promise<string | undefined> {
+  if (process.platform !== 'linux') return undefined;
   if (baseEnv.SSL_CERT_FILE || baseEnv.SSL_CERT_DIR) return undefined;
   const candidates = [
     baseEnv.NIX_SSL_CERT_FILE,
@@ -229,7 +244,7 @@ export function parseAntigravityUsagePayload(
       (typeof raw.message === 'string' && raw.message.trim()) ||
       (typeof raw.error?.message === 'string' && raw.error.message.trim()) ||
       '';
-    const authRequired = /not logged in|not signed in|sign in|authenticate|auth/i.test(msg);
+    const authRequired = /\b(?:not logged in|not signed in|please sign in|sign.?in required|unauthenticated|authentication required|not authenticated)\b/i.test(msg);
     return {
       status: 'unavailable',
       checkedAt,
@@ -365,6 +380,40 @@ export async function probeAntigravityUsageLimits(
       env,
       signal,
     });
+    const combinedDiag = `${result.stderr ?? ''}\n${result.stdout ?? ''}`;
+    if (result.code !== 0) {
+      if (/unexpected argument ["']?usage|unknown (?:command|subcommand) ["']?usage/i.test(combinedDiag)) {
+        return {
+          status: 'unavailable',
+          checkedAt: Date.now(),
+          windows: [],
+          unavailable: {
+            reason: 'old_cli',
+            message: `Update the Antigravity CLI to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to view quota limits.`,
+          },
+        };
+      }
+      if (/\b(?:please sign in|not logged in|not signed in|sign.?in required|not authenticated|unauthenticated)\b/i.test(combinedDiag)) {
+        return {
+          status: 'unavailable',
+          checkedAt: Date.now(),
+          windows: [],
+          unavailable: {
+            reason: 'auth_required',
+            message: 'Sign in with Google Antigravity CLI credentials to load live quota windows.',
+          },
+        };
+      }
+      return {
+        status: 'unavailable',
+        checkedAt: Date.now(),
+        windows: [],
+        unavailable: {
+          reason: 'probe_failed',
+          message: 'Antigravity CLI exited before returning usage data.',
+        },
+      };
+    }
     const parsed = extractUsageJson(result.stdout);
     if (!parsed) {
       return {
@@ -373,10 +422,7 @@ export async function probeAntigravityUsageLimits(
         windows: [],
         unavailable: {
           reason: 'probe_failed',
-          message:
-            result.code !== 0
-              ? 'Antigravity CLI exited before returning usage data.'
-              : 'Antigravity did not return valid usage JSON.',
+          message: 'Antigravity did not return valid usage JSON.',
         },
       };
     }

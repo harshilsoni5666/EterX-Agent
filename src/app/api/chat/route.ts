@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { agentRegistry } from '../../../lib/agent/agent-registry';
+import { loadConversationScope } from '../../../lib/chat-store';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
 import { withTelemetryScope } from '../../../lib/telemetry/runtime';
 import { normalizeMainAgentMode, normalizeModelThinkingCapabilities, normalizeThinkingLevelForModel } from '../../../lib/agent/model-routing';
@@ -80,6 +81,7 @@ export async function POST(req: NextRequest) {
       pinnedContext = null, 
       userName = 'Developer',
       runLocation = 'local',
+      rewindVersion,
       permissionMode,
       customAgentId = null,
       customAgentName = null,
@@ -103,15 +105,6 @@ export async function POST(req: NextRequest) {
     if (permissionMode !== undefined && !isChatPermissionMode(permissionMode)) {
       return attachAgentApiSessionCookie(jsonError('Invalid chat permission mode.', 400), session);
     }
-
-    // Register the originals before the background run starts. Later turns in
-    // this chat can resolve the same media by stable attachment id, even when
-    // the renderer no longer has the original File object.
-    const chatMediaAttachments = await resolveChatMediaForRequest(
-      chatId,
-      prompt,
-      safeMediaAttachments,
-    );
 
     const safeMode = normalizeMainAgentMode(mode);
     const safeUserId = cleanString(userId, 120) || 'default_user';
@@ -209,6 +202,13 @@ export async function POST(req: NextRequest) {
     if (runId !== undefined && !isSafeRunId(runId)) {
       return attachAgentApiSessionCookie(jsonError('runId must be a valid identifier when provided', 400), session);
     }
+    // Register the originals only after all validation passes so rejected
+    // requests never write orphan attachments to disk.
+    const chatMediaAttachments = await resolveChatMediaForRequest(
+      chatId,
+      prompt,
+      safeMediaAttachments,
+    );
     const promptWithAttachmentFallback = prompt || 'Please review the attached file or media and help me with it.';
     // The builder identity is already carried by the pinned runtime context.
     // Keep the user turn itself human-readable so the registry cannot echo an
@@ -218,7 +218,11 @@ export async function POST(req: NextRequest) {
 
     // A stopped run may still be unwinding tools and releasing its key. Wait for
     // that run-scoped cleanup so its successor cannot be affected by stale finalizers.
-    await agentRegistry.waitForStoppedRunToSettle(chatId, 5000);
+    await agentRegistry.waitForStoppedRunToSettle(chatId, 2000);
+    if (rewindVersion !== undefined) {
+      try { await loadConversationScope(chatId, rewindVersion); }
+      catch { return attachAgentApiSessionCookie(jsonError('Reload the chat before sending. Its history has changed.', 409), session); }
+    }
 
     // Start the agent via the registry (fire-and-forget, non-blocking)
     const startResult = withTelemetryScope({}, () => agentRegistry.startAgent(
@@ -260,89 +264,77 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Now stream the traces via SSE by polling the registry buffer
+    // Stream the admitted run only. A queued successor gets its own cursor.
     const encoder = new TextEncoder();
+    const lifetime = new AbortController();
     let lastIndex = -1;
-    let sseActive = true;
-
-    const stream = new ReadableStream({
-      async start(controller) {
-        const sendEvent = (data: any) => {
-          try {
-            if (sseActive) {
-              controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-            }
-          } catch (e) {
-            // Client likely disconnected. That's FINE — agent keeps running.
-            sseActive = false;
-          }
+    let batch: ReturnType<typeof agentRegistry.getTraces> | undefined;
+    let traceIndex = 0;
+    let version = 0;
+    let finish: () => void;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        finish = () => {
+          if (lifetime.signal.aborted) return;
+          req.signal.removeEventListener('abort', finish);
+          lifetime.abort();
+          batch = undefined;
+          try { controller.close(); } catch { /* Already cancelled by the reader. */ }
         };
-
-        // Poll the registry buffer and stream to client
-        const pollInterval = setInterval(() => {
-          try {
-            const result = agentRegistry.getTraces(chatId, lastIndex);
-
-            // Send new traces
-            for (const trace of result.traces) {
-              sendEvent({ type: 'trace', data: trace });
+        if (req.signal.aborted) finish();
+        else req.signal.addEventListener('abort', finish, { once: true });
+      },
+      async pull(controller) {
+        const send = (event: unknown) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        };
+        try {
+          while (!lifetime.signal.aborted) {
+            if (!batch) {
+              version = agentRegistry.getTraceChangeVersion(chatId);
+              batch = agentRegistry.getTraces(chatId, lastIndex, startResult.runId);
+              traceIndex = 0;
             }
-
-            // Update cursor
-            if (result.maxIndex >= 0) {
-              lastIndex = result.maxIndex;
+            while (traceIndex < batch.traces.length) {
+              send({ type: 'trace', data: batch.traces[traceIndex++] });
+              // Resume this batch on demand if the client is slow.
+              if ((controller.desiredSize ?? 0) <= 0) return;
             }
-
-            // Check if done
-            if (result.status !== 'running') {
-              clearInterval(pollInterval);
-
-              if (result.status === 'completed') {
-                // Extract final answer from the done event or from result
-                sendEvent({ type: 'done', data: { 
-                  success: true, 
-                  finalAnswer: result.finalAnswer,
-                  taskId: chatId,
-                  executionTimeMs: result.completedAt ? result.completedAt - (result.startedAt || 0) : 0,
-                  artifactsGenerated: []
-                }});
-              } else if (result.status === 'failed') {
-                const errorText = result.error || 'Agent failed';
-                // Keep both fields for older SSE consumers and the current
-                // event envelope. The renderer normally learns this through
-                // polling, but API clients may rely on the stream directly.
-                sendEvent({ type: 'error', error: errorText, data: errorText });
-              } else if (result.status === 'stopped') {
-                sendEvent({ type: 'done', data: { 
-                  success: false, 
-                  finalAnswer: result.finalAnswer || 'Stopped by user.',
-                  status: 'stopped',
-                  taskId: chatId,
-                  executionTimeMs: 0,
-                  artifactsGenerated: []
-                }});
-              }
-
-              // Close SSE stream
-              try { controller.close(); } catch {}
+            const result = batch;
+            batch = undefined;
+            if (result.maxIndex >= 0) lastIndex = result.maxIndex;
+            if (result.status === 'running') {
+              await agentRegistry.waitForTraceChange(
+                chatId, lastIndex, 7000, lifetime.signal, startResult.runId,
+                result.status, result.successorRunId, version,
+              );
+              continue;
             }
-          } catch (err) {
-            // Polling error — agent keeps running, SSE just stops
-            clearInterval(pollInterval);
-            try { controller.close(); } catch {}
+            if (result.status === 'completed') {
+              send({ type: 'done', data: {
+                success: true, finalAnswer: result.finalAnswer, taskId: chatId,
+                executionTimeMs: result.completedAt ? result.completedAt - (result.startedAt || 0) : 0,
+                artifactsGenerated: [],
+              } });
+            } else if (result.status === 'failed') {
+              const errorText = result.error || 'Agent failed';
+              send({ type: 'error', error: errorText, data: errorText });
+            } else if (result.status === 'stopped') {
+              send({ type: 'done', data: {
+                success: false, finalAnswer: result.finalAnswer || 'Stopped by user.',
+                status: 'stopped', taskId: chatId, executionTimeMs: 0, artifactsGenerated: [],
+              } });
+            }
+            finish();
+            return;
           }
-        }, 100); // Poll registry every 100ms for ultra-fast SSE streaming
-
-        // Safety: if client disconnects, stop polling (but NOT the agent)
-        // The agent continues via the registry. Client can reconnect via /api/agent/poll.
-        req.signal.addEventListener('abort', () => {
-          sseActive = false;
-          clearInterval(pollInterval);
-          try { controller.close(); } catch {}
-          console.log(`[ChatSSE] Client disconnected for chat ${chatId.substring(0, 8)}... — agent continues running`);
-        });
-      }
-    });
+        } catch {
+          // Disconnecting this response must leave the registry run intact.
+          finish();
+        }
+      },
+      cancel() { finish(); },
+    }, { highWaterMark: 256 * 1024, size: chunk => chunk.byteLength });
 
     return attachAgentApiSessionCookie(new Response(stream, {
       headers: {

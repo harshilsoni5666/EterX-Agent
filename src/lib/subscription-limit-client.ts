@@ -6,6 +6,7 @@ import { useChatGptSubscription } from './chatgpt-subscription-client';
 import { appStorage, subscribeAppStorageKeys } from './client-storage';
 import { useNativeProviders } from './native-provider-client';
 import { NATIVE_PROVIDERS, type SubscriptionProvider } from './native-provider-contract';
+import { formatSubscriptionAccountLabel } from './subscription-account-label';
 import { remainingPercent } from './usage/provider-limits';
 
 const ALERTS_KEY = 'eterx_subscription_limit_alerts';
@@ -56,17 +57,37 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
     const now = Date.now();
     for (const account of codex?.accounts ?? []) {
       const usage = account.usage;
-      if (account.status !== 'connected' || (usage?.status !== 'plan-limit' && usage?.status !== 'rate-limited')) continue;
-      activeNotice(notices, now, account.id, {
-        provider: 'codex', accountLabel: account.label, kind: usage.status === 'plan-limit' ? 'plan' : 'request', observedAt: usage.observedAt,
-      }, usage.retryAt);
+      if (account.status !== 'connected' || !usage) continue;
+      const accountLabel = formatSubscriptionAccountLabel({
+        email: account.email,
+        planLabel: usage.planLabel ?? account.planLabel,
+        fallback: account.label,
+      });
+      const previousLength = notices.length;
+      if (usage.status === 'plan-limit' || usage.status === 'rate-limited') {
+        activeNotice(notices, now, account.id, {
+          provider: 'codex', accountLabel, kind: usage.status === 'plan-limit' ? 'plan' : 'request', observedAt: usage.observedAt,
+        }, usage.retryAt);
+      }
+      if (notices.length > previousLength || !usage.windows?.length) continue;
+      for (const window of usage.windows) {
+        if (remainingPercent(window.usedPercent) > 0) continue;
+        activeNotice(notices, now, account.id, {
+          provider: 'codex', accountLabel, kind: 'included', window: window.label, observedAt: usage.observedAt,
+        }, window.resetsAt);
+      }
     }
     for (const account of antigravity?.accounts ?? []) {
       if (!account.connected) continue;
+      const accountLabel = formatSubscriptionAccountLabel({
+        email: account.email,
+        planLabel: account.planLabel,
+        fallback: account.label,
+      });
       const previousLength = notices.length;
       if (account.limit) {
         activeNotice(notices, now, account.id, {
-          provider: 'antigravity', accountLabel: account.label, kind: account.limit.kind, observedAt: account.limit.observedAt,
+          provider: 'antigravity', accountLabel, kind: account.limit.kind, observedAt: account.limit.observedAt,
         }, account.limit.retryAt);
       }
       if (notices.length > previousLength || account.limits?.status !== 'ready') continue;
@@ -74,7 +95,7 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
         if (remainingPercent(window.usedPercent) > 0) continue;
         activeNotice(notices, now, account.id, {
           provider: 'antigravity',
-          accountLabel: account.label,
+          accountLabel,
           kind: 'included',
           window: window.modelFamily ? `${window.modelFamily} · ${window.label}` : window.label,
           observedAt: account.limits.checkedAt,
@@ -84,15 +105,20 @@ export function useSubscriptionLimitNotices(enabled: boolean) {
     for (const provider of NATIVE_PROVIDERS) {
       for (const account of native?.providers[provider].accounts ?? []) {
         if (!account.connected || account.method !== 'browser') continue;
+        const accountLabel = formatSubscriptionAccountLabel({
+          email: account.email,
+          planLabel: account.planLabel,
+          fallback: account.label,
+        });
         const previousLength = notices.length;
         if (account.limit) activeNotice(notices, now, account.id, {
-          provider, accountLabel: account.label, kind: account.limit.kind, observedAt: account.limit.observedAt,
+          provider, accountLabel, kind: account.limit.kind, observedAt: account.limit.observedAt,
         }, account.limit.retryAt);
         if (notices.length > previousLength || !account.limitsUpdatedAt) continue;
         for (const window of account.limits ?? []) {
           if (window.usedPercent < 100) continue;
           activeNotice(notices, now, account.id, {
-            provider, accountLabel: account.label, kind: 'included', window: window.label, observedAt: account.limitsUpdatedAt,
+            provider, accountLabel, kind: 'included', window: window.label, observedAt: account.limitsUpdatedAt,
           }, window.resetsAt);
         }
       }

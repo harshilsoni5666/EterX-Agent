@@ -26,10 +26,27 @@ function attachMacTitlebarControls(targetWindow, isTrustedAppUrl) {
     if (mode !== 'inactive' && !contents.isDestroyed()) contents.send('mac-titlebar-space-changed', reserved);
   }
 
+  function stopPointerTracking() {
+    clearInterval(pointerTimer);
+    pointerTimer = undefined;
+    contents.removeListener('before-mouse-event', onMouseMove);
+  }
+
   function stopTracking() {
     clearTimeout(revealTimer);
-    clearInterval(pointerTimer);
-    contents.removeListener('before-mouse-event', onMouseMove);
+    stopPointerTracking();
+  }
+
+  function trackPointer() {
+    if (pointerTimer || targetWindow.isDestroyed() || contents.isDestroyed()) return;
+    contents.on('before-mouse-event', onMouseMove);
+    // AppKit owns pointer events over native buttons. Stop watching as soon
+    // as the pointer leaves the title bar or a native menu takes over.
+    pointerTimer = setInterval(() => {
+      if (targetWindow.isDestroyed() || contents.isDestroyed()) stopTracking();
+      else if (!pointerOnTitlebar()) collapse();
+    }, 48);
+    pointerTimer.unref?.();
   }
 
   function collapse() {
@@ -69,8 +86,11 @@ function attachMacTitlebarControls(targetWindow, isTrustedAppUrl) {
     mode = nextMode;
     if (mode === 'inactive' || previousMode === 'inactive') {
       collapse();
+    } else if (mode === 'menu') {
+      stopPointerTracking();
     } else if (previousMode === 'menu' && mode === 'workspace' && spaceReserved) {
       if (!pointerOnTitlebar()) collapse();
+      else trackPointer();
     }
   });
 
@@ -78,17 +98,12 @@ function attachMacTitlebarControls(targetWindow, isTrustedAppUrl) {
     if (!fromWorkspace(event) || mode !== 'workspace' || spaceReserved || targetWindow.isFullScreen()) return;
 
     reserveSpace(true);
-    contents.on('before-mouse-event', onMouseMove);
+    trackPointer();
     // Give the wordmark time to clear the native buttons before showing them.
     revealTimer = setTimeout(() => {
       if (mode === 'menu' || pointerOnTitlebar()) setButtonsVisible(true);
       else collapse();
     }, WINDOW_BUTTON_REVEAL_DELAY);
-    // AppKit owns the pointer over its buttons and their native menus. Use the
-    // window bounds to detect an exit when WebContents receives no mouse events.
-    pointerTimer = setInterval(() => {
-      if (mode === 'workspace' && !pointerInWindow()) collapse();
-    }, 48);
   });
 
   function detachWorkspace() {
@@ -96,8 +111,9 @@ function attachMacTitlebarControls(targetWindow, isTrustedAppUrl) {
     collapse();
   }
 
-  contents.on('did-start-navigation', (details) => {
-    if (details.isMainFrame && !details.isSameDocument) detachWorkspace();
+  contents.on('did-start-navigation', (details, url, inPlace, mainFrame) => {
+    const navigation = typeof url === 'object' && url ? url : details;
+    if ((navigation?.isMainFrame ?? mainFrame) && !(navigation?.isSameDocument ?? inPlace)) detachWorkspace();
   });
   contents.on('render-process-gone', detachWorkspace);
   for (const event of ['blur', 'hide', 'minimize', 'enter-full-screen', 'leave-full-screen']) {

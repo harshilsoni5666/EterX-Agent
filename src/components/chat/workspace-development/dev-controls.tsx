@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -52,6 +53,9 @@ function fileStatusMeta(status?: string): { code: string; tone: string; label: s
   }
   if (normalized === 'removed' || normalized === 'deleted' || normalized === 'd') {
     return { code: 'D', tone: 'removed', label: 'Deleted', icon: <FileMinus size={13} aria-hidden="true" /> };
+  }
+  if (normalized === 'copied' || normalized === 'c') {
+    return { code: 'C', tone: 'renamed', label: 'Copied', icon: <FileCode size={13} aria-hidden="true" /> };
   }
   if (normalized === 'renamed' || normalized === 'r') {
     return { code: 'R', tone: 'renamed', label: 'Renamed', icon: <FileCode size={13} aria-hidden="true" /> };
@@ -585,19 +589,33 @@ export interface PullFilePickerItem {
   status?: string;
   additions: number;
   deletions: number;
+  binary?: boolean;
+  incomplete?: boolean;
+}
+
+function PickerLineStats({ file }: { file: PullFilePickerItem }) {
+  return <span className="eterx-dev-file-stats">
+    {file.binary ? 'Binary' : file.incomplete ? 'Partial' : <>
+      <span className="is-added">+{file.additions}</span>
+      <span className="is-removed">−{file.deletions}</span>
+    </>}
+  </span>;
 }
 
 export function PullFilePicker({
   items,
   value,
   active = true,
+  viewed,
   onSelect,
 }: {
   items: PullFilePickerItem[];
   value: string;
   active?: boolean;
+  viewed?: ReadonlySet<string>;
   onSelect: (path: string) => void;
 }) {
+  const listId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -617,8 +635,6 @@ export function PullFilePicker({
 
   useEffect(() => {
     if (!open) return;
-    setQuery('');
-    setHighlightedIndex(0);
     const raf = requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(raf);
   }, [open]);
@@ -640,6 +656,11 @@ export function PullFilePicker({
     () => items.find(item => item.path === value) || items[0],
     [items, value],
   );
+
+  useEffect(() => {
+    if (!open) return;
+    document.getElementById(listId + '-' + highlightedIndex)?.scrollIntoView({ block: 'nearest' });
+  }, [open, listId, highlightedIndex, filtered]);
 
   if (!selected) return null;
 
@@ -677,7 +698,11 @@ export function PullFilePicker({
         aria-expanded={open}
         aria-label={`Changed file · ${selected.path}`}
         title={selected.path}
-        onClick={() => setOpen(current => !current)}
+        onClick={() => {
+          setQuery('');
+          setHighlightedIndex(selectedNumber - 1);
+          setOpen(current => !current);
+        }}
       >
         <span className={`eterx-dev-file-status is-${selectedMeta.tone}`} title={selectedMeta.label}>
           {selectedMeta.icon}
@@ -686,10 +711,7 @@ export function PullFilePicker({
           {selectedParts.dir && <span className="eterx-dev-file-dir">{selectedParts.dir}</span>}
           <span className="eterx-dev-file-name">{selectedParts.name}</span>
         </span>
-        <span className="eterx-dev-file-stats">
-          <span className="is-added">+{selected.additions}</span>
-          <span className="is-removed">−{selected.deletions}</span>
-        </span>
+        <PickerLineStats file={selected} />
         <span className="eterx-dev-file-count">{selectedNumber}/{items.length}</span>
         <ChevronDown
           size={13}
@@ -716,6 +738,11 @@ export function PullFilePicker({
               type="text"
               value={query}
               maxLength={120}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls={listId}
+              aria-autocomplete="list"
+              aria-activedescendant={filtered.length ? listId + '-' + highlightedIndex : undefined}
               aria-label="Filter changed files"
               placeholder="Filter changed files…"
               onChange={event => {
@@ -731,6 +758,7 @@ export function PullFilePicker({
                 aria-label="Clear filter"
                 onClick={() => {
                   setQuery('');
+                  setHighlightedIndex(selectedNumber - 1);
                   inputRef.current?.focus({ preventScroll: true });
                 }}
               >
@@ -740,6 +768,7 @@ export function PullFilePicker({
           </div>
 
           <div
+            id={listId}
             className="eterx-dev-popover-list"
             role="listbox"
             aria-label="Changed files"
@@ -756,8 +785,10 @@ export function PullFilePicker({
                 return (
                   <button
                     key={item.path}
+                    id={listId + '-' + index}
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={isSelected}
                     className={`eterx-dev-popover-item${isHighlighted ? ' is-highlighted' : ''}${isSelected ? ' is-selected' : ''}`}
                     onMouseEnter={() => setHighlightedIndex(index)}
@@ -771,10 +802,8 @@ export function PullFilePicker({
                       </span>
                     </span>
                     <span className="eterx-dev-select-item-meta">
-                      <span className="eterx-dev-file-stats">
-                        <span className="is-added">+{item.additions}</span>
-                        <span className="is-removed">−{item.deletions}</span>
-                      </span>
+                      {viewed?.has(item.path) && <span className="eterx-dev-file-viewed">Viewed</span>}
+                      <PickerLineStats file={item} />
                       {isSelected && <Check size={13} className="eterx-dev-select-check" aria-hidden="true" />}
                     </span>
                   </button>

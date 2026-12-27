@@ -2,18 +2,50 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'framer-motion';
-import { ArrowUpRight, Download, MessageSquare, Star, X } from 'lucide-react';
+import { ArrowUpRight, MessageSquare, Star, X } from 'lucide-react';
+import type { AntigravityState } from '../../lib/antigravity-contract';
 import { FIRST_TASK_PROMPT_ID, isRecord } from '../../lib/app-presentation/contract';
 import { requestAntigravity, useAntigravity } from '../../lib/antigravity-client';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
-import { SUBSCRIPTION_PROVIDER_NAMES, type SubscriptionCliProvider } from '../../lib/native-provider-contract';
+import { SUBSCRIPTION_PROVIDER_NAMES, type CodexCliStatus, type NativeProviderSnapshot, type NativeProviderStatus, type SubscriptionCliProvider } from '../../lib/native-provider-contract';
+import { ProviderIconAsset } from '../ui/provider-icon';
 import styles from './first-task-prompt.module.css';
 
 const REPOSITORY_URL = 'https://github.com/harshilsoni5666/EterX-Agent';
 const DISMISSED_UPDATES = 'eterx_dismissed_cli_updates';
+const CLI_UPDATE_PROVIDERS: readonly SubscriptionCliProvider[] = ['antigravity', 'codex', 'grok-build', 'claude-code'];
 const subscribeDismissals = (listener: () => void) => subscribeAppStorageKeys([DISMISSED_UPDATES], listener);
 const readDismissals = () => appStorage.getItem(DISMISSED_UPDATES);
+
+type CliUpdateStatus = AntigravityState | CodexCliStatus | NativeProviderStatus;
+type CliUpdateItem = {
+  provider: SubscriptionCliProvider;
+  name: string;
+  version: string;
+  status: CliUpdateStatus;
+};
+
+function getCliStatus(
+  provider: SubscriptionCliProvider,
+  antigravity: AntigravityState | null,
+  native: NativeProviderSnapshot | null,
+): CliUpdateStatus | null | undefined {
+  if (provider === 'antigravity') return antigravity;
+  if (provider === 'codex') return native?.codexCli;
+  return native?.providers[provider];
+}
+
+function isProviderBusy(status: CliUpdateStatus) {
+  if (status.activity) return true;
+  return 'runningTurns' in status
+    ? status.runningTurns > 0
+    : status.accounts.some(account => account.runningTurns > 0);
+}
+
+function canInstallProvider(status: CliUpdateStatus) {
+  return 'canInstallCli' in status ? status.canInstallCli : status.supported;
+}
 
 function dismissedVersions(value: string | null) {
   try {
@@ -67,13 +99,14 @@ type PromptCardProps = {
   title: string;
   description: string;
   emblem: ReactNode;
+  multiEmblem?: boolean;
   variant?: 'update';
   dismissLabel: string;
   onDismiss: () => void;
   children: ReactNode;
 };
 
-function PromptCard({ title, description, emblem, variant, dismissLabel, onDismiss, children }: PromptCardProps) {
+function PromptCard({ title, description, emblem, multiEmblem, variant, dismissLabel, onDismiss, children }: PromptCardProps) {
   const titleId = useId();
   const isPresent = useIsPresent();
   const reduceMotion = useReducedMotion();
@@ -96,8 +129,8 @@ function PromptCard({ title, description, emblem, variant, dismissLabel, onDismi
         onDismiss();
       }}
     >
-      <div className={styles.intro}>
-        <span className={styles.emblem} aria-hidden="true">{emblem}</span>
+      <div className={styles.intro} data-multi-emblem={multiEmblem || undefined}>
+        <span className={multiEmblem ? styles.emblemGroup : styles.emblem} aria-hidden="true">{emblem}</span>
         <div>
           <h2 id={titleId}>{title}</h2>
           <p>{description}</p>
@@ -123,41 +156,61 @@ export function ChatHeaderPrompts({ open, onDismiss, onFeedback, restoreFocus, s
   const antigravity = useAntigravity();
   const receipts = useSyncExternalStore(subscribeDismissals, readDismissals, () => null);
   const dismissed = dismissedVersions(receipts);
-  const update = showCliUpdates && !open ? ([
-    ['antigravity', antigravity],
-    ['grok-build', native?.providers['grok-build']],
-    ['claude-code', native?.providers['claude-code']],
-  ] as const).find(([provider, status]) =>
-    status?.cliUpdateVersion && status.activity !== 'installing' && dismissed[provider] !== status.cliUpdateVersion,
-  ) : undefined;
-  const updateVersion = update?.[1]?.cliUpdateVersion;
-  const updateTitle = update ? 'Update available for ' + SUBSCRIPTION_PROVIDER_NAMES[update[0]] : '';
+  const availableUpdates: CliUpdateItem[] = showCliUpdates && !open
+    ? CLI_UPDATE_PROVIDERS.flatMap(provider => {
+        const status = getCliStatus(provider, antigravity, native);
+        const version = status?.cliUpdateVersion;
+        if (!status || !version || status.activity === 'installing') return [];
+        return [{ provider, name: SUBSCRIPTION_PROVIDER_NAMES[provider], version, status }];
+      })
+    : [];
+  const hasUndismissedUpdate = availableUpdates.some(item => dismissed[item.provider] !== item.version);
+  // Keep previously dismissed updates visible whenever another CLI update arrives so users can update all together.
+  const visibleUpdates = hasUndismissedUpdate ? availableUpdates : [];
+  const multipleUpdates = visibleUpdates.length > 1;
+  const updateTitle = visibleUpdates.length === 1
+    ? 'Update available for ' + visibleUpdates[0].name
+    : visibleUpdates.length === 2
+      ? 'Updates available for ' + visibleUpdates[0].name + ' and ' + visibleUpdates[1].name
+      : visibleUpdates.length > 2
+        ? visibleUpdates.length + ' CLI updates available'
+        : '';
+  const updateDescription = visibleUpdates.length === 1
+    ? 'Version ' + visibleUpdates[0].version + ' is ready to install.'
+    : multipleUpdates
+      ? visibleUpdates.map(item => item.name + ' ' + item.version).join(' · ') + ' ready to install.'
+      : '';
+  const updateAnnouncement = visibleUpdates.length ? updateTitle + '. ' + updateDescription : '';
 
   function dismissFirstTask() {
     restoreFocus();
     onDismiss();
   }
 
-  function dismissUpdate(provider: SubscriptionCliProvider, version: string) {
+  function dismissUpdates() {
+    if (!visibleUpdates.length) return;
     restoreFocus();
-    appStorage.setItem(DISMISSED_UPDATES, JSON.stringify({ ...dismissedVersions(readDismissals()), [provider]: version }));
+    const next = { ...dismissedVersions(readDismissals()) };
+    for (const item of visibleUpdates) next[item.provider] = item.version;
+    appStorage.setItem(DISMISSED_UPDATES, JSON.stringify(next));
   }
 
-  function openUpdate() {
-    if (!update) return;
-    const [provider, status] = update;
-    onOpenProviderSettings(provider);
-    if (!status || status.activity || status.accounts.some(account => account.runningTurns > 0)) return;
-    const install = provider === 'antigravity'
-      ? requestAntigravity('install')
-      : requestNativeProvider({ provider, action: 'install' });
-    // Settings shows progress and allows a retry if the request could not start.
-    void install.catch(() => undefined);
+  function updateAll() {
+    if (!visibleUpdates.length) return;
+    const startable = visibleUpdates.filter(item => canInstallProvider(item.status) && !isProviderBusy(item.status));
+    onOpenProviderSettings(startable[0]?.provider ?? visibleUpdates[0].provider);
+    for (const item of startable) {
+      const install = item.provider === 'antigravity'
+        ? requestAntigravity('install')
+        : requestNativeProvider({ provider: item.provider, action: 'install' });
+      // Settings shows progress and allows a retry if the request could not start.
+      void install.catch(() => undefined);
+    }
   }
 
   return (
     <>
-      <span role="status" className="sr-only">{open ? 'Enjoying EterX? Star on GitHub or share feedback.' : updateTitle}</span>
+      <span role="status" className="sr-only">{open ? 'Enjoying EterX? Star on GitHub or share feedback.' : updateAnnouncement}</span>
       <AnimatePresence mode="wait" onExitComplete={() => {
         if (!feedbackAfterExit.current) return;
         feedbackAfterExit.current = false;
@@ -183,18 +236,25 @@ export function ChatHeaderPrompts({ open, onDismiss, onFeedback, restoreFocus, s
               <MessageSquare size={15} aria-hidden="true" /> Feedback
             </button>
           </PromptCard>
-        ) : update && updateVersion ? (
+        ) : visibleUpdates.length > 0 ? (
           <PromptCard
-            key={update[0] + ':' + updateVersion}
+            key="cli-updates"
             variant="update"
             title={updateTitle}
-            description={'Version ' + updateVersion + ' is ready to install.'}
-            emblem={<Download size={21} strokeWidth={1.6} />}
-            dismissLabel="Dismiss CLI update"
-            onDismiss={() => dismissUpdate(update[0], updateVersion)}
+            description={updateDescription}
+            multiEmblem={multipleUpdates}
+            emblem={multipleUpdates
+              ? visibleUpdates.map(item => (
+                  <span key={item.provider} className={styles.emblemTile} title={item.name}>
+                    <ProviderIconAsset provider={item.provider} className="size-[17px]" />
+                  </span>
+                ))
+              : <ProviderIconAsset provider={visibleUpdates[0].provider} className="size-[22px]" />}
+            dismissLabel={multipleUpdates ? 'Dismiss CLI updates' : 'Dismiss CLI update'}
+            onDismiss={dismissUpdates}
           >
-            <button type="button" className={styles.primary} onClick={openUpdate}>
-              Update now <ArrowUpRight size={14} aria-hidden="true" />
+            <button type="button" className={styles.primary} onClick={updateAll}>
+              Update all <ArrowUpRight size={14} aria-hidden="true" />
             </button>
           </PromptCard>
         ) : null}

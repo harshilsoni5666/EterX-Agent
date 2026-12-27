@@ -40,6 +40,22 @@ export function SettingsSearch({ tabs, activeTab, onSelect }: {
   }, [activeIndex, expanded, results]);
 
   useEffect(() => {
+    const focusOnSlash = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.matches('input, textarea, select') || target.isContentEditable)) return;
+      const dialog = headerRef.current?.closest('.eterx-settings-dialog');
+      if (!dialog || (target && !dialog.contains(target))) return;
+      if (document.querySelector('[data-import-dialog], [data-subscription-dialog]')) return;
+      event.preventDefault();
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    };
+    document.addEventListener('keydown', focusOnSlash);
+    return () => document.removeEventListener('keydown', focusOnSlash);
+  }, []);
+
+  useEffect(() => {
     if (!expanded) return;
     const dismissOnOutsidePress = (event: PointerEvent) => {
       if (event.target instanceof Node && !headerRef.current?.contains(event.target)) dismiss();
@@ -108,11 +124,11 @@ export function SettingsSearch({ tabs, activeTab, onSelect }: {
           }}
           onKeyDown={handleKeyDown}
         />
-        {query && <button type="button" className={styles.clear} aria-label="Clear settings search" onClick={() => {
+        {query ? <button type="button" className={styles.clear} aria-label="Clear settings search" onClick={() => {
           setQuery('');
           setActiveIndex(-1);
           inputRef.current?.focus();
-        }}><X size={14} aria-hidden="true" /></button>}
+        }}><X size={14} aria-hidden="true" /></button> : <kbd className={styles.shortcut} aria-hidden="true">/</kbd>}
       </div>
       {expanded && (
         <div ref={dropdownRef} className={`${settingsPanelStyles.menuSurface} ${styles.dropdown} eterx-scrollbar`}>

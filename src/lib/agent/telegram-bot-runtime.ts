@@ -78,7 +78,7 @@ class TelegramBotRuntime {
   private async dispatchIncoming(eventId: string) {
     const { event, bot } = await callGateway('bot_event_get', { event_id: eventId });
     const control = ['/stop', '/status', '/peek', '/quiet', '/updates'].includes(String(event.text || '').trim());
-    if (event.text === '/stop' && (!event.metadata?.targetRunId || event.metadata.targetRunId === agentRegistry.getTraces(event.conversationId).runId)) this.stoppedBefore.set(event.conversationId, { timestamp: Number(event.receivedAt) || Date.now(), updateId: Number(event.metadata?.updateId) });
+    if (event.text === '/stop' && (!event.metadata?.targetRunId || event.metadata.targetRunId === agentRegistry.getRunSummary(event.conversationId).runId)) this.stoppedBefore.set(event.conversationId, { timestamp: Number(event.receivedAt) || Date.now(), updateId: Number(event.metadata?.updateId) });
     // Controls, explicit answers and live text steering must not wait behind
     // attachment downloads. Only admission of a new execution is serialized.
     if (control || event.metadata?.responseKey || (agentRegistry.isRunning(event.conversationId) && !event.attachments?.length)) {
@@ -114,7 +114,7 @@ class TelegramBotRuntime {
     if (receipt) {
       if (receipt.status === 'done') { await this.ack(event); return { status: 'accepted' }; }
       if (receipt.finalText !== undefined) { this.monitor(id, receipt); return { status: 'delivering' }; }
-      const run = agentRegistry.getTraces(id, -1, receipt.runId);
+      const run = agentRegistry.getRunSummary(id, receipt.runId);
       if (run.status !== 'idle') { this.monitor(id, receipt); return { status: 'running' }; }
       // A crashed process cannot prove which external actions happened. Never
       // automatically replay side-effectful work on recovery.
@@ -123,7 +123,7 @@ class TelegramBotRuntime {
       return { status: 'interrupted' };
     }
     const text = String(event.text || '').trim();
-    const current = agentRegistry.getTraces(id);
+    const current = agentRegistry.getRunSummary(id);
     if (event.metadata?.routine && current.status === 'running') {
       await this.ack(event); return { status: 'skipped-overlap' };
     }
@@ -194,7 +194,7 @@ class TelegramBotRuntime {
         await this.send(event, `Please reply with ${question.questions.length} answers, one per line.`, event.id);
         await this.ack(event); return { status: 'needs-answer' };
       }
-      if (attachments.length && !agentRegistry.addSteeringMessage(id, `Files supplied in reply to your question. ${text}`, `${event.id}_media`, { attachments, createdAt: event.receivedAt }, agentRegistry.getTraces(id).runId)) {
+      if (attachments.length && !agentRegistry.addSteeringMessage(id, `Files supplied in reply to your question. ${text}`, `${event.id}_media`, { attachments, createdAt: event.receivedAt }, agentRegistry.getRunSummary(id).runId)) {
         await this.send(event, 'That task stopped before I could attach your files. Please send them again to continue.', event.id);
         await this.ack(event); return { status: 'stopped' };
       }
@@ -211,7 +211,7 @@ class TelegramBotRuntime {
     ].filter(Boolean).join('\n\n');
     if (event.metadata?.routine && agentRegistry.isRunning(id)) { await this.ack(event); return { status: 'skipped-overlap' }; }
     if (agentRegistry.isRunning(id)) {
-      const accepted = agentRegistry.addSteeringMessage(id, prompt, event.id, { attachments, createdAt: event.receivedAt }, agentRegistry.getTraces(id).runId);
+      const accepted = agentRegistry.addSteeringMessage(id, prompt, event.id, { attachments, createdAt: event.receivedAt }, agentRegistry.getRunSummary(id).runId);
       if (accepted) {
         if (event.metadata?.forceSteering) {
           for (const [responseKey, question] of matches as Array<[string, any]>) {

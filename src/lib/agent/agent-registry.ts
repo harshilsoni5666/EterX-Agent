@@ -2,7 +2,8 @@ import { setRuntimePlanMode } from './plan-mode';
 import { setRuntimeSwarmMode } from './swarm-mode';
 import { requestManualCompaction, isManualCompactionActive, getManualCompactionJob, getDirectCompactionRun, type ManualCompactionResult } from './manual-compaction';
 import { compactSavedWorkingContext, recoverCheckpointMeasurement, type ManualCompactionFallback } from './working-context-checkpoint';
-import { loadChatById } from '../chat-store';
+import { loadChatById, loadConversationScope } from '../chat-store';
+import { hasCustomTurn, isRewinding } from './rewind-activity';
 import { openPinnedChatInstructions, pinnedInstructionUsage } from '../chat-instructions.server';
 import { settleScheduledTaskRun } from '../scheduled-task-store';
 import { compactContextAtBoundary } from './resilience/context-compaction';
@@ -40,6 +41,13 @@ import { normalizeChatPermissionMode, type ChatPermissionMode } from '../chat-pe
 import { runWithToolApprovals } from './tool-approval-runtime';
 import { beginTelemetryTurn, recordTelemetry, updateTelemetryTurn } from '../telemetry/runtime';
 import { trimTraceRowsWithBoundary } from '../trace-retention';
+import {
+  followUpQueueStore,
+  normalizeQueueLanePositions,
+  orderQueuedFollowUps,
+  type PersistedQueueHold,
+  type QueueLane,
+} from './follow-up-queue-store';
 
 // Ensure tools are bootstrapped
 import './tools/index';
@@ -73,9 +81,33 @@ interface SteeringMessage {
   id: string;
   text: string;
   createdAt: number;
+  liveDispatched?: boolean;
   updatedAt?: number;
   metadata?: Record<string, any>;
 }
+
+export type ExecutionPhase =
+  | 'preparing'
+  | 'starting'
+  | 'running'
+  | 'steering'
+  | 'waiting_input'
+  | 'waiting_background'
+  | 'stopping'
+  | 'settling'
+  | 'idle';
+
+export type LiveSteerResult = 'accepted' | 'declined';
+export type LiveSteerStatus = 'pending' | 'accepted' | 'completed' | 'declined' | 'cancelled';
+export type LiveSteerHandler = (message: {
+  id: string;
+  text: string;
+  createdAt: number;
+  beginDelivery?: () => boolean;
+  metadata?: Record<string, any>;
+}) => Promise<LiveSteerResult> | LiveSteerResult;
+export type LiveInterruptHandler = () => Promise<void> | void;
+export type SteerWakeHandler = () => void;
 
 interface AgentExecution {
   chatId: string;
@@ -87,6 +119,9 @@ interface AgentExecution {
   activeAuxiliaryTurnIds: Map<string, string>;
   prompt: string;
   status: 'running' | 'completed' | 'failed' | 'stopped';
+  /** Fine-grained lifecycle phase surfaced additively to poll/status clients. */
+  phase: ExecutionPhase;
+  waitingReason?: string;
   startedAt: number;
   completedAt?: number;
   traceBuffer: TraceEvent[];   // In-memory circular buffer
@@ -95,17 +130,35 @@ interface AgentExecution {
   traceOwnerTurns: Map<string, string>;
   /** Same lifecycle lock projected inside each worker conversation. */
   traceOwnerAuxiliaryTurns: Map<string, string>;
+  /** O(1) lookup indices for hot mutable trace updates (avoids linear scans over traceBuffer). */
+  traceStreamIndex: Map<string, TraceEvent>;
+  traceErrorIndex: Map<string, TraceEvent>;
+  traceCompactionIndex: Map<string, TraceEvent>;
+  traceUsageIndex: Map<string, TraceEvent>;
+  traceProgressIndex: Map<string, TraceEvent>;
+  tracePlanIndex: Map<string, TraceEvent>;
+  traceActionIndex: Map<string, TraceEvent>;
+  traceFilePreviewIndex: Map<string, TraceEvent>;
   finalAnswer: string;
   error?: string;
   cancelled: boolean;          // Per-chat cancel flag
   abortController: AbortController; // Per-run cancellation; later runs cannot reset it
   settled: boolean;            // Persistence and resource cleanup have finished
+  settledWaiters: Set<() => void>;
   telemetrySessionActive?: () => boolean;
   promise: Promise<void>;      // The running execution
   keyLeaseId: string;          // API key lease identifier
   steeringQueue: SteeringMessage[]; // Live steering messages from user mid-run
   /** IDs accepted by this run, including messages already drained/applied. */
   acceptedSteeringIds: Set<string>;
+  /** Live mid-turn steering channel wired by native providers (Claude Code, Antigravity, Cursor). */
+  liveSteerHandler?: LiveSteerHandler;
+  /** Zero-latency abort/wake channel for HTTP SSE API loops (Codex, OpenAI, Anthropic, Mistral, Gemini). */
+  steerWakeHandler?: SteerWakeHandler;
+  liveInterruptHandler?: LiveInterruptHandler;
+  steerAbortController?: AbortController;
+  steerReceipts: Map<string, LiveSteerStatus>;
+  inFlightSteerIds: Set<string>;
   mode: MainAgentMode;
   // === EXECUTION METRICS (new) ===
   toolCallCount: number;       // Total tool calls in this execution
@@ -153,27 +206,27 @@ function actionCorrelationContent(trace: any): string {
 }
 
 /** IDs that identify exactly one action lifecycle. */
-function actionStrongOwnerKeys(trace: any, fallbackTurnId = ''): string[] {
+function actionStrongOwnerKeys(trace: any, fallbackTurnId = '', overrideTurnId?: string): string[] {
   const singletonIdentity = getFeedActionSingletonIdentity(trace);
-  const singletonTurnId = String(trace?.turnId || fallbackTurnId || '').trim();
-  const values: Array<[string, unknown]> = [
-    ['origin', trace?._originTraceIdx],
-    // A decomposer is a singleton only inside one visible query. Scoping this
-    // key prevents a still-open plan from the previous guidance phase from
-    // claiming the next query's real decomposer lifecycle.
-    ['singleton', singletonIdentity && singletonTurnId ? `${ singletonTurnId }:${ singletonIdentity }` : ''],
-    ['trace', trace?.ownerTraceId],
-    ['trace', trace?.traceId],
-    ['tool', trace?.toolCallId],
-    ['response', trace?.responseKey],
-    ['event', trace?.id],
-  ];
-  return [...new Set(values
-    .map(([kind, value]) => {
-      const identity = String(value ?? '').trim();
-      return identity ? `${ kind }:${ identity }` : '';
-    })
-    .filter(Boolean))];
+  const singletonTurnId = String(overrideTurnId ?? (trace?.turnId || fallbackTurnId) ?? '').trim();
+  const keys: string[] = [];
+  const addKey = (kind: string, value: unknown) => {
+    const identity = String(value ?? '').trim();
+    if (!identity) return;
+    const key = `${ kind }:${ identity }`;
+    if (!keys.includes(key)) keys.push(key);
+  };
+  addKey('origin', trace?._originTraceIdx);
+  // A decomposer is a singleton only inside one visible query. Scoping this
+  // key prevents a still-open plan from the previous guidance phase from
+  // claiming the next query's real decomposer lifecycle.
+  addKey('singleton', singletonIdentity && singletonTurnId ? `${ singletonTurnId }:${ singletonIdentity }` : '');
+  addKey('trace', trace?.ownerTraceId);
+  addKey('trace', trace?.traceId);
+  addKey('tool', trace?.toolCallId);
+  addKey('response', trace?.responseKey);
+  addKey('event', trace?.id);
+  return keys;
 }
 
 /**
@@ -182,25 +235,56 @@ function actionStrongOwnerKeys(trace: any, fallbackTurnId = ''): string[] {
  * sharing a process cannot replace one another or steal query ownership.
  */
 function actionTransportOwnerKeys(trace: any): string[] {
+  if (!trace?.streamId && !trace?.taskId && !trace?.backgroundTaskId) return [];
   const content = actionCorrelationContent(trace);
   if (!content) return [];
-  const values: Array<[string, unknown]> = [
-    ['stream', trace?.streamId],
-    ['task', trace?.taskId || trace?.backgroundTaskId],
-  ];
-  return [...new Set(values
-    .map(([kind, value]) => {
-      const identity = String(value ?? '').trim();
-      return identity ? `${ kind }:${ identity }:${ content }` : '';
-    })
-    .filter(Boolean))];
+  const keys: string[] = [];
+  const addKey = (kind: string, value: unknown) => {
+    const identity = String(value ?? '').trim();
+    if (!identity) return;
+    const key = `${ kind }:${ identity }:${ content }`;
+    if (!keys.includes(key)) keys.push(key);
+  };
+  addKey('stream', trace?.streamId);
+  addKey('task', trace?.taskId || trace?.backgroundTaskId);
+  return keys;
 }
 
-function actionOwnerKeys(trace: any, fallbackTurnId = ''): string[] {
-  return [...new Set([
-    ...actionStrongOwnerKeys(trace, fallbackTurnId),
-    ...actionTransportOwnerKeys(trace),
-  ])];
+function actionOwnerKeys(trace: any, fallbackTurnId = '', overrideTurnId?: string): string[] {
+  const keys = actionStrongOwnerKeys(trace, fallbackTurnId, overrideTurnId);
+  const transportKeys = actionTransportOwnerKeys(trace);
+  for (let i = 0; i < transportKeys.length; i += 1) {
+    const key = transportKeys[i];
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function hasSharedActionOwnerKey(incomingKeySet: Set<string>, existing: any, turnId: string): boolean {
+  if (incomingKeySet.size === 0 || !existing) return false;
+  if (
+    existing._originTraceIdx === undefined
+    && !existing.ownerTraceId
+    && !existing.traceId
+    && !existing.toolCallId
+    && !existing.responseKey
+    && !existing.id
+    && !existing.streamId
+    && !existing.taskId
+    && !existing.backgroundTaskId
+    && !getFeedActionSingletonIdentity(existing)
+  ) {
+    return false;
+  }
+  const strongKeys = actionStrongOwnerKeys(existing, turnId, turnId);
+  for (let i = 0; i < strongKeys.length; i += 1) {
+    if (incomingKeySet.has(strongKeys[i])) return true;
+  }
+  const transportKeys = actionTransportOwnerKeys(existing);
+  for (let i = 0; i < transportKeys.length; i += 1) {
+    if (incomingKeySet.has(transportKeys[i])) return true;
+  }
+  return false;
 }
 
 interface QueuedUserFollowUp {
@@ -210,6 +294,9 @@ interface QueuedUserFollowUp {
   prompt: string;
   mediaAttachments: any[];
   createdAt: number;
+  lane?: QueueLane;
+  queuePosition?: number;
+  steerWhenReadyRunId?: string;
   permissionMode?: ChatPermissionMode;
   steeringMessages?: Array<{ id: string; text: string; attachments?: any[]; createdAt?: number }>;
   runtimeOverride?: {
@@ -223,6 +310,11 @@ interface QueuedUserFollowUp {
   };
 }
 
+const queueSnapshots = new WeakMap<QueuedUserFollowUp[], {
+  order: QueuedUserFollowUp[];
+  items: QueuedUserFollowUpSummary[];
+}>();
+
 export interface QueuedUserFollowUpSummary {
   id: string;
   runId: string;
@@ -234,6 +326,9 @@ export interface QueuedUserFollowUpSummary {
   steeringIds?: string[];
   modelSelection?: string;
   thinkingLevel?: string;
+  lane?: QueueLane;
+  queuePosition?: number;
+  steerWhenReadyRunId?: string;
 }
 
 const AGENT_BUILDER_INTERNAL_REQUEST_PATTERN = /^\[AGENT BUILDER REQUEST\]\s*\r?\nTarget agent ID:[^\r\n]*\r?\n\s*\r?\n\[USER REQUEST\]\s*\r?\n?([\s\S]*)$/i;
@@ -268,7 +363,13 @@ const TRACE_COMPACTION_GRACE_MS = 60 * 1000;
 const CLEANUP_INTERVAL = 5 * 60 * 1000; // Cleanup completed agents frequently
 const TASK_STORE_CLEANUP_INTERVAL = 15 * 60 * 1000;
 const MAX_COMPLETED_AGE = 2 * 60 * 60 * 1000; // 2 hours max retention for completed agents
-const LIVE_STREAM_WAKE_WINDOW_MS = 16;
+const LIVE_STREAM_WAKE_WINDOW_MS = 8;
+const STOP_SETTLE_TIMEOUT_MS = 2000;
+const SUB_AGENT_DRAIN_TIMEOUT_MS = 2000;
+const PARKED_STEER_TTL_MS = 30_000;
+const QUEUE_RETRY_BASE_MS = 200;
+const QUEUE_RETRY_MAX_MS = 30_000;
+const ACTION_FALLBACK_TAIL_SCAN = 120;
 const COALESCIBLE_LIVE_TRACE_TYPES = new Set([
   'answer',
   'work_note',
@@ -283,6 +384,7 @@ class AgentRegistry {
   private traceWaiters: Map<string, Set<() => void>> = new Map();
   /** One frame-sized wake reservation per chat for cumulative live snapshots. */
   private traceWakeTimers: Map<string, NodeJS.Timeout> = new Map();
+  private lastTraceWakeAt: Map<string, number> = new Map();
   private traceChangeVersions: Map<string, number> = new Map();
   private lastProcessMemorySampleAt = 0;
   private lastProcessMemoryMB = 0;
@@ -291,12 +393,202 @@ class AgentRegistry {
   private userFollowUpQueues: Map<string, QueuedUserFollowUp[]> = new Map();
   private userFollowUpReceipts: Map<string, Map<string, QueuedUserFollowUpSummary>> = new Map();
   private cancelledFollowUpAdmissions: Map<string, Set<string>> = new Map();
+  private queueHeldChats: Map<string, PersistedQueueHold> = new Map();
+  private queueRetryTimers: Map<string, NodeJS.Timeout> = new Map();
+  private queueRetryAttempts: Map<string, number> = new Map();
+  private queueRetryAt: Map<string, number> = new Map();
+  private parkedSteers: Map<string, { items: SteeringMessage[]; expiresAt: number }> = new Map();
+  private queueStoreHydrated = false;
   private pendingRunCancellations: Map<string, { runId?: string; expiresAt: number }> = new Map();
   private cleanupTimer: NodeJS.Timeout | null = null;
   private lastTaskStoreCleanupAt = 0;
 
   public getLifecycleVersion(): number {
-    return 4;
+    return 6;
+  }
+
+  public assertRewindIdle(chatId: string) {
+    this.ensureQueueState();
+    const current = this.executions.get(chatId);
+    if ((current && !current.settled) || getDirectCompactionRun(chatId) || hasCustomTurn(chatId) ||
+        isManualCompactionActive(chatId) || globalSubAgentSpawner.getBackgroundCount(chatId)) {
+      throw new Error('Wait for this chat to finish working before rewinding.');
+    }
+    if (this.userFollowUpQueues.get(chatId)?.length || getPendingProxyTaskCount(chatId)) {
+      throw new Error('Send or remove queued messages before rewinding.');
+    }
+    return current?.runId;
+  }
+
+  public forgetRewoundExecution(chatId: string) {
+    // Completed runs remain discoverable for reconnect. A rewind supersedes
+    // those buffers and their launch specs, including queued history.
+    this.executions.delete(chatId);
+    this.archivedExecutions.delete(chatId);
+    this.userFollowUpReceipts.delete(chatId);
+    this.parkedSteers.delete(chatId);
+    this.clearQueueRetry(chatId);
+    this.notifyTraceWaiters(chatId);
+  }
+
+  private ensureQueueState(): void {
+    this.queueHeldChats ??= new Map();
+    this.queueRetryTimers ??= new Map();
+    this.queueRetryAttempts ??= new Map();
+    this.queueRetryAt ??= new Map();
+    this.parkedSteers ??= new Map();
+    if (this.queueStoreHydrated) return;
+    this.queueStoreHydrated = true;
+    try {
+      const saved = followUpQueueStore.loadSync();
+      for (const [chatId, items] of Object.entries(saved.queues || {})) {
+        if (!Array.isArray(items) || items.length === 0) continue;
+        const existing = this.userFollowUpQueues.get(chatId);
+        if (existing?.length) continue;
+        const ordered = orderQueuedFollowUps(items.map(item => ({
+          ...item,
+          lane: item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message'),
+          queuePosition: Number.isFinite(item.queuePosition) ? item.queuePosition : 0,
+        })));
+        normalizeQueueLanePositions(ordered);
+        this.userFollowUpQueues.set(chatId, ordered);
+      }
+      for (const [chatId, hold] of Object.entries(saved.heldChats || {})) {
+        if (hold?.held) this.queueHeldChats.set(chatId, hold);
+      }
+      for (const [chatId, entries] of Object.entries(saved.receipts || {})) {
+        if (!Array.isArray(entries) || entries.length === 0) continue;
+        const map = this.userFollowUpReceipts.get(chatId) || new Map<string, QueuedUserFollowUpSummary>();
+        for (const entry of entries) {
+          if (entry?.id) map.set(entry.id, entry);
+        }
+        this.userFollowUpReceipts.set(chatId, map);
+      }
+      for (const [chatId, ids] of Object.entries(saved.cancelledAdmissions || {})) {
+        if (!Array.isArray(ids) || ids.length === 0) continue;
+        const set = this.cancelledFollowUpAdmissions.get(chatId) || new Set<string>();
+        for (const id of ids) if (id) set.add(id);
+        this.cancelledFollowUpAdmissions.set(chatId, set);
+      }
+    } catch (error: any) {
+      console.warn('[AgentRegistry] Queue state hydration failed:', error?.message || error);
+    }
+  }
+
+  private persistQueueState(): void {
+    this.ensureQueueState();
+    const queues: Record<string, any[]> = {};
+    for (const [chatId, items] of this.userFollowUpQueues.entries()) {
+      if (items.length === 0) continue;
+      queues[chatId] = items.map(item => ({
+        id: item.id,
+        runId: item.runId,
+        chatId: item.chatId,
+        prompt: item.prompt,
+        mediaAttachments: item.mediaAttachments,
+        createdAt: item.createdAt,
+        lane: item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message'),
+        queuePosition: item.queuePosition ?? 0,
+        ...(item.steerWhenReadyRunId ? { steerWhenReadyRunId: item.steerWhenReadyRunId } : {}),
+        ...(item.permissionMode ? { permissionMode: item.permissionMode } : {}),
+        ...(item.steeringMessages ? { steeringMessages: item.steeringMessages } : {}),
+        ...(item.runtimeOverride ? {
+          runtimeOverride: {
+            mode: item.runtimeOverride.mode,
+            selectedModelProvider: item.runtimeOverride.selectedModelProvider,
+            selectedModelName: item.runtimeOverride.selectedModelName,
+            ...(item.runtimeOverride.thinkingLevel !== undefined ? { thinkingLevel: item.runtimeOverride.thinkingLevel } : {}),
+            ...(item.runtimeOverride.modelThinkingCapability !== undefined ? { modelThinkingCapability: item.runtimeOverride.modelThinkingCapability } : {}),
+            ...(Array.isArray(item.runtimeOverride.modelWireCapabilities) ? { modelWireCapabilities: item.runtimeOverride.modelWireCapabilities } : {}),
+          },
+        } : {}),
+      }));
+    }
+    const heldChats: Record<string, PersistedQueueHold> = {};
+    for (const [chatId, hold] of this.queueHeldChats.entries()) {
+      if (hold?.held) heldChats[chatId] = hold;
+    }
+    const receipts: Record<string, QueuedUserFollowUpSummary[]> = {};
+    for (const [chatId, map] of this.userFollowUpReceipts.entries()) {
+      if (map.size > 0) receipts[chatId] = Array.from(map.values()).slice(-200);
+    }
+    const cancelledAdmissions: Record<string, string[]> = {};
+    for (const [chatId, set] of this.cancelledFollowUpAdmissions.entries()) {
+      if (set.size > 0) cancelledAdmissions[chatId] = Array.from(set).slice(-200);
+    }
+    followUpQueueStore.scheduleSave({
+      version: 1,
+      queues,
+      heldChats,
+      receipts,
+      cancelledAdmissions,
+    });
+  }
+
+  public flushQueuePersistence(): Promise<void> {
+    this.persistQueueState();
+    return followUpQueueStore.flushPending();
+  }
+
+  private removeTraceEntry(buffer: TraceEvent[], target: TraceEvent | undefined): boolean {
+    if (!target) return false;
+    const idx = buffer.lastIndexOf(target);
+    if (idx < 0) return false;
+    buffer.splice(idx, 1);
+    return true;
+  }
+
+  private getIndexedTrace(
+    buffer: TraceEvent[],
+    indexMap: Map<string, TraceEvent> | undefined,
+    key: string,
+  ): TraceEvent | undefined {
+    if (!key || !indexMap) return undefined;
+    const entry = indexMap.get(key);
+    if (!entry) return undefined;
+    const minIndex = buffer.length > 0 ? buffer[0].index : Number.POSITIVE_INFINITY;
+    if (entry.index < minIndex) {
+      indexMap.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private scheduleQueueRetry(chatId: string): void {
+    this.ensureQueueState();
+    if (this.queueHeldChats.get(chatId)?.held) return;
+    if (this.queueRetryTimers.has(chatId)) return;
+    const queue = this.userFollowUpQueues.get(chatId);
+    if (!queue?.length) {
+      this.clearQueueRetry(chatId);
+      return;
+    }
+    const attempt = (this.queueRetryAttempts.get(chatId) || 0) + 1;
+    this.queueRetryAttempts.set(chatId, attempt);
+    const delayMs = Math.min(QUEUE_RETRY_MAX_MS, QUEUE_RETRY_BASE_MS * 2 ** Math.min(attempt - 1, 8));
+    this.queueRetryAt.set(chatId, Date.now() + delayMs);
+    const timer = setTimeout(() => {
+      this.queueRetryTimers.delete(chatId);
+      this.queueRetryAt.delete(chatId);
+      void this.startNextQueuedWork(chatId);
+    }, delayMs);
+    timer.unref?.();
+    this.queueRetryTimers.set(chatId, timer);
+  }
+
+  private clearQueueRetry(chatId: string): void {
+    const timer = this.queueRetryTimers?.get(chatId);
+    if (timer) clearTimeout(timer);
+    this.queueRetryTimers?.delete(chatId);
+    this.queueRetryAttempts?.delete(chatId);
+    this.queueRetryAt?.delete(chatId);
+  }
+
+  private resolveSettledWaiters(execution: AgentExecution): void {
+    if (!execution.settledWaiters?.size) return;
+    const waiters = Array.from(execution.settledWaiters);
+    execution.settledWaiters.clear();
+    for (const resolve of waiters) resolve();
   }
 
   private findExecution(runtimeId: string): AgentExecution | undefined {
@@ -354,6 +646,7 @@ class AgentRegistry {
 
   constructor() {
     require('../../../electron/managed-workspaces').startWorkspaceCleanup();
+    this.ensureQueueState();
     // Any persisted `running` task belongs to a previous process after a
     // desktop restart. Convert it before the UI can rehydrate it as live.
     taskStore.recoverOrphanedRunningTasks().catch(() => {});
@@ -497,12 +790,14 @@ class AgentRegistry {
         : reportedTurnId || currentRootTurnId || execution.runId;
       const auxiliaryActionScope = auxiliaryTurnId || reportedTurnId || `subagent-task:${ auxiliaryIdentity }`;
       const incomingRootActionOwnerKeys = actionOwnerKeys(
-        { ...traceEvent, turnId: rootActionScope },
+        traceEvent,
+        rootActionScope,
         rootActionScope,
       );
       const incomingAuxiliaryActionOwnerKeys = auxiliaryIdentity
         ? actionOwnerKeys(
-          { ...traceEvent, turnId: auxiliaryActionScope },
+          traceEvent,
+          auxiliaryActionScope,
           auxiliaryActionScope,
         )
         : [];
@@ -535,60 +830,61 @@ class AgentRegistry {
       // A guidance event can advance activeTurnId while an older provider or
       // tool callback is still in flight, so callback arrival time must never
       // be used to move that existing row into the new query.
+      const firstMappedOwner = (ownerMap: Map<string, string>, keys: string[]): string => {
+        for (let i = 0; i < keys.length; i += 1) {
+          const mapped = ownerMap.get(keys[i]);
+          if (mapped) return mapped;
+        }
+        return '';
+      };
       const mappedRootTurnId = String(
-        incomingRootActionOwnerKeys
-          .map(key => execution.traceOwnerTurns.get(key))
-          .find(Boolean)
-        || rootStreamOwnerKeys.map(key => execution.traceOwnerTurns.get(key)).find(Boolean)
+        firstMappedOwner(execution.traceOwnerTurns, incomingRootActionOwnerKeys)
+        || firstMappedOwner(execution.traceOwnerTurns, rootStreamOwnerKeys)
         || '',
       ).trim();
       const mappedAuxiliaryTurnId = String(
-        incomingAuxiliaryActionOwnerKeys
-          .map(key => execution.traceOwnerAuxiliaryTurns.get(key))
-          .find(Boolean)
-        || auxiliaryStreamOwnerKeys
-          .map(key => execution.traceOwnerAuxiliaryTurns.get(key))
-          .find(Boolean)
+        firstMappedOwner(execution.traceOwnerAuxiliaryTurns, incomingAuxiliaryActionOwnerKeys)
+        || firstMappedOwner(execution.traceOwnerAuxiliaryTurns, auxiliaryStreamOwnerKeys)
         || '',
       ).trim();
-      const mappedLifecycleEntry = mappedRootTurnId || mappedAuxiliaryTurnId
-        ? [...execution.traceBuffer].reverse().find(entry => {
-          const existing = entry?.data;
-          if (!existing || isFeedTurnBoundary(existing)) return false;
-          const existingRootActionKeys = new Set(actionOwnerKeys(
-            { ...existing, turnId: String(existing?.turnId || existing?.runId || '').trim() },
-            String(existing?.turnId || existing?.runId || '').trim(),
-          ));
-          const existingAuxiliaryActionKeys = new Set(actionOwnerKeys(
-            { ...existing, turnId: String(existing?.subAgentTurnId || '').trim() },
-            String(existing?.subAgentTurnId || '').trim(),
-          ));
-          const sharesActionIdentity = incomingRootActionOwnerKeys.some(identity => existingRootActionKeys.has(identity)) ||
-            incomingAuxiliaryActionOwnerKeys.some(identity => existingAuxiliaryActionKeys.has(identity));
-          // A generic adapter event id can be reused by a later or parallel
-          // invocation. It may locate a candidate, but explicit provider call
-          // identities decide whether that candidate is allowed to keep its
-          // old query owner.
-          const sameAction = sharesActionIdentity &&
-            !haveConflictingFeedActionInvocations(existing, traceEvent);
-          const existingType = String(existing.type || '').replace('_cancel', '');
-          const incomingType = eventType.replace('_cancel', '');
-          const existingStreamIdentity = existingType === 'answer'
-            ? String(existing.answerId || '').trim()
-            : existingType === 'work_note'
-              ? String(existing.noteId || '').trim()
-              : existingType === 'thought_stream'
-                ? String(existing.thoughtId || '').trim()
-                : '';
-          const sameStream = Boolean(
-            streamIdentity &&
-            existingType === incomingType &&
-            existingStreamIdentity === streamIdentity &&
-            String(existing.subAgentChatId || existing.subAgentId || existing.subAgent || 'main').trim() === streamAgentScope
-          );
-          return sameAction || sameStream;
-        })
-        : undefined;
+      let mappedLifecycleEntry: TraceEvent | undefined;
+      if (mappedRootTurnId || mappedAuxiliaryTurnId) {
+        const incomingType = eventType.replace('_cancel', '');
+        if (streamIdentity && (incomingType === 'answer' || incomingType === 'work_note' || incomingType === 'thought_stream')) {
+          // O(1) index fast-path for hot answer/work_note/thought_stream deltas.
+          const fastKey = `${ streamAgentScope }:${ incomingType }:${ streamIdentity }`;
+          mappedLifecycleEntry = this.getIndexedTrace(execution.traceBuffer, execution.traceStreamIndex, fastKey);
+        }
+        if (!mappedLifecycleEntry && (incomingRootActionOwnerKeys.length > 0 || incomingAuxiliaryActionOwnerKeys.length > 0)) {
+          const incomingRootActionKeySet = incomingRootActionOwnerKeys.length > 0
+            ? new Set(incomingRootActionOwnerKeys)
+            : null;
+          const incomingAuxActionKeySet = incomingAuxiliaryActionOwnerKeys.length > 0
+            ? new Set(incomingAuxiliaryActionOwnerKeys)
+            : null;
+          for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
+            const entry = execution.traceBuffer[index];
+            const existing = entry?.data;
+            if (!existing || isFeedTurnBoundary(existing)) continue;
+            const sharesActionIdentity = Boolean(
+              (incomingRootActionKeySet && hasSharedActionOwnerKey(
+                incomingRootActionKeySet,
+                existing,
+                String(existing?.turnId || existing?.runId || '').trim(),
+              ))
+              || (incomingAuxActionKeySet && hasSharedActionOwnerKey(
+                incomingAuxActionKeySet,
+                existing,
+                String(existing?.subAgentTurnId || '').trim(),
+              ))
+            );
+            if (sharesActionIdentity && !haveConflictingFeedActionInvocations(existing, traceEvent)) {
+              mappedLifecycleEntry = entry;
+              break;
+            }
+          }
+        }
+      }
       const mappedLifecycleStillOpen = Boolean(
         mappedLifecycleEntry && isFeedTraceOpen(mappedLifecycleEntry.data),
       );
@@ -625,13 +921,19 @@ class AgentRegistry {
           || execution.runId;
         if (eventType === 'steering_applied') {
           const steeringId = String(traceEvent.steeringId || '').trim();
-          const admittedProxyBoundary = steeringId
-            ? [...execution.traceBuffer].reverse().find((entry) => {
-              const existing = entry?.data;
-              return existing?.type === 'user_action' &&
-                String(existing.steeringId || '').trim() === steeringId;
-            })?.data
-            : undefined;
+          let admittedProxyBoundary: any;
+          if (steeringId) {
+            for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
+              const existing = execution.traceBuffer[index]?.data;
+              if (
+                existing?.type === 'user_action' &&
+                String(existing.steeringId || '').trim() === steeringId
+              ) {
+                admittedProxyBoundary = existing;
+                break;
+              }
+            }
+          }
           // Proxy guidance is first admitted as a visible user boundary and
           // then reported as steering_applied. If its provider turn ID was
           // repaired for reuse, the apply event must retain that canonical
@@ -753,74 +1055,66 @@ class AgentRegistry {
 
       const incomingId = String(traceEvent.id || '').trim();
       if (incomingId) {
-        for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-          const existingEntry = execution.traceBuffer[index];
-          const existing = existingEntry?.data;
-          if (!existing || existing.type !== 'error' || String(existing.id || '').trim() !== incomingId) continue;
+        const indexedError = this.getIndexedTrace(execution.traceBuffer, execution.traceErrorIndex, incomingId);
+        const existing = indexedError?.data;
+        if (indexedError && existing && existing.type === 'error' && String(existing.id || '').trim() === incomingId) {
           const existingScope = String(existing.turnId || existing.runId || '').trim();
-          if (errorScope && existingScope && errorScope !== existingScope) continue;
-          execution.traceBuffer.splice(index, 1);
-          traceEvent = {
-            ...existing,
-            ...traceEvent,
-            id: incomingId,
-            text: formatUnknownError(
-              traceEvent.text ?? traceEvent.detail,
-              formatUnknownError(existing.text ?? existing.detail, ''),
-            ),
-            detail: formatUnknownError(
-              traceEvent.detail,
-              formatUnknownError(existing.detail, ''),
-            ) || undefined,
-            _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
-              ? Number(existing._originTraceIdx)
-              : existingEntry.index,
-            startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
-          };
-          break;
+          if (!errorScope || !existingScope || errorScope === existingScope) {
+            this.removeTraceEntry(execution.traceBuffer, indexedError);
+            traceEvent = {
+              ...existing,
+              ...traceEvent,
+              id: incomingId,
+              text: formatUnknownError(
+                traceEvent.text ?? traceEvent.detail,
+                formatUnknownError(existing.text ?? existing.detail, ''),
+              ),
+              detail: formatUnknownError(
+                traceEvent.detail,
+                formatUnknownError(existing.detail, ''),
+              ) || undefined,
+              _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
+                ? Number(existing._originTraceIdx)
+                : indexedError.index,
+              startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
+            };
+          }
         }
       }
     }
     if (traceEvent?.type === 'context_compaction' && String(traceEvent.compactionId || '').trim()) {
       const incomingCompactionId = String(traceEvent.compactionId).trim();
       const incomingChatId = String(traceEvent.chatId || traceEvent.ownerChatId || execution.chatId).trim();
-      // Compaction is a transaction lifecycle, not four independent feed
-      // events. Replace its prior phase and append the enriched snapshot with
-      // a fresh monotonic delivery cursor. A client that already rendered the
-      // active phase receives the retry/terminal update, while a reconnect
-      // sees one canonical row for the transaction.
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (existing?.type !== 'context_compaction') continue;
-        if (String(existing.compactionId || '').trim() !== incomingCompactionId) continue;
+      const existingEntry = this.getIndexedTrace(execution.traceBuffer, execution.traceCompactionIndex, incomingCompactionId);
+      const existing = existingEntry?.data;
+      if (existingEntry && existing?.type === 'context_compaction' && String(existing.compactionId || '').trim() === incomingCompactionId) {
         const existingChatId = String(existing.chatId || existing.ownerChatId || execution.chatId).trim();
-        if (incomingChatId && existingChatId && incomingChatId !== existingChatId) continue;
-        const phaseRank = (phase: unknown) => {
-          const normalized = String(phase || '').trim().toLowerCase();
-          if (normalized === 'compacted' || normalized === 'failed') return 2;
-          if (normalized === 'retrying') return 1;
-          return 0;
-        };
-        const preserveNewerPhase = phaseRank(existing.phase) > phaseRank(traceEvent.phase);
-        if (preserveNewerPhase) return existingEntry;
-        if (phaseRank(existing.phase) === phaseRank(traceEvent.phase)
-          && contextMeasurementTime(traceEvent) < contextMeasurementTime(existing)) return existingEntry;
-        if (phaseRank(existing.phase) === 2 && phaseRank(traceEvent.phase) === 2
-          && existing.phase !== traceEvent.phase) return existingEntry;
-        execution.traceBuffer.splice(index, 1);
-        traceEvent = {
-          ...existing,
-          ...traceEvent,
-          id: existing.id || traceEvent.id || `context-compaction:${ incomingCompactionId }`,
-          _feedPresentationId: existing._feedPresentationId || traceEvent._feedPresentationId,
-          _feedBoundaryId: existing._feedBoundaryId || traceEvent._feedBoundaryId,
-          _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
-            ? Number(existing._originTraceIdx)
-            : existingEntry.index,
-          startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
-        };
-        break;
+        if (!incomingChatId || !existingChatId || incomingChatId === existingChatId) {
+          const phaseRank = (phase: unknown) => {
+            const normalized = String(phase || '').trim().toLowerCase();
+            if (normalized === 'compacted' || normalized === 'failed') return 2;
+            if (normalized === 'retrying') return 1;
+            return 0;
+          };
+          const preserveNewerPhase = phaseRank(existing.phase) > phaseRank(traceEvent.phase);
+          if (preserveNewerPhase) return existingEntry;
+          if (phaseRank(existing.phase) === phaseRank(traceEvent.phase)
+            && contextMeasurementTime(traceEvent) < contextMeasurementTime(existing)) return existingEntry;
+          if (phaseRank(existing.phase) === 2 && phaseRank(traceEvent.phase) === 2
+            && existing.phase !== traceEvent.phase) return existingEntry;
+          this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          traceEvent = {
+            ...existing,
+            ...traceEvent,
+            id: existing.id || traceEvent.id || `context-compaction:${ incomingCompactionId }`,
+            _feedPresentationId: existing._feedPresentationId || traceEvent._feedPresentationId,
+            _feedBoundaryId: existing._feedBoundaryId || traceEvent._feedBoundaryId,
+            _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
+              ? Number(existing._originTraceIdx)
+              : existingEntry.index,
+            startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
+          };
+        }
       }
       if (!String(traceEvent.id || '').trim()) {
         traceEvent = {
@@ -831,20 +1125,13 @@ class AgentRegistry {
     }
     if (traceEvent?.type === 'context_usage') {
       const usageKey = contextUsageScopeKey(traceEvent);
-      // Context usage is a point-in-time measurement, not an event ledger.
-      // A ReAct/tool loop can measure the same query many times; retaining all
-      // of those snapshots consumes the trace budget and makes reconnect work
-      // grow with provider iterations. Keep only the newest measurement for
-      // each query + agent owner, at its newest chronological cursor.
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (existing?.type !== 'context_usage') continue;
-        if (!usageKey || contextUsageScopeKey(existing) !== usageKey) continue;
-        // Producer-local counters (e.g. direct chat / a worker) are not this
-        // registry's sequence yet. Compare event time before assigning ours.
+      const existingEntry = usageKey
+        ? this.getIndexedTrace(execution.traceBuffer, execution.traceUsageIndex, usageKey)
+        : undefined;
+      const existing = existingEntry?.data;
+      if (existingEntry && existing?.type === 'context_usage' && usageKey && contextUsageScopeKey(existing) === usageKey) {
         if (contextPayloadSuperseded(existing, traceEvent) || contextMeasurementTime(traceEvent) < contextMeasurementTime(existing)) return existingEntry;
-        execution.traceBuffer.splice(index, 1);
+        this.removeTraceEntry(execution.traceBuffer, existingEntry);
         traceEvent = {
           ...traceEvent,
           id: existing.id || traceEvent.id || `context-usage:${usageKey}`,
@@ -852,7 +1139,6 @@ class AgentRegistry {
             ? Number(existing._originTraceIdx)
             : existingEntry.index,
         };
-        break;
       }
       if (!String(traceEvent.id || '').trim()) {
         traceEvent = {
@@ -864,42 +1150,26 @@ class AgentRegistry {
     if (traceEvent?.type === 'answer_cancel') {
       const answerId = String(traceEvent.answerId || '').trim();
       const replacementNoteId = String(traceEvent.replacementNoteId || '').trim();
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
+      const cancellingWorker = String(traceEvent.subAgentChatId || traceEvent.subAgentId || traceEvent.subAgent || 'main');
+      const applyAnswerCancel = (existingEntry: TraceEvent, explicitIndex?: number): boolean => {
         const existing = existingEntry?.data;
-        // An exact answer identity may be cancelled after a new guidance
-        // boundary was already acknowledged. Continue across that boundary so
-        // the original visible row is converted in place. Id-less cancellation
-        // remains local to the current phase.
-        if (isFeedTurnBoundary(existing)) {
-          if (answerId) continue;
-          break;
-        }
-        if (existing?.type !== 'answer') continue;
+        if (!existing || existing.type !== 'answer') return false;
         const existingWorker = String(existing.subAgentChatId || existing.subAgentId || existing.subAgent || 'main');
-        const cancellingWorker = String(traceEvent.subAgentChatId || traceEvent.subAgentId || traceEvent.subAgent || 'main');
-        if (existingWorker !== cancellingWorker) continue;
-        if (existing.subAgentTurnId && traceEvent.subAgentTurnId && existing.subAgentTurnId !== traceEvent.subAgentTurnId) continue;
+        if (existingWorker !== cancellingWorker) return false;
+        if (existing.subAgentTurnId && traceEvent.subAgentTurnId && existing.subAgentTurnId !== traceEvent.subAgentTurnId) return false;
         const existingScope = String(existing.turnId || existing.runId || '').trim();
         const cancelScope = String(traceEvent.turnId || traceEvent.runId || '').trim();
-        if (existingScope && cancelScope && existingScope !== cancelScope) continue;
+        if (existingScope && cancelScope && existingScope !== cancelScope) return false;
         const sameAnswer = answerId
           ? String(existing.answerId || '').trim() === answerId
           : existing.isStreaming === true || existing.isLiveTyping === true || existing.streamState === 'open';
-        if (!sameAnswer) continue;
+        if (!sameAnswer) return false;
         if (replacementNoteId && String(existing.text || '').trim()) {
-          // Carry the visible text on the transition event too. Incremental
-          // clients may have joined after the answer snapshot's cursor; the
-          // cancel event must still be sufficient to materialize the durable
-          // work note without waiting for a later duplicate publication.
           traceEvent = {
             ...traceEvent,
             replacementText: String(existing.text),
             replacementStartTime: existing.startTime || existing.timestamp,
           };
-          // The text was already visible before the provider disclosed its
-          // tool call. Keep the original ledger index and presentation row;
-          // answer_cancel itself carries the newer cursor to live clients.
           existingEntry.data = {
             ...existing,
             type: 'work_note',
@@ -915,12 +1185,35 @@ class AgentRegistry {
             _cancelTraceIdx: execution.traceCounter,
             _cancelledAt: traceEvent.timestamp || traceEvent.endTime || Date.now(),
           };
+          execution.traceStreamIndex?.delete(`${cancellingWorker}:answer:${answerId}`);
+          execution.traceStreamIndex?.set(`${cancellingWorker}:work_note:${replacementNoteId}`, existingEntry);
         } else {
-          // Retry/steering cancellations do not represent user-facing work and
-          // intentionally retract their provisional response.
-          execution.traceBuffer.splice(index, 1);
+          if (explicitIndex !== undefined) execution.traceBuffer.splice(explicitIndex, 1);
+          else this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          if (answerId) execution.traceStreamIndex?.delete(`${cancellingWorker}:answer:${answerId}`);
         }
-        break;
+        return true;
+      };
+      // O(1) fast-path when answerId is known.
+      let cancelledByIndex = false;
+      if (answerId) {
+        const indexedAnswer = this.getIndexedTrace(
+          execution.traceBuffer,
+          execution.traceStreamIndex,
+          `${cancellingWorker}:answer:${answerId}`,
+        );
+        if (indexedAnswer) cancelledByIndex = applyAnswerCancel(indexedAnswer);
+      }
+      if (!cancelledByIndex) {
+        for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
+          const existingEntry = execution.traceBuffer[index];
+          const existing = existingEntry?.data;
+          if (isFeedTurnBoundary(existing)) {
+            if (answerId) continue;
+            break;
+          }
+          if (applyAnswerCancel(existingEntry, index)) break;
+        }
       }
     }
     if (['answer', 'work_note', 'thought_stream'].includes(String(traceEvent?.type || ''))) {
@@ -937,47 +1230,26 @@ class AgentRegistry {
         const incomingOwner = String(
           traceEvent.subAgentChatId || traceEvent.subAgentId || traceEvent.subAgent || 'main',
         ).trim();
-        // Cumulative provider snapshots are updates to one visible row, not
-        // separate transcript events. Keep only the newest transport copy in
-        // the live buffer. The replacement is appended with a fresh monotonic
-        // cursor, so clients that already consumed the prior snapshot still
-        // receive the update while reconnects see one canonical row.
-        for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-          const existingEntry = execution.traceBuffer[index];
-          const existing = existingEntry?.data;
-          // Strong stream identities are run-unique and retain an immutable
-          // turnId. A late cumulative snapshot may legitimately cross a newer
-          // guidance boundary to update its original row.
-          if (isFeedTurnBoundary(existing)) continue;
-          if (String(existing?.type || '') !== type) continue;
-          const existingIdentity = String(
-            (type === 'answer'
-              ? existing.answerId
-              : type === 'work_note'
-                ? existing.noteId
-                : existing.thoughtId) || '',
-          ).trim();
-          if (existingIdentity !== identity) continue;
+        const streamKey = `${ incomingOwner }:${ type }:${ identity }`;
+        const existingEntry = this.getIndexedTrace(execution.traceBuffer, execution.traceStreamIndex, streamKey);
+        const existing = existingEntry?.data;
+        if (existingEntry && existing && String(existing.type || '') === type) {
           const existingScope = String(existing.turnId || existing.runId || '').trim();
           const existingOwner = String(
             existing.subAgentChatId || existing.subAgentId || existing.subAgent || 'main',
           ).trim();
-          if (incomingScope && existingScope && incomingScope !== existingScope) continue;
-          if (incomingOwner !== existingOwner) continue;
-          // A delayed streaming callback cannot reopen an answer already
-          // finalized for this same turn. Keep the canonical closed snapshot
-          // in the buffer so reconnects see the same settled state as live UI.
-          if (isFeedTraceExplicitlySettled(existing) && isFeedTraceOpen(traceEvent)) return existingEntry;
-          traceEvent = {
-            ...traceEvent,
-            _originTraceIdx: Number.isFinite(Number(existing?._originTraceIdx))
-              ? Number(existing._originTraceIdx)
-              : existingEntry.index,
-            id: existing?.id || traceEvent.id,
-            startTime: existing?.startTime || existing?.timestamp || traceEvent.startTime || traceEvent.timestamp,
-          };
-          execution.traceBuffer.splice(index, 1);
-          break;
+          if (incomingOwner === existingOwner && (!incomingScope || !existingScope || incomingScope === existingScope)) {
+            if (isFeedTraceExplicitlySettled(existing) && isFeedTraceOpen(traceEvent)) return existingEntry;
+            traceEvent = {
+              ...traceEvent,
+              _originTraceIdx: Number.isFinite(Number(existing?._originTraceIdx))
+                ? Number(existing._originTraceIdx)
+                : existingEntry.index,
+              id: existing?.id || traceEvent.id,
+              startTime: existing?.startTime || existing?.timestamp || traceEvent.startTime || traceEvent.timestamp,
+            };
+            this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          }
         }
       }
     }
@@ -1038,27 +1310,51 @@ class AgentRegistry {
       const incomingType = String(traceEvent.type || '').trim().toLowerCase() === 'tool_call'
         ? 'command'
         : String(traceEvent.type || '').trim().toLowerCase();
-      const incomingStrongKeys = new Set(actionStrongOwnerKeys(traceEvent, incomingScope));
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (!existing || isFeedTurnBoundary(existing)) continue;
-        if (!QUERY_OWNED_ACTION_TYPES.has(String(existing.type || ''))) continue;
-        const existingType = String(existing.type || '').trim().toLowerCase() === 'tool_call'
-          ? 'command'
-          : String(existing.type || '').trim().toLowerCase();
-        if (existingType !== incomingType) continue;
+      const incomingStrongList = actionStrongOwnerKeys(traceEvent, incomingScope);
+      const incomingStrongKeys = new Set(incomingStrongList);
+      let matchedEntry: TraceEvent | undefined;
+      let matchedIndex: number | undefined;
+      // O(1) lookup via strong lifecycle keys first (handles ~99% of tool updates).
+      for (const strongKey of incomingStrongList) {
+        const candidate = this.getIndexedTrace(
+          execution.traceBuffer,
+          execution.traceActionIndex,
+          `${incomingType}:${strongKey}`,
+        );
+        const existing = candidate?.data;
+        if (!candidate || !existing || isFeedTurnBoundary(existing)) continue;
         const existingScope = String(existing.turnId || existing.runId || '').trim();
         if (incomingScope && existingScope && incomingScope !== existingScope) continue;
-        const existingStrongKeys = new Set(actionStrongOwnerKeys(existing, existingScope));
-        const sameStrongLifecycle = !haveConflictingFeedActionInvocations(existing, traceEvent) &&
-          [...incomingStrongKeys].some(key => existingStrongKeys.has(key));
-        if (!sameStrongLifecycle && !areLikelySameFeedActionLifecycle(existing, traceEvent)) continue;
-
-        // Replace the producer snapshot and append the enriched state with a
-        // fresh monotonic cursor. Incremental clients receive the settlement,
-        // while reconnect/full snapshots contain only one action row.
-        execution.traceBuffer.splice(index, 1);
+        if (haveConflictingFeedActionInvocations(existing, traceEvent)) continue;
+        matchedEntry = candidate;
+        break;
+      }
+      if (!matchedEntry) {
+        const floor = Math.max(0, execution.traceBuffer.length - ACTION_FALLBACK_TAIL_SCAN);
+        for (let index = execution.traceBuffer.length - 1; index >= floor; index -= 1) {
+          const existingEntry = execution.traceBuffer[index];
+          const existing = existingEntry?.data;
+          if (!existing || isFeedTurnBoundary(existing)) continue;
+          if (!QUERY_OWNED_ACTION_TYPES.has(String(existing.type || ''))) continue;
+          const existingType = String(existing.type || '').trim().toLowerCase() === 'tool_call'
+            ? 'command'
+            : String(existing.type || '').trim().toLowerCase();
+          if (existingType !== incomingType) continue;
+          const existingScope = String(existing.turnId || existing.runId || '').trim();
+          if (incomingScope && existingScope && incomingScope !== existingScope) continue;
+          const existingStrongKeys = actionStrongOwnerKeys(existing, existingScope);
+          const sameStrongLifecycle = !haveConflictingFeedActionInvocations(existing, traceEvent) &&
+            existingStrongKeys.some(key => incomingStrongKeys.has(key));
+          if (!sameStrongLifecycle && !areLikelySameFeedActionLifecycle(existing, traceEvent)) continue;
+          matchedEntry = existingEntry;
+          matchedIndex = index;
+          break;
+        }
+      }
+      if (matchedEntry) {
+        const existing = matchedEntry.data;
+        if (matchedIndex !== undefined) execution.traceBuffer.splice(matchedIndex, 1);
+        else this.removeTraceEntry(execution.traceBuffer, matchedEntry);
         traceEvent = {
           ...existing,
           ...traceEvent,
@@ -1068,109 +1364,90 @@ class AgentRegistry {
           ownerTraceId: existing.ownerTraceId || traceEvent.ownerTraceId,
           _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
             ? Number(existing._originTraceIdx)
-            : existingEntry.index,
+            : matchedEntry.index,
           startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
         };
-        break;
       }
     }
     if (traceEvent?.type === 'progress' && String(traceEvent.id || '').trim()) {
       const incomingId = String(traceEvent.id).trim();
       const incomingScope = String(traceEvent.turnId || traceEvent.runId || '').trim();
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (!existing || existing.type !== 'progress') continue;
-        if (String(existing.id || '').trim() !== incomingId) continue;
+      const existingEntry = this.getIndexedTrace(execution.traceBuffer, execution.traceProgressIndex, incomingId);
+      const existing = existingEntry?.data;
+      if (existingEntry && existing?.type === 'progress' && String(existing.id || '').trim() === incomingId) {
         const existingScope = String(existing.turnId || existing.runId || '').trim();
-        if (incomingScope && existingScope && incomingScope !== existingScope) continue;
-        execution.traceBuffer.splice(index, 1);
-        traceEvent = {
-          ...existing,
-          ...traceEvent,
-          id: existing.id || traceEvent.id,
-          _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
-            ? Number(existing._originTraceIdx)
-            : existingEntry.index,
-          startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
-        };
-        break;
+        if (!incomingScope || !existingScope || incomingScope === existingScope) {
+          this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          traceEvent = {
+            ...existing,
+            ...traceEvent,
+            id: existing.id || traceEvent.id,
+            _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
+              ? Number(existing._originTraceIdx)
+              : existingEntry.index,
+            startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
+          };
+        }
       }
     }
     if (traceEvent?.type === 'task_plan') {
       const incomingScope = String(traceEvent.turnId || traceEvent.runId || '').trim();
       const incomingPlanId = taskPlanTraceIdentity(traceEvent);
-      // Checkpoints and automatic progress update the plan they belong to.
-      // Older adapters can identify a plan by its owning turn alone.
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (!existing || existing.type !== 'task_plan' || getFeedTraceWorkerScope(existing) !== getFeedTraceWorkerScope(traceEvent)) continue;
+      const workerScope = getFeedTraceWorkerScope(traceEvent);
+      const planKey = `${workerScope}:${incomingPlanId || incomingScope || 'default'}`;
+      const indexedPlan = this.getIndexedTrace(execution.traceBuffer, execution.tracePlanIndex, planKey);
+      const existing = indexedPlan?.data;
+      if (indexedPlan && existing?.type === 'task_plan' && getFeedTraceWorkerScope(existing) === workerScope) {
         const existingScope = String(existing.turnId || existing.runId || '').trim();
-        if (incomingScope && existingScope && incomingScope !== existingScope) continue;
         const existingPlanId = taskPlanTraceIdentity(existing);
-        if (incomingPlanId && existingPlanId && existingPlanId !== incomingPlanId) continue;
-        execution.traceBuffer.splice(index, 1);
-        traceEvent = {
-          ...existing,
-          ...traceEvent,
-          id: existing.id || traceEvent.id,
-          planId: existing.planId || traceEvent.planId,
-          ownerTraceId: existing.ownerTraceId || traceEvent.ownerTraceId,
-          _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
-            ? Number(existing._originTraceIdx)
-            : existingEntry.index,
-          startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
-        };
-        break;
+        if ((!incomingScope || !existingScope || incomingScope === existingScope) &&
+            (!incomingPlanId || !existingPlanId || existingPlanId === incomingPlanId)) {
+          this.removeTraceEntry(execution.traceBuffer, indexedPlan);
+          traceEvent = {
+            ...existing,
+            ...traceEvent,
+            id: existing.id || traceEvent.id,
+            planId: existing.planId || traceEvent.planId,
+            ownerTraceId: existing.ownerTraceId || traceEvent.ownerTraceId,
+            _originTraceIdx: Number.isFinite(Number(existing._originTraceIdx))
+              ? Number(existing._originTraceIdx)
+              : indexedPlan.index,
+            startTime: existing.startTime || existing.timestamp || traceEvent.startTime || traceEvent.timestamp,
+          };
+        }
       }
     }
     if (traceEvent?.type === 'file_preview') {
-      let existingIdx = -1;
       const incomingId = String(traceEvent.id || traceEvent.traceId || '').trim();
       const incomingOwner = String(traceEvent.ownerTraceId || '').trim();
       const incomingPath = String(traceEvent.filepath || traceEvent.filename || '').replace(/\\/g, '/').toLowerCase();
       const incomingScope = String(traceEvent.turnId || traceEvent.runId || '').trim();
-      for (let index = execution.traceBuffer.length - 1; index >= 0; index -= 1) {
-        const existingEntry = execution.traceBuffer[index];
-        const existing = existingEntry?.data;
-        if (isFeedTurnBoundary(existing)) {
-          if (incomingId || incomingOwner) continue;
-          break;
-        }
-        if (existing?.type !== 'file_preview') continue;
+      const previewKeys: string[] = [];
+      if (incomingId) previewKeys.push(`id:${incomingId}`);
+      if (incomingOwner) previewKeys.push(`owner:${incomingOwner}:${incomingPath}`);
+      else if (incomingPath && traceEvent.dedupe !== false) previewKeys.push(`path:${incomingScope}:${incomingPath}`);
+      let matchedPreview: TraceEvent | undefined;
+      for (const key of previewKeys) {
+        const candidate = this.getIndexedTrace(execution.traceBuffer, execution.traceFilePreviewIndex, key);
+        const existing = candidate?.data;
+        if (!candidate || existing?.type !== 'file_preview') continue;
         const existingScope = String(existing.turnId || existing.runId || '').trim();
         if (incomingScope && existingScope && incomingScope !== existingScope) continue;
-        const existingId = String(existing.id || existing.traceId || '').trim();
-        const existingOwner = String(existing.ownerTraceId || '').trim();
-        const existingPath = String(existing.filepath || existing.filename || '').replace(/\\/g, '/').toLowerCase();
-        const sameIdentity = Boolean(incomingId && existingId === incomingId);
-        // One tool call can mutate many files. Ownership alone is not enough:
-        // each owner+path pair is an independent progressive preview row.
-        const sameOwnerPath = Boolean(
-          incomingOwner &&
-          existingOwner === incomingOwner &&
-          ((!incomingPath && !existingPath) || (incomingPath && existingPath === incomingPath))
-        );
-        const samePath =
-          !incomingOwner &&
-          incomingPath &&
-          traceEvent.dedupe !== false &&
-          existingPath === incomingPath &&
-          existing.dedupe !== false;
-        if (sameIdentity || sameOwnerPath || samePath) {
-          existingIdx = index;
-          traceEvent = {
-            ...traceEvent,
-            _originTraceIdx: Number.isFinite(Number(existing?._originTraceIdx))
-              ? Number(existing._originTraceIdx)
-              : existingEntry.index,
-            startTime: existing?.startTime || existing?.timestamp || traceEvent.startTime || traceEvent.timestamp,
-          };
-          break;
-        }
+        if (!incomingOwner && key.startsWith('path:') && existing.dedupe === false) continue;
+        matchedPreview = candidate;
+        break;
       }
-      if (existingIdx >= 0) execution.traceBuffer.splice(existingIdx, 1);
+      if (matchedPreview) {
+        const existing = matchedPreview.data;
+        this.removeTraceEntry(execution.traceBuffer, matchedPreview);
+        traceEvent = {
+          ...traceEvent,
+          _originTraceIdx: Number.isFinite(Number(existing?._originTraceIdx))
+            ? Number(existing._originTraceIdx)
+            : matchedPreview.index,
+          startTime: existing?.startTime || existing?.timestamp || traceEvent.startTime || traceEvent.timestamp,
+        };
+      }
     }
 
     const now = Date.now();
@@ -1203,6 +1480,58 @@ class AgentRegistry {
     };
 
     execution.traceBuffer.push(entry);
+    // Keep O(1) lookup indices in sync (lazy init handles hot-reloaded instances).
+    if (bufferedTrace && typeof bufferedTrace === 'object') {
+      const bufferedType = String(bufferedTrace.type || '');
+      if (bufferedType === 'answer' || bufferedType === 'work_note' || bufferedType === 'thought_stream') {
+        const sid = String(
+          (bufferedType === 'answer' ? bufferedTrace.answerId : bufferedType === 'work_note' ? bufferedTrace.noteId : bufferedTrace.thoughtId) || '',
+        ).trim();
+        if (sid) {
+          const owner = String(bufferedTrace.subAgentChatId || bufferedTrace.subAgentId || bufferedTrace.subAgent || 'main').trim();
+          execution.traceStreamIndex ??= new Map();
+          execution.traceStreamIndex.set(`${owner}:${bufferedType}:${sid}`, entry);
+        }
+      } else if (bufferedType === 'error' && String(bufferedTrace.id || '').trim()) {
+        execution.traceErrorIndex ??= new Map();
+        execution.traceErrorIndex.set(String(bufferedTrace.id).trim(), entry);
+      } else if (bufferedType === 'context_compaction' && String(bufferedTrace.compactionId || '').trim()) {
+        execution.traceCompactionIndex ??= new Map();
+        execution.traceCompactionIndex.set(String(bufferedTrace.compactionId).trim(), entry);
+      } else if (bufferedType === 'context_usage') {
+        const uKey = contextUsageScopeKey(bufferedTrace);
+        if (uKey) {
+          execution.traceUsageIndex ??= new Map();
+          execution.traceUsageIndex.set(uKey, entry);
+        }
+      } else if (bufferedType === 'progress' && String(bufferedTrace.id || '').trim()) {
+        execution.traceProgressIndex ??= new Map();
+        execution.traceProgressIndex.set(String(bufferedTrace.id).trim(), entry);
+      } else if (bufferedType === 'task_plan') {
+        const pScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        const pId = taskPlanTraceIdentity(bufferedTrace);
+        const wScope = getFeedTraceWorkerScope(bufferedTrace);
+        execution.tracePlanIndex ??= new Map();
+        execution.tracePlanIndex.set(`${wScope}:${pId || pScope || 'default'}`, entry);
+      } else if (bufferedType === 'file_preview') {
+        const fpId = String(bufferedTrace.id || bufferedTrace.traceId || '').trim();
+        const fpOwner = String(bufferedTrace.ownerTraceId || '').trim();
+        const fpPath = String(bufferedTrace.filepath || bufferedTrace.filename || '').replace(/\\/g, '/').toLowerCase();
+        const fpScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        execution.traceFilePreviewIndex ??= new Map();
+        if (fpId) execution.traceFilePreviewIndex.set(`id:${fpId}`, entry);
+        if (fpOwner) execution.traceFilePreviewIndex.set(`owner:${fpOwner}:${fpPath}`, entry);
+        else if (fpPath && bufferedTrace.dedupe !== false) execution.traceFilePreviewIndex.set(`path:${fpScope}:${fpPath}`, entry);
+      }
+      if (QUERY_OWNED_ACTION_TYPES.has(bufferedType)) {
+        const normalizedActionType = bufferedType.toLowerCase() === 'tool_call' ? 'command' : bufferedType.toLowerCase();
+        const actionScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        execution.traceActionIndex ??= new Map();
+        for (const strongKey of actionStrongOwnerKeys(bufferedTrace, actionScope)) {
+          execution.traceActionIndex.set(`${normalizedActionType}:${strongKey}`, entry);
+        }
+      }
+    }
     // Mutable stream snapshots are visible live, including real provider
     // thought text. Coalesce only their wake signal into one render frame per
     // chat; the buffer still keeps the newest cumulative snapshot immediately.
@@ -1256,19 +1585,29 @@ class AgentRegistry {
     // A development reload refreshes this singleton's prototype while live
     // executions stay in place; initialize newly added state lazily as well.
     this.traceChangeVersions ??= new Map();
+    this.lastTraceWakeAt ??= new Map();
     this.traceChangeVersions.set(chatId, this.getTraceChangeVersion(chatId) + 1);
     const pendingWake = this.traceWakeTimers.get(chatId);
     if (delayMs > 0) {
       // A poll that subscribes after this append always performs a second
       // cursor/status check, so an idle chat needs neither a timer nor a wake.
       if (!this.traceWaiters.get(chatId)?.size) return;
-      // The first token in a frame reserves the wake. Later tokens merely
-      // replace the cumulative row, avoiding a request per provider chunk.
+      // The first token in a burst wakes immediately when quiet >= delayMs;
+      // subsequent chunks inside that 8ms window coalesce into one wake.
       if (pendingWake) return;
+      const now = Date.now();
+      const lastWake = this.lastTraceWakeAt.get(chatId) || 0;
+      if (now - lastWake >= delayMs) {
+        this.lastTraceWakeAt.set(chatId, now);
+        this.resolveTraceWaiters(chatId);
+        return;
+      }
+      const waitMs = Math.max(1, delayMs - (now - lastWake));
       const timer = setTimeout(() => {
         this.traceWakeTimers.delete(chatId);
+        this.lastTraceWakeAt.set(chatId, Date.now());
         this.resolveTraceWaiters(chatId);
-      }, delayMs);
+      }, waitMs);
       timer.unref?.();
       this.traceWakeTimers.set(chatId, timer);
       return;
@@ -1279,6 +1618,7 @@ class AgentRegistry {
       clearTimeout(pendingWake);
       this.traceWakeTimers.delete(chatId);
     }
+    this.lastTraceWakeAt.set(chatId, Date.now());
     this.resolveTraceWaiters(chatId);
   }
 
@@ -1368,6 +1708,9 @@ class AgentRegistry {
     fromFollowUpQueue = false,
   ): { status: 'started' | 'already_running' | 'no_keys' | 'cancelled'; chatId: string; runId?: string; message: string } {
 
+    if (isRewinding(chatId)) {
+      return { status: 'cancelled', chatId, message: 'Wait for the chat to finish rewinding.' };
+    }
     if (isManualCompactionActive(chatId) && !this.isRunning(chatId)) {
       return { status: 'cancelled', chatId, message: 'Context is compacting. Please send your message again when it finishes.' };
     }
@@ -1453,7 +1796,13 @@ class AgentRegistry {
     let proxyControl = initializeProxyControl(chatId, pinnedContext?.autonomy);
     if (proxyControl.followChatModel && isModelProvider(pinnedContext?.selectedModelProvider) && pinnedContext?.selectedModelName) {
       const selection = modelEntryKey(pinnedContext.selectedModelProvider, pinnedContext.selectedModelName);
-      if (proxyControl.modelSelection !== selection) proxyControl = updateProxyControl(chatId, { modelSelection: selection });
+      if (proxyControl.modelSelection !== selection) {
+        // Avoid synchronous proxy-control disk writes (+ backup/rename) on every
+        // normal chat start and model switch when autonomous Proxy is off.
+        proxyControl = proxyControl.enabled
+          ? updateProxyControl(chatId, { modelSelection: selection })
+          : { ...proxyControl, modelSelection: selection };
+      }
     }
     if (pinnedContext?.autonomy || proxyControl.enabled) {
       pinnedContext = {
@@ -1518,20 +1867,32 @@ class AgentRegistry {
       activeAuxiliaryTurnIds: new Map(),
       prompt,
       status: 'running',
+      phase: 'preparing',
       startedAt: Date.now(),
       traceBuffer: [],
       traceCounter: 0,
       traceOwnerTurns: new Map<string, string>(),
       traceOwnerAuxiliaryTurns: new Map<string, string>(),
+      traceStreamIndex: new Map<string, TraceEvent>(),
+      traceErrorIndex: new Map<string, TraceEvent>(),
+      traceCompactionIndex: new Map<string, TraceEvent>(),
+      traceUsageIndex: new Map<string, TraceEvent>(),
+      traceProgressIndex: new Map<string, TraceEvent>(),
+      tracePlanIndex: new Map<string, TraceEvent>(),
+      traceActionIndex: new Map<string, TraceEvent>(),
+      traceFilePreviewIndex: new Map<string, TraceEvent>(),
       finalAnswer: '',
       cancelled: false,
       abortController: new AbortController(),
       settled: false,
+      settledWaiters: new Set<() => void>(),
       keyLeaseId: isExternalProvider ? modelConfig.provider : chatId,
       mode,
       promise: Promise.resolve(), // Placeholder, replaced below
       steeringQueue: [],
       acceptedSteeringIds: new Set<string>(),
+      steerReceipts: new Map<string, LiveSteerStatus>(),
+      inFlightSteerIds: new Set<string>(),
       // Execution metrics
       toolCallCount: 0,
       effectiveModel: hasExactPinnedModel
@@ -1551,6 +1912,18 @@ class AgentRegistry {
       },
     };
     execution.activeTurnId = execution.runId;
+    this.clearQueueRetry(chatId);
+    // Adopt any steers parked before this execution registered (steerWhenReady during startup).
+    const parked = this.drainParkedSteers(chatId, execution.runId);
+    if (parked.length > 0) {
+      for (const item of parked) {
+        if (execution.acceptedSteeringIds.has(item.id)) continue;
+        execution.acceptedSteeringIds.add(item.id);
+        execution.steeringQueue.push(item);
+        execution.steerReceipts.set(item.id, 'pending');
+      }
+      execution.steeringQueue.sort((left, right) => left.createdAt - right.createdAt);
+    }
 
     // Make the new run authoritative before emitting its first trace. A
     // completed predecessor remains in the map until this replacement; if
@@ -1715,6 +2088,8 @@ class AgentRegistry {
       if (execution.status !== 'running' || execution.cancelled) return;
       execution.finalAnswer = text;
       execution.status = status;
+      execution.phase = 'settling';
+      execution.waitingReason = undefined;
       execution.completedAt = Date.now();
       finishSnoozableRun?.();
       if (status === 'failed') execution.error = text;
@@ -1824,9 +2199,11 @@ class AgentRegistry {
     // Fire-and-forget execution
     execution.promise = telemetry.run(async () => {
       let terminalStatus: AgentExecution['status'] = 'failed';
+      let scope: string | undefined;
       const persistTerminalContext = async () => {
+        if (!scope) return;
         try {
-          const fabric = await getContextFabricForChat(chatId);
+          const fabric = await getContextFabricForChat(scope);
           fabric.recordAssistantResponse(
             execution.finalAnswer,
             terminalStatus === 'completed'
@@ -1844,6 +2221,7 @@ class AgentRegistry {
       };
       try {
         // Create a dedicated orchestrator for this chat
+        scope = await loadConversationScope(chatId);
         const orchestrator = new AgentOrchestrator();
 
         // Pre-process media (same logic as chat route)
@@ -2108,12 +2486,15 @@ class AgentRegistry {
           }
         }
         const providerMediaFiles = isExternalProvider ? mediaFiles : geminiNativeFiles;
+        execution.phase = 'starting';
         const response = await runWithToolApprovals({
           chatId,
           sessionId: String(pinnedContext?.agentSessionId || ''),
           mode: normalizeChatPermissionMode(pinnedContext?.permissionMode),
           signal: execution.abortController.signal,
-        }, () => orchestrator.executePipeline(
+        }, () => {
+          execution.phase = 'running';
+          return orchestrator.executePipeline(
           userId,
           projectId,
           enrichedPrompt,
@@ -2122,6 +2503,7 @@ class AgentRegistry {
           mode,
           {
             ...(pinnedContext || {}),
+            conversationScopeId: projectId === chatId ? scope : projectId,
             autonomy: proxyContext.autonomy,
             // Preserve the original user text separately from file/routing
             // envelopes. This is assigned here, not accepted from the client.
@@ -2154,7 +2536,8 @@ class AgentRegistry {
           userName,
           isExternalProvider ? undefined : lease!.apiKey,
           runtimeSettings
-        ));
+          );
+        });
 
         const responseText = response.finalAnswer || '';
         const wasCancelledByResponse = execution.cancelled || responseText === 'Stopped by user.';
@@ -2278,7 +2661,7 @@ class AgentRegistry {
         try {
           await Promise.race([
             globalSubAgentSpawner.waitForAll(subAgentProjectId),
-            new Promise<void>(resolve => setTimeout(resolve, 3000)),
+            new Promise<void>(resolve => setTimeout(resolve, SUB_AGENT_DRAIN_TIMEOUT_MS)),
           ]);
         } catch { }
         telemetry.finish(outcome === 'completed' ? 'succeeded' : outcome === 'stopped' ? 'cancelled' : 'failed', finishedAt);
@@ -2303,7 +2686,7 @@ class AgentRegistry {
         // Flush ledger so no pending writes are lost when the agent finishes,
         // crashes, or is stopped. Non-blocking — errors are swallowed.
         await terminalPersistence;
-        await flushLedgerForChat(chatId).catch(() => {});
+        await flushLedgerForChat(scope || chatId).catch(() => {});
         const scheduledTaskId = pinnedContext?.scheduledTaskId;
         if (pinnedContext?.triggerSource === 'scheduled_task' && typeof scheduledTaskId === 'string') {
           const scheduledOutcome = outcome === 'completed' ? 'completed' : outcome === 'stopped' ? 'cancelled' : 'failed';
@@ -2313,13 +2696,24 @@ class AgentRegistry {
           });
         }
         execution.settled = true;
+        execution.liveSteerHandler = undefined;
+        execution.steerWakeHandler = undefined;
+        execution.liveInterruptHandler = undefined;
+        execution.steerAbortController?.abort();
+        execution.steerAbortController = undefined;
+        execution.inFlightSteerIds?.clear();
         if (execution.status === 'running') execution.status = terminalStatus;
+        execution.phase = 'idle';
+        execution.waitingReason = undefined;
         execution.completedAt = execution.completedAt || Date.now();
+        this.resolveSettledWaiters(execution);
         this.notifyTraceWaiters(chatId);
-        // Stop clears everything that was queued before cancellation. A fresh
-        // message accepted while the stopped run is still unwinding is a real
-        // successor and must start as soon as cleanup releases this execution.
-        queueMicrotask(() => void this.startNextQueuedWork(chatId));
+        // Stop clears everything that was queued before cancellation (unless
+        // holdQueue was requested). A fresh message accepted while the stopped
+        // run is still unwinding is a real successor and must start right away.
+        if (!this.queueHeldChats?.get(chatId)?.held) {
+          queueMicrotask(() => void this.startNextQueuedWork(chatId));
+        }
       }
     });
 
@@ -2334,6 +2728,13 @@ class AgentRegistry {
    */
   public getTraces(chatId: string, afterIndex: number = -1, requestedRunId?: string): {
     status: 'running' | 'completed' | 'failed' | 'stopped' | 'idle';
+    phase?: ExecutionPhase;
+    waitingReason?: string;
+    pendingSteerCount?: number;
+    activeBackgroundCount?: number;
+    queueHeld?: boolean;
+    traceRevision?: number;
+    settling?: boolean;
     traces: any[];
     totalTraces: number;
     maxIndex: number;
@@ -2346,26 +2747,20 @@ class AgentRegistry {
     successorStartedAt?: number;
     terminalTurnId?: string;
   } {
+    this.ensureQueueState();
     const currentExecution = this.executions.get(chatId);
     const requestedOwner = String(requestedRunId || '').trim();
-    const currentMatchesRequest = Boolean(
-      requestedOwner
-      && currentExecution?.runId === requestedOwner,
-    );
-    const archivedExecution = requestedOwner && !currentMatchesRequest
-      ? this.getArchivedExecution(chatId, requestedOwner)
-      : undefined;
     // Once the renderer owns a run ID, polling is exact. Never fall through to
     // a newer current execution when the requested predecessor is unavailable;
     // trace indices restart per run and that fallback corrupts both ordering
     // and ownership in the visible feed.
-    const execution = requestedOwner
-      ? (currentMatchesRequest ? currentExecution : archivedExecution)
-      : currentExecution;
+    const execution = this.resolveRun(chatId, currentExecution, requestedOwner);
 
     if (!execution) {
       return {
         status: 'idle',
+        phase: 'idle',
+        queueHeld: this.queueHeldChats.get(chatId)?.held === true,
         traces: [],
         totalTraces: 0,
         maxIndex: -1,
@@ -2447,8 +2842,28 @@ class AgentRegistry {
       ? execution.traceBuffer[execution.traceBuffer.length - 1].index
       : -1;
 
+    const subAgentProjectId = execution.orchestratorProjectId || chatId;
+    const activeBackgroundCount = execution.status === 'running'
+      ? globalSubAgentSpawner.getBackgroundCount(subAgentProjectId)
+      : 0;
+    // In-flight messages stay in this queue until their provider echo.
+    const pendingSteerCount = execution.status === 'running' ? execution.steeringQueue.length : 0;
+    const settling = execution.status !== 'running' && !execution.settled;
+    const phase: ExecutionPhase = settling
+      ? (execution.phase === 'stopping' ? 'stopping' : 'settling')
+      : execution.status !== 'running'
+        ? 'idle'
+        : execution.phase || (pendingSteerCount > 0 ? 'steering' : activeBackgroundCount > 0 ? 'waiting_background' : 'running');
+
     return {
       status: execution.status,
+      phase,
+      ...(execution.waitingReason ? { waitingReason: execution.waitingReason } : {}),
+      pendingSteerCount,
+      activeBackgroundCount,
+      queueHeld: this.queueHeldChats.get(chatId)?.held === true,
+      traceRevision: this.getTraceChangeVersion(chatId),
+      settling,
       traces: newTraces,
       totalTraces: execution.traceBuffer.length,
       maxIndex,
@@ -2460,7 +2875,7 @@ class AgentRegistry {
       ...(execution.status !== 'running' && execution.activeTurnId
         ? { terminalTurnId: execution.activeTurnId }
         : {}),
-      ...(archivedExecution && currentExecution && currentExecution.runId !== archivedExecution.runId
+      ...(currentExecution && currentExecution.runId !== execution.runId
         ? {
           successorRunId: currentExecution.runId,
           successorStartedAt: currentExecution.startedAt,
@@ -2492,7 +2907,9 @@ class AgentRegistry {
     metadata?: Record<string, any>,
     expectedRunId?: string,
     queuedAdmissionCutoff = Number.POSITIVE_INFINITY,
+    options?: { holdQueue?: boolean },
   ): boolean {
+    this.ensureQueueState();
     const execution = this.executions.get(chatId);
     if (expectedRunId && !execution) {
       // Stop can beat a slow start request to the registry. Keep a short-lived
@@ -2508,10 +2925,14 @@ class AgentRegistry {
     // Completion wins once published. A delayed Stop must not mutate its
     // cancellation flag, pending successors, result, or child runtime state.
     if (execution && execution.status !== 'running') return true;
-    const cancelledQueuedFollowUps = !metadata?._autonomyProxy
+    const holdQueue = options?.holdQueue === true && !metadata?._autonomyProxy;
+    if (holdQueue) {
+      this.setQueueHeld(chatId, true, 'Paused when you stopped the previous turn.');
+    }
+    const cancelledQueuedFollowUps = !metadata?._autonomyProxy && !holdQueue
       ? this.clearQueuedFollowUps(chatId, queuedAdmissionCutoff)
       : 0;
-    const cancelledQueuedTasks = !metadata?._autonomyProxy
+    const cancelledQueuedTasks = !metadata?._autonomyProxy && !holdQueue
       ? cancelPendingProxyTasks(chatId, 'Cancelled after Main was stopped by the user.', queuedAdmissionCutoff)
       : 0;
     if (!execution) return Boolean(expectedRunId) || cancelledQueuedTasks > 0 || cancelledQueuedFollowUps > 0;
@@ -2521,8 +2942,25 @@ class AgentRegistry {
     // same sub-agent tree.
     cancelAgent(execution.orchestratorProjectId || chatId);
 
+    // Control-lane fast path: cancel any in-flight steer waits and invoke the
+    // provider's native interrupt immediately (never let Stop wait behind a hung steer).
+    execution.phase = 'stopping';
+    execution.waitingReason = undefined;
+    execution.steerAbortController?.abort(new Error('CANCELLED_BY_USER'));
+    execution.inFlightSteerIds?.clear();
+    if (execution.liveInterruptHandler) {
+      const interrupt = execution.liveInterruptHandler;
+      execution.liveInterruptHandler = undefined;
+      void Promise.resolve().then(() => interrupt()).catch(() => undefined);
+    }
+    execution.liveSteerHandler = undefined;
+    execution.steerWakeHandler = undefined;
+
     const cancelledSteering = execution.steeringQueue.splice(0);
     if (cancelledSteering.length > 0) {
+      for (const item of cancelledSteering) {
+        execution.steerReceipts?.set(item.id, 'cancelled');
+      }
       this.appendTrace(execution, {
         type: 'steering_cancelled',
         steeringIds: cancelledSteering.map(item => item.id),
@@ -2646,10 +3084,21 @@ class AgentRegistry {
     // before the fully generated answer checkpoint and make that answer appear
     // to vanish. Human guidance is acknowledged here; Proxy guidance becomes
     // a real user turn only when it is actually injected into Main.
+    const hasLiveSteerHandler = !isAutonomyProxy && typeof execution.liveSteerHandler === 'function';
+    const hasSteerWakeHandler = !isAutonomyProxy && !hasLiveSteerHandler && typeof execution.steerWakeHandler === 'function';
+    const steerMode: 'live' | 'interrupt_restart' | 'queued' = hasLiveSteerHandler
+      ? 'live'
+      : hasSteerWakeHandler
+        ? 'interrupt_restart'
+        : 'queued';
+    execution.steerReceipts ??= new Map();
+    execution.inFlightSteerIds ??= new Set();
+    execution.steerReceipts.set(queuedMessage.id, 'pending');
     if (normalizedMetadata.completionReview !== true && !isAutonomyProxy) {
       this.appendTrace(execution, {
         type: 'steering_queued',
-        deliveryState: 'queued',
+        deliveryState: hasLiveSteerHandler ? 'pending' : 'queued',
+        steerMode,
         text: trimmedMessage,
         steeringId: queuedMessage.id,
         steeringIds: [queuedMessage.id],
@@ -2659,8 +3108,342 @@ class AgentRegistry {
       });
     }
 
-    console.log(`[AgentRegistry] 🧭 Steering message queued for chat ${ chatId.substring(0, 8) }...: "${ trimmedMessage.substring(0, 60) }"`);
+    if (hasLiveSteerHandler) {
+      void this.dispatchLiveSteer(execution, queuedMessage);
+    } else if (hasSteerWakeHandler) {
+      try { execution.steerWakeHandler?.(); } catch { /* ignore wake handler errors */ }
+    }
+
+    console.log(`[AgentRegistry] 🧭 Steering ${steerMode} for chat ${ chatId.substring(0, 8) }...: "${ trimmedMessage.substring(0, 60) }"`);
     return true;
+  }
+
+  public getSteerMode(chatId: string): 'live' | 'interrupt_restart' | 'queued' {
+    const execution = this.executions.get(chatId);
+    if (!execution || execution.status !== 'running') return 'queued';
+    if (typeof execution.liveSteerHandler === 'function') return 'live';
+    if (typeof execution.steerWakeHandler === 'function') return 'interrupt_restart';
+    return 'queued';
+  }
+
+  /**
+   * Register a zero-latency speculative-stream abort callback for HTTP SSE API
+   * loops (Codex, OpenAI, Anthropic, Mistral, Gemini). Fires synchronously on
+   * human steer arrival so silent reasoning/TTFB requests restart in <1ms.
+   */
+  public registerSteerWakeHandler(
+    chatId: string,
+    runId: string | undefined,
+    handler: SteerWakeHandler,
+  ): () => void {
+    const execution = this.findExecution(chatId);
+    if (!execution || execution.status !== 'running' || execution.cancelled) return () => {};
+    if (runId && execution.runId !== runId) return () => {};
+    execution.steerWakeHandler = handler;
+    // If a human steer arrived before this attempt registered, trigger immediately.
+    if (execution.steeringQueue.some(item => item.metadata?._autonomyProxy !== true)) {
+      try { handler(); } catch { /* ignore */ }
+    }
+    return () => {
+      if (execution.steerWakeHandler === handler) {
+        execution.steerWakeHandler = undefined;
+      }
+    };
+  }
+
+  private async dispatchLiveSteer(execution: AgentExecution, message: SteeringMessage): Promise<void> {
+    const handler = execution.liveSteerHandler;
+    if (!handler || execution.status !== 'running' || execution.cancelled || execution.settled) return;
+    if (execution.inFlightSteerIds.has(message.id)) return;
+    execution.steerAbortController ??= new AbortController();
+    const signal = execution.steerAbortController.signal;
+    execution.inFlightSteerIds.add(message.id);
+    if (execution.phase === 'running') execution.phase = 'steering';
+    this.notifyTraceWaiters(execution.chatId);
+    try {
+      const outcome = await handler({
+        id: message.id,
+        text: message.text,
+        createdAt: message.createdAt,
+        metadata: message.metadata,
+        beginDelivery: () => {
+          // File preparation can finish after Remove, Stop or a turn change.
+          // Reserve the message synchronously with the provider write.
+          if (signal.aborted || execution.cancelled || execution.settled || execution.status !== 'running' ||
+              execution.liveSteerHandler !== handler || !execution.steeringQueue.includes(message) ||
+              execution.steerReceipts.get(message.id) !== 'pending' || message.liveDispatched) return false;
+          message.liveDispatched = true;
+          return true;
+        },
+      });
+      // The provider can echo a user message before its RPC resolves. Never
+      // replace a final receipt or requeue input already consumed at a boundary.
+      if (signal.aborted || execution.cancelled || execution.steerReceipts.get(message.id) !== 'pending' ||
+          !execution.steeringQueue.some(item => item.id === message.id)) return;
+      if (outcome === 'accepted') {
+        // Keep the message in steeringQueue until confirmLiveSteer(...,'completed')
+        // arrives from the provider echo, so an unexpected stop/exit can still
+        // requeue unread input cleanly (same guarantee as T3's pendingSteers).
+        execution.steerReceipts.set(message.id, 'accepted');
+        this.notifyTraceWaiters(execution.chatId);
+        return;
+      }
+      // Declined (e.g. slash command, turn closing, unsupported attachment):
+      // leave it queued for the next turn boundary (or promote if run already ended).
+      execution.steerReceipts.set(message.id, 'declined');
+      message.liveDispatched = false;
+      if (execution.status !== 'running' && execution.steeringQueue.some(item => item.id === message.id)) {
+        execution.steeringQueue = execution.steeringQueue.filter(item => item.id !== message.id);
+        this.queueUserFollowUp(
+          execution.chatId,
+          message.text,
+          message.metadata?.attachments || [],
+          `steering-turn-${message.id}`,
+          message.createdAt,
+          undefined,
+          [{ id: message.id, text: message.text, attachments: message.metadata?.attachments || [], createdAt: message.createdAt }],
+        );
+      } else {
+        this.appendTrace(execution, {
+          type: 'steering_queued',
+          deliveryState: 'queued',
+          steerMode: 'queued',
+          text: message.text,
+          steeringId: message.id,
+          steeringIds: [message.id],
+          ownerChatId: execution.chatId,
+          runId: execution.runId,
+          turnId: execution.activeTurnId || execution.runId,
+          timestamp: message.createdAt,
+        });
+      }
+    } catch (error: any) {
+      if (!signal.aborted && execution.steerReceipts.get(message.id) === 'pending') {
+        execution.steerReceipts.set(message.id, 'declined');
+        message.liveDispatched = false;
+        console.warn('[AgentRegistry] Live steer handler failed (falling back to queue boundary):', error?.message || error);
+      }
+    } finally {
+      execution.inFlightSteerIds.delete(message.id);
+      if (execution.status === 'running' && execution.phase === 'steering' && execution.inFlightSteerIds.size === 0) {
+        execution.phase = 'running';
+      }
+      this.notifyTraceWaiters(execution.chatId);
+    }
+  }
+
+  /**
+   * Park a steering message that arrived before `startAgent()` registered the
+   * execution (e.g., while a run was starting). It is drained straight into
+   * the execution on registration and folded into the initial prompt if ready.
+   */
+  public parkSteeringMessage(
+    chatId: string,
+    runId: string,
+    message: string,
+    steeringId?: string,
+    metadata?: Record<string, any>,
+  ): { accepted: boolean; id: string; mode: 'parked' | 'live' | 'queued' } {
+    const active = this.executions.get(chatId);
+    if (active && active.status === 'running' && (!runId || active.runId === runId)) {
+      const ok = this.addSteeringMessage(chatId, message, steeringId, metadata, active.runId);
+      return {
+        accepted: ok,
+        id: steeringId || '',
+        mode: active.liveSteerHandler ? 'live' : 'queued',
+      };
+    }
+    this.parkedSteers ??= new Map();
+    const trimmed = String(message || '').replace(/\u0000/g, '').trim();
+    const id = steeringId || `steer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (!trimmed || this.hasCancelledFollowUp(chatId, id)) {
+      return { accepted: false, id, mode: 'parked' };
+    }
+    const key = `${chatId}:${runId || '*'}`;
+    const existing = this.parkedSteers.get(key);
+    const items = existing && existing.expiresAt > Date.now() ? existing.items : [];
+    if (!items.some(item => item.id === id)) {
+      items.push({
+        id,
+        text: trimmed,
+        createdAt: Number(metadata?.createdAt) > 0 ? Number(metadata!.createdAt) : Date.now(),
+        metadata: { ...(metadata || {}), ownerChatId: chatId, runId: runId || undefined, source: 'human', steeringSource: 'human', _autonomyProxy: false },
+      });
+      items.sort((left, right) => left.createdAt - right.createdAt);
+    }
+    this.parkedSteers.set(key, { items, expiresAt: Date.now() + PARKED_STEER_TTL_MS });
+    return { accepted: true, id, mode: 'parked' };
+  }
+
+  private drainParkedSteers(chatId: string, runId: string): SteeringMessage[] {
+    if (!this.parkedSteers?.size) return [];
+    const now = Date.now();
+    const collected: SteeringMessage[] = [];
+    for (const key of [`${chatId}:${runId}`, `${chatId}:*`]) {
+      const entry = this.parkedSteers.get(key);
+      this.parkedSteers.delete(key);
+      if (entry && entry.expiresAt > now) collected.push(...entry.items);
+    }
+    return collected;
+  }
+
+  /**
+   * Wire a provider's live mid-turn steering handler (e.g., Claude Code's open
+   * AsyncGenerator stdin or Antigravity's mid-turn session/prompt). Any steers
+   * parked or queued before the handler attached are immediately flushed live.
+   */
+  public registerLiveSteerHandler(
+    chatId: string,
+    runId: string | undefined,
+    handler: LiveSteerHandler,
+  ): () => void {
+    const execution = this.findExecution(chatId);
+    if (!execution || execution.status !== 'running' || execution.cancelled) return () => {};
+    if (runId && execution.runId !== runId) return () => {};
+    execution.liveSteerHandler = handler;
+    execution.steerAbortController ??= new AbortController();
+    // Flush any steers that arrived while the session/MCP was warming up.
+    const waiting = execution.steeringQueue.filter(
+      item => item.metadata?._autonomyProxy !== true && execution.steerReceipts?.get(item.id) === 'pending',
+    );
+    for (const item of waiting) {
+      void this.dispatchLiveSteer(execution, item);
+    }
+    return () => {
+      if (execution.liveSteerHandler === handler) {
+        execution.liveSteerHandler = undefined;
+      }
+    };
+  }
+
+  /** Wire a provider's native interrupt (e.g. Claude `query.interrupt()` / ACP `cancelPrompt`). */
+  public registerLiveInterruptHandler(
+    chatId: string,
+    runId: string | undefined,
+    handler: LiveInterruptHandler,
+  ): () => void {
+    const execution = this.findExecution(chatId);
+    if (!execution || execution.status !== 'running' || execution.cancelled) return () => {};
+    if (runId && execution.runId !== runId) return () => {};
+    execution.liveInterruptHandler = handler;
+    return () => {
+      if (execution.liveInterruptHandler === handler) {
+        execution.liveInterruptHandler = undefined;
+      }
+    };
+  }
+
+  /**
+   * Reconcile a live steer receipt once the provider confirms acceptance,
+   * refuses it, or cancels it. Mirrors T3 Code's `steer.updated` lifecycle.
+   */
+  public confirmLiveSteer(
+    chatId: string,
+    runId: string | undefined,
+    steeringId: string,
+    status: 'completed' | 'declined' | 'cancelled',
+    onTrace?: (trace: any) => void,
+  ): void {
+    const execution = this.findExecution(chatId);
+    if (!execution || (runId && execution.runId !== runId)) return;
+    execution.steerReceipts ??= new Map();
+    const previous = execution.steerReceipts.get(steeringId);
+    if (previous === 'completed' || previous === 'cancelled') return;
+    const message = execution.steeringQueue.find(item => item.id === steeringId);
+    execution.steerReceipts.set(steeringId, status);
+    if (message) message.liveDispatched = false;
+    // The item echo can arrive well before the turn/steer RPC reply.
+    if (execution.inFlightSteerIds?.delete(steeringId) && execution.inFlightSteerIds.size === 0 &&
+        execution.status === 'running' && execution.phase === 'steering') {
+      execution.phase = 'running';
+    }
+    if (status === 'completed') {
+      execution.steeringQueue = execution.steeringQueue.filter(item => item.id !== steeringId);
+      if (message) {
+        const timestamp = Date.now();
+        const turnId = message.metadata?.turnId || `steering-turn-${message.id}`;
+        const receipt = {
+          text: message.text,
+          steeringId: message.id,
+          steeringIds: [message.id],
+          steeringMessages: [{ id: message.id, text: message.text }],
+          attachments: message.metadata?.attachments || [],
+          turnId,
+          admissionId: turnId,
+          source: 'human',
+          steeringSource: 'human',
+          steeringSources: ['human'],
+          deliveryState: 'applied',
+          _autonomyProxy: false,
+          timestamp,
+        };
+        const receivedEvent = { ...receipt, type: 'steering_received', id: `steering-batch-${message.id}` };
+        const appliedEvent = { ...receipt, type: 'steering_applied' };
+        if (onTrace) {
+          onTrace(receivedEvent);
+          onTrace(appliedEvent);
+        } else {
+          this.appendTrace(execution, receivedEvent);
+          this.appendTrace(execution, appliedEvent);
+        }
+      }
+      this.notifyTraceWaiters(execution.chatId);
+      return;
+    }
+    if (status === 'cancelled') {
+      execution.steeringQueue = execution.steeringQueue.filter(item => item.id !== steeringId);
+      this.notifyTraceWaiters(execution.chatId);
+      return;
+    }
+    // Declined mid-flight: if run already exited, promote to follow-up queue.
+    if (status === 'declined' && message && execution.status === 'running' && previous !== 'declined') {
+      this.appendTrace(execution, {
+        type: 'steering_queued', deliveryState: 'queued', steerMode: 'queued',
+        text: message.text, steeringId, steeringIds: [steeringId],
+        ownerChatId: execution.chatId, runId: execution.runId,
+        turnId: execution.activeTurnId || execution.runId, timestamp: message.createdAt,
+      });
+    }
+    if (status === 'declined' && message && execution.status !== 'running') {
+      execution.steeringQueue = execution.steeringQueue.filter(item => item.id !== steeringId);
+      this.queueUserFollowUp(
+        execution.chatId,
+        message.text,
+        message.metadata?.attachments || [],
+        `steering-turn-${message.id}`,
+        message.createdAt,
+        undefined,
+        [{ id: message.id, text: message.text, attachments: message.metadata?.attachments || [], createdAt: message.createdAt }],
+      );
+    }
+  }
+
+  /** Fold steers that arrived before the opening prompt into the initial turn. */
+  public consumeStartupSteering(chatId: string, runId?: string): SteeringMessage[] {
+    const execution = this.findExecution(chatId);
+    if (!execution || (runId && execution.runId !== runId)) return [];
+    const human = execution.steeringQueue.filter(item => item.metadata?._autonomyProxy !== true);
+    if (human.length === 0) return [];
+    const ids = new Set(human.map(item => item.id));
+    execution.steeringQueue = execution.steeringQueue.filter(item => !ids.has(item.id));
+    for (const item of human) execution.steerReceipts?.set(item.id, 'accepted');
+    return human;
+  }
+
+  public setExecutionPhase(chatId: string, phase: ExecutionPhase, waitingReason?: string, runId?: string): void {
+    const execution = this.findExecution(chatId);
+    if (!execution || execution.status !== 'running' || (runId && execution.runId !== runId)) return;
+    if (execution.cancelled || (execution.phase === 'stopping' && phase !== 'stopping')) return;
+    if (execution.phase === phase && execution.waitingReason === waitingReason) return;
+    execution.phase = phase;
+    execution.waitingReason = waitingReason;
+    this.notifyTraceWaiters(execution.chatId);
+  }
+
+  public isExecutionStarting(chatId: string): boolean {
+    const execution = this.executions.get(chatId);
+    if (!execution || execution.status !== 'running') return false;
+    return execution.phase === 'preparing' || execution.phase === 'starting' || !execution.liveSteerHandler;
   }
 
   /**
@@ -2760,6 +3543,7 @@ class AgentRegistry {
    */
   public compactChat(chatId: string, rawSettings?: unknown, fallback?: ManualCompactionFallback,
     expectedRunId?: string, historyRunId?: string): Promise<ManualCompactionResult> {
+    if (isRewinding(chatId)) return Promise.resolve({ status: 'cancelled' });
     const execution = this.executions.get(chatId);
     const direct = getDirectCompactionRun(chatId);
     const agentRun = execution?.status === 'running' ? {
@@ -2774,11 +3558,12 @@ class AgentRegistry {
     return requestManualCompaction(chatId, run, async () => {
       if (direct) await direct.finished;
       if (execution && !execution.settled) await execution.promise.catch(() => undefined);
-      const fabric = await getContextFabricForChat(chatId);
-      const savedTask = await taskStore.getTask(chatId);
+      const scope = await loadConversationScope(chatId);
+      const fabric = await getContextFabricForChat(scope);
+      const savedTask = scope === chatId ? await taskStore.getTask(chatId) : null;
       const readInstructions = await openPinnedChatInstructions(chatId, undefined, true);
       let receipt: ManualCompactionResult = { status: 'failed', error: 'No context measurement was available.' };
-      await compactSavedWorkingContext(chatId, async checkpoint => {
+      await compactSavedWorkingContext(scope, async checkpoint => {
         const owner = run?.runId || historyRunId || checkpoint.runId;
         const traceOwner = (!direct || (agentRun && run === agentRun)) && execution && (!owner || owner === execution.runId) ? execution : undefined;
         if (!checkpoint.fixedContext || !checkpoint.calibration) {
@@ -2790,7 +3575,7 @@ class AgentRegistry {
           }
         }
         const result = await compactContextAtBoundary({
-          chatId, runId: owner, kind: checkpoint.kind === 'gemini' ? 'gemini' : 'provider',
+          chatId: scope, ownerChatId: chatId, runId: owner, kind: checkpoint.kind === 'gemini' ? 'gemini' : 'provider',
           contents: checkpoint.contents,
           savedFixedContext: checkpoint.fixedContext,
           pinnedInstructions: pinnedInstructionUsage(readInstructions()),
@@ -2814,6 +3599,17 @@ class AgentRegistry {
     }, rawSettings);
   }
 
+  private resolveRun(chatId: string, current: AgentExecution | undefined, requested: string) {
+    if (!requested || current?.runId === requested) return current;
+    return this.getArchivedExecution(chatId, requested);
+  }
+
+  /** Stop and admission decisions require run identity, never a transcript replay. */
+  public getRunSummary(chatId: string, requestedRunId?: string) {
+    const execution = this.resolveRun(chatId, this.executions.get(chatId), String(requestedRunId || '').trim());
+    return { status: execution?.status ?? 'idle' as const, runId: execution?.runId };
+  }
+
   public getActiveRunId(chatId: string): string | undefined {
     const execution = this.executions.get(chatId);
     return execution?.status === 'running' ? execution.runId : undefined;
@@ -2824,15 +3620,26 @@ class AgentRegistry {
     return execution?.status === 'running';
   }
 
-  /** Wait briefly for a stopped run's cleanup before admitting its successor. */
-  public async waitForStoppedRunToSettle(chatId: string, timeoutMs = 5000): Promise<boolean> {
+  /** Wait briefly for a stopped run's cleanup before admitting its successor (event-driven, 2s default). */
+  public async waitForStoppedRunToSettle(chatId: string, timeoutMs = STOP_SETTLE_TIMEOUT_MS): Promise<boolean> {
     const execution = this.executions.get(chatId);
     if (!execution || execution.settled) return true;
     if (execution.status === 'running') return false;
-    await Promise.race([
-      execution.promise.catch(() => undefined),
-      new Promise(resolve => setTimeout(resolve, Math.max(1, timeoutMs))),
-    ]);
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    let resolveSettled!: () => void;
+    const settledSignal = new Promise<void>(resolve => { resolveSettled = resolve; });
+    execution.settledWaiters ??= new Set();
+    execution.settledWaiters.add(resolveSettled);
+    try {
+      if (execution.settled) return true;
+      await Promise.race([
+        settledSignal,
+        new Promise<void>(resolve => { deadline = setTimeout(resolve, Math.max(1, timeoutMs)); deadline.unref?.(); }),
+      ]);
+    } finally {
+      clearTimeout(deadline);
+      execution.settledWaiters.delete(resolveSettled);
+    }
     return execution.settled;
   }
 
@@ -2947,12 +3754,34 @@ class AgentRegistry {
   private queueSnapshotClock = 0;
 
   public getQueuedFollowUpSnapshot(chatId: string) {
-    const items = this.getQueuedFollowUps(chatId);
+    this.ensureQueueState();
+    // Enqueue, prioritization and handoff can mutate the array in place.
+    // Edits to an individual queued request replace its record.
+    const queue = this.userFollowUpQueues.get(chatId);
+    const cached = queue && queueSnapshots.get(queue);
+    let items: QueuedUserFollowUpSummary[];
+    if (queue && cached && cached.order.length === queue.length &&
+        queue.every((item, index) => item === cached.order[index])) {
+      items = cached.items;
+    } else {
+      items = queue?.length ? this.getQueuedFollowUps(chatId) : [];
+      if (queue?.length) queueSnapshots.set(queue, { order: queue.slice(), items });
+    }
+    const hold = this.queueHeldChats.get(chatId);
+    const retryAt = this.queueRetryAt.get(chatId);
+    // Response ordering still advances independently of payload reuse.
     this.queueSnapshotClock = Math.max(Date.now() * 1000, (this.queueSnapshotClock || 0) + 1);
-    return { items, queueRevision: this.queueSnapshotClock };
+    return {
+      items,
+      queueRevision: this.queueSnapshotClock,
+      queueHeld: hold?.held === true,
+      ...(hold?.held && hold.reason ? { queueHeldReason: hold.reason } : {}),
+      ...(retryAt ? { queueRetryAt: retryAt } : {}),
+    };
   }
 
   public getQueuedFollowUps(chatId: string): QueuedUserFollowUpSummary[] {
+    this.ensureQueueState();
     return (this.userFollowUpQueues.get(chatId) || []).map(item => ({
       id: item.id,
       runId: item.runId,
@@ -2969,6 +3798,9 @@ class AgentRegistry {
           : undefined,
         size: attachment.size,
       })),
+      lane: item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message'),
+      ...(item.queuePosition !== undefined ? { queuePosition: item.queuePosition } : {}),
+      ...(item.steerWhenReadyRunId ? { steerWhenReadyRunId: item.steerWhenReadyRunId } : {}),
       ...(item.steeringMessages?.length ? { steeringIds: item.steeringMessages.map(message => message.id) } : {}),
       ...(item.runtimeOverride ? {
         modelSelection: `${ item.runtimeOverride.selectedModelProvider }:${ item.runtimeOverride.selectedModelName }`,
@@ -2987,6 +3819,7 @@ class AgentRegistry {
     steeringMessages?: QueuedUserFollowUp['steeringMessages'],
     desktopAdmissionEpoch?: number,
     permissionMode?: ChatPermissionMode,
+    lane?: QueueLane,
   ): {
     accepted: boolean;
     status: 'queued' | 'starting' | 'not_found' | 'queue_full' | 'cancelled';
@@ -2994,6 +3827,8 @@ class AgentRegistry {
     handoffPending?: boolean;
     message: string;
   } {
+    this.ensureQueueState();
+    if (isRewinding(chatId)) return { accepted: false, status: 'cancelled', message: 'This chat is being rewound.' };
     this.cancelledFollowUpAdmissions ??= new Map();
     if (requestedId && this.hasCancelledFollowUp(chatId, requestedId)) {
       return { accepted: false, status: 'cancelled', message: 'This queued admission was cancelled.' };
@@ -3012,10 +3847,6 @@ class AgentRegistry {
         accepted: true,
         status: receiptStillQueued ? 'queued' : 'starting',
         item: priorReceipt,
-        // An idempotent retry can arrive after the original queue response was
-        // lost and after the item was promoted out of the visible queue. Tell
-        // the renderer to attach even when that run has already completed; a
-        // cursor -1 poll then recovers its full durable transcript.
         handoffPending: (!receiptStillQueued && receiptRunIsCurrent) || Boolean(
           currentExecution &&
           receiptStillQueued && currentExecution.status !== 'running'
@@ -3028,7 +3859,8 @@ class AgentRegistry {
       return { accepted: false, status: 'cancelled', message: 'This queued request was stopped when the app window closed.' };
     }
     const execution = this.executions.get(chatId);
-    if (!execution) {
+    const hasExistingQueue = Boolean(this.userFollowUpQueues.get(chatId)?.length);
+    if (!execution && !hasExistingQueue) {
       return { accepted: false, status: 'not_found', message: 'No agent run exists for this chat.' };
     }
     const queue = this.userFollowUpQueues.get(chatId) || [];
@@ -3038,18 +3870,17 @@ class AgentRegistry {
       const item = this.getQueuedFollowUps(chatId).find(entry => entry.id === duplicate.id);
       return { accepted: true, status: 'queued', item, message: 'Follow-up was already queued.' };
     }
-    // Already-admitted steering needs one handoff slot even if ordinary
-    // follow-ups filled their queue while the current response was ending.
     if (queue.length >= MAX_USER_FOLLOW_UP_QUEUE && !steeringMessages?.length) {
       return { accepted: false, status: 'queue_full', message: 'The follow-up queue is full.' };
     }
 
+    const resolvedLane: QueueLane = lane ?? (steeringMessages?.length ? 'steering_handoff' : 'message');
+    const maxLanePos = queue
+      .filter(entry => (entry.lane ?? (entry.steeringMessages?.length ? 'steering_handoff' : 'message')) === resolvedLane)
+      .reduce((max, entry) => Math.max(max, entry.queuePosition ?? -1), -1);
+
     const item: QueuedUserFollowUp = {
       id,
-      // When the renderer already committed an optimistic user boundary, its
-      // requested ID is also the successor run identity. The eventual server
-      // user_action then upserts that same bubble instead of creating a second
-      // copy or making the query disappear while shutdown finishes.
       runId: requestedId || `queued_${randomUUID()}`,
       chatId,
       prompt: String(prompt || '').trim(),
@@ -3057,18 +3888,16 @@ class AgentRegistry {
       createdAt: Number.isFinite(requestedCreatedAt) && Number(requestedCreatedAt) > 0
         ? Number(requestedCreatedAt)
         : Date.now(),
+      lane: resolvedLane,
+      queuePosition: maxLanePos + 1,
       ...(runtimeOverride ? { runtimeOverride } : {}),
       ...(steeringMessages ? { steeringMessages } : {}),
       ...(permissionMode ? { permissionMode } : {}),
     };
-    queue.push(item);
-    // Network completion order is not user intent. Preserve the client-side
-    // admission sequence across concurrent repeated sends.
-    // A correction already accepted by the active run goes before ordinary
-    // queued tasks. Equal timestamps retain their original admission order.
-    queue.sort((left, right) => Number(Boolean(right.steeringMessages?.length)) -
-      Number(Boolean(left.steeringMessages?.length)) || left.createdAt - right.createdAt);
-    this.userFollowUpQueues.set(chatId, queue);
+    const nextQueue = orderQueuedFollowUps([...queue, item]);
+    normalizeQueueLanePositions(nextQueue);
+    this.userFollowUpQueues.set(chatId, nextQueue);
+    this.persistQueueState();
     this.notifyTraceWaiters(chatId);
 
     const summary = this.getQueuedFollowUps(chatId).find(entry => entry.id === id);
@@ -3078,13 +3907,19 @@ class AgentRegistry {
       while (receipts.size > 200) receipts.delete(receipts.keys().next().value!);
       this.userFollowUpReceipts.set(chatId, receipts);
     }
-    if (execution.settled) queueMicrotask(() => void this.startNextQueuedWork(chatId));
+    const isHeld = this.queueHeldChats.get(chatId)?.held === true;
+    const readyToStart = (!execution || execution.settled) && !isHeld;
+    if (readyToStart) queueMicrotask(() => void this.startNextQueuedWork(chatId));
     return {
       accepted: true,
-      status: execution.settled ? 'starting' : 'queued',
+      status: readyToStart ? 'starting' : 'queued',
       item: summary,
-      handoffPending: execution.status !== 'running' || execution.cancelled,
-      message: execution.settled ? 'Follow-up is starting.' : 'Follow-up queued after the active run.',
+      handoffPending: Boolean(execution && (execution.status !== 'running' || execution.cancelled)),
+      message: readyToStart
+        ? 'Follow-up is starting.'
+        : isHeld
+          ? 'Follow-up added to the paused queue.'
+          : 'Follow-up queued after the active run.',
     };
   }
 
@@ -3102,6 +3937,8 @@ class AgentRegistry {
     const execution = this.executions.get(chatId);
     const matches = (value: string) => normalizeAdmissionId(value) === admissionId;
     const pendingSteering = execution?.steeringQueue.some(item => matches(item.id));
+    // Codex cannot retract an individual message after turn/steer is sent.
+    if (execution?.steeringQueue.some(item => item.liveDispatched && matches(item.id))) return false;
     const pendingFollowUp = queue.some(item => item.steeringMessages?.length
       ? item.steeringMessages.some(message => matches(message.id)) : matches(item.id));
     // Removing pending work is not permission to stop an already admitted run.
@@ -3129,52 +3966,205 @@ class AgentRegistry {
         createdAt: remaining[0].createdAt || item.createdAt,
       }];
     });
-    if (next.length > 0) this.userFollowUpQueues.set(chatId, next);
-    else this.userFollowUpQueues.delete(chatId);
+    if (next.length > 0) {
+      normalizeQueueLanePositions(next);
+      this.userFollowUpQueues.set(chatId, next);
+    } else {
+      this.userFollowUpQueues.delete(chatId);
+      this.clearQueueRetry(chatId);
+    }
     if (execution) {
       execution.steeringQueue = execution.steeringQueue.filter(item => !matches(item.id));
+      execution.steerReceipts?.set(admissionId, 'cancelled');
       this.appendTrace(execution, {
         id: `queue-cancelled:${chatId}:${admissionId}`,
         type: 'steering_cancelled', admissionId, steeringId: admissionId,
         steeringIds: [admissionId, id], ownerChatId: chatId, timestamp: Date.now(),
       });
     }
+    this.persistQueueState();
     this.notifyTraceWaiters(chatId);
     return true;
   }
 
   public prioritizeQueuedFollowUp(chatId: string, id: string): boolean {
+    this.ensureQueueState();
     const queue = this.userFollowUpQueues.get(chatId);
     if (!queue) return false;
     const index = queue.findIndex(item => item.id === id);
     if (index < 0) return false;
     if (index > 0) {
       const [item] = queue.splice(index, 1);
-      queue.unshift(item);
+      const lane: QueueLane = item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message');
+      const locked = lane === 'message'
+        ? queue.filter(entry => (entry.lane ?? (entry.steeringMessages?.length ? 'steering_handoff' : 'message')) !== 'message')
+        : [];
+      const rest = lane === 'message'
+        ? queue.filter(entry => (entry.lane ?? (entry.steeringMessages?.length ? 'steering_handoff' : 'message')) === 'message')
+        : queue;
+      const reordered = [...locked, item, ...rest];
+      normalizeQueueLanePositions(reordered);
+      this.userFollowUpQueues.set(chatId, reordered);
+      this.persistQueueState();
       this.notifyTraceWaiters(chatId);
     }
     const execution = this.executions.get(chatId);
-    if (!execution || execution.settled) queueMicrotask(() => void this.startNextQueuedWork(chatId));
+    if ((!execution || execution.settled) && !this.queueHeldChats.get(chatId)?.held) {
+      this.clearQueueRetry(chatId);
+      queueMicrotask(() => void this.startNextQueuedWork(chatId));
+    }
     return true;
   }
 
-  /** Transfer ownership atomically; never remove a message before admission. */
+  /**
+   * Reorder a user-lane queued follow-up before `beforeId` (or to the end when
+   * `beforeId` is null). Automatic/steering handoff lanes remain protected.
+   */
+  public reorderQueuedFollowUp(chatId: string, id: string, beforeId: string | null): boolean {
+    this.ensureQueueState();
+    const queue = this.userFollowUpQueues.get(chatId);
+    if (!queue?.length) return false;
+    const moving = queue.find(item => item.id === id);
+    if (!moving) return false;
+    const movingLane: QueueLane = moving.lane ?? (moving.steeringMessages?.length ? 'steering_handoff' : 'message');
+    if (movingLane !== 'message') return false;
+
+    const lockedPrefix = queue.filter(item => (item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message')) !== 'message');
+    const messageLane = queue.filter(item => (item.lane ?? (item.steeringMessages?.length ? 'steering_handoff' : 'message')) === 'message');
+    const withoutMoving = messageLane.filter(item => item.id !== id);
+    const targetIdx = beforeId === null
+      ? withoutMoving.length
+      : withoutMoving.findIndex(item => item.id === beforeId);
+    if (targetIdx < 0) return false;
+    withoutMoving.splice(targetIdx, 0, moving);
+    const reordered = [...lockedPrefix, ...withoutMoving];
+    normalizeQueueLanePositions(reordered);
+    this.userFollowUpQueues.set(chatId, reordered);
+    this.persistQueueState();
+    this.notifyTraceWaiters(chatId);
+    return true;
+  }
+
+  /**
+   * Edit a queued follow-up's prompt, attachments, permission mode, or model
+   * override in place without losing its queue position or idempotency ID.
+   */
+  public editQueuedFollowUp(
+    chatId: string,
+    id: string,
+    patch: {
+      prompt?: string;
+      mediaAttachments?: any[];
+      permissionMode?: ChatPermissionMode;
+      runtimeOverride?: QueuedUserFollowUp['runtimeOverride'];
+    },
+  ): boolean {
+    this.ensureQueueState();
+    const queue = this.userFollowUpQueues.get(chatId);
+    if (!queue?.length) return false;
+    const index = queue.findIndex(item => item.id === id);
+    if (index < 0) return false;
+    const current = queue[index];
+    const currentLane: QueueLane = current.lane ?? (current.steeringMessages?.length ? 'steering_handoff' : 'message');
+    if (currentLane === 'steering_handoff' || currentLane === 'automatic') return false;
+
+    const nextPrompt = patch.prompt !== undefined ? String(patch.prompt).trim() : current.prompt;
+    const nextMedia = patch.mediaAttachments !== undefined ? [...patch.mediaAttachments] : current.mediaAttachments;
+    if (!nextPrompt && nextMedia.length === 0) return false;
+
+    // A slash command must run as its own turn; clear any parked steer flag.
+    const isSlash = nextPrompt.startsWith('/');
+    const updated: QueuedUserFollowUp = {
+      ...current,
+      prompt: nextPrompt,
+      mediaAttachments: nextMedia,
+      ...(patch.permissionMode !== undefined ? { permissionMode: patch.permissionMode } : {}),
+      ...(patch.runtimeOverride !== undefined ? { runtimeOverride: patch.runtimeOverride } : {}),
+      ...(isSlash ? { steerWhenReadyRunId: undefined } : {}),
+    };
+    const nextQueue = queue.slice();
+    nextQueue[index] = updated;
+    this.userFollowUpQueues.set(chatId, nextQueue);
+    this.persistQueueState();
+    this.notifyTraceWaiters(chatId);
+    return true;
+  }
+
+  public setQueueHeld(chatId: string, held: boolean, reason?: string): void {
+    this.ensureQueueState();
+    if (held) {
+      this.clearQueueRetry(chatId);
+      this.queueHeldChats.set(chatId, { held: true, ...(reason ? { reason } : {}), updatedAt: Date.now() });
+    } else {
+      this.queueHeldChats.delete(chatId);
+      this.clearQueueRetry(chatId);
+    }
+    this.persistQueueState();
+    this.notifyTraceWaiters(chatId);
+    if (!held) {
+      const execution = this.executions.get(chatId);
+      if ((!execution || execution.settled) && this.userFollowUpQueues.get(chatId)?.length) {
+        queueMicrotask(() => void this.startNextQueuedWork(chatId));
+      }
+    }
+  }
+
+  public isQueueHeld(chatId: string): boolean {
+    this.ensureQueueState();
+    return this.queueHeldChats.get(chatId)?.held === true;
+  }
+
+  /** Explicitly start a specific queued item when idle/held (mirrors T3's queued-run.start). */
+  public startQueuedFollowUpNow(chatId: string, id?: string): boolean {
+    this.ensureQueueState();
+    const execution = this.executions.get(chatId);
+    if (execution && (execution.status === 'running' || !execution.settled)) return false;
+    if (id && !this.prioritizeQueuedFollowUp(chatId, id)) return false;
+    this.setQueueHeld(chatId, false);
+    this.clearQueueRetry(chatId);
+    queueMicrotask(() => void this.startNextQueuedWork(chatId));
+    return true;
+  }
+
+  /** Transfer ownership atomically; park with steerWhenReadyRunId if the turn is still starting. */
   public steerQueuedFollowUp(chatId: string, id: string): boolean {
+    this.ensureQueueState();
     if (this.hasCancelledFollowUp(chatId, id)) return false;
     if (this.hasAcceptedSteering(chatId, id)) return true;
     const queue = this.userFollowUpQueues.get(chatId) || [];
     const item = queue.find(entry => entry.id === id);
     if (!item) return Boolean(this.userFollowUpReceipts.get(chatId)?.has(id));
+    // Slash commands run as separate turns (same policy as T3 Code).
+    if (String(item.prompt || '').trim().startsWith('/')) {
+      return this.prioritizeQueuedFollowUp(chatId, id);
+    }
     const execution = this.executions.get(chatId);
     if (!execution || execution.status !== 'running' || execution.settled || execution.completedAt) {
+      this.setQueueHeld(chatId, false);
       return this.prioritizeQueuedFollowUp(chatId, id);
+    }
+    // If the turn is still preparing/starting before its live handler attaches,
+    // mark steerWhenReadyRunId so it's immediately flushed/folded when ready.
+    if (execution.phase === 'preparing' || execution.phase === 'starting') {
+      const nextQueue = queue.map(entry =>
+        entry.id === id ? { ...entry, steerWhenReadyRunId: execution.runId } : entry,
+      );
+      this.userFollowUpQueues.set(chatId, nextQueue);
+      this.persistQueueState();
+      this.notifyTraceWaiters(chatId);
     }
     if (!this.addSteeringMessage(chatId,
       item.prompt || 'Please review the attached files.', id,
       { createdAt: item.createdAt, attachments: item.mediaAttachments }, execution.runId)) return false;
     const remaining = queue.filter(entry => entry.id !== id);
-    if (remaining.length) this.userFollowUpQueues.set(chatId, remaining);
-    else this.userFollowUpQueues.delete(chatId);
+    if (remaining.length) {
+      normalizeQueueLanePositions(remaining);
+      this.userFollowUpQueues.set(chatId, remaining);
+    } else {
+      this.userFollowUpQueues.delete(chatId);
+      this.clearQueueRetry(chatId);
+    }
+    this.persistQueueState();
     this.notifyTraceWaiters(chatId);
     return true;
   }
@@ -3194,12 +4184,20 @@ class AgentRegistry {
         for (const id of ids) this.removeQueuedFollowUp(chatId, id);
       }
     }
-    if (retained.length > 0) this.userFollowUpQueues.set(chatId, retained);
-    else this.userFollowUpQueues.delete(chatId);
+    if (retained.length > 0) {
+      normalizeQueueLanePositions(retained);
+      this.userFollowUpQueues.set(chatId, retained);
+    } else {
+      this.userFollowUpQueues.delete(chatId);
+      this.clearQueueRetry(chatId);
+    }
+    this.persistQueueState();
     return count;
   }
 
   private async startNextQueuedWork(chatId: string): Promise<void> {
+    this.ensureQueueState();
+    if (this.queueHeldChats.get(chatId)?.held) return;
     const current = this.executions.get(chatId);
     if (current && (current.status === 'running' || !current.settled)) return;
     const compaction = getManualCompactionJob(chatId);
@@ -3208,10 +4206,15 @@ class AgentRegistry {
       return this.startNextQueuedWork(chatId);
     }
     const queue = this.userFollowUpQueues.get(chatId);
-    const next = queue?.[0];
+    if (!queue?.length) {
+      this.clearQueueRetry(chatId);
+      await this.startNextProxyTask(chatId);
+      return;
+    }
+    const ordered = orderQueuedFollowUps(queue);
+    const next = ordered[0];
     if (next) {
       const runtimeSettings = next.runtimeOverride?.runtimeSettings
-        || current?.launchSpec.runtimeSettings
         || buildScopedRuntimeSettings();
       const history = current ? [...current.launchSpec.history] : [];
       if (current) {
@@ -3266,13 +4269,22 @@ class AgentRegistry {
         true,
       );
       if (result.status === 'started') {
-        queue!.shift();
-        if (queue!.length === 0) this.userFollowUpQueues.delete(chatId);
+        const remaining = (this.userFollowUpQueues.get(chatId) || []).filter(entry => entry.id !== next.id);
+        if (remaining.length === 0) this.userFollowUpQueues.delete(chatId);
+        else {
+          normalizeQueueLanePositions(remaining);
+          this.userFollowUpQueues.set(chatId, remaining);
+        }
+        this.clearQueueRetry(chatId);
+        this.persistQueueState();
         this.notifyTraceWaiters(chatId);
         return;
       }
 
       console.warn(`[AgentRegistry] Queued follow-up could not start for ${chatId.substring(0, 8)}...: ${result.message}`);
+      if (result.status === 'no_keys' || result.status === 'already_running') {
+        this.scheduleQueueRetry(chatId);
+      }
       return;
     }
 
@@ -3298,6 +4310,7 @@ class AgentRegistry {
     tasks: ProxyTaskInput[],
     supersedesTaskId?: string,
   ): { accepted: boolean; status: 'pending' | 'starting' | 'failed'; id: string; error?: string } {
+    if (isRewinding(chatId)) return { accepted: false, status: 'failed', id: '', error: 'This chat is being rewound.' };
     let task;
     try {
       [task] = enqueueProxyTasks(chatId, tasks, supersedesTaskId);
@@ -3528,6 +4541,12 @@ class AgentRegistry {
     chatId: string;
     runId: string;
     status: string;
+    phase: ExecutionPhase;
+    waitingReason?: string;
+    pendingSteerCount: number;
+    queueHeld: boolean;
+    traceRevision: number;
+    settling: boolean;
     startedAt: number;
     traceCount: number;
     traceCounter: number;
@@ -3539,6 +4558,7 @@ class AgentRegistry {
     steeringQueueLength: number;
     completedAt?: number;
   }> {
+    this.ensureQueueState();
     const now = Date.now();
     return Array.from(this.executions.entries())
       .filter(([_, e]) => e.status === 'running' || (now - (e.completedAt || now)) < 300_000) // Show running + recently completed (5 min)
@@ -3546,6 +4566,12 @@ class AgentRegistry {
         chatId,
         runId: e.runId,
         status: e.status,
+        phase: e.status !== 'running' ? (e.settled ? 'idle' : e.phase === 'stopping' ? 'stopping' : 'settling') : (e.phase || 'running'),
+        ...(e.waitingReason ? { waitingReason: e.waitingReason } : {}),
+        pendingSteerCount: e.status === 'running' ? e.steeringQueue.length : 0,
+        queueHeld: this.queueHeldChats.get(chatId)?.held === true,
+        traceRevision: this.getTraceChangeVersion(chatId),
+        settling: e.status !== 'running' && !e.settled,
         startedAt: e.startedAt,
         traceCount: e.traceBuffer.length,
         traceCounter: e.traceCounter,
@@ -3565,7 +4591,8 @@ class AgentRegistry {
       if (execution.status !== 'running') continue;
       const context = execution.launchSpec.pinnedContext;
       if (context?.selectedModelProvider === 'codex' || execution.keyLeaseId === 'codex') {
-        if (execution.effectiveModel) models.add(execution.effectiveModel);
+        const model = execution.effectiveModel || context?.selectedModelName;
+        if (typeof model === 'string' && model) models.add(model);
       }
       const proxyModel = parseModelEntryKey(String(context?.autonomy?.proxyModelSelection || ''));
       if (context?.autonomy?.enabled && !context.autonomy.paused && proxyModel?.provider === 'codex') models.add(proxyModel.modelId);
@@ -3624,6 +4651,7 @@ class AgentRegistry {
           const pendingWake = this.traceWakeTimers.get(chatId);
           if (pendingWake) clearTimeout(pendingWake);
           this.traceWakeTimers.delete(chatId);
+          this.lastTraceWakeAt?.delete(chatId);
           this.traceChangeVersions?.delete(chatId);
           cleaned++;
           cleanedProjectIds.add(chatId);
@@ -3644,6 +4672,7 @@ class AgentRegistry {
       const pendingWake = this.traceWakeTimers.get(chatId);
       if (pendingWake) clearTimeout(pendingWake);
       this.traceWakeTimers.delete(chatId);
+      this.lastTraceWakeAt?.delete(chatId);
       this.traceChangeVersions?.delete(chatId);
       cleaned++;
       cleanedProjectIds.add(chatId);
@@ -3702,6 +4731,10 @@ class AgentRegistry {
       }
     }
     if (!options.keepScheduled && !options.keepChannels) {
+      for (const timer of this.queueRetryTimers?.values() || []) clearTimeout(timer);
+      this.queueRetryTimers?.clear();
+      this.queueRetryAt?.clear();
+      this.persistQueueState();
       recordTelemetry('provider.sessions.stopped_all', { interactionMode: 'agent', stoppedSessionCount });
     }
     return chatIds;
@@ -3710,7 +4743,11 @@ class AgentRegistry {
   public stopAll(): void {
     let stoppedSessionCount = 0;
     cancelAllSubAgents();
+    for (const timer of this.queueRetryTimers?.values() || []) clearTimeout(timer);
+    this.queueRetryTimers?.clear();
+    this.queueRetryAt?.clear();
     for (const chatId of this.userFollowUpQueues.keys()) this.clearQueuedFollowUps(chatId);
+    this.persistQueueState();
     this.pendingRunCancellations.clear();
     for (const [chatId, execution] of this.executions.entries()) {
       if (execution.status === 'running') {
@@ -3751,7 +4788,7 @@ export const agentRegistry =
   existingAgentRegistry &&
   typeof existingAgentRegistry.getQueuedFollowUps === 'function' &&
   typeof existingAgentRegistry.getLifecycleVersion === 'function' &&
-  existingAgentRegistry.getLifecycleVersion() === 4
+  existingAgentRegistry.getLifecycleVersion() === 6
     // Refresh methods on hot reload without replacing live queues, receipts,
     // cancellation flags, or the executions already held by other routes.
     ? Object.setPrototypeOf(existingAgentRegistry, AgentRegistry.prototype) as AgentRegistry

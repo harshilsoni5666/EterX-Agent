@@ -79,6 +79,12 @@ export interface ImportStatus {
   folders: string[];
   setup: ImportedSetupEntry[];
 }
+
+export interface ImportMonitor {
+  syncDue: boolean;
+  reports: ImportReport[];
+  activeJob?: ImportJob;
+}
 export interface ImportedSetupEntry {
   id: string;
   provider: ImportProvider;

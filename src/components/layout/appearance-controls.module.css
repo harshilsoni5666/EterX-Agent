@@ -547,7 +547,7 @@
   background: var(--appearance-active-fill);
 }
 
-:is(.folderButton, .action, .paletteOption, .contrastControl input, .iconMode, .glyphOption, .iconField > input, .autoColor, .colorSwatch, .iconReset, .iconSave):focus-visible {
+:is(.folderButton, .action, .paletteOption, .contrastControl input, .iconMode, .glyphOption, .iconField > input, .autoColor, .colorSwatch, .composerSwatch, .composerResetButton, .iconReset, .iconSave):focus-visible {
   outline: 2px solid var(--appearance-active);
   outline-offset: 2px;
 }
@@ -561,10 +561,154 @@
   .paletteGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+.composerColorPicker {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+}
+
+.composerColorRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.composerPreviewStage {
+  display: grid;
+  flex: none;
+  width: 50px;
+  height: 50px;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--settings-canvas);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.composerPreviewButton {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.composerPreviewSendIcon {
+  width: 20px;
+  height: 20px;
+}
+
+.composerPreviewStopIcon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2.5px;
+  background: currentColor;
+}
+
+.composerPreviewDivider {
+  flex: none;
+  width: 1px;
+  height: 28px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+
+.composerColorControls {
+  display: flex;
+  flex: 1 1 240px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composerDefaultButton {
+  height: 28px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  font-weight: 550;
+}
+
+.composerSwatch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--composer-swatch);
+  color: var(--composer-swatch-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent);
+  cursor: pointer;
+}
+
+.composerSwatch[aria-pressed='true'] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent),
+    0 0 0 2px var(--settings-surface),
+    0 0 0 3.5px var(--appearance-active);
+}
+
+.composerCustomColor {
+  width: 112px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 999px;
+}
+
+.composerCustomColor input[type='color'] {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.composerCustomColor input[type='color']::-webkit-color-swatch {
+  border-radius: 999px;
+}
+
+.composerCustomColor input[type='color']::-moz-color-swatch {
+  border-radius: 999px;
+}
+
+.composerResetButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  color: var(--appearance-muted);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.composerResetButton:hover {
+  background: var(--appearance-hover-fill);
+  color: var(--settings-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .composerPreviewButton,
+  .composerSwatch,
+  .composerResetButton {
+    transition: background-color 140ms ease-out, color 140ms ease-out, box-shadow 140ms ease-out;
+  }
+}
+
 @container appearance (max-width: 425px) {
   .folderRow {
     grid-template-columns: minmax(0, 1fr);
     gap: 9px;
+  }
+
+  .composerPreviewDivider {
+    display: none;
   }
 
   .iconEditorLayout { grid-template-columns: minmax(0, 1fr); gap: 12px; }

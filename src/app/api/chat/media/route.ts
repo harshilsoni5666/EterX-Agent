@@ -46,6 +46,9 @@ export async function GET(req: NextRequest) {
       if (!entry) return attachAgentApiSessionCookie(NextResponse.json({ error: 'Attachment unavailable' }, { status: 404 }), session);
       const url = new URL('/api/preview', req.url);
       url.searchParams.set('path', entry.path);
+      // A composer recall needs the original bytes, including for HTML
+      // files that normally receive the preview navigation bridge.
+      if (req.nextUrl.searchParams.get('download') === '1') url.searchParams.set('download', '1');
       const response = await getPreview(new NextRequest(url, { headers: req.headers, signal: req.signal }));
       return attachAgentApiSessionCookie(response, session);
     }

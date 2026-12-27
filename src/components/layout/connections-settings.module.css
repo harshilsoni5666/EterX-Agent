@@ -27,7 +27,8 @@
 .panel, .editor, .guide, .empty {
   margin: 0;
   padding: 0;
-  border-radius: 10px;
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
   background: var(--connection-surface);
   list-style: none;
 }
@@ -44,8 +45,8 @@
 .rowText strong { font-weight: 550; }
 .rowText span { color: var(--connection-muted); font-size: 11.5px; }
 .serviceGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); gap: 8px; margin-bottom: 24px; }
-.serviceCard { display: flex; text-align: left; align-items: center; gap: 9px; min-width: 0; padding: 9px; border-radius: 9px; background: var(--connection-surface); }
-.serviceCard:hover { background: var(--connection-hover); }
+.serviceCard { display: flex; text-align: left; align-items: center; gap: 9px; min-width: 0; padding: 10px; border: 1px solid var(--settings-border); border-radius: 10px; background: var(--connection-surface); transition: background-color 120ms ease-out, border-color 120ms ease-out; }
+.serviceCard:hover { background: var(--connection-hover); border-color: var(--settings-border-strong); }
 .serviceLogo { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 8px; background: #f7f7f7; display: grid; place-items: center; }
 .serviceLogo img { width: 20px; height: 20px; }
 .serviceBody { display: grid; flex: 1; min-width: 0; gap: 2px; }
@@ -59,7 +60,7 @@
 }
 .actions { margin-inline-start: auto; }
 .editorActions { justify-content: flex-end; margin-top: 12px; }
-.machine + .machine { margin-block-start: 4px; }
+.machine + .machine { border-top: 1px solid var(--settings-divider); }
 .badge {
   display: inline-flex;
   align-items: center;

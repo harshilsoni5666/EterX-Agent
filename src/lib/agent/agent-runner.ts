@@ -25,7 +25,7 @@ import { latestModelThinkingCapability } from './stored-model-metadata';
  */
 import { WORK_NOTE_POLICY } from './work-note';
 import { FINAL_ANSWER_POLICY } from './response-format';
-import { buildTelegramBotContext } from './telegram-bot-context';
+import { buildTelegramBotContext, buildTelegramDeliveryContext } from './telegram-bot-context';
 import { buildTelegramWorkNoteCue } from './telegram-bot-behavior';
 import { cleanText } from './gateways/telegram-presentation.cjs';
 import { buildToolAvailabilityPrompt } from './tool-availability-prompt';
@@ -54,13 +54,15 @@ import { normalizeRegistryToolArgs, validateRegistryToolArgs } from './tools/too
 import { DEFAULT_MAIN_AGENT_ALLOWED_CAPABILITIES, enforceToolCapability } from './tools/security/tool_policy';
 import { initializeChatWorkspace, resolveChatWorkspaceContext } from './workspace/runtime-context';
 import { managedWorkspaces } from './workspace/managed';
+import { beginTurnSnapshot } from './workspace/turn-snapshots';
 import { buildRuntimePlatformPrompt } from './runtime/platform-context';
 import { getRuntimeEnvironment } from './runtime/environment';
 import { AGENT_EXECUTION_POLICY } from './execution-operating-policy';
 import { createToolExecutionContext, isToolCancellationError } from './cancellation';
-import { canonicalizeToolDeclarations, mergeProviderUsageSnapshots, normalizeProviderCacheUsage, resolveProviderPromptCacheMode } from './provider-prompt-cache';
+import { canonicalizeToolDeclarations, mergeProviderUsageSnapshots, normalizeProviderCacheUsage, providerCacheKeyIndex, rememberProviderCacheRoute, resolveProviderPromptCacheMode } from './provider-prompt-cache';
 import { appendRuntimeContext, buildRuntimeContextSections, RUNTIME_CONTEXT_POLICY } from './runtime-prompt-context';
-import { getOrCreateAgentCache, handleAgentCacheNotFound } from './agent-cache';
+import { prepareGeminiPromptCache, handleAgentCacheNotFound, type GeminiPromptCache } from './agent-cache';
+import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import { sanitizeGeminiHistory } from './context-hot-path';
 import { toolResultCompactor } from './memory/tool-result-compactor';
 import { AskUserInbox } from './ask-user-inbox';
@@ -427,7 +429,7 @@ Workspace: ${resolveChatWorkspaceContext(config?.chatId || 'custom-agent-' + (co
 Declared tools: ${activeTools.length}. Their schemas are authoritative.
 Current date/time and per-run evidence are supplied with the latest request.`);
 
-    const activeNames = activeTools.map(tool => tool.name);
+    const activeNames = activeTools.map(tool => tool.name).sort();
     parts.push(buildToolAvailabilityPrompt(activeNames, true));
     const telegramContext = buildTelegramBotContext(config?.pinnedContext);
     if (telegramContext) parts.push(telegramContext);
@@ -515,10 +517,15 @@ Current date/time and per-run evidence are supplied with the latest request.`);
     const workspace = await initializeChatWorkspace(config.chatId || 'custom-agent-' + config.agentId, 'default',
       { ...config.pinnedContext, runLocation: config.runLocation || config.pinnedContext?.runLocation });
     const release = managedWorkspaces.acquireWorkspaceLease(workspace.workspacePath);
+    let finishSnapshot: Awaited<ReturnType<typeof beginTurnSnapshot>>;
     try {
+      if (config.chatId && config.pinnedContext?.captureTurnFiles && config.runtime !== 'agent_builder') {
+        finishSnapshot = await beginTurnSnapshot(config.chatId, config.pinnedContext.runId, workspace.workspacePath);
+      }
       yield* this.runInWorkspace(messages, { ...config, runLocation: workspace.runLocation,
         pinnedContext: { ...config.pinnedContext, workspacePath: workspace.workspacePath, runLocation: workspace.runLocation } });
     } finally {
+      await finishSnapshot?.();
       release();
       const { finishDesktopSession } = await import('./computer/desktop-session');
       const { finishPreviewAgentTurn } = await import('../preview/broker');
@@ -807,7 +814,8 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       ? apiKeyPool.leaseSpecificKey(sessionId, config.preferredGeminiApiKey, 'main_agent', keyCacheScope)
       : null);
     if (!config.apiKey && !lease) {
-      for (const key of scopedGeminiKeys) {
+      const start = providerCacheKeyIndex('gemini', keyCacheScope, scopedGeminiKeys);
+      for (const key of [...scopedGeminiKeys.slice(start), ...scopedGeminiKeys.slice(0, start)]) {
         lease = apiKeyPool.leaseSpecificKey(sessionId, key, 'main_agent', keyCacheScope);
         if (lease) break;
       }
@@ -835,21 +843,22 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       let funcDecls = this.buildFunctionDeclarations(currentRequest, isRuntimePlanMode(modeScope, config.pinnedContext.planMode === true));
       let resolvedToolSurfaceSignature = JSON.stringify(funcDecls);
       const runtimeNow = new Date();
-      const dynamicRunContextParts = [
-        '[SYSTEM-PROVIDED CURRENT RUNTIME CONTEXT]',
-        `Date/time: ${runtimeNow.toISOString()}`,
-        `Timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
-        `Workspace: ${String(resolveChatWorkspaceContext(config.chatId || 'custom-agent-' + config.agentId, 'default', config.pinnedContext).workspacePath)}`,
-        `Current host environment (supplied automatically; no setup call needed): ${JSON.stringify(getRuntimeEnvironment({
-          ...resolveChatWorkspaceContext(config.chatId || 'custom-agent-' + config.agentId, 'default', config.pinnedContext),
-          chatId: config.chatId || 'custom-agent-' + config.agentId,
-          terminalShell: config.pinnedContext?.terminalShell,
-        }))}`,
-      ];
+      const runtimeChatId = config.chatId || 'custom-agent-' + config.agentId;
+      const workspace = resolveChatWorkspaceContext(runtimeChatId, 'default', config.pinnedContext);
+      const { managedProcesses, ...host } = getRuntimeEnvironment({
+        ...workspace, chatId: runtimeChatId, terminalShell: config.pinnedContext?.terminalShell,
+      });
+      const runtimeSections: Record<string, string> = {
+        'run-context:time': `Date/time: ${runtimeNow.toISOString()}\nTimezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`,
+        'run-context:host': `Workspace: ${workspace.workspacePath}\nCurrent host environment (supplied automatically; no setup call needed): ${JSON.stringify(host)}`,
+        'run-context:processes': `Managed processes: ${JSON.stringify(managedProcesses)}`,
+        'run-context:preview': '',
+        'run-context:experience': '',
+      };
       const previewHint = previewTaskHint(currentRequest);
-      if (previewHint && funcDecls.some(tool => tool.name === 'preview_open')) dynamicRunContextParts.push(previewHint);
+      if (previewHint && funcDecls.some(tool => tool.name === 'preview_open')) runtimeSections['run-context:preview'] = previewHint;
       const resolvedModel = resolveGeminiRunnerModel(config);
-      dynamicRunContextParts.push(
+      runtimeSections['run-context:routes'] = [
         '--- LIVE EXTERNAL SERVICE ROUTES ---',
         getSearchRouteBrief({
           selectedModelProvider: 'gemini',
@@ -860,7 +869,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
         getVideoGenerationRouteBrief({ runtimeSettings: config.runtimeSettings }),
         'Use web_search, image_generator, or video_generator for the real task and treat the actual result as route evidence. Do not claim success without source-backed results or a validated local media artifact.',
         '--- END LIVE EXTERNAL SERVICE ROUTES ---',
-      );
+      ].join('\n');
       const explicitConversationScope = String(
         config.pinnedContext?.memoryScopeId || config.pinnedContext?.conversationScopeId || '',
       ).trim();
@@ -868,7 +877,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       // custom-agent implementation happens to answer the current turn. Using
       // an internal agent key here split the journal from the UI meter and made
       // switching agents inside one chat silently restart context pressure.
-      const compactionScopeId = String(config.chatId || explicitConversationScope || [
+      const compactionScopeId = String(config.pinnedContext?.conversationScopeId || config.chatId || explicitConversationScope || [
         'agent-runner',
         isBuilderRuntime ? 'builder' : 'custom',
         config.agentId,
@@ -884,7 +893,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
         currentRequest,
       );
       const hasHistoricalObjective = contextFabric.hasFactKind('objective');
-      if (!globalSessionManager.hasActiveSessionForChat(modeScope)) await globalSessionManager.loadForProject(modeScope);
+      if (!globalSessionManager.hasActiveSessionForChat(continuityScopeId)) await globalSessionManager.loadForProject(continuityScopeId);
       let requestMode: 'new' | 'continuation' = hasHistoricalObjective ? 'continuation' : 'new';
       if (hasHistoricalObjective) {
         const boundary = detectChatBoundaryFromHistory({
@@ -895,17 +904,17 @@ Current date/time and per-run evidence are supplied with the latest request.`);
         });
         if (!config.pinnedContext.planImplementation && boundary.decision === 'new_task' && boundary.shouldResetSession) {
           const events: AgentRunnerEvent[] = [];
-          await retireOpenPlan(modeScope, event => events.push(event)).catch(() => undefined);
+          await retireOpenPlan(continuityScopeId, event => events.push(event)).catch(() => undefined);
           for (const event of events) yield { ...event, agentName, timestamp: Date.now() };
-          clearPlanEngine(modeScope);
-          globalSessionManager.resetTaskStateForChat(modeScope);
+          clearPlanEngine(continuityScopeId);
+          globalSessionManager.resetTaskStateForChat(continuityScopeId);
           contextFabric.beginTaskBoundary('Custom-agent runtime confidently detected a new objective.');
           requestMode = 'new';
         }
       }
       if (config.pinnedContext.planImplementation) {
         const events: AgentRunnerEvent[] = [];
-        await beginRequestedImplementation(modeScope, config.pinnedContext.planImplementation, { ...config.pinnedContext, projectId: modeScope }, event => events.push(event));
+        await beginRequestedImplementation(continuityScopeId, config.pinnedContext.planImplementation, { ...config.pinnedContext, projectId: modeScope }, event => events.push(event));
         for (const event of events) yield { ...event, agentName, timestamp: Date.now() };
       }
       contextFabric.observeUserRequest(
@@ -929,7 +938,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
             selectedModel: { provider: 'gemini', modelId: resolvedModel },
             runtimeSettings: config.runtimeSettings || null,
           });
-          if (learnedContext) dynamicRunContextParts.push(learnedContext);
+          if (learnedContext) runtimeSections['run-context:experience'] = learnedContext;
         } catch { /* learned experience is advisory */ }
       }
 
@@ -956,16 +965,6 @@ Current date/time and per-run evidence are supplied with the latest request.`);
         parts: [{ text: m.content }],
         })),
       ]);
-      const currentUserTurnIndex = contents.map(turn => turn.role).lastIndexOf('user');
-      if (currentUserTurnIndex >= 0 && !workingCheckpoint.currentRequestIncluded) {
-        contents[currentUserTurnIndex] = {
-          ...contents[currentUserTurnIndex],
-          parts: [
-            ...(contents[currentUserTurnIndex].parts || []),
-            { text: `${dynamicRunContextParts.join('\n')}\n[END CURRENT RUNTIME CONTEXT]` },
-          ],
-        };
-      }
 
       yield {
         type: 'status',
@@ -979,6 +978,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       let totalToolCalls = 0;
       let generateConfig: any = null; // Hoisted so catch block can inspect/modify it
       let cacheRecoveryAttempts = 0;
+      let geminiCache: GeminiPromptCache | undefined;
       let interruptedStreamRecoveries = 0;
       let hadSuccessfulModelResponse = false;
       let completedNaturally = false;
@@ -1081,21 +1081,20 @@ Current date/time and per-run evidence are supplied with the latest request.`);
             }
           }
           const workingSet = contextFabric.compileWorkingSet(currentRequest, 8_000);
-          const planEngine = sessionPlanEngine(modeScope);
+          const planEngine = sessionPlanEngine(continuityScopeId);
           const pinnedInstructions = readInstructions();
           const baseIterationPrompt = [systemInstruction, RUNTIME_CONTEXT_POLICY,
             planEnabled ? PLAN_MODE_INSTRUCTION : AUTO_MODE_INSTRUCTION, !planEnabled && swarmEnabled ? SWARM_MODE_INSTRUCTION : '',
           ].filter(Boolean).join('\n');
           const iterationSystemInstruction = withPinnedChatInstructions(baseIterationPrompt, pinnedInstructions);
           cachedSystemInstruction = iterationSystemInstruction;
-          appendRuntimeContext(contents, 'gemini', buildRuntimeContextSections(
-            [planEngine.hasOpenPlan() ? planEngine.buildModelContext() : '', workingSet].filter(Boolean), buildTelegramWorkNoteCue(config.pinnedContext, telegramBehaviorEvents),
-          ));
-          // Cache precisely the instructions sent on the uncached route. A
-          // rejected cache gets one rebuild, then this run uses implicit caching.
-          customAgentCachedContent = cacheRecoveryAttempts < 2
-            ? await getOrCreateAgentCache(ai, effectiveApiKey, resolvedModel, iterationSystemInstruction, funcDecls).catch(() => null)
-            : null;
+          appendRuntimeContext(contents, 'gemini', {
+            ...runtimeSections,
+            'run-context:deliveries': buildTelegramDeliveryContext(config.pinnedContext),
+            ...buildRuntimeContextSections(
+              [planEngine.hasOpenPlan() ? planEngine.buildModelContext() : '', workingSet].filter(Boolean), buildTelegramWorkNoteCue(config.pinnedContext, telegramBehaviorEvents),
+            ),
+          });
           const contextEvents: any[] = [];
           let wakeContextEvent: (() => void) | null = null;
           let contextBoundarySettled = false;
@@ -1114,6 +1113,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
             await contextFabric.flushLedger().catch(() => undefined);
             const compacted = await compactContextAtBoundary({
               chatId: compactionScopeId,
+              ownerChatId: config.chatId,
               runId: config.pinnedContext?.runId,
               kind: 'gemini',
               contents,
@@ -1204,6 +1204,10 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           // away. This must run even when no compaction was needed.
           contents = sanitizeGeminiHistory(contents);
 
+          geminiCache = await prepareGeminiPromptCache(
+            ai, effectiveApiKey, resolvedModel, iterationSystemInstruction, funcDecls,
+          ).catch(() => undefined);
+          customAgentCachedContent = geminiCache?.name ?? null;
           generateConfig = {
             model: resolvedModel,
             contents,
@@ -1263,6 +1267,11 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           let latestCandidate: any = null;
           let latestUsageMetadata: any = null;
           let bufferedVisibleText = '';
+          const cacheObservation = beginPromptCacheDiagnostics({
+            provider: 'gemini', model: resolvedModel, scope: compactionScopeId, endpoint: 'generateContent', apiKey: effectiveApiKey,
+            request: { ...generateConfig.config, contents, systemInstruction: iterationSystemInstruction,
+              tools: [{ functionDeclarations: funcDecls }] },
+          });
           for await (const chunk of meterModelStream('gemini', resolvedModel,
             () => ai.models.generateContentStream(generateConfig), 'gemini')) {
             latestCandidate = chunk?.candidates?.[0] || latestCandidate;
@@ -1297,6 +1306,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           }
           // No function call may run until the provider confirms a complete turn.
           assertSuccessfulCompatibleFinish(latestCandidate?.finishReason, streamedParts.some(part => part?.functionCall));
+          if (ownsLease && scopedGeminiKeys.length > 1) rememberProviderCacheRoute('gemini', keyCacheScope, effectiveApiKey);
           // From this point onward the provider request has completed. Any
           // error while executing tools or assembling the next turn must not
           // spend another API-key route or replay work.
@@ -1309,6 +1319,9 @@ Current date/time and per-run evidence are supplied with the latest request.`);
               content: { ...(latestCandidate?.content || {}), parts: streamedParts },
             }],
           };
+          geminiCache?.complete(latestUsageMetadata);
+          cacheObservation?.complete(latestUsageMetadata);
+          cacheRecoveryAttempts = 0;
           if (latestUsageMetadata) {
             const normalizedUsage = normalizeProviderCacheUsage('gemini', latestUsageMetadata);
             const reportedInputTokens = Number(
@@ -1325,6 +1338,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
                 contextEstimatedTokens: requestContextEstimatedTokens,
                 contextLocalEstimatedTokens: requestContextLocalTokens,
                 usageId: latestUsageMetadata.eterxUsageId,
+                cacheDiagnostics: cacheObservation?.report,
                 source: 'provider',
                 provider: 'gemini',
                 model: resolvedModel,
@@ -1731,17 +1745,18 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           const errMsg = formatUnknownError(err, 'Agent Builder execution failed');
           const lowerErrMsg = errMsg.toLowerCase();
 
-          const cachedContentRejected = Boolean(customAgentCachedContent)
-            && (lowerErrMsg.includes('cachedcontent') || lowerErrMsg.includes('cached_content'))
+          const cachedContentRejected = modelRequestStarted && Boolean(customAgentCachedContent)
+            && /cached[ _-]?content/.test(lowerErrMsg)
             && (
-              lowerErrMsg.includes('not found')
+              /not[_ ]?found/.test(lowerErrMsg)
               || lowerErrMsg.includes('404')
               || lowerErrMsg.includes('permission')
               || lowerErrMsg.includes('forbidden')
               || lowerErrMsg.includes('invalid')
             );
-          if (cachedContentRejected && customAgentCachedContent) {
-            const cacheNotFound = lowerErrMsg.includes('not found') || lowerErrMsg.includes('404');
+          if (cachedContentRejected && customAgentCachedContent && cacheRecoveryAttempts < 2) {
+            const cacheNotFound = /not[_ ]?found|404/.test(lowerErrMsg);
+            if (!cacheNotFound || cacheRecoveryAttempts > 0) geminiCache?.reject();
             customAgentCachedContent = cacheNotFound && cacheRecoveryAttempts < 1
               ? await handleAgentCacheNotFound(
                   ai,
@@ -1968,6 +1983,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       runLocation: routing.runLocation,
       terminalShell: config.pinnedContext?.terminalShell || 'auto',
       allowedCapabilities: localAllowedCapabilities,
+      _customAgentProfile: this.profile,
       allowBrowserControl: config.pinnedContext?.allowBrowserControl !== false,
       networkPolicy: networkDenied ? 'deny' : 'allow',
       allowNetwork: !networkDenied,
@@ -2038,10 +2054,10 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       const result = await execute(effectiveArgs, toolExec.context);
       toolExec.throwIfCancelled();
       if (!planModeForContext(context) && canonicalToolName !== 'task_decomposer' && canonicalToolName !== 'task_checkpoint') {
-        const engine = sessionPlanEngine(chatId);
+        const engine = sessionPlanEngine(contextFabric.scopeId);
         if (engine.hasActivePlan()) {
           engine.recordToolCall(canonicalToolName, effectiveArgs, result, true);
-          globalSessionManager.setExecutionPlanForChat(chatId, engine.serialize());
+          globalSessionManager.setExecutionPlanForChat(contextFabric.scopeId, engine.serialize());
         }
       }
       return result;

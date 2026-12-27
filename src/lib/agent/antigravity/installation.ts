@@ -46,7 +46,7 @@ export async function readAntigravityCliRelease(signal: AbortSignal): Promise<Cl
 async function extractExecutable(archive: string, target: string, signal: AbortSignal) {
   // Read just the named regular executable into an EterX-owned file. No archive
   // paths, permissions or links are installed on the host filesystem.
-  const command = existsSync('/usr/bin/tar') ? '/usr/bin/tar' : '/bin/tar';
+  const command = existsSync('/usr/bin/tar') ? '/usr/bin/tar' : existsSync('/bin/tar') ? '/bin/tar' : 'tar';
   const tar = spawn(command, ['-xOzf', archive, antigravityBinaryName], { signal, windowsHide: true });
   tar.stdin.end();
   tar.stderr.resume();

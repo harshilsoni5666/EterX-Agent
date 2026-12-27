@@ -32,7 +32,7 @@ import { getContextFabricForChat, type ContextFabric } from '../agent/context-fa
 import { detectChatBoundaryFromHistory } from '../agent/chat-boundary';
 import { hydratePersistedConversationContext } from '../agent/conversation-context';
 import { buildImportedContext } from '../imports/context';
-import { loadChatById } from '../chat-store';
+import { loadChatMetadataById } from '../chat-store';
 import { getProviderBaseURL, isLocalModelProvider } from '../agent/provider-runtime';
 import {
   assertProviderAttachmentsSupported,
@@ -50,8 +50,9 @@ import {
   providerSupportsStreamUsage,
   splitCompatibleDeltaContent,
 } from '../agent/provider-capabilities';
-import { normalizeProviderCacheUsage, mergeProviderUsageSnapshots, applyOpenAIPromptCachePolicy, applyAnthropicPromptCachePolicy, buildProviderConversationCacheId, providerCacheKeyIndex, resolveProviderPromptCacheMode } from '../agent/provider-prompt-cache';
+import { normalizeProviderCacheUsage, mergeProviderUsageSnapshots, applyOpenAIPromptCachePolicy, applyAnthropicPromptCachePolicy, buildProviderConversationCacheId, providerCacheKeyIndex, rememberProviderCacheRoute, resolveProviderPromptCacheMode } from '../agent/provider-prompt-cache';
 import { beginPromptCacheDiagnostics, type PromptCacheDiagnostics } from '../agent/prompt-cache-diagnostics';
+import { prepareGeminiPromptCache } from '../agent/agent-cache';
 import {
   executeSearchWithFailover,
   type NormalizedSearchResult,
@@ -92,6 +93,7 @@ export type DirectChatAttachment = {
 
 export type DirectChatRequest = ChatInstructionMetadata & {
   chatId?: string;
+  conversationScopeId?: string;
   prompt: string;
   history?: DirectChatHistoryMessage[];
   mediaAttachments?: DirectChatAttachment[];
@@ -123,7 +125,7 @@ const buildDirectSystemInstruction = () => [
   FINAL_ANSWER_POLICY,
   CONTEXT_CONTINUITY_OPERATING_POLICY,
   !isBuiltinToolEnabled('chat', 'web_search')
-    ? 'Web search is disabled for Chat in Settings > Agents. Answer from supplied context and existing knowledge; do not claim to browse, search, or verify live information. Explain when current sources are needed.'
+    ? 'Web search is disabled for Chat. Answer from supplied context and existing knowledge; do not claim to browse, search, or verify live information. Explain when current sources are needed.'
     : '',
 ].filter(Boolean).join('\n\n');
 
@@ -239,7 +241,7 @@ const prepareDirectContinuity = async (
   const chatId = String(request.chatId || '').trim();
   if (!chatId) return { fabric: null, context: '' };
   try {
-    const fabric = await getContextFabricForChat(chatId);
+    const fabric = await getContextFabricForChat(request.conversationScopeId || chatId);
     await hydratePersistedConversationContext(fabric, chatId, request.prompt);
     const hasHistoricalObjective = fabric.hasFactKind('objective');
     let requestMode: 'new' | 'continuation' = hasHistoricalObjective ? 'continuation' : 'new';
@@ -259,7 +261,7 @@ const prepareDirectContinuity = async (
       requestMode,
       String(request.runId || ''),
     );
-    const savedChat = await loadChatById(chatId) as { workspacePath?: string } | null;
+    const savedChat = await loadChatMetadataById(chatId) as { workspacePath?: string } | null;
     const setup = await buildImportedContext(savedChat?.workspacePath);
     const context = [fabric.compileWorkingSet(String(request.prompt || ''), 12_000), setup].filter(Boolean).join('\n\n');
     return { fabric, context };
@@ -300,7 +302,8 @@ const compactDirectHistoryAtBoundary = async (
   const restoringWorkingContext = !workingCheckpoint;
   if (!workingCheckpoint) {
     workingCheckpoint = await openWorkingContextCheckpoint({
-      chatId, provider, model, kind: provider === 'gemini' ? 'gemini' : provider === 'anthropic' ? 'anthropic' : 'compatible',
+      chatId: request.conversationScopeId || chatId,
+      provider, model, kind: provider === 'gemini' ? 'gemini' : provider === 'anthropic' ? 'anthropic' : 'compatible',
       history, currentRequest: request.prompt, enabled: true, referenceOnly: true,
       fabric,
       onWarning: text => onEvent?.({ type: 'progress', id: 'working-context-save', text }),
@@ -330,7 +333,7 @@ const compactDirectHistoryAtBoundary = async (
   const uncapsuledSystemInstruction = priorCapsule ? systemInstruction.replace(priorCapsule, '').trimEnd() : systemInstruction;
   const attachmentTokenEstimate = await estimateDirectAttachmentContextTokens(request.mediaAttachments || []);
   const result = await compactContextAtBoundary({
-    chatId,
+    chatId: request.conversationScopeId || chatId, ownerChatId: chatId,
     runId: request.runId,
     kind,
     contents,
@@ -572,7 +575,11 @@ const runWithProviderKeyRounds = async <T>(
 ): Promise<T> => {
   if (provider === 'codex' || isNativeSessionProvider(provider)) return operation('');
   const keys = getProviderKeyRound(provider, runtimeSettings, conversationScope);
-  return withApiKeyRounds(keys, runtimeSettings, operation, signal, onRetry);
+  return withApiKeyRounds(keys, runtimeSettings, async key => {
+    const result = await operation(key);
+    if (keys.length > 1) rememberProviderCacheRoute(provider, conversationScope, key);
+    return result;
+  }, signal, onRetry);
 };
 
 const resolveDirectModel = (request: DirectChatRequest) => {
@@ -641,6 +648,50 @@ const applyAnthropicThinking = (params: Record<string, any>, model: string, thin
   params.temperature = 1.0;
 };
 
+/** Only reusable chat policy can be stored as a named prefix. Compaction
+ * capsules, reference instructions, files and messages stay on the normal
+ * request path. A missing name is retried before any output is delivered. */
+async function directGeminiRoute(
+  ai: GoogleGenAI, key: string, request: any, stableInstructions: boolean, scope?: string,
+) {
+  const system = request.config.systemInstruction as string;
+  const cache = stableInstructions && (system.length >= 4096 || process.env.ETERX_ENABLE_EXPLICIT_GEMINI_CACHE === '1')
+    ? await prepareGeminiPromptCache(ai, key, request.model, system, []).catch(() => undefined)
+    : undefined;
+  let name = cache?.name;
+  let observation: ReturnType<typeof beginPromptCacheDiagnostics>;
+  const send = async <T,>(dispatch: (body: any) => Promise<T>): Promise<T> => {
+    let result: T;
+    if (name) {
+      const { systemInstruction: _system, ...config } = request.config;
+      try {
+        result = await dispatch({ ...request, config: { ...config, cachedContent: name } });
+      } catch (error: any) {
+        const message = String(error?.message || '');
+        if (request.config.abortSignal?.aborted || !/cached[ _-]?content/i.test(message)
+          || (![400, 403, 404].includes(Number(error?.status ?? error?.code))
+            && !/not[_ ]?found|permission[_ ]?denied|invalid[_ ]?argument/i.test(message))) throw error;
+        cache?.reject();
+        name = undefined;
+        result = await dispatch(request);
+      }
+    } else result = await dispatch(request);
+    observation = beginPromptCacheDiagnostics({
+      provider: 'gemini', model: request.model, scope, apiKey: key, endpoint: 'generateContent',
+      request: { contents: request.contents, ...request.config, cachedContent: name },
+    });
+    return result;
+  };
+  return {
+    send,
+    complete(usage: unknown) {
+      if (name || !cache?.name) cache?.complete(usage);
+      if (usage) observation?.complete(usage);
+      return { cacheDiagnostics: observation?.report, explicitGeminiCacheActive: !!name };
+    },
+  };
+}
+
 async function runGeminiDirect(
   model: string,
   key: string,
@@ -649,6 +700,8 @@ async function runGeminiDirect(
   attachments: PreparedAttachment[],
   thinking: DirectThinking,
   systemInstruction: string,
+  stableInstructions: boolean,
+  conversationScope?: string,
 ) {
   const ai = new GoogleGenAI({ httpOptions: { timeout: MODEL_REQUEST_TIMEOUT_MS }, apiKey: key });
   const contents: any[] = history.map(message => ({
@@ -668,9 +721,11 @@ async function runGeminiDirect(
       ...(thinkingConfig ? { thinkingConfig } : {}),
     },
   };
-  const { response } = await meterModelResponse('gemini', model, () => ai.models.generateContent(request),
+  const route = await directGeminiRoute(ai, key, request, stableInstructions, conversationScope);
+  const { response } = await meterModelResponse('gemini', model, () => route.send(body => ai.models.generateContent(body)),
     result => ({ usage: result.usageMetadata, responseModel: result.modelVersion }));
   assertSuccessfulCompatibleFinish(response?.candidates?.[0]?.finishReason, false);
+  route.complete(response.usageMetadata);
   return String((response as any)?.text || '').trim();
 }
 
@@ -832,11 +887,14 @@ export async function runDirectChat(request: DirectChatRequest): Promise<{
           const providerSystem = withPinnedChatInstructions(systemInstruction, pinnedInstructions);
           if (isNativeSessionProvider(provider)) {
             return (await runSubscriptionTurn(provider, { chatId: request.chatId, model, prompt: currentText, history,
+              historyPrompt: request.prompt.trim(), auxiliary: Boolean(request.referenceInstruction),
+              staticInstruction: baseSystemInstruction,
               attachments: request.mediaAttachments, instruction: providerSystem, thinking: thinking?.level })).text;
           }
           const attachments = await prepareAttachments(request.mediaAttachments || [], provider, key, model, request.modelWireCapabilities);
           return provider === 'gemini'
-            ? runGeminiDirect(model, key, history, currentText, attachments, thinking, providerSystem)
+            ? runGeminiDirect(model, key, history, currentText, attachments, thinking, providerSystem,
+              systemInstruction === baseSystemInstruction, request.chatId || request.runId)
             : provider === 'anthropic'
               ? runAnthropicDirect(model, key, history, currentText, attachments, thinking, providerSystem, request.chatId || request.runId)
               : runOpenAiCompatibleDirect(provider, model, key, history, currentText, attachments, thinking, providerSystem,
@@ -989,6 +1047,7 @@ const createDirectUsageTrace = (
   request: DirectChatRequest,
   thinking: DirectThinking,
   cacheDiagnostics?: PromptCacheDiagnostics,
+  explicitGeminiCacheActive = false,
 ) => {
   const normalized = normalizeProviderCacheUsage(provider, usage);
   const promptTokens = Number(normalized.promptTokens || 0);
@@ -999,9 +1058,9 @@ const createDirectUsageTrace = (
   // aggregate. The total is still provider-measured when derived from those
   // two reported fields, so keep the usage event visible in the UI.
   const totalTokens = Number(normalized.totalTokens || 0) || promptTokens + completionTokens;
-  if (!Number.isFinite(totalTokens) || totalTokens <= 0) return null;
+  if (!Number.isFinite(totalTokens) || (totalTokens <= 0 && !normalized.cacheTokensMeasured && !normalized.cacheWriteTokensMeasured)) return null;
   const timestamp = Date.now();
-  const cachedTokens = Number(normalized.cachedTokens || 0);
+  const cachedTokens = normalized.cacheTokensMeasured ? Number(normalized.cachedTokens || 0) : 'unreported';
   return {
     type: 'model_usage',
     usageId: (usage as any)?.eterxUsageId || `usage_direct_chat_${provider}_${timestamp}_${Math.random().toString(36).slice(2, 9)}`,
@@ -1010,7 +1069,7 @@ const createDirectUsageTrace = (
     model,
     ...(isNativeSessionProvider(provider) ? { usageScope: 'turn' } : {}),
     ...normalized,
-    cacheMode: resolveProviderPromptCacheMode(provider, process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1'),
+    cacheMode: resolveProviderPromptCacheMode(provider, process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1', explicitGeminiCacheActive),
     phase: 'chat_direct',
     cacheDiagnostics,
     thinkingLevel: thinking?.level,
@@ -1023,7 +1082,9 @@ const createDirectUsageTrace = (
   };
 };
 
-type DirectProviderStreamResult = { text: string; usage?: unknown; cacheDiagnostics?: PromptCacheDiagnostics };
+type DirectProviderStreamResult = {
+  text: string; usage?: unknown; cacheDiagnostics?: PromptCacheDiagnostics; explicitGeminiCacheActive?: boolean;
+};
 
 const streamGeminiDirect = async (
   model: string,
@@ -1036,6 +1097,8 @@ const streamGeminiDirect = async (
   onReasoningDelta: (delta: string) => void,
   systemInstruction: string,
   signal?: AbortSignal,
+  conversationScope?: string,
+  stableInstructions = false,
 ): Promise<DirectProviderStreamResult> => {
   const ai = new GoogleGenAI({ httpOptions: { timeout: MODEL_REQUEST_TIMEOUT_MS }, apiKey: key });
   const thinkingConfig = thinking ? getGeminiThinkingConfig(thinking.level, model, true, thinking.capabilities) : null;
@@ -1052,7 +1115,8 @@ const streamGeminiDirect = async (
   let reasoningText = '';
   let usage: unknown;
   let finishReason: unknown;
-  for await (const chunk of meterModelStream('gemini', model, () => ai.models.generateContentStream(request), 'gemini', undefined, { signal })) {
+  const route = await directGeminiRoute(ai, key, request, stableInstructions, conversationScope);
+  for await (const chunk of meterModelStream('gemini', model, () => route.send(body => ai.models.generateContentStream(body)), 'gemini', undefined, { signal })) {
     throwIfAborted(signal);
     const parts = Array.isArray(chunk?.candidates?.[0]?.content?.parts)
       ? chunk.candidates[0].content.parts
@@ -1070,7 +1134,7 @@ const streamGeminiDirect = async (
     finishReason = chunk?.candidates?.[0]?.finishReason ?? finishReason;
   }
   assertSuccessfulCompatibleFinish(finishReason, false);
-  return { text, usage };
+  return { text, usage, ...route.complete(usage) };
 };
 
 const streamOpenAiCompatibleDirect = async (
@@ -1227,14 +1291,16 @@ const streamAnthropicDirect = async (
     reasoningText = appendReasoningText(reasoningText, content.reasoning, onReasoningDelta);
     if (content.reasoningBoundary) onReasoningDelta('', true);
     text = appendProviderText(text, content.text, onDelta);
-    if (event?.type === 'message_delta' && event?.usage) usage = event.usage;
+    if (event?.type === 'message_start') usage = mergeProviderUsageSnapshots(usage, event.message?.usage);
+    if (event?.type === 'message_delta') usage = mergeProviderUsageSnapshots(usage, event.usage);
   }
   const finalMessage = await (runner as any).finalMessage();
   for (const reasoning of readContent.remainingReasoning(finalMessage?.content)) {
     reasoningText = appendReasoningText(reasoningText, reasoning, onReasoningDelta);
     onReasoningDelta('', true);
   }
-  if (finalMessage?.usage) usage = { ...finalMessage.usage, eterxUsageId: usageId };
+  usage = mergeProviderUsageSnapshots(usage, finalMessage?.usage);
+  if (usage) usage = { ...usage, eterxUsageId: usageId };
   const stopReason = String(finalMessage?.stop_reason || '');
   if (!stopReason || (stopReason !== 'end_turn' && stopReason !== 'stop_sequence')) {
     throw new Error(`MODEL_STREAM_INCOMPLETE: Anthropic ended the stream with stop_reason=${stopReason || 'missing'}.`);
@@ -1278,12 +1344,16 @@ export async function streamDirectChat(
   let activeContextRequestId = '';
   let requestLocalTokens: number | undefined;
   let requestEstimatedTokens: number | undefined;
+  let contextPreflight: Record<string, unknown> | undefined;
   const lifecycleOrigins = new Map<string, number>();
   const emit = (trace: Record<string, unknown>) => {
     if (trace.type === 'context_usage') {
+      if (!trace.nativeContextMeasured) contextPreflight = trace;
       activeContextRequestId = String(trace.contextRequestId || '');
-      requestLocalTokens = Number(trace.localEstimatedTokens) || undefined;
-      requestEstimatedTokens = Number(trace.usedTokens) || undefined;
+      if (!trace.nativeContextMeasured) {
+        requestLocalTokens = Number(trace.localEstimatedTokens) || undefined;
+        requestEstimatedTokens = Number(trace.usedTokens) || undefined;
+      }
     }
     const timestamp = Number(trace.timestamp || Date.now());
     const deliveryIndex = Number.isFinite(Number(trace._traceIdx))
@@ -1563,10 +1633,17 @@ export async function streamDirectChat(
             const providerSystem = withPinnedChatInstructions(systemInstruction, pinnedInstructions);
             if (isNativeSessionProvider(provider)) {
               return runSubscriptionTurn(provider, { chatId: request.chatId, model, prompt: currentText, history,
+                historyPrompt: request.prompt.trim(), auxiliary: Boolean(request.referenceInstruction),
+                staticInstruction: baseSystemInstruction,
                 attachments: request.mediaAttachments, instruction: providerSystem, thinking: thinking?.level, signal,
                 onText: onDelta, onThought: onReasoningDelta,
                 onContextUsage: sample => emit({
                   ...sample, contextRequestId: activeContextRequestId,
+                  nativeWindowMeasured: !!sample.modelContextWindow,
+                  modelContextWindow: sample.modelContextWindow || contextPreflight?.modelContextWindow,
+                  contextWindow: sample.contextWindow || contextPreflight?.contextWindow,
+                  breakdownVersion: contextPreflight?.breakdownVersion, breakdown: contextPreflight?.breakdown,
+                  compactionId: contextPreflight?.compactionId,
                   instructionTokens: pinnedInstructions.tokens, instructionRevision: pinnedInstructions.revision,
                 }) });
             }
@@ -1575,7 +1652,8 @@ export async function streamDirectChat(
               : await prepareAttachments(request.mediaAttachments || [], provider, attemptKey, model, request.modelWireCapabilities, signal);
             const attemptText = currentText;
             return provider === 'gemini'
-              ? streamGeminiDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, providerSystem, signal)
+              ? streamGeminiDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, providerSystem, signal,
+                request.chatId || request.runId, !request.referenceInstruction && systemInstruction === baseSystemInstruction)
               : provider === 'anthropic'
                 ? streamAnthropicDirect(model, attemptKey, history, attemptText, attemptAttachments, thinking, onDelta, onReasoningDelta, providerSystem, signal, request.chatId || request.runId)
                 : streamOpenAiCompatibleDirect(provider, model, attemptKey, history, attemptText, attemptAttachments, thinking,
@@ -1657,7 +1735,8 @@ export async function streamDirectChat(
     startTime: answerStartedAt,
     endTime: Date.now(),
   });
-  const usageTrace = createDirectUsageTrace(provider, model, providerResult.usage, request, thinking, providerResult.cacheDiagnostics);
+  const usageTrace = createDirectUsageTrace(provider, model, providerResult.usage, request, thinking,
+    providerResult.cacheDiagnostics, providerResult.explicitGeminiCacheActive);
   if (usageTrace) emit(usageTrace);
   await compactedContext.saveResponse?.(finalText, usageTrace && !isNativeSessionProvider(provider) ? readModelUsage(usageTrace).promptTokens : undefined);
   if (continuity.fabric) {

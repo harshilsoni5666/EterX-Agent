@@ -28,20 +28,31 @@ export async function GET(req: NextRequest) {
   let cleanup = () => {};
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      let closed = false;
       let previous = '';
       const send = () => {
-        if ((controller.desiredSize ?? 0) <= 0) return;
+        if (closed || (controller.desiredSize ?? 0) <= 0) return;
         const servers = service.getServers(chatId).map(({ lastSeenAt, ...server }) => server);
         const next = JSON.stringify({ servers });
         if (next === previous) return;
         previous = next;
-        controller.enqueue(encoder.encode('data: ' + next + '\n\n'));
+        try {
+          controller.enqueue(encoder.encode('data: ' + next + '\n\n'));
+        } catch {
+          cleanup();
+        }
       };
       const unsubscribe = service.subscribe(send);
       const heartbeat = setInterval(() => {
-        if ((controller.desiredSize ?? 0) > 0) controller.enqueue(encoder.encode(': ping\n\n'));
+        if (closed) return;
+        if ((controller.desiredSize ?? 0) > 0) {
+          try { controller.enqueue(encoder.encode(': ping\n\n')); }
+          catch { cleanup(); }
+        }
       }, 15_000);
       cleanup = () => {
+        if (closed) return;
+        closed = true;
         clearInterval(heartbeat);
         unsubscribe();
         req.signal.removeEventListener('abort', cleanup);

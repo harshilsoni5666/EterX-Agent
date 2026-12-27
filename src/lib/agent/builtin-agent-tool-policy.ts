@@ -1,10 +1,12 @@
 import { getCodingMode } from '../code/coding-modes';
+import { normalizeComputerControl } from '../computer-control';
 import { getStoredRuntimeSettingsRevision, readStoredRuntimeSettings } from './runtime-settings-store';
 import type { AgentToolSettings, BuiltinAgentId } from './builtin-agent-settings';
 
 let cachedRevision = '';
 let cachedSettings: AgentToolSettings = {};
 let cachedComputerUse: boolean | undefined;
+let computerControl = normalizeComputerControl();
 let cachedBrowserAccess: boolean | undefined;
 
 export function readAgentToolSettings(): AgentToolSettings {
@@ -13,6 +15,7 @@ export function readAgentToolSettings(): AgentToolSettings {
     const stored = readStoredRuntimeSettings();
     cachedSettings = stored.agentTools || {};
     cachedComputerUse = stored.computerUse;
+    computerControl = normalizeComputerControl(stored.computerControl);
     cachedBrowserAccess = stored.browserAccess;
     cachedRevision = revision;
   }
@@ -21,7 +24,25 @@ export function readAgentToolSettings(): AgentToolSettings {
 
 export function isComputerUseDisabled(): boolean {
   readAgentToolSettings();
-  return cachedComputerUse === false;
+  return cachedComputerUse !== true;
+}
+
+export function getComputerControl() {
+  readAgentToolSettings();
+  return computerControl;
+}
+
+export function usesLiveComputer() {
+  return !isComputerUseDisabled() && computerControl.mode === 'live';
+}
+
+export function canDelegateDesktop() {
+  return !isComputerUseDisabled() && computerControl.mode !== 'screenshots';
+}
+
+export function usesNativeScreenshots() {
+  return (process.platform === 'win32' || process.platform === 'darwin' || process.platform === 'linux')
+    && getComputerControl().screenshotDriver === 'native';
 }
 
 export function isBrowserAccessDisabled(): boolean {
@@ -47,6 +68,10 @@ export function builtinAgentForContext(context: any): BuiltinAgentId | null {
 }
 
 export function isConfiguredToolAllowed(name: string, context: any): boolean {
+  if (name === 'device' && (context?.customAgentId || context?.agentRuntime === 'custom_agent')) {
+    const refs = context?._customAgentProfile?.directMainTools;
+    return Array.isArray(refs) && refs.some((ref: { toolName: string }) => ref.toolName === name);
+  }
   const agent = builtinAgentForContext(context);
   return !agent || isBuiltinToolEnabled(agent, name);
 }

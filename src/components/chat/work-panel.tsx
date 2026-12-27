@@ -9,7 +9,7 @@ import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
 import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceGit, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
-import { usePreviewState } from '../../lib/preview-mini-player-store';
+import { usePreviewSelector } from '../../lib/preview-mini-player-store';
 import { previewJson } from '../../lib/preview-client';
 import { useTraceSelection } from '../../lib/use-trace-selection';
 import { useWorkspaceRoots } from '../../lib/use-workspace-roots';
@@ -272,6 +272,7 @@ type WorkPanelProps = {
   workspaceName: string;
   workspaceLocked: boolean;
   canSwitchWorktree?: boolean;
+  chatRunning?: boolean;
   selectedModel?: { provider?: string; modelId?: string } | null;
   traceLogs: any[];
   media: ChatMediaItem[];
@@ -293,7 +294,7 @@ type WorkPanelProps = {
 
 export function WorkPanel({
   cardRef, chatRef, triggerRef, widthPreference, attached, panelId, owner, chatId, workspacePath, workspaceName, workspaceLocked,
-  canSwitchWorktree = true, selectedModel, traceLogs, media, mediaError, retryMedia, pins,
+  canSwitchWorktree = true, chatRunning = false, selectedModel, traceLogs, media, mediaError, retryMedia, pins,
   plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onViewScheduledTask, onClose,
 }: WorkPanelProps) {
   const present = useIsPresent();
@@ -329,7 +330,7 @@ export function WorkPanel({
     if (attached && drag.current) finishResize(drag.current.pointerId, true);
   }, [attached, finishResize]);
 
-  const [openMenu, setOpenMenu] = useState<'project' | 'sources' | 'agents' | 'git-branch' | 'git-actions' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'project' | 'sources' | 'agents' | 'editor' | 'git-branch' | 'git-actions' | null>(null);
   const [projectError, setProjectError] = useState('');
   const [sourceError, setSourceError] = useState('');
   const [planOpen, setPlanOpen] = useState(true);
@@ -337,7 +338,7 @@ export function WorkPanel({
   const [previousOpen, setPreviousOpen] = useState(false);
   const layout = useWorkPanelLayout();
   const desktop = projectDesktop();
-  const usage = useWorkPanelUsage(selectedModel?.provider);
+  const usage = useWorkPanelUsage(selectedModel?.provider, { active: chatRunning });
   const limits = usage.windows;
   const tasks = useScheduledWork(chatId);
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number; anchor: HTMLElement } | null>(null);
@@ -345,8 +346,10 @@ export function WorkPanel({
   const projectOpen = present && openMenu === 'project' && !workspaceLocked;
   const sourcesOpen = present && openMenu === 'sources' && !layout.hidden.includes('sources');
   const agentMenuOpen = present && openMenu === 'agents';
+  const editorMenuOpen = present && openMenu === 'editor' && !layout.hidden.includes('editor');
   const projectAnchor = useRef<HTMLDivElement>(null);
   const projectMenu = useRef<HTMLDivElement>(null);
+  const editorAnchor = useRef<HTMLDivElement>(null);
   const sourcesAnchor = useRef<HTMLDivElement>(null);
   const sourcesMenu = useRef<HTMLDivElement>(null);
   const agentAnchor = useRef<HTMLDivElement>(null);
@@ -364,7 +367,18 @@ export function WorkPanel({
 
   useEffect(() => {
     if (!present) { setOpenMenu(null); return; }
-    if (openMenu !== 'project' && openMenu !== 'sources' && openMenu !== 'agents') return;
+    if (openMenu !== 'project' && openMenu !== 'sources' && openMenu !== 'agents' && openMenu !== 'editor') return;
+    if (openMenu === 'editor') {
+      const dismiss = (event: PointerEvent) => {
+        if (!(event.target instanceof Node)) return;
+        const target = event.target as HTMLElement;
+        if (!editorAnchor.current?.contains(target) && !target.closest('.eterx-work-panel-editor-menu')) {
+          setOpenMenu(null);
+        }
+      };
+      document.addEventListener('pointerdown', dismiss, true);
+      return () => document.removeEventListener('pointerdown', dismiss, true);
+    }
     const [anchor, menu] = openMenu === 'project' ? [projectAnchor, projectMenu]
       : openMenu === 'sources' ? [sourcesAnchor, sourcesMenu] : [agentAnchor, agentMenu];
     const dismiss = (event: PointerEvent) => {
@@ -390,8 +404,8 @@ export function WorkPanel({
     });
   }, [hasAgents, revealAgents, panelScroll.scrollRef, reducedMotion]);
 
-  const preview = usePreviewState();
-  const localServers = preview.chatId === owner ? preview.servers.filter(server => server.chatId === chatId) : [];
+  const servers = usePreviewSelector(state => state.chatId === owner ? state.servers : undefined);
+  const localServers = useMemo(() => servers?.filter(server => server.chatId === chatId) ?? [], [servers, chatId]);
   const [serverError, setServerError] = useState('');
   const workspace = useSideWorkspace(owner);
   const openedPaths = useMemo(() => workspace.tabs.flatMap(tab => tab.kind === 'files' && tab.path ? [tab.path] : []), [workspace.tabs]);
@@ -506,11 +520,17 @@ export function WorkPanel({
 
   const sections = {
     editor: workspacePath && desktop?.workspaceOpenApps && desktop.workspaceOpenFile &&
-      <WorkPanelEditor key={workspacePath} path={workspacePath} />,
+      <WorkPanelEditor
+        key={workspacePath}
+        path={workspacePath}
+        anchorRef={editorAnchor}
+        menuOpen={editorMenuOpen}
+        onMenuOpenChange={open => setOpenMenu(open ? 'editor' : null)}
+      />,
     scripts: workspacePath && Boolean(desktop?.terminalCreate) &&
       <WorkPanelScripts key={workspacePath} path={workspacePath} owner={owner} onClose={onClose} />,
     usage: usage.isSubscription && limits && limits.length > 0 &&
-      <WorkPanelUsage key={`${selectedModel?.provider || ''}:${usage.accountId || ''}`} windows={limits} />,
+      <WorkPanelUsage key={`${selectedModel?.provider || ''}:${usage.accountId || ''}`} windows={limits} modelId={selectedModel?.modelId} />,
     repositories: summary?.projects && summary.projects.length > 1 && <section className="eterx-work-panel-section" aria-label="Repositories">
       {summary.projects.map(project => <button key={project.root} className="eterx-work-panel-row" type="button"
         title={project.root} onClick={() => { openWorkspaceGit(owner, project.root, 'changes'); onClose(); }}>
@@ -715,6 +735,9 @@ export function WorkPanel({
       if (anchor) {
         setOpenMenu(null);
         anchor.current?.querySelector('button')?.focus({ preventScroll: true });
+      } else if (openMenu === 'editor') {
+        setOpenMenu(null);
+        editorAnchor.current?.querySelector<HTMLButtonElement>('.eterx-work-panel-split-secondary')?.focus({ preventScroll: true });
       } else if (openMenu === 'git-branch' || openMenu === 'git-actions') {
         setOpenMenu(null);
       } else onClose(true);
@@ -786,8 +809,9 @@ export function WorkPanel({
     <div className="eterx-work-panel-body" data-scroll-edges={panelScroll.edges}>
       <div ref={panelScroll.scrollRef} className="eterx-work-panel-scroll" onScroll={event => {
         panelScroll.sync();
-        if (!sourcesOpen || !sourcesAnchor.current) return;
-        const anchor = sourcesAnchor.current.getBoundingClientRect();
+        const activeAnchor = sourcesOpen ? sourcesAnchor.current : editorMenuOpen ? editorAnchor.current : null;
+        if (!activeAnchor) return;
+        const anchor = activeAnchor.getBoundingClientRect();
         const visible = event.currentTarget.getBoundingClientRect();
         if (anchor.top < visible.top || anchor.bottom > visible.bottom) setOpenMenu(null);
       }}>

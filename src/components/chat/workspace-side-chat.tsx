@@ -11,6 +11,8 @@ import type { MainAgentMode, MainAgentThinkingLevel } from '../../lib/agent/mode
 import { updateWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
 import { FilePanelReveal } from '../../contexts/FilePanelContext';
 import { Tooltip } from '../ui/tooltip';
+import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
+import { isAppVisible } from '../../lib/app-visibility';
 import { readChatContextUsage } from '../../lib/chat-context-usage';
 import { measureContextHistory } from '../../lib/context-usage-meter';
 import { summarizeChatUsage } from '../../lib/chat-command-state';
@@ -29,7 +31,7 @@ import type { ProxyAgentControlState } from './proxy-agent-controls';
 import { WorkspaceProxyControls, type WorkspaceProxyRequest } from './workspace-proxy-controls';
 import type { ProxyManagerSnapshot } from '../../lib/proxy-chat-client';
 import { ChatLimitRecoveryBannerSlot } from './chat-limit-recovery-controller';
-export type SideChatSession = { id: string; title: string; traceLogs: any[]; workspacePath?: string | null; workspaceSelectionUpdatedAt?: number; modelSelection?: string; updatedAt: number; isFavorite?: boolean };
+export type SideChatSession = { id: string; title: string; traceLogs: any[]; rewindVersion?: number; summaryOnly?: boolean; workspacePath?: string | null; workspaceSelectionUpdatedAt?: number; modelSelection?: string; updatedAt: number; isFavorite?: boolean };
 export type SideChatSettings = { modelSelection: string; selectedAgent: { agentId: string | null; agentName: string; chatMode?: boolean }; thinkingLevel: MainAgentThinkingLevel; agentMode: MainAgentMode; fastMode?: boolean; modelSource?: ImportedComposerModelSource; importedSignature?: string; workspacePath: string | null; runLocation: 'local' | 'sandbox' | 'worktree' };
 export type SideChatDraft = { text: string; attachments: any[]; pinnedItems: any[]; settings: SideChatSettings };
 type SideChatControls = Pick<ChatInputProps,
@@ -39,10 +41,11 @@ type SideChatControls = Pick<ChatInputProps,
   'onPlanModeChange' | 'onSwarmModeChange' | 'onCompact' | 'compacting' |
   'isNetworkPaused' | 'onNetworkPausedAction' | 'proxyEnabled' | 'onProxyToggle' |
   'liveState' | 'hasBackgroundLiveSession' | 'liveError' | 'onLiveStop' | 'onLiveSendText' |
-  'liveOutputText' | 'liveInputText' | 'liveMicVolume' | 'liveModelVolume' | 'liveActiveTool' |
+  'liveOutputText' | 'liveInputText' | 'liveVolumeStore' | 'liveMicVolume' | 'liveModelVolume' | 'liveActiveTool' |
   'isMicMuted' | 'onToggleMicMute' | 'isSpeakerMuted' | 'onToggleSpeakerMute'
 >;
 export type SideChatActions = {
+  rewind?: (messageKey: string, id: string) => void;
   hydrate: (id: string) => Promise<void>;
   getHistoryStatus: (id: string) => ChatHistoryStatus;
   draft: (id: string) => SideChatDraft;
@@ -160,22 +163,29 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   }, [id, workspaceRevision]);
   const [error, setError] = useState('');
   const hasChat = Boolean(chat);
-  const ownedLogs = useMemo(() => (chat?.traceLogs || emptyLogs).filter(log =>
+  const ownedLogs = useMemo(() => chat?.summaryOnly ? emptyLogs : (chat?.traceLogs || emptyLogs).filter(log =>
     traceBelongsToUsageChat(log, id)
-  ), [chat?.traceLogs, id]);
-  const historyStatus = hasChat && !running && ownedLogs.length === 0 ? actions.getHistoryStatus(id) : 'ready';
-  const historyLoading = historyStatus === 'loading';
-  const dictation = useLocalDictation({ getOwner: () => id, getText: () => textRef.current, onText: setText, onError: setError });
+  ), [chat?.traceLogs, chat?.summaryOnly, id]);
+  const historyStatus = hasChat && (!running || chat?.summaryOnly) && ownedLogs.length === 0 ? actions.getHistoryStatus(id) : 'ready';
+  const historyLoading = historyStatus === 'loading' || Boolean(chat?.summaryOnly && historyStatus !== 'unavailable');
+  const paneVisible = useWorkspacePaneVisible();
   const [sending, setSending] = useState(false);
   const [showBottom, setShowBottom] = useState(false);
   const handleFeedScroll = useCallback((node: HTMLDivElement) => {
     setShowBottom(node.scrollHeight - node.scrollTop - node.clientHeight > 100);
   }, []);
   const chatFeedRef = useRef<ChatFeedHandle>(null);
+  const rewind = useCallback((messageKey: string) => {
+    if (draftTimer.current !== null) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+      actionsRef.current.saveDraft(id, latest.current);
+    }
+    actionsRef.current.rewind?.(messageKey, id);
+  }, [id]);
   const submitLock = useRef(false);
   const submitSequence = useRef(0);
-  const updateTextDraft = useCallback((value: string) => {
-    dictation.reset(value);
+  const publishDraft = useCallback((value: string) => {
     textRef.current = value;
     // Publish the owner immediately for Send/navigation, without rerendering
     // the main chat or serializing every draft on each keystroke.
@@ -188,7 +198,21 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
       setTextState(textRef.current);
       actionsRef.current.saveDraft(id, latest.current);
     }, 180);
-  }, [id, dictation.reset, saveDraft]);
+  }, [id, saveDraft]);
+  const dictation = useLocalDictation({
+    getOwner: () => paneVisible ? id : null,
+    getText: () => textRef.current,
+    onText: value => {
+      publishDraft(value);
+      setTextState(value);
+      setTextRevision(revision => revision + 1);
+    },
+    onError: setError,
+  });
+  const updateTextDraft = useCallback((value: string) => {
+    dictation.reset(value);
+    publishDraft(value);
+  }, [dictation.reset, publishDraft]);
   const answerQuestion = useCallback((timestamp: number, answer: string | null, responseKey?: string) => {
     actionsRef.current.answer(id, timestamp, answer, responseKey);
   }, [id]);
@@ -228,24 +252,41 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
   };
   const [contextSettingsRevision, setContextSettingsRevision] = useState(0);
   useEffect(() => {
-    const refresh = () => { restoreDraft(); setContextSettingsRevision(revision => revision + 1); };
-    const events = ['focus', 'eterx-settings-updated', FOLDER_STORAGE_READY_EVENT, 'eterx-folder-storage-updated'];
-    events.forEach(event => window.addEventListener(event, refresh));
-    return () => events.forEach(event => window.removeEventListener(event, refresh));
+    const refreshSettings = () => { restoreDraft(); setContextSettingsRevision(revision => revision + 1); };
+    const refreshFocus = () => { restoreDraft(); };
+    const events = ['eterx-settings-updated', FOLDER_STORAGE_READY_EVENT, 'eterx-folder-storage-updated'];
+    events.forEach(event => window.addEventListener(event, refreshSettings));
+    window.addEventListener('focus', refreshFocus);
+    return () => {
+      events.forEach(event => window.removeEventListener(event, refreshSettings));
+      window.removeEventListener('focus', refreshFocus);
+    };
   }, [restoreDraft]);
   const controls = actions.controls(id, settings);
   const proxyControls = actions.proxyControls(id, settings);
   const [proxyConnectionError, setProxyConnectionError] = useState('');
   const [proxyConnectionRevision, setProxyConnectionRevision] = useState(0);
+  const proxyDiscoveredChatRef = useRef<string | null>(null);
+  const proxyDiscoveredEnabledRef = useRef<boolean | null>(null);
+  const proxyConnectKeyRef = useRef<{ id: string; modelSelection: string; revision: number } | null>(null);
   useEffect(() => {
+    if (!paneVisible) return;
     let cancelled = false;
     let connecting = false;
-    const connect = async () => {
-      if (cancelled || connecting) return;
+    const isInitialDiscovery = proxyDiscoveredChatRef.current !== id;
+    const lastKey = proxyConnectKeyRef.current;
+    const modelChanged = lastKey?.id === id && lastKey.modelSelection !== settings.modelSelection;
+    const revisionChanged = lastKey?.id === id && lastKey.revision !== proxyConnectionRevision;
+    const needsSync = isInitialDiscovery || revisionChanged || (proxyControls.enabled && (modelChanged || proxyDiscoveredEnabledRef.current !== true));
+    proxyConnectKeyRef.current = { id, modelSelection: settings.modelSelection, revision: proxyConnectionRevision };
+    const connect = async (force = false) => {
+      if (cancelled || connecting || (!force && !isAppVisible())) return;
       connecting = true;
       try {
         const snapshot = await actionsRef.current.loadProxy(id);
         if (cancelled) return;
+        proxyDiscoveredChatRef.current = id;
+        proxyDiscoveredEnabledRef.current = snapshot.control?.enabled === true;
         await actionsRef.current.syncProxyModel(id);
         if (cancelled) return;
         if (snapshot.context?.run?.runId || snapshot.context?.run?.status === 'running') {
@@ -258,12 +299,20 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
         }
       } finally { connecting = false; }
     };
-    const refresh = () => { void connect(); };
-    const events = ['focus', 'eterx-settings-updated', FOLDER_STORAGE_READY_EVENT];
+    if (needsSync) void connect(isInitialDiscovery);
+    const refresh = () => {
+      if (proxyControls.enabled) void connect();
+    };
+    const refreshStorage = () => { void connect(); };
+    const events = ['focus', 'eterx-settings-updated'];
     events.forEach(event => window.addEventListener(event, refresh));
-    refresh();
-    return () => { cancelled = true; events.forEach(event => window.removeEventListener(event, refresh)); };
-  }, [id, settings.modelSelection, proxyConnectionRevision, proxyControls.enabled]);
+    window.addEventListener(FOLDER_STORAGE_READY_EVENT, refreshStorage);
+    return () => {
+      cancelled = true;
+      events.forEach(event => window.removeEventListener(event, refresh));
+      window.removeEventListener(FOLDER_STORAGE_READY_EVENT, refreshStorage);
+    };
+  }, [id, settings.modelSelection, proxyConnectionRevision, proxyControls.enabled, paneVisible]);
   const taskTracker = useMemo(() => {
     let earlierTurn = false;
     for (let index = ownedLogs.length - 1; index >= 0; index--) {
@@ -304,14 +353,19 @@ const Conversation = memo(function Conversation({ id, tabId, workspaceOwner, cha
     else actionsRef.current.openMain(id);
   };
   return <FilePanelReveal value={() => actions.openMain(id)}><div className="eterx-conversation-layout eterx-workspace-side-layout">
-    {proxyControls.enabled && <WorkspaceProxyControls key={id} chatId={id} controls={proxyControls} load={() => actionsRef.current.loadProxy(id)} send={(request, onProgress) => actionsRef.current.sendProxy(id, request, onProgress)} refreshRun={() => actionsRef.current.refreshProxyRun(id)} />}
+    {proxyControls.enabled && <WorkspaceProxyControls key={id} chatId={id} controls={proxyControls} load={() => actionsRef.current.loadProxy(id)} send={(request, onProgress) => actionsRef.current.sendProxy(id, request, onProgress)} refreshRun={() => actionsRef.current.refreshProxyRun(id)}
+      onVoiceSettings={controls.onOpenSettingsTab && (() => controls.onOpenSettingsTab?.('voice'))} />}
     <div className="eterx-workspace-side-conversation eterx-conversation-pane">
     {historyStatus === 'unavailable' && (
       <ChatHistoryNotice status={historyStatus} conversation onRetry={reloadHistory} className="shrink-0 px-3.5 py-2 text-[var(--ws-muted)]" />
     )}
     {proxyControls.enabled && proxyConnectionError && <div className="eterx-workspace-inline-error" role="alert">{proxyConnectionError}<button onClick={() => setProxyConnectionRevision(revision => revision + 1)}>Retry Proxy connection</button></div>}
     {error && <div className="eterx-workspace-inline-error" role="alert">{error}</div>}
-    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id} isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll} isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState} isConversationLoading={historyLoading} conversationLoadingLabel="Loading conversation…" modelSelection={settings.modelSelection} />
+    <ChatFeed ref={chatFeedRef} workspaceOwner={workspaceOwner} scrollContainerId={`side-chat-${tabId}`} traceLogs={ownedLogs} chatId={id}
+      isThinking={running || sending} setSidebarOpen={ignore} sidebarOpen={false} onScrollPositionChange={handleFeedScroll}
+      isCompressed workspacePath={settings.workspacePath} onEditUserMessage={setText} onRewind={actions.rewind ? rewind : undefined}
+      rewindDisabled={!!controls.compacting} onAnswerAskUser={answerQuestion} media={chatMedia} liveState={controls.liveState}
+      isConversationLoading={historyLoading} conversationLoadingLabel="Loading conversation…" modelSelection={settings.modelSelection} />
     <ChatInput
       {...controls}
       compacting={Boolean(controls.compacting || contextUsage?.compactionInProgress)}
@@ -423,7 +477,7 @@ export function WorkspaceSideChat({ owner, tab, chats, liveChatLedger, mainChatI
       <Tooltip text="New side chat"><button aria-label="New side chat" onClick={() => select(crypto.randomUUID())}><PremiumEdit className="w-4 h-4 text-current" strokeWidth={1.8} /></button></Tooltip>
       {selected && current && <Tooltip text="Open in main chat"><button aria-label="Open conversation in main chat" onClick={() => actions.openMain(selected)}><ArrowUpLeft size={17} /></button></Tooltip>}
     </div>
-    {selected ? <PlanPanelOwner.Provider value={owner}><Conversation key={selected} id={selected} tabId={tab.id} workspaceOwner={selected} chat={current} running={runningChats.has(selected)} actions={actions} autoFocusRequest={autoFocusSelection.chatId === selected ? autoFocusSelection.request : 0} /></PlanPanelOwner.Provider> : <div className="eterx-workspace-chat-picker">
+    {selected ? <PlanPanelOwner.Provider value={owner}><Conversation key={JSON.stringify([selected, current?.rewindVersion])} id={selected} tabId={tab.id} workspaceOwner={selected} chat={current} running={runningChats.has(selected)} actions={actions} autoFocusRequest={autoFocusSelection.chatId === selected ? autoFocusSelection.request : current?.rewindVersion || 0} /></PlanPanelOwner.Provider> : <div className="eterx-workspace-chat-picker">
       <div className="eterx-workspace-search"><Search size={16} /><input aria-label="Search conversations" placeholder="Find a conversation…" value={search} onChange={event => setSearch(event.target.value)} /></div>
       <div className="eterx-workspace-chat-list eterx-scrollbar">
         {matchingChats.map(chat => (

@@ -1,10 +1,12 @@
 import fs from 'fs-extra';
+import { open } from 'node:fs/promises';
 import path from 'path';
 import { getEterxWorkspaceDir } from './storage-paths';
 import { stableScopeSegment } from './context-scope';
 import { closeThoughtStreamsForBoundary, mergeThoughtStreamTrace } from '../thought-stream-lifecycle';
 import {
   isStreamFinalEvent,
+  mergeAnswerText,
   mergeStreamingText,
   mergeVisibleNarrativeText,
   normalizeStreamTimestamp,
@@ -148,16 +150,27 @@ export interface PersistedTask {
   lastUpdatedAt: number;
 }
 
-// Throttled timers and per-chat write chains prevent I/O spam and stale-write races.
-const writeTimers: Map<string, NodeJS.Timeout> = new Map();
 const DEBOUNCE_MS = 500;
-const writeChains: Map<string, Promise<void>> = new Map();
-const pendingWriteTasks = new Map<string, PersistedTask>();
-
-// In-memory cache for fast reads
-const taskCache: Map<string, PersistedTask> = new Map();
-const taskReads = new Map<string, Promise<PersistedTask | null>>();
-let orphanRecoveryPromise: Promise<void> | null = null;
+// The registry and the stop, handoff and poll routes may load different
+// bundles. They must all drain the same writers and see the same active run.
+function createStoreState() {
+  return {
+    writeTimers: new Map<string, NodeJS.Timeout>(),
+    writeChains: new Map<string, Promise<void>>(),
+    pendingWriteTasks: new Map<string, PersistedTask>(),
+    taskCache: new Map<string, PersistedTask>(),
+    taskReads: new Map<string, Promise<PersistedTask | null>>(),
+    dirty: new WeakMap<PersistedTask, number>(),
+    normalized: new WeakSet<PersistedTask>(),
+    failures: new WeakMap<PersistedTask, number>(),
+    damaged: new Set<string>(),
+    recovery: null as Promise<void> | null,
+    cleaning: false,
+  };
+}
+const storeGlobal = globalThis as typeof globalThis & { __eterxTaskStore?: ReturnType<typeof createStoreState> };
+const store = storeGlobal.__eterxTaskStore ??= createStoreState();
+const { writeTimers, writeChains, pendingWriteTasks, taskCache, taskReads, dirty, normalized } = store;
 
 async function ensureDir() {
   await fs.ensureDir(TASKS_DIR);
@@ -186,35 +199,75 @@ function getLegacyTaskPath(chatId: string): string {
   return resolveUnder(TASKS_DIR, `${safe}.json`);
 }
 
-async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.ensureDir(dir);
-  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
-  await fs.writeJson(tmpPath, value, { spaces: 2 });
-  if (await fs.pathExists(filePath)) await fs.copyFile(filePath, `${filePath}.backup`).catch(() => {});
-  await fs.move(tmpPath, filePath, { overwrite: true });
+function serializeTask(task: PersistedTask): string {
+  // Keep the lifecycle fields first. Maintenance can read just this prefix
+  // without decoding large prompts, tool output or entire trace arrays.
+  const { status, startedAt, completedAt, lastUpdatedAt, taskId, ...rest } = task;
+  return JSON.stringify({ status, startedAt, completedAt, lastUpdatedAt, taskId, ...rest });
 }
 
 async function writeSerializedJsonAtomic(filePath: string, serialized: string): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.ensureDir(dir);
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
-  await fs.writeFile(tmpPath, serialized, 'utf8');
-  if (await fs.pathExists(filePath)) await fs.copyFile(filePath, `${filePath}.backup`).catch(() => {});
-  await fs.move(tmpPath, filePath, { overwrite: true });
+  try {
+    await fs.writeFile(tmpPath, serialized, 'utf8');
+    const backup = store.damaged.has(filePath) ? `${filePath}.corrupt-${Date.now()}` : `${filePath}.backup`;
+    await fs.copyFile(filePath, backup).catch(() => {});
+    // Same-directory rename replaces the primary without a delete window.
+    // Windows indexers can briefly hold a sharing lock on the destination.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await fs.rename(tmpPath, filePath);
+        store.damaged.delete(filePath);
+        return;
+      } catch (error: any) {
+        if (attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(error?.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 20 * 2 ** attempt));
+      }
+    }
+  } catch (error) {
+    await fs.unlink(tmpPath).catch(() => {});
+    throw error;
+  }
 }
 
 async function readTaskWithBackup(filePath: string): Promise<PersistedTask> {
-  for (const source of [filePath, `${filePath}.backup`]) {
-    try {
-      return await fs.readJson(source) as PersistedTask;
-    } catch {
-      if (source === filePath && await fs.pathExists(filePath)) {
-        await fs.move(filePath, `${filePath}.corrupt-${Date.now()}`).catch(() => {});
+  try {
+    return await fs.readJson(filePath) as PersistedTask;
+  } catch (error: any) {
+    // Never move a primary out of the way on a transient read error. Preserve
+    // the known-good backup when the recovered task is next written.
+    if (!(error instanceof SyntaxError) && error?.code !== 'ENOENT') throw error;
+    const recovered = await fs.readJson(`${filePath}.backup`) as PersistedTask;
+    if (error instanceof SyntaxError) store.damaged.add(filePath);
+    return recovered;
+  }
+}
+
+async function readForMaintenance(filePath: string, cutoff?: number): Promise<PersistedTask | null> {
+  const file = await open(filePath, 'r');
+  try {
+    const prefix = Buffer.allocUnsafe(256);
+    const { bytesRead } = await file.read(prefix, 0, prefix.length, 0);
+    const head = prefix.toString('utf8', 0, bytesRead);
+    const end = head.indexOf(',"taskId":');
+    if (head.startsWith('{"status":') && end > 0) {
+      const header = JSON.parse(head.slice(0, end) + '}');
+      if (header.status === 'running') {
+        if (header.startedAt >= TASK_STORE_PROCESS_STARTED_AT) return null;
+      } else if (['completed', 'failed', 'stopped'].includes(header.status)) {
+        if (cutoff === undefined || (header.completedAt || header.lastUpdatedAt || header.startedAt) >= cutoff) return null;
       }
     }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  } finally {
+    await file.close();
   }
-  throw new Error(`Unable to read persisted task: ${filePath}`);
+  // Older records have no fixed prefix. Expired and interrupted records also
+  // need a complete read before any recovery or removal.
+  return readTaskWithBackup(filePath);
 }
 
 function compactTraceEvent(traceEvent: any): any {
@@ -542,6 +595,8 @@ function trimTask(task: PersistedTask, compactAll = false, reconcileActions = tr
   if (reconcileActions || compactAll) task.traceLogs = canonicalizePersistedActionLogs(task.traceLogs);
   if (task.traceLogs.length > limit) task.traceLogs = trimTraceRowsWithBoundary(task.traceLogs, limit);
   if (compactAll) task.traceLogs = task.traceLogs.map(compactTraceEvent);
+  if (compactAll || reconcileActions) normalized.add(task);
+  else normalized.delete(task);
 }
 
 function settleOrphanedLiveTraces(traceLogs: any[], completedAt: number, interrupted = true): any[] {
@@ -599,6 +654,21 @@ function lastRecordedTaskActivity(task: PersistedTask): number {
   return latest || TASK_STORE_PROCESS_STARTED_AT;
 }
 
+function interruptTask(task: PersistedTask) {
+  task.status = 'failed';
+  task.finalAnswer = 'Agent interrupted because EterX was closed or restarted. Previous activity is preserved above.';
+  task.completedAt = lastRecordedTaskActivity(task);
+  task.lastUpdatedAt = Date.now();
+  task.traceLogs = settleOrphanedLiveTraces(task.traceLogs, task.completedAt);
+}
+
+function canExpire(chatId: string, task: PersistedTask) {
+  const current = taskCache.get(chatId);
+  return !taskReads.has(chatId) && !writeTimers.has(chatId) && !writeChains.has(chatId) &&
+    !pendingWriteTasks.has(chatId) && (!current || (current.taskId === task.taskId &&
+      current.status !== 'running' && !dirty.has(current) && current.lastUpdatedAt === task.lastUpdatedAt));
+}
+
 function rememberTask(chatId: string, task: PersistedTask): void {
   taskCache.delete(chatId);
   taskCache.set(chatId, task);
@@ -629,9 +699,11 @@ function rememberTask(chatId: string, task: PersistedTask): void {
 /**
  * Flush a task to disk immediately (bypassing debounce).
  */
-async function flushToDisk(chatId: string, throwOnError = false): Promise<void> {
+async function flushToDisk(chatId: string, throwOnError = false, changed = true): Promise<void> {
   const task = taskCache.get(chatId);
   if (!task) return;
+  if (changed) dirty.set(task, (dirty.get(task) || 0) + 1);
+  if (!dirty.has(task)) return writeChains.get(chatId);
 
   // Keep one reference to the newest pending task. A slow write can overlap
   // several live updates, so serialize only when a snapshot can be written.
@@ -642,9 +714,13 @@ async function flushToDisk(chatId: string, throwOnError = false): Promise<void> 
       let latest: PersistedTask | undefined;
       while ((latest = pendingWriteTasks.get(chatId))) {
         pendingWriteTasks.delete(chatId);
-        trimTask(latest);
-        const snapshot = JSON.stringify(latest);
+        const revision = dirty.get(latest);
+        if (!revision) continue;
+        if (!normalized.has(latest)) trimTask(latest);
+        const snapshot = serializeTask(latest);
         await writeSerializedJsonAtomic(getTaskPath(chatId), snapshot);
+        store.failures.delete(latest);
+        if (dirty.get(latest) === revision) dirty.delete(latest);
       }
     })();
     writeChains.set(chatId, nextWrite);
@@ -653,11 +729,19 @@ async function flushToDisk(chatId: string, throwOnError = false): Promise<void> 
   try {
     await nextWrite;
   } catch (err: any) {
-    console.warn(`[TaskStore] ⚠️ Failed to persist task for ${chatId}: ${err.message}`);
+    if (writeChains.get(chatId) === nextWrite) {
+      console.warn(`[TaskStore] ⚠️ Failed to persist task for ${chatId}: ${err.message}`);
+      const current = taskCache.get(chatId);
+      if (current && dirty.has(current) && !pendingWriteTasks.has(chatId)) {
+        const failures = (store.failures.get(current) || 0) + 1;
+        store.failures.set(current, failures);
+        if (failures <= 2) armWriteTimer(chatId);
+      }
+    }
     if (throwOnError) throw err;
   } finally {
     if (writeChains.get(chatId) === nextWrite) writeChains.delete(chatId);
-    if (pendingWriteTasks.has(chatId) && taskCache.has(chatId)) void flushToDisk(chatId);
+    if (pendingWriteTasks.has(chatId) && taskCache.has(chatId)) void flushToDisk(chatId, false, false);
   }
 }
 
@@ -666,11 +750,18 @@ async function flushToDisk(chatId: string, throwOnError = false): Promise<void> 
  * at least once per interval instead of postponing persistence indefinitely.
  */
 function scheduleDiskWrite(chatId: string): void {
+  const task = taskCache.get(chatId);
+  if (!task) return;
+  dirty.set(task, (dirty.get(task) || 0) + 1);
+  armWriteTimer(chatId);
+}
+
+function armWriteTimer(chatId: string): void {
   if (writeTimers.has(chatId)) return;
 
   writeTimers.set(chatId, setTimeout(() => {
     writeTimers.delete(chatId);
-    flushToDisk(chatId).catch(() => {});
+    void flushToDisk(chatId, false, false);
   }, DEBOUNCE_MS));
   writeTimers.get(chatId)?.unref?.();
 }
@@ -689,17 +780,11 @@ async function readPersistedTask(chatId: string): Promise<PersistedTask | null> 
     const admitted = taskCache.get(chatId);
     if (admitted) return admitted;
     const interrupted = task.status === 'running' && task.startedAt < TASK_STORE_PROCESS_STARTED_AT;
-    if (interrupted) {
-      task.status = 'failed';
-      task.finalAnswer = 'Agent interrupted because EterX was closed or restarted. Previous activity is preserved above.';
-      task.completedAt = lastRecordedTaskActivity(task);
-      task.lastUpdatedAt = Date.now();
-      task.traceLogs = settleOrphanedLiveTraces(task.traceLogs, task.completedAt);
-    }
+    if (interrupted) interruptTask(task);
     trimTask(task, true);
     rememberTask(chatId, task);
     // Migrate a verified legacy record to its collision-proof namespace.
-    if (interrupted || readableTaskPath !== taskPath) await flushToDisk(chatId);
+    if (interrupted || readableTaskPath !== taskPath || store.damaged.has(taskPath)) await flushToDisk(chatId);
     return task;
   } catch {
     return null;
@@ -708,16 +793,28 @@ async function readPersistedTask(chatId: string): Promise<PersistedTask | null> 
 
 export const taskStore = {
   async flushPendingWrites(chatIds?: string[]): Promise<void> {
-    const ids = chatIds || [...taskCache.keys()];
-    await Promise.all(ids.map(async chatId => {
-      const timer = writeTimers.get(chatId);
-      if (timer) clearTimeout(timer);
-      writeTimers.delete(chatId);
-      await flushToDisk(chatId, true);
-      // A terminal update can join an existing writer while its last await is
-      // returning. Include that writer before the desktop kills its server.
-      await writeChains.get(chatId);
+    const ids = [...new Set(chatIds ?? taskCache.keys())].filter(id => {
+      const task = taskCache.get(id);
+      return writeChains.has(id) || (task && dirty.has(task));
+    });
+    // Bound simultaneous JSON snapshots during shutdown. A failed disk must
+    // not prevent the remaining chats from getting their final write.
+    let cursor = 0;
+    let failure: unknown;
+    await Promise.all(Array.from({ length: Math.min(ids.length, 4) }, async () => {
+      while (cursor < ids.length) {
+        const chatId = ids[cursor++];
+        clearTimeout(writeTimers.get(chatId));
+        writeTimers.delete(chatId);
+        try {
+          await flushToDisk(chatId, true, false);
+          await writeChains.get(chatId);
+        } catch (error) {
+          failure ??= error;
+        }
+      }
     }));
+    if (failure) throw failure;
   },
 
   /**
@@ -725,8 +822,8 @@ export const taskStore = {
    * after restart, so persisted running tasks must never be presented as live.
    */
   async recoverOrphanedRunningTasks(): Promise<void> {
-    if (orphanRecoveryPromise) return orphanRecoveryPromise;
-    orphanRecoveryPromise = (async () => {
+    if (store.recovery) return store.recovery;
+    store.recovery = (async () => {
       try {
         if (!(await fs.pathExists(TASKS_DIR))) return;
         const files = await fs.readdir(TASKS_DIR);
@@ -734,8 +831,10 @@ export const taskStore = {
           if (!file.endsWith('.json')) continue;
           const taskPath = resolveUnder(TASKS_DIR, file);
           try {
-            const task = await readTaskWithBackup(taskPath);
-            if (task.status !== 'running') continue;
+            const task = await readForMaintenance(taskPath);
+            if (!task?.chatId || task.status !== 'running') continue;
+            const primary = getTaskPath(task.chatId);
+            if (taskPath !== primary && (taskPath !== getLegacyTaskPath(task.chatId) || await fs.pathExists(primary))) continue;
             // Recovery can overlap the first live starts after a cold launch.
             // Only tasks that existed before this module initialized are
             // orphans; a newer timestamp belongs to this live process.
@@ -744,11 +843,7 @@ export const taskStore = {
             // restored chat. Never overwrite that newer in-memory owner with
             // a disk record that was read before its admission.
             if (taskCache.has(task.chatId)) continue;
-            task.status = 'failed';
-            task.finalAnswer = 'Agent interrupted because EterX was closed or restarted. Previous activity is preserved above.';
-            task.completedAt = lastRecordedTaskActivity(task);
-            task.lastUpdatedAt = Date.now();
-            task.traceLogs = settleOrphanedLiveTraces(task.traceLogs, task.completedAt);
+            interruptTask(task);
             trimTask(task, true);
             rememberTask(task.chatId, task);
             await flushToDisk(task.chatId);
@@ -760,7 +855,7 @@ export const taskStore = {
         console.warn(`[TaskStore] Could not scan for orphaned tasks: ${error?.message || error}`);
       }
     })();
-    return orphanRecoveryPromise;
+    return store.recovery;
   },
   /**
    * Create a new task entry when a chat request starts.
@@ -781,7 +876,9 @@ export const taskStore = {
     };
     
     rememberTask(chatId, task);
-    await flushToDisk(chatId); // Immediate write for task creation
+    // Queue disk persistence off the pipeline start path; addTrace immediately
+    // after coalesces into the same debounced write while taskCache serves live reads.
+    scheduleDiskWrite(chatId);
     console.log(`[TaskStore] 📝 Created task ${taskId} for chat ${chatId.substring(0, 8)}...`);
     return taskId;
   },
@@ -1081,7 +1178,13 @@ export const taskStore = {
           if (incomingScope && existingScope && incomingScope !== existingScope) continue;
           if (
             !haveConflictingFeedActionInvocations(existing, timedEvent) &&
-            [...persistedActionIdentities(existing)].some(identity => incomingIdentities.has(identity))
+            (() => {
+              const existingIdentities = persistedActionIdentities(existing);
+              for (const identity of existingIdentities) {
+                if (incomingIdentities.has(identity)) return true;
+              }
+              return false;
+            })()
           ) {
             mergeIdx = index;
             break;
@@ -1273,6 +1376,8 @@ export const taskStore = {
         if (log?.type !== 'answer') continue;
         const existingScope = String(log.turnId || log.runId || '').trim();
         if (incomingScope && existingScope && incomingScope !== existingScope) continue;
+        if (getFeedTraceWorkerScope(log) !== getFeedTraceWorkerScope(timedEvent)) continue;
+        if (answerId && log.answerId && String(log.answerId) !== answerId) continue;
         const sameText = String(log.text || '').trim() === String(timedEvent.text || '').trim();
         if (
           (answerId && String(log.answerId || '') === answerId) ||
@@ -1287,7 +1392,7 @@ export const taskStore = {
         task.traceLogs[mergeIdx] = {
           ...previous,
           ...timedEvent,
-          text: mergeStreamingText(previous.text, timedEvent.text, timedEvent.isDelta === true),
+          text: mergeAnswerText(previous.text, timedEvent),
           _feedPresentationId: previous._feedPresentationId || timedEvent._feedPresentationId,
           _feedBoundaryId: previous._feedBoundaryId || timedEvent._feedBoundaryId,
           _feedBoundaryOrder: previous._feedBoundaryOrder ?? timedEvent._feedBoundaryOrder,
@@ -1406,12 +1511,17 @@ export const taskStore = {
           (incomingScope && String(log.turnId || log.runId || '').trim() && String(log.turnId || log.runId || '').trim() !== incomingScope) ||
           (log.subAgentChatId || log.subAgentId || log.subAgent || null) !== subAgentIdentity
         ) continue;
-        const sameNote = noteId && log.noteId && log.noteId === noteId;
-        const sameText = String(log.text || '').replace(/\s+/g, ' ').trim() === normalizedNoteText;
+        const sameNote = Boolean(noteId && log.noteId && log.noteId === noteId);
         if (sameNote && log._streamingCancelled && !incomingIsFinal) {
           ignoreCancelledUpdate = true;
           break;
         }
+        // Fast path: skip whitespace-normalizing long notes when noteId already matches.
+        if (sameNote) {
+          mergeIdx = i;
+          break;
+        }
+        const sameText = String(log.text || '').replace(/\s+/g, ' ').trim() === normalizedNoteText;
         // A cancellation may be immediately followed by the permanent form of
         // the same streamed note. Do not reuse an older cancelled row after an
         // action or a later phase has already started.
@@ -1788,7 +1898,10 @@ export const taskStore = {
    * Clean up completed/old task files (call periodically).
    */
   async cleanup(maxAgeMs: number = 24 * 60 * 60 * 1000): Promise<void> {
+    if (store.cleaning) return;
+    store.cleaning = true;
     try {
+      await store.recovery;
       await ensureDir();
       const files = await fs.readdir(TASKS_DIR);
       const cutoff = Date.now() - maxAgeMs;
@@ -1797,39 +1910,33 @@ export const taskStore = {
         if (!file.endsWith('.json')) continue;
         try {
           const taskPath = resolveUnder(TASKS_DIR, file);
-          const data = await fs.readJson(taskPath);
-          let lastUpdated = data.completedAt || data.lastUpdatedAt || data.startedAt || 0;
-          
-          // Quiet long-running work is not a crashed process. Only a record
-          // predating this process can be an orphan; age alone proves nothing.
-          if (data.status === 'running' && data.startedAt < TASK_STORE_PROCESS_STARTED_AT) {
-            console.log(`[TaskStore] Recovering interrupted task ${data.taskId}.`);
-            data.status = 'failed';
-            data.finalAnswer = 'Task failed due to a system crash or timeout.';
-            data.completedAt = lastRecordedTaskActivity(data);
-            data.lastUpdatedAt = Date.now();
-            data.traceLogs = trimTraceRowsWithBoundary(
-              settleOrphanedLiveTraces(data.traceLogs, data.completedAt),
-              MAX_COMPLETED_TRACE_LOGS,
-            ).map(compactTraceEvent);
-            await writeJsonAtomic(taskPath, data);
-            lastUpdated = data.completedAt || data.lastUpdatedAt || data.startedAt || 0;
+          const data = await readForMaintenance(taskPath, cutoff);
+          if (!data?.chatId) continue;
+          const chatId = data.chatId;
+          const primary = getTaskPath(chatId);
+          if (taskPath !== primary && taskPath !== getLegacyTaskPath(chatId)) continue;
+          if (data.status === 'running') {
+            if (data.startedAt >= TASK_STORE_PROCESS_STARTED_AT) continue;
+            if (taskPath !== primary && await fs.pathExists(primary)) continue;
+            if (taskCache.has(chatId) || !canExpire(chatId, data)) continue;
+            interruptTask(data);
+            trimTask(data, true);
+            rememberTask(chatId, data);
+            await flushToDisk(chatId);
           }
-
-          if (data.status !== 'running' && lastUpdated < cutoff) {
-            await fs.remove(taskPath);
-            const chatId = data.chatId || file.replace('.json', '');
-            taskCache.delete(chatId);
-            const timer = writeTimers.get(chatId);
-            if (timer) {
-              clearTimeout(timer);
-              writeTimers.delete(chatId);
-            }
-            pendingWriteTasks.delete(chatId);
-          }
+          const lastUpdated = data.completedAt || data.lastUpdatedAt || data.startedAt || 0;
+          if (lastUpdated >= cutoff || !canExpire(chatId, data)) continue;
+          // A live start can arrive during any filesystem await. Never cancel a
+          // newer chat's writer or evict it when an older file is removed.
+          await fs.unlink(`${taskPath}.backup`).catch(() => {});
+          if (!canExpire(chatId, data)) continue;
+          await fs.unlink(taskPath);
+          store.damaged.delete(taskPath);
+          if (taskPath === primary && canExpire(chatId, data)) taskCache.delete(chatId);
         } catch { /* silent */ }
       }
     } catch { /* silent */ }
+    finally { store.cleaning = false; }
   },
 
   /**

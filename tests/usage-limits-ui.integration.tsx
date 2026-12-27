@@ -28,6 +28,34 @@ async function main() {
 
   const now = 1_750_000_000_000;
 
+  // Looking at another login must be distinct from switching the runtime.
+  {
+    const { SubscriptionAccountControls } = await import('../src/components/layout/subscription-shared-ui');
+    const options = [
+      { id: 'a', label: 'Work', avatarName: 'Work' },
+      { id: 'b', label: 'Home', avatarName: 'Home' },
+    ];
+    const render = (viewedId: string, activeId?: string) => renderToStaticMarkup(
+      <SubscriptionAccountControls providerName="Antigravity" options={options} activeId={activeId}
+        viewedId={viewedId} disabled={false} runningTurns={activeId ? 1 : 0}
+        viewedInUse={viewedId === activeId} onSignOut={() => assert.fail()}
+        onView={() => assert.fail()} onActivate={() => assert.fail()} />,
+    );
+    const active = render('a', 'a');
+    assert.match(active, /View Antigravity account, Work, active/);
+    assert.doesNotMatch(active, /Use account/);
+    const preview = render('b', 'a');
+    assert.match(preview, /View Antigravity account, Home/);
+    assert.match(preview, /Work<\/strong> is still active/);
+    assert.match(preview, /Back to active/);
+    assert.match(preview, /Use account/);
+    assert.match(preview, /Running turns keep their accounts/);
+    const unassigned = render('a');
+    assert.match(unassigned, /No active account/);
+    assert.match(unassigned, /Use account/);
+    assert.doesNotMatch(unassigned, /Back to active/);
+  }
+
   // A refresh can finish before the desktop watcher delivers its next state.
   {
     const account = { id: 'a', label: 'A', connected: true, runningTurns: 0, lastTurn: null };

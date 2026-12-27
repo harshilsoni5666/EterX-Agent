@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { setMaxListeners } from 'node:events';
+import { deviceNotice } from '../../../../lib/devices/notices';
 import { agentRegistry } from '../../../../lib/agent/agent-registry';
 import { taskStore } from '../../../../lib/agent/task-store';
+import { loadChatMetadataById } from '../../../../lib/chat-store';
 import { getPendingProxyTaskCount, readPendingProxyTaskCount } from '../../../../lib/agent/autonomy/proxy-control-plane';
 import { formatUnknownError } from '../../../../lib/agent/error-format';
 import {
@@ -45,6 +47,8 @@ async function readPollState(chatId: string, after: number, runId?: string, sign
       if (recovered) {
         if (recoveryError) throw recoveryError;
         if (persisted && persisted.status !== 'idle' && (!runId || persisted.runId === runId)) {
+          const chat = await loadChatMetadataById(chatId) as { rewindVersion?: number } | null;
+          if (chat?.rewindVersion && Number(persisted.startedAt || 0) <= chat.rewindVersion) return live;
           return {
             ...persisted,
             ...(live.successorRunId && Number(live.successorStartedAt) >= Number(persisted.startedAt) ? {
@@ -68,15 +72,36 @@ async function readPollState(chatId: string, after: number, runId?: string, sign
   }
 }
 
-async function withPollQueueState(chatId: string, state: PollState, signal: AbortSignal) {
-  // Active chats share the server event loop. Read their counts off it, and
-  // keep the final handoff check synchronous so a successor cannot start
-  // between the terminal snapshot and the queue check.
-  const pendingProxyTaskCount = state.status === 'running'
-    ? await readPendingProxyTaskCount(chatId, signal)
-    : getPendingProxyTaskCount(chatId);
-  const { items: queuedFollowUps, queueRevision } = agentRegistry.getQueuedFollowUpSnapshot(chatId);
-  return { ...state, pendingProxyTaskCount, pendingFollowUpCount: queuedFollowUps.length, queuedFollowUps, queueRevision };
+async function withPollQueueState(
+  chatId: string, state: PollState, signal: AbortSignal, snapshotOnly = false, terminalProxyCountsOnly = false,
+) {
+  // The chat UI uses this count only for successor handoff. Avoid touching
+  // either queue file on token updates, while keeping the default API intact.
+  // Live terminal decisions always read the current queue synchronously.
+  let pendingProxyTaskCount: number | undefined;
+  if (!terminalProxyCountsOnly || state.status !== 'running') {
+    pendingProxyTaskCount = snapshotOnly || state.status === 'running'
+      ? await readPendingProxyTaskCount(chatId, signal)
+      : getPendingProxyTaskCount(chatId);
+  }
+  const {
+    items: queuedFollowUps,
+    queueRevision,
+    queueHeld,
+    queueHeldReason,
+    queueRetryAt,
+  } = agentRegistry.getQueuedFollowUpSnapshot(chatId);
+  return {
+    ...state,
+    deviceNotice: deviceNotice(chatId),
+    pendingProxyTaskCount,
+    pendingFollowUpCount: queuedFollowUps.length,
+    queuedFollowUps,
+    queueRevision,
+    queueHeld,
+    ...(queueHeldReason ? { queueHeldReason } : {}),
+    ...(queueRetryAt ? { queueRetryAt } : {}),
+  };
 }
 
 /** One browser request watches all live chats without exhausting HTTP slots. */
@@ -91,19 +116,24 @@ export async function POST(req: NextRequest) {
   if (!Array.isArray(body?.requests) || body.requests.length < 1 || body.requests.length > 128) {
     return respond({ error: 'Provide between 1 and 128 poll requests.' }, 400);
   }
-  const requests: Array<{ chatId: string; after: number; runId?: string; denied?: boolean }> = [];
+  const terminalProxyCountsOnly = body.terminalProxyCountsOnly === true;
+  const reuseQueuedFollowUps = body.reuseQueuedFollowUps === true;
+  const requests: Array<{ chatId: string; after: number; runId?: string; denied?: boolean; snapshotOnly: boolean }> = [];
   for (const item of body.requests) {
     if (!isSafeChatId(item?.chatId) || (item.runId && !isSafeRunId(item.runId))) {
       return respond({ error: 'Invalid chat or run identity.' }, 400);
     }
     const ownerError = requireChatOwner(item.chatId, session.sessionId);
-    requests.push({ chatId: item.chatId, after: Math.max(-1, parseInteger(String(item.after), -1)), runId: item.runId || undefined, denied: Boolean(ownerError) });
+    requests.push({
+      chatId: item.chatId, after: Math.max(-1, parseInteger(String(item.after), -1)),
+      runId: item.runId || undefined, denied: Boolean(ownerError), snapshotOnly: item.snapshotOnly === true,
+    });
   }
   const read = async (item: typeof requests[number], signal: AbortSignal = req.signal): Promise<any> => {
     if (item.denied) return { _pollError: 'Polling access denied for this chat.' };
     try {
       const result = await readPollState(item.chatId, item.after, item.runId, signal);
-      return await withPollQueueState(item.chatId, result, signal);
+      return await withPollQueueState(item.chatId, result, signal, item.snapshotOnly, terminalProxyCountsOnly);
     } catch (error) {
       return { _pollError: formatUnknownError(error, 'Agent polling failed') };
     }
@@ -145,20 +175,40 @@ export async function POST(req: NextRequest) {
         // recovery for one task must never gate another task's live chunks.
         const watch = async (request: typeof requests[number], index: number) => {
           const item = { ...request };
+          let previousQueue: unknown[] | undefined;
           while (!lifetime.signal.aborted) {
             const observedVersion = agentRegistry.getTraceChangeVersion(item.chatId);
             const result = await read(item, lifetime.signal);
             if (lifetime.signal.aborted) return;
+            // Each HTTP stream starts with a full queue. Subsequent frames
+            // can reference that snapshot until a request changes or moves.
+            if (reuseQueuedFollowUps && Array.isArray(result.queuedFollowUps)) {
+              const queue = result.queuedFollowUps;
+              if (queue.length && queue === previousQueue) {
+                delete result.queuedFollowUps;
+                result.queueUnchanged = true;
+              }
+              previousQueue = queue;
+            }
             await send(index, result);
-            if (result._pollError) return;
+            // A history read ends at its first snapshot. It must not keep a
+            // timer, abort listener and registry waiter alive for every chat.
+            if (item.snapshotOnly || result._pollError) return;
             // Pin an initially unscoped subscriber to its first actual run.
             // Its successor is then handed off after the predecessor's final
             // rows, never read with indices belonging to the previous run.
             if (!item.runId && result.runId) item.runId = String(result.runId);
             if (Number.isFinite(result.maxIndex)) item.after = result.maxIndex;
-            // Let queued socket writes and other chats run even when a busy
-            // producer changes its revision on every read/wait handoff.
-            await new Promise<void>(resolve => setImmediate(resolve));
+            // Yield only on busy trace bursts so steer/stop/phase transitions flush immediately.
+            if (
+              result.status === 'running' &&
+              result.phase !== 'steering' &&
+              result.phase !== 'stopping' &&
+              Array.isArray(result.traces) &&
+              result.traces.length > 0
+            ) {
+              await new Promise<void>(resolve => setImmediate(resolve));
+            }
             // Initial idle/startup and terminal states also wait for events;
             // they must not spin or hold the rest of the subscriptions back.
             await agentRegistry.waitForTraceChange(

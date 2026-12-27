@@ -24,9 +24,20 @@ export class AskUserInbox {
     ].join('\n');
   }
 
-  async waitForReply(): Promise<string> {
-    while (!this.hasReplies && this.pending.size) await Promise.race(this.pending.keys());
-    return this.takeReplies();
+  async waitForReply(wake?: AbortSignal): Promise<string> {
+    // Waking Main does not consume or cancel a pending asynchronous question.
+    let resume!: () => void;
+    const interrupted = wake && new Promise<void>(resolve => {
+      resume = resolve;
+      wake.addEventListener('abort', resume, { once: true });
+    });
+    try {
+      while (!this.hasReplies && this.pending.size && !wake?.aborted) {
+        const reply = Promise.race(this.pending.keys());
+        await (interrupted ? Promise.race([reply, interrupted]) : reply);
+      }
+      return wake?.aborted ? '' : this.takeReplies();
+    } finally { wake?.removeEventListener('abort', resume); }
   }
 
   close() {

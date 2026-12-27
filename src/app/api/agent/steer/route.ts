@@ -100,6 +100,25 @@ export async function POST(req: NextRequest) {
       }
     }
     if (!activeRunId) {
+      // Allow parking a steer during run startup when the caller supplies the
+      // incoming runId (mirrors T3's steerWhenReadyRunId), avoiding startup race drops.
+      if (cleanRunId) {
+        const requestedCreatedAt = Number(createdAt);
+        const resolvedMedia = await resolveChatMediaForRequest(chatId, cleanMessage, mediaAttachments);
+        const parked = agentRegistry.parkSteeringMessage(chatId, cleanRunId, cleanMessage, cleanId, {
+          attachments: resolvedMedia,
+          ...(Number.isFinite(requestedCreatedAt) && requestedCreatedAt > 0 ? { createdAt: requestedCreatedAt } : {}),
+        });
+        if (parked.accepted) {
+          return attachAgentApiSessionCookie(NextResponse.json({
+            success: true,
+            id: parked.id,
+            status: parked.mode,
+            steerMode: parked.mode,
+            message: parked.mode === 'parked' ? 'Steering message parked for the starting turn' : 'Steering message queued',
+          }, { status: 202 }), session);
+        }
+      }
       return attachAgentApiSessionCookie(jsonError(
         'No running agent found for this chat. The message was not queued.',
         409,
@@ -147,8 +166,19 @@ export async function POST(req: NextRequest) {
       ), session);
     }
 
-    console.log(`[API/steer] 🧭 Steering queued for chat ${chatId.substring(0, 8)}...`);
-    return attachAgentApiSessionCookie(NextResponse.json({ success: true, message: 'Steering message queued' }), session);
+    const steerMode = agentRegistry.getSteerMode(chatId);
+    console.log(`[API/steer] 🧭 Steering ${steerMode} for chat ${chatId.substring(0, 8)}...`);
+    return attachAgentApiSessionCookie(NextResponse.json({
+      success: true,
+      ...(cleanId ? { id: cleanId } : {}),
+      status: steerMode,
+      steerMode,
+      message: steerMode === 'live'
+        ? 'Steering dispatched live'
+        : steerMode === 'interrupt_restart'
+          ? 'Steering interrupting current draft'
+          : 'Steering message queued',
+    }), session);
   } catch (error: any) {
     const response = NextResponse.json({ success: false, error: formatUnknownError(error, 'Failed to steer agent') }, { status: 500 });
     return session ? attachAgentApiSessionCookie(response, session) : response;

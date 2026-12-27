@@ -36,9 +36,12 @@
   --composer-mode-tooltip: rgba(47, 47, 47, 0.97);
   --composer-focus: #858585;
   --composer-selection: #FFFFFF26;
-  --composer-send-surface: #E5E5E5;
-  --composer-send-hover: #F2F2F2;
-  --composer-send-ink: #222222;
+  --composer-send-surface: #346BF1;
+  --composer-send-hover: #2E5ED4;
+  --composer-send-ink: #FFFFFF;
+  --composer-stop-default-surface: #E5E5E5;
+  --composer-stop-default-hover: #F2F2F2;
+  --composer-stop-default-ink: #222222;
   --composer-menu-shadow: 0 12px 32px #00000038, 0 2px 8px #00000026;
   --composer-control-success: #58C99B;
   --composer-control-success-bg: #233A30;
@@ -70,9 +73,12 @@
   --composer-mode-tooltip: rgba(241, 241, 241, 0.97);
   --composer-focus: #8A8A8A;
   --composer-selection: #DEDEDE;
-  --composer-send-surface: #292929;
-  --composer-send-hover: #414141;
+  --composer-send-surface: #346BF1;
+  --composer-send-hover: #2E5ED4;
   --composer-send-ink: #FFFFFF;
+  --composer-stop-default-surface: #000000;
+  --composer-stop-default-hover: #272727;
+  --composer-stop-default-ink: #FFFFFF;
   --composer-menu-shadow: 0 12px 32px #00000014, 0 2px 8px #0000000D;
   --composer-control-success: #187447;
   --composer-control-success-bg: #E2F0E8;
@@ -213,12 +219,12 @@
   to { opacity: 1; }
 }
 
-:root[data-theme] .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project {
+:root[data-theme] .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project:not(.eterx-frosted-overlay) {
   border-color: var(--composer-menu-line) !important;
   background: var(--composer-menu-surface) !important;
   color: var(--composer-menu-ink) !important;
 }
-:root[data-theme="light"] .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project {
+:root[data-theme="light"] .eterx-composer-shell .eterx-status-popout.eterx-status-popout-project:not(.eterx-frosted-overlay) {
   box-shadow: 0 8px 24px #0000000D, 0 2px 6px #00000008 !important;
 }
 
@@ -284,7 +290,7 @@
 }
 
 :root[data-theme="dark"] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button, .eterx-composer-dictation-button):not([data-active="true"]):not(:disabled):active {
-  background: var(--composer-control-hover) !important;
+  background: var(--composer-control-surface) !important;
 }
 
 :root[data-theme] .eterx-composer-scroll-latest {
@@ -435,13 +441,22 @@
   opacity: 1 !important;
 }
 
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls :is(.eterx-composer-send-button.eterx-composer-action-send, .eterx-composer-stop-button.eterx-composer-action-stop) {
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-send-button.eterx-composer-action-send {
   background: var(--composer-send-surface) !important;
   color: var(--composer-send-ink) !important;
 }
 
-:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls :is(.eterx-composer-send-button.eterx-composer-action-send, .eterx-composer-stop-button.eterx-composer-action-stop):not(:disabled):is(:hover, :focus-visible) {
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-send-button.eterx-composer-action-send:not(:disabled):is(:hover, :focus-visible) {
   background: var(--composer-send-hover) !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-stop-button.eterx-composer-action-stop {
+  background: var(--composer-stop-surface, var(--composer-stop-default-surface)) !important;
+  color: var(--composer-stop-ink, var(--composer-stop-default-ink)) !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-stop-button.eterx-composer-action-stop:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--composer-stop-hover, var(--composer-stop-default-hover)) !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls :is(.eterx-composer-send-button, .eterx-composer-stop-button) :is(.eterx-composer-control-icon, .eterx-composer-stop-icon) {
@@ -492,7 +507,7 @@
   overflow-y: auto !important;
   overscroll-behavior: contain;
   scrollbar-gutter: stable !important;
-  scroll-padding-block: 4px;
+  scroll-padding-block: 12px;
 }
 
 /* Sidebar menus and frosted overlays define their own surfaces. */

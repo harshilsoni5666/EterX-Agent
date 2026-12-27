@@ -520,6 +520,7 @@ async function runProxyManagerTurn(input: ProxyManagerInput, signal: AbortSignal
     ))
     && !(decision.coordinationCost === 'high' && decision.counterfactualImpact === 'minor');
   if (decision.operation !== 'none' && hasOperationPayload && categoricalGrounding) {
+    signal.throwIfAborted();
     input.onProgress?.({
       type: 'status',
       text: decision.operation === 'schedule_workflow'
@@ -596,6 +597,7 @@ async function runProxyManagerTurn(input: ProxyManagerInput, signal: AbortSignal
   } else {
     store.coordinationModel.lastOperation = deliveredOperation;
   }
+  signal.throwIfAborted();
   store.messages.push(proxyMessage);
   writeStore(store);
   if (resolveSelfImprovementEnabled()) {
@@ -653,7 +655,9 @@ export async function talkToProxyManager(input: ProxyManagerInput): Promise<{ me
       timeout.unref?.();
     });
     try {
-      return await Promise.race([runProxyManagerTurn(input, controller.signal, stopGenerationAtAdmission), deadline, interrupted]);
+      const turnPromise = runProxyManagerTurn(input, controller.signal, stopGenerationAtAdmission);
+      void turnPromise.catch(() => undefined);
+      return await Promise.race([turnPromise, deadline, interrupted]);
     } catch (error: any) {
       const store = readStore(input.chatId);
       if (!input.requestId || !store.messages.some(message => message.id === input.requestId)) {

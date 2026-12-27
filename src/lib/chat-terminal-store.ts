@@ -30,7 +30,8 @@ const titleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const pendingTitles = new Map<string, string>();
 const pendingCreations = new Set<{ owner: string; disposed: boolean }>();
 const isCreating = (owner: string) => [...pendingCreations].some(creation => creation.owner === owner && !creation.disposed);
-const tabOwner = (tab: TerminalTab) => [...chats].find(([, state]) => state.tabs.includes(tab))?.[0];
+const tabOwners = new WeakMap<TerminalTab, string>();
+const tabOwner = (tab: TerminalTab) => tabOwners.get(tab);
 function subscribe(chatId: string, listener: () => void) {
   const group = listeners.get(chatId) || new Set<() => void>();
   listeners.set(chatId, group);
@@ -38,7 +39,8 @@ function subscribe(chatId: string, listener: () => void) {
   return () => { group.delete(listener); if (!group.size) listeners.delete(chatId); };
 }
 function notifyChat(chatId: string) {
-  const count = chats.get(chatId)?.tabs.filter(tab => tab.exitCode === undefined).length ?? 0;
+  const count = chats.get(chatId)?.tabs.reduce((sum, tab) =>
+    sum + Number(tab.exitCode === undefined && !tab.managedSettled), 0) ?? 0;
   if (count !== (terminalCounts.get(chatId) ?? 0)) {
     const next = new Map(terminalCounts);
     if (count) next.set(chatId, count);
@@ -65,11 +67,27 @@ function clearTitle(id: string) {
   pendingTitles.delete(id);
 }
 const api = () => (window as any).electronAPI;
+function sendTerminalInput(id: string, data: string) {
+  // The main process bounds individual IPC messages. Keep large pastes intact.
+  const limit = 1_048_576;
+  let start = 0;
+  while (start < data.length) {
+    let end = Math.min(data.length, start + limit);
+    const last = data.charCodeAt(end - 1);
+    if (end < data.length && last >= 0xd800 && last <= 0xdbff) end--;
+    api().terminalInput(id, data.slice(start, end));
+    start = end;
+  }
+}
 let subscribed = false;
 const read = (chatId: string) => chats.get(chatId) || empty;
 function update(chatId: string, patch: Partial<ChatTerminals>) {
   const previous = read(chatId);
   if (Object.entries(patch).every(([key, value]) => previous[key as keyof ChatTerminals] === value)) return;
+  if (patch.tabs && patch.tabs !== previous.tabs) {
+    for (const tab of previous.tabs) tabOwners.delete(tab);
+    for (const tab of patch.tabs) tabOwners.set(tab, chatId);
+  }
   chats.set(chatId, { ...previous, ...patch });
   notifyChat(chatId);
 }
@@ -113,6 +131,7 @@ export function transferChatTerminals(from: string, to: string) {
   const state = chats.get(from);
   if (!state) return;
   chats.delete(from);
+  for (const tab of state.tabs) tabOwners.set(tab, to);
   const existing = chats.get(to);
   chats.set(to, { ...(existing?.tabs.length ? { ...state, tabs: [...existing.tabs, ...state.tabs], activeId: state.activeId || existing.activeId } : state), creating: isCreating(to) });
   terminalNumbers.set(to, Math.max(terminalNumbers.get(from) || 0, terminalNumbers.get(to) || 0));
@@ -136,7 +155,7 @@ export async function closeTerminal(chatId: string, id: string) {
   if (!tab) return;
   try { if (!tab.managedTaskId) await api().terminalClose(id); } catch { /* The process may already be gone. */ }
   if (tabsById.get(id) !== tab) return;
-  chatId = [...chats].find(([, state]) => state.tabs.some(tab => tab.id === id))?.[0] || chatId;
+  chatId = tabOwner(tab) || chatId;
   tabsById.delete(id);
   clearTitle(id);
   tab.terminal.dispose();
@@ -167,16 +186,11 @@ export async function createTerminal(chatId: string, cwd?: TerminalDirectory, in
         // Output takes the direct path to xterm; React is notified only for
         // metadata changes such as a session exiting, never for streamed text.
         if (event.exitCode === undefined) return;
-        for (const [owner, state] of chats) {
-          const tab = state.tabs.find(item => item.id === event.id);
-          if (!tab) continue;
-          if (event.exitCode !== undefined) {
-            tab.exitCode = event.exitCode;
-            tab.terminal.write(`\r\n[Process exited with code ${event.exitCode}]\r\n`);
-            update(owner, { tabs: [...state.tabs] });
-          }
-          break;
-        }
+        const owner = tabOwner(target);
+        if (!owner) return;
+        target.exitCode = event.exitCode;
+        target.terminal.write(`\r\n[Process exited with code ${event.exitCode}]\r\n`);
+        update(owner, { tabs: [...read(owner).tabs] });
       });
       subscribed = true;
     }
@@ -194,7 +208,7 @@ export async function createTerminal(chatId: string, cwd?: TerminalDirectory, in
     if (requestedOwner !== chatId) await api().terminalTransfer(requestedOwner, chatId);
     chatId = creation.owner;
     if (creation.disposed || !chats.has(chatId)) throw new Error('Terminal opening was cancelled.');
-    terminal.onData(data => api().terminalInput(result.id, data));
+    terminal.onData(data => sendTerminalInput(result.id, data));
     terminal.onResize(({ cols, rows }) => api().terminalResize(result.id, cols, rows));
     terminal.onTitleChange(label => {
       const target = tabsById.get(result.id);
@@ -210,9 +224,8 @@ export async function createTerminal(chatId: string, cwd?: TerminalDirectory, in
         const current = tabsById.get(result.id);
         if (!current || next === undefined || current.label === next) return;
         current.label = next;
-        for (const [owner, state] of chats) {
-          if (state.tabs.includes(current)) { update(owner, { tabs: [...state.tabs] }); break; }
-        }
+        const owner = tabOwner(current);
+        if (owner) update(owner, { tabs: [...read(owner).tabs] });
       }, 120));
     });
     const number = Math.max(0, ...read(chatId).tabs.map(item => item.number || 0), terminalNumbers.get(chatId) || 0) + 1;
@@ -223,7 +236,7 @@ export async function createTerminal(chatId: string, cwd?: TerminalDirectory, in
     await api().terminalAttach(result.id);
     // A project script belongs only to the shell created by this request.
     if (initialCommand && !creation.disposed && tabsById.get(tab.id) === tab && tab.exitCode === undefined) {
-      api().terminalInput(tab.id, initialCommand + '\r');
+      sendTerminalInput(tab.id, initialCommand + '\r');
     }
   } catch (error) {
     chatId = creation.owner;
@@ -358,13 +371,16 @@ export function streamManagedTerminal(chatId: string, tab: TerminalTab): () => v
       }
       if (first) { tab.terminal.reset(); tab.terminal.writeln(`$ ${snapshot.command}\r\n[${snapshot.cwd}]\r\n`); first = false; tab.managedInitialized = true; }
       if (previousError) previousError = '';
-      if (snapshot.output) {
-        // Queue the output and advance its cursor together so tab switches cannot replay it.
-        tab.terminal.write(snapshot.output);
-      }
+      moreOutput = snapshot.hasMoreOutput === true;
+      // Start the next page when xterm has consumed this one. Advance the cursor
+      // before yielding so a tab switch cannot replay output already queued.
+      let drained: Promise<void> | undefined;
+      if (snapshot.output && moreOutput) {
+        drained = new Promise<void>(resolve => tab.terminal.write(snapshot.output, resolve));
+      } else if (snapshot.output) tab.terminal.write(snapshot.output);
       tab.outputOffset = snapshot.outputEnd;
       tab.managedStatus = snapshot.status;
-      moreOutput = snapshot.hasMoreOutput === true;
+      if (drained) await drained;
       if (!snapshot.running && !moreOutput) {
         tab.managedSettled = true;
         tab.exitCode = snapshot.exitCode ?? undefined;
@@ -388,7 +404,7 @@ export function streamManagedTerminal(chatId: string, tab: TerminalTab): () => v
     } finally {
       refreshing = false;
     }
-    if (!controller.signal.aborted && isAppVisible()) timer = setTimeout(refresh, previousError ? 8000 : moreOutput ? 50 : 1000);
+    if (!controller.signal.aborted && isAppVisible()) timer = setTimeout(refresh, previousError ? 8000 : moreOutput ? 0 : 1000);
   };
   const visibility = () => { clearTimeout(timer); if (isAppVisible()) void refresh(); };
   const changed = (event: Event) => {

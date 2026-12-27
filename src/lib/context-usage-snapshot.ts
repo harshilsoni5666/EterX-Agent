@@ -47,8 +47,9 @@ export const contextRequestTime = (log: any): number =>
 export const contextPayloadSuperseded = (previous: any, incoming: any): boolean => {
   const previousRequest = contextRequestTime(previous), nextRequest = contextRequestTime(incoming);
   if (previousRequest && nextRequest && nextRequest < previousRequest) return true;
-  return Boolean(previous?.contextRequestId && previous.contextRequestId === incoming?.contextRequestId
-    && previous.compactionId && !incoming.compactionId);
+  if (!previous?.contextRequestId || previous.contextRequestId !== incoming?.contextRequestId) return false;
+  if (previous.nativeContextMeasured && !incoming.nativeContextMeasured) return true;
+  return Boolean(previous.compactionId && !incoming.compactionId && !incoming.nativeContextMeasured);
 };
 
 export const contextMeasurementTime = (log: any): number => {

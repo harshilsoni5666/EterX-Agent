@@ -1,10 +1,29 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { createPortal } from 'react-dom';
-import { Copy, RefreshCw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, ArrowLeftRight, CornerUpRight } from 'lucide-react';
+import { Copy, GitFork, RefreshCw, RotateCcw, ChevronDown, FileText, Check, Clock, MessageSquarePlus, Activity, Minimize2, Info, ArrowRight, ArrowLeftRight, CornerUpRight } from 'lucide-react';
+import { rewindMessageKey } from '../../lib/chat-rewind';
 import { InlineRunNotice } from './inline-run-notice';
 import { ChatFeedLoadingSkeleton } from './chat-feed-skeleton';
 import { UserMessageText } from './user-message-text';
+import { AssistantSelectionToolbar } from './assistant-selection-toolbar';
+import { addCitation, nextCitationId } from '../../lib/citations-store';
+import {
+  clearCitationFlash,
+  flashCitationRange,
+  resolveAssistantCitationRange,
+  type AssistantTextSelector,
+} from '../../lib/chat-citations/text-selection';
+import type { SerializedAssistantQuote } from '../../lib/chat-citations/citation-format';
+import { ChatFindBar } from './chat-find-bar';
+import {
+  applyCssHighlights,
+  clearCssHighlights,
+  collectThreadFindRanges,
+  revealFolded,
+  type ThreadFindRange,
+} from '../../lib/chat-find/find-highlights';
+import { stepThreadFindIndex } from '../../lib/chat-find/find-state';
 import { openChatImage } from './image-gallery';
 import { ChatMediaContext, ChatMediaOwnerContext, ChatMediaItem, findChatMedia } from './chat-media';
 import { dispatchChatPreview } from './chat-preview';
@@ -28,6 +47,7 @@ import { useTraceSelection } from '../../lib/use-trace-selection';
 import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
 import { shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { isLiveUserVisibleTrace } from '../../lib/agent/trace-visibility';
+import { isAnswerTextSnapshot } from '../../lib/streaming-lifecycle';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
 import { buildFilePreviewUrl } from '../../lib/path-utils';
 import { isDocumentPreviewFile } from '../../lib/document-preview-types';
@@ -84,6 +104,12 @@ interface ChatFeedProps {
   onAnswerAskUser?: (timestamp: number, answer: string | null, responseKey?: string) => void;
   focusedQuestion?: FocusedQuestion;
   onEditUserMessage?: (text: string) => void;
+  onRewind?: (messageKey: string) => void;
+  rewindDisabled?: boolean;
+  onForkFromAnswer?: (answerKey: string) => void;
+  forkDisabled?: boolean;
+  forkedFrom?: { chatId: string; title: string } | null;
+  onOpenChat?: (chatId: string) => void;
   isSubAgentTab?: boolean;
   liveState?: string;
   isConversationLoading?: boolean;
@@ -158,10 +184,12 @@ const EditMessageIcon = ({ className = '' }: { className?: string }) => (
 const UserMessageActionButton = ({
   label,
   onClick,
+  disabled,
   children,
 }: {
   label: string;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  disabled?: boolean;
   children: React.ReactNode;
 }) => {
   return (
@@ -171,6 +199,7 @@ const UserMessageActionButton = ({
         onClick(event);
       }}
       aria-label={label}
+      disabled={disabled}
       className="eterx-user-message-action-button relative isolate grid h-6 w-6 place-items-center rounded-full text-[#736E67] outline-hidden focus-visible:ring-2 focus-visible:ring-white/18"
     >
       <span className="pointer-events-none relative z-10 grid h-6 w-6 place-items-center rounded-full">
@@ -202,7 +231,10 @@ const formatProviderTokenCount = (tokens: number): string => {
   return String(Math.round(tokens));
 };
 
-const UserMessageActions = React.memo(({ text, onEdit, timestamp }: { text: string; onEdit?: (text: string) => void; timestamp?: number | string | null }) => {
+const UserMessageActions = React.memo(({ text, onEdit, timestamp, messageKey, onRewind, rewindDisabled }: {
+  text: string; onEdit?: (text: string) => void; timestamp?: number | string | null;
+  messageKey?: string; onRewind?: ChatFeedProps['onRewind']; rewindDisabled?: boolean;
+}) => {
   const [copied, setCopied] = useState(false);
   const handleCopy = async (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -222,10 +254,10 @@ const UserMessageActions = React.memo(({ text, onEdit, timestamp }: { text: stri
           {timeLabel}
         </span>
       )}
-      <UserMessageActionButton label={copied ? "Copied" : "Copy message"} onClick={handleCopy}>
+      {text && <UserMessageActionButton label={copied ? "Copied" : "Copy message"} onClick={handleCopy}>
         {copied ? <Check className="h-4 w-4 text-white" strokeWidth={2.15} /> : <Copy className="h-4 w-4" strokeWidth={2.15} />}
-      </UserMessageActionButton>
-      {onEdit && (
+      </UserMessageActionButton>}
+      {text && onEdit && (
         <UserMessageActionButton
           label="Edit message"
           onClick={(event) => {
@@ -235,6 +267,16 @@ const UserMessageActions = React.memo(({ text, onEdit, timestamp }: { text: stri
         >
           <EditMessageIcon className="h-4 w-4" />
         </UserMessageActionButton>
+      )}
+      {onRewind && messageKey && (
+        <Tooltip showOnFocus side="top" text={rewindDisabled ? 'Wait for this chat to finish' : 'Edit from here'}>
+          <UserMessageActionButton label="Edit from here" disabled={rewindDisabled} onClick={event => {
+            event.stopPropagation();
+            onRewind(messageKey);
+          }}>
+            <RotateCcw className="h-4 w-4" strokeWidth={2.1} aria-hidden="true" />
+          </UserMessageActionButton>
+        </Tooltip>
       )}
     </div>
   );
@@ -698,7 +740,9 @@ const mergeDuplicateFeedLog = (previous: any, incoming: any) => {
   }
   const previousText = String(previous?.text || '');
   const incomingText = String(incoming?.text || '');
-  let text = incomingText.length >= previousText.length ? incomingText : previousText;
+  let text = previous?.isStreaming && (isAnswerTextSnapshot(incoming) || incoming?.speechIndex != null)
+    ? incomingText
+    : incomingText.length >= previousText.length ? incomingText : previousText;
   const previousStart = Number(previous?.startTime || previous?.timestamp || 0);
   const incomingStart = Number(incoming?.startTime || incoming?.timestamp || 0);
   const previousEnd = Number(previous?.endTime || previous?.timestamp || 0);
@@ -905,6 +949,7 @@ const getLandedTurnEventKeys = (log: any): string[] => {
 const reconcileLandedTurnLogs = (landedLogs: any[], incomingLogs: any[]): any[] => {
   const incomingAnswers = incomingLogs.filter(log => log?.type === 'answer');
   const isPromotedAnswerLifecycle = (log: any) => log?.type === 'work_note' && incomingAnswers.some(answer => {
+    if (answer.voiceTranscript && log.answerId === answer.answerId && log.turnId === answer.turnId) return true;
     const presentationId = String(log?._feedPresentationId || '').trim();
     const answerPresentationId = String(answer?._feedPresentationId || '').trim();
     if (presentationId && answerPresentationId) return presentationId === answerPresentationId;
@@ -1989,6 +2034,7 @@ const RENDER_RELEVANT_LOG_FIELDS = [
   'failureTier', 'nextAttemptTokens', 'nextContextWindow', 'summary', 'auxiliaryRuntime',
   'provider', 'source', 'promptTokens', 'inputTokens', 'completionTokens', 'outputTokens',
   'totalTokens', 'providerReportedTotalTokens', 'cachedTokens', 'uncachedPromptTokens', 'cacheHitRatio',
+  'usageScope', 'cacheWriteTokens', 'cacheCreationTokens', 'cacheWriteTokensMeasured', 'cachedReadTokens', 'cachedWriteTokens', 'cacheMeasuredInputTokens',
   'visibleOutputTokens', 'generatedTokens',
   'usage', 'usageMetadata', 'prompt_tokens', 'input_tokens', 'completion_tokens', 'output_tokens',
   'generated_tokens', 'total_tokens', 'promptTokenCount', 'candidatesTokenCount', 'totalTokenCount',
@@ -2085,6 +2131,11 @@ const ChatFeedMessageGroup = React.memo(({
   onAnswerAskUser,
   pinnedQuestionKeys,
   onEditUserMessage,
+  onRewind,
+  rewindDisabled,
+  onForkFromAnswer,
+  forkDisabled,
+  onJumpToCitation,
   isSubAgentTab,
   isAgentBuilder,
   setPreviewUserMessage,
@@ -2106,6 +2157,11 @@ const ChatFeedMessageGroup = React.memo(({
   onAnswerAskUser?: ChatFeedProps['onAnswerAskUser'];
   pinnedQuestionKeys?: ReadonlySet<string>;
   onEditUserMessage?: (text: string) => void;
+  onRewind?: ChatFeedProps['onRewind'];
+  rewindDisabled?: boolean;
+  onForkFromAnswer?: ChatFeedProps['onForkFromAnswer'];
+  forkDisabled?: boolean;
+  onJumpToCitation?: (quote: SerializedAssistantQuote) => void;
   isSubAgentTab: boolean;
   isAgentBuilder: boolean;
   setPreviewUserMessage: (msg: { text: string; index: number } | null) => void;
@@ -2124,6 +2180,7 @@ const ChatFeedMessageGroup = React.memo(({
   const waitingForSteer = first?.type === 'steering_queued';
   if (waitingForSteer || first?.type === 'user_action' || first?.type === 'steering_received') {
     const userText = getVisibleUserBoundaryText(first);
+    const messageKey = onRewind && rewindMessageKey(first);
     // Sparse boundary placeholders own ordering, but must not reserve a
     // message-sized gap before their text or attachments arrive.
     if (!userText && !first.attachments?.length) return null;
@@ -2139,7 +2196,7 @@ const ChatFeedMessageGroup = React.memo(({
       <div className="eterx-feed-entry" data-message-role="user" data-date-divider={dateLabel ? 'true' : undefined}>
         {dateLabel && <ChatDateDivider label={dateLabel} />}
       <div data-chat-group-index={groupIdx} className="eterx-chat-message-group mt-8 mb-3 flex w-full scroll-m-20 justify-end group/user">
-        <div className={`eterx-user-message-row relative flex w-full min-w-0 justify-end ${userText ? 'pb-7' : ''}`}>
+        <div className={`eterx-user-message-row relative flex w-full min-w-0 justify-end ${userText || messageKey ? 'pb-7' : ''}`}>
           <div className="eterx-user-message-content flex min-w-0 flex-col items-end gap-2" data-composer-arrival={arrivingFromComposer || undefined}>
 
             {delegatedSource && (
@@ -2230,10 +2287,11 @@ const ChatFeedMessageGroup = React.memo(({
               </div>
             )}
             {userText && <div data-delegated={delegatedSource ? 'true' : undefined} className="eterx-user-message-bubble eterx-chat-feed-user-bubble relative min-w-0 max-w-full rounded-[22px] bg-[#1E1E1E] px-4 py-2.5 text-[13.5px] leading-[1.5] text-[#ECECEC] select-text">
-              <UserMessageText text={userText} />
+              <UserMessageText text={userText} onJumpToCitation={onJumpToCitation} />
             </div>}
           </div>
-          {userText && <UserMessageActions text={userText} onEdit={onEditUserMessage} timestamp={first.timestamp} />}
+          {(userText || messageKey) && <UserMessageActions text={userText} onEdit={onEditUserMessage} timestamp={first.timestamp}
+            messageKey={messageKey} onRewind={onRewind} rewindDisabled={rewindDisabled} />}
         </div>
       </div>
       </div>
@@ -2340,7 +2398,7 @@ const ChatFeedMessageGroup = React.memo(({
     const sameAnswer = cachedAnswer.answerId && log.answerId === cachedAnswer.answerId;
     return Boolean(sameAnswer || samePresentation);
   });
-  if (answerWasRetracted) {
+  if (answerWasRetracted || (cachedAnswer?.voiceTranscript && isFeedTraceOpen(cachedAnswer) && !finalAnswer)) {
     lastKnownAnswerRef.current = null;
   }
   if (finalAnswer !== null) {
@@ -2357,8 +2415,10 @@ const ChatFeedMessageGroup = React.memo(({
       )
     );
     const staleOpenSnapshot = sameAnswer && isSettledAnswerTrace(cached) && isFeedTraceOpen(finalAnswer);
+    // A voice transcript is a replacement snapshot. ASR corrections and
+    // the written answer may both be shorter than the spoken draft.
     lastKnownAnswerRef.current = staleOpenSnapshot ? cached : sameAnswer
-      ? { ...cached, ...finalAnswer, text: newText.length >= cachedText.length ? newText : cachedText }
+      ? { ...cached, ...finalAnswer, text: isAnswerTextSnapshot(finalAnswer) || newText.length >= cachedText.length ? newText : cachedText }
       : finalAnswer;
   }
   // Incremental poll frames commonly omit an already-settled answer. Absence
@@ -2408,13 +2468,20 @@ const ChatFeedMessageGroup = React.memo(({
   // rendering. Do not run a second question-content filter here; it could
   // suppress a valid repeated prompt from a later phase.
   const visibleWorkLogs = rawWorkLogs;
-  const workNoteNavigationLog = !displayFinalAnswer
-    ? [...visibleWorkLogs].reverse().find((log: any) =>
+  let workNoteNavigationLog: any = null;
+  if (!displayFinalAnswer) {
+    for (let i = visibleWorkLogs.length - 1; i >= 0; i -= 1) {
+      const log: any = visibleWorkLogs[i];
+      if (
         log?.type === 'work_note' &&
         String(log.text || '').trim() &&
         (isSubAgentTab || getFeedNarrativeOwner(log) === 'main')
-      ) || null
-    : null;
+      ) {
+        workNoteNavigationLog = log;
+        break;
+      }
+    }
+  }
   const segments: { type: 'thoughts' | 'ask_user' | 'status'; logs?: any[]; log?: any; notice?: AgentRunNotice; phaseKey?: string }[] = [];
   let currentThoughts: any[] = [];
   const segmentIdentity = (seg: { logs?: any[]; log?: any }, fallback: number) => {
@@ -2590,7 +2657,11 @@ const ChatFeedMessageGroup = React.memo(({
         <div data-chat-turn-answer-anchor="true" className="eterx-assistant-answer w-full group/assistant mt-0 [&_.professional-thought>*:first-child]:!mt-0">
 
           <div className="relative group/thought">
-            <div className={`eterx-assistant-answer-body ${ isAnswerActivelyTyping ? 'eterx-assistant-live-text' : '' } text-[13.5px] leading-[1.56] text-[#F2F0EC] font-sans relative`}>
+            <div
+              data-thread-find-text="true"
+              data-assistant-citation-source={String(displayFinalAnswer.answerId || displayFinalAnswer.id || group[0]?.runId || group[0]?.turnId || displayFinalAnswer._feedPresentationId || turnStartedAt || groupIdx)}
+              className={`eterx-assistant-answer-body ${ isAnswerActivelyTyping ? 'eterx-assistant-live-text' : '' } text-[13.5px] leading-[1.56] text-[#F2F0EC] font-sans relative`}
+            >
               <ProfessionalThought
                 text={displayFinalAnswer.text}
                 playbackId={getTextPlaybackId(displayFinalAnswer)}
@@ -2607,12 +2678,14 @@ const ChatFeedMessageGroup = React.memo(({
                 suffix={!isAnswerActivelyTyping ? (
                   <>
                   {!groupIsThinking && hasSettledAnswer && (
-                    <TurnChangesCard
-                      logs={[...group, ...standardLogs]}
-                      turnId={String(group[0]?.turnId || group[0]?.runId || group[0]?._feedPresentationId || turnStartedAt || group[0]?.timestamp || groupIdx)}
-                    />
+                    <div className="contents" data-thread-find-ignore="true">
+                      <TurnChangesCard
+                        logs={[...group, ...standardLogs]}
+                        turnId={String(group[0]?.turnId || group[0]?.runId || group[0]?._feedPresentationId || turnStartedAt || group[0]?.timestamp || groupIdx)}
+                      />
+                    </div>
                   )}
-                  <div className="eterx-answer-footer mt-3 flex min-h-8 w-full items-center justify-start border-t border-white/[0.045] pt-2">
+                  <div data-thread-find-ignore="true" className="eterx-answer-footer mt-3 flex min-h-8 w-full items-center justify-start border-t border-white/[0.045] pt-2">
                     <div className={`flex items-center gap-0 transition-opacity duration-150 ${ isSubAgentTab ? 'opacity-70 hover:opacity-100 focus-within:opacity-100' : 'opacity-0 group-hover/thought:opacity-100 focus-within:opacity-100' }`}>
                       <NakedCopyButton content={displayFinalAnswer.text} />
                       {onEditUserMessage && (
@@ -2630,6 +2703,26 @@ const ChatFeedMessageGroup = React.memo(({
                           </button>
                         </Tooltip>
                       )}
+                      {onForkFromAnswer && !isSubAgentTab && !groupIsThinking && hasSettledAnswer && (() => {
+                        const forkKey = String(displayFinalAnswer.answerId || displayFinalAnswer.id || group[0]?.runId || group[0]?.turnId || displayFinalAnswer._feedPresentationId || '');
+                        if (!forkKey) return null;
+                        return (
+                          <Tooltip text={forkDisabled ? 'Wait for this chat to finish' : 'Fork chat from here'}>
+                            <button
+                              type="button"
+                              disabled={forkDisabled}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onForkFromAnswer(forkKey);
+                              }}
+                              className="rounded-[8px] p-[6px] text-[#746F67] transition-colors hover:bg-white/[0.045] hover:text-[#DAD4CA] disabled:opacity-40 disabled:cursor-default"
+                              aria-label="Fork chat from here"
+                            >
+                              <GitFork className="w-[15px] h-[15px]" />
+                            </button>
+                          </Tooltip>
+                        );
+                      })()}
                       {formatShortTime(displayFinalAnswer.endTime ?? displayFinalAnswer.timestamp) && (
                         <span className="eterx-chat-message-time eterx-professional-number ml-1 text-[11px] font-[550] leading-none tracking-[-0.015em] text-[#746F67] select-none whitespace-nowrap">
                           {formatShortTime(displayFinalAnswer.endTime ?? displayFinalAnswer.timestamp)}
@@ -2640,6 +2733,11 @@ const ChatFeedMessageGroup = React.memo(({
                           <span>Input {answerTokenUsage.inputMeasured ? formatProviderTokenCount(answerTokenUsage.input) : '—'}</span>
                           <span className="text-[#514D47]" aria-hidden="true">|</span>
                           <span>Output {answerTokenUsage.outputMeasured ? formatProviderTokenCount(answerTokenUsage.output) : '—'}</span>
+                          {answerTokenUsage.cacheHitRate != null && (
+                            <span className="hidden sm:inline" title={`${answerTokenUsage.cached.toLocaleString()} of ${answerTokenUsage.cacheMeasuredInput.toLocaleString()} measured input tokens served from cache`}>
+                              · Cached {(answerTokenUsage.cacheHitRate * 100).toFixed(1)}%
+                            </span>
+                          )}
                           {!answerTokenUsage.inputMeasured && !answerTokenUsage.outputMeasured && <span>Total {formatProviderTokenCount(answerTokenUsage.total)}</span>}
                         </span>
                       )}
@@ -2687,6 +2785,9 @@ const ChatFeedMessageGroup = React.memo(({
   if (previous.onAnswerAskUser !== next.onAnswerAskUser) return false;
   if (previous.pinnedQuestionKeys !== next.pinnedQuestionKeys && previous.group.some(isAskUserPrompt)) return false;
   if (previous.onEditUserMessage !== next.onEditUserMessage) return false;
+  if (previous.onRewind !== next.onRewind || previous.rewindDisabled !== next.rewindDisabled) return false;
+  if (previous.onForkFromAnswer !== next.onForkFromAnswer || previous.forkDisabled !== next.forkDisabled) return false;
+  if (previous.onJumpToCitation !== next.onJumpToCitation) return false;
   if (previous.setPreviewUserMessage !== next.setPreviewUserMessage) return false;
   if (previous.group === next.group) return true;
   if (previous.group.length !== next.group.length) return false;
@@ -2696,6 +2797,30 @@ const ChatFeedMessageGroup = React.memo(({
   }
   return true;
 });
+
+// Build the excerpt only for a marker that receives hover or keyboard focus.
+function turnPreview(nextGroup: any[], isSubAgentTab: boolean) {
+  const answerLog = nextGroup.length > 0
+    ? nextGroup.findLast(log => log?.type === 'answer' && log.text && !getAnswerFailureStatus(log))
+    : undefined;
+  const workNoteLog = !answerLog && nextGroup.length > 0
+    ? nextGroup.findLast((log: any) =>
+        log?.type === 'work_note' &&
+        String(log.text || '').trim() &&
+        isLiveUserVisibleTrace(log) &&
+        !isHiddenStatusOnlyLog(log) &&
+        (isSubAgentTab || getFeedNarrativeOwner(log) === 'main')
+      )
+    : undefined;
+  const previewLog = answerLog || workNoteLog;
+  return String(previewLog?.text || '')
+    .replace(/<\/?(?:thought|work_note)>/gi, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
+    .replace(/(^|\n)\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/g, ' ')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 420);
+}
 
 const getGroupDateKey = (group: any[]): string => {
   for (const log of group) {
@@ -2709,10 +2834,10 @@ const getGroupDateKey = (group: any[]): string => {
   return '';
 };
 
+const dividerFormats = new Map<boolean, Intl.DateTimeFormat>();
 const formatDateLabel = (dateKey: string): string => {
   if (!dateKey) return '';
   const [year, month, day] = dateKey.split('-').map(Number);
-  const messageDate = new Date(year, month - 1, day);
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const yesterday = new Date(today);
@@ -2720,13 +2845,17 @@ const formatDateLabel = (dateKey: string): string => {
   const yesterdayKey = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`;
   if (dateKey === todayKey) return 'Today';
   if (dateKey === yesterdayKey) return 'Yesterday';
-  const isThisYear = messageDate.getFullYear() === today.getFullYear();
-  return messageDate.toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    ...(isThisYear ? {} : { year: 'numeric' }),
-  });
+  const isThisYear = year === today.getFullYear();
+  let formatter = dividerFormats.get(isThisYear);
+  if (!formatter) {
+    // The key already represents a local calendar date.
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric',
+      year: isThisYear ? undefined : 'numeric',
+    });
+    dividerFormats.set(isThisYear, formatter);
+  }
+  return formatter.format(Date.UTC(year, month - 1, day));
 };
 
 const ChatDateDivider = React.memo(({ label }: { label: string }) => (
@@ -2766,6 +2895,9 @@ function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
 }
 
 const ChatFeedContent = React.memo<ChatFeedProps>(({
+  workspaceOwner,
+  onRewind, rewindDisabled,
+  onForkFromAnswer, forkDisabled, forkedFrom, onOpenChat,
   scrollContainerId = 'chat-container',
   focusedQuestion,
   arrivingComposerRunId,
@@ -2862,7 +2994,14 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
           Boolean(log?.subAgentId || log?.subAgentChatId || log?.subAgent)
         ));
     const ownershipOrdered = orderFeedTimelineLogs(surfaceOwnedLogs);
-    const boundaryReconciled = orderFeedTimelineLogs(dedupeFeedLogs(ownershipOrdered));
+    const firstDeduped = dedupeFeedLogs(ownershipOrdered);
+    const boundaryReconciled = orderFeedTimelineLogs(firstDeduped);
+    if (
+      boundaryReconciled.length === firstDeduped.length
+      && boundaryReconciled.every((item, idx) => item === firstDeduped[idx])
+    ) {
+      return firstDeduped;
+    }
     return dedupeFeedLogs(boundaryReconciled);
   }, [isSubAgentTab, traceLogs]);
   // An open microphone is not unfinished work. Only a current transcript or
@@ -2895,26 +3034,23 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     // transport yet. Keep the active lifecycle on the newest non-queued,
     // non-terminal predecessor until the successor's canonical user_action
     // clears its queue marker.
+    let ended = false;
     for (let index = latestBoundaryIndex - 1; index >= 0; index -= 1) {
-      if (!isFeedTurnBoundary(orderedTraceLogs[index])) continue;
-      if (orderedTraceLogs[index]?._queuedFollowUp === true) continue;
-      const nextBoundaryIndex = orderedTraceLogs.findIndex((log, candidateIndex) =>
-        candidateIndex > index && isFeedTurnBoundary(log)
-      );
-      const range = orderedTraceLogs.slice(index, nextBoundaryIndex >= 0 ? nextBoundaryIndex : orderedTraceLogs.length);
-      const terminal = range.some(log => isTerminalWorkTrace(log) || (
-        log?.type === 'answer' && isSettledAnswerTrace(log)
-      ));
-      if (!terminal) return index;
+      const log = orderedTraceLogs[index];
+      if (isFeedTurnBoundary(log)) {
+        if (!ended && log?._queuedFollowUp !== true) return index;
+        ended = false;
+      } else {
+        ended ||= isTerminalWorkTrace(log) || (log?.type === 'answer' && isSettledAnswerTrace(log));
+      }
     }
     return latestBoundaryIndex;
   }, [isThinking, isSubAgentTab, orderedTraceLogs, rawTransportActive]);
   const activeFeedTurnLogs = useMemo(() => {
     const start = activeFeedBoundaryIndex >= 0 ? activeFeedBoundaryIndex : 0;
-    const nextBoundaryIndex = orderedTraceLogs.findIndex((log, index) =>
-      index > start && isFeedTurnBoundary(log)
-    );
-    return orderedTraceLogs.slice(start, nextBoundaryIndex >= 0 ? nextBoundaryIndex : orderedTraceLogs.length);
+    let end = start + 1;
+    while (end < orderedTraceLogs.length && !isFeedTurnBoundary(orderedTraceLogs[end])) end++;
+    return orderedTraceLogs.slice(start, end);
   }, [activeFeedBoundaryIndex, orderedTraceLogs]);
   const activeFeedRunLogs = useMemo(() => {
     const boundary = activeFeedTurnLogs.find(isFeedTurnBoundary);
@@ -2951,8 +3087,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const pendingQuestionLogs = useMemo(() => {
     if (activeTurnHasTerminalTrace || activeTurnHasExplicitFinalAnswer) return [];
     const runId = activeBoundary?.runId;
-    const runLogs = runId ? orderedTraceLogs.filter(log => log.runId === runId || log.rootRunId === runId) : activeFeedRunLogs;
-    const pending = runLogs.filter(isPendingAskUser);
+    const pending = runId
+      ? orderedTraceLogs.filter(log => (log?.runId === runId || log?.rootRunId === runId) && isPendingAskUser(log))
+      : activeFeedRunLogs.filter(isPendingAskUser);
     return Array.from(new Map(pending.map(log => [getAskUserResponseKey(log), log])).values());
   }, [activeBoundary, activeFeedRunLogs, activeTurnHasTerminalTrace, activeTurnHasExplicitFinalAnswer, orderedTraceLogs]);
   const pinnedQuestionKeys = useMemo(() => new Set(pendingQuestionLogs.map(getAskUserResponseKey)), [pendingQuestionLogs]);
@@ -3057,19 +3194,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       ) {
         const nextGroup = groups[idx + 1] || [];
         const hasAssistantGroup = nextGroup.length > 0 && !isFeedTurnBoundary(nextGroup[0]);
-        const answerLog = hasAssistantGroup
-          ? nextGroup.findLast(log => log?.type === 'answer' && log.text && !getAnswerFailureStatus(log))
-          : undefined;
-        const workNoteLog = !answerLog && hasAssistantGroup
-          ? [...nextGroup].reverse().find((log: any) =>
-              log?.type === 'work_note' &&
-              String(log.text || '').trim() &&
-              isLiveUserVisibleTrace(log) &&
-              !isHiddenStatusOnlyLog(log) &&
-              (isSubAgentTab || getFeedNarrativeOwner(log) === 'main')
-            )
-          : undefined;
-        const previewLog = answerLog || workNoteLog;
         const firstAttachment = g[0]?.attachments?.[0];
         const attachmentName = firstAttachment?.name || firstAttachment?.file?.name || null;
         return {
@@ -3077,22 +3201,12 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
           turnNumber: ++turnNumber,
           responseIdx: hasAssistantGroup ? idx + 1 : null,
           userText: getVisibleUserBoundaryText(g[0]),
-          // Navigation previews are excerpts, not another rich message renderer.
-          // Prefer the final answer and use the newest visible work note while
-          // a turn has not produced an answer yet.
-          assistantText: String(previewLog?.text || '')
-            .replace(/<\/?(?:thought|work_note)>/gi, ' ')
-            .replace(/```[\s\S]*?```/g, ' ')
-            .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
-            .replace(/(^|\n)\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+)/g, ' ')
-            .replace(/[*_`]/g, '')
-            .replace(/\s+/g, ' ').trim().slice(0, 420),
           attachmentName
         };
       }
       return null;
     }).filter(turn => turn !== null);
-  }, [groups, isSubAgentTab]);
+  }, [groups]);
   const railTurns = userTurns.length > MAX_TURN_NAV_ITEMS
     ? [userTurns[0], ...userTurns.slice(1 - MAX_TURN_NAV_ITEMS)]
     : userTurns;
@@ -3153,8 +3267,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       clearTimeout(hoveredTurnHideTimeoutRef.current);
       hoveredTurnHideTimeoutRef.current = null;
     }
-    setHoveredTurn(next);
-  }, []);
+    const { turn, rect } = next;
+    const response = turn.responseIdx == null ? [] : groups[turn.responseIdx] ?? [];
+    setHoveredTurn({ rect, turn: { ...turn, assistantText: turnPreview(response, isSubAgentTab) } });
+  }, [groups, isSubAgentTab]);
   const hideHoveredTurn = useCallback(() => {
     if (hoveredTurnHideTimeoutRef.current !== null) clearTimeout(hoveredTurnHideTimeoutRef.current);
     hoveredTurnHideTimeoutRef.current = setTimeout(() => {
@@ -3197,6 +3313,207 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }), [scheduleAutoFollow]);
 
   useActivityScrollHandoff(scrollContainerRef, pauseAutoFollow);
+
+  const citationOwner = workspaceOwner || chatId || 'terminal-draft-initial';
+  const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
+  const setScrollContainerRef = useCallback((node: HTMLDivElement | null) => {
+    scrollContainerRef.current = node;
+    setScrollViewport(node);
+  }, []);
+
+  const handleCiteSelection = useCallback((sourceId: string, selector: AssistantTextSelector) => {
+    addCitation(citationOwner, { id: nextCitationId(), sourceId, ...selector });
+    return true;
+  }, [citationOwner]);
+
+  const jumpToCitation = useCallback((quote: SerializedAssistantQuote) => {
+    const container = scrollContainerRef.current;
+    if (!container || !quote.sourceId) return;
+    pauseAutoFollow();
+    const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(quote.sourceId)
+      : quote.sourceId.replace(/"/g, '\\"');
+    const source = container.querySelector<HTMLElement>(`[data-assistant-citation-source="${escapedId}"]`);
+    if (!source) return;
+    const range = resolveAssistantCitationRange(source, quote);
+    const targetRect = (range ?? source).getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - Math.max(72, container.clientHeight * 0.28);
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+    if (range) flashCitationRange(range, 1900);
+  }, [pauseAutoFollow]);
+
+  useEffect(() => {
+    clearCitationFlash();
+  }, [conversationIdentity]);
+
+  useEffect(() => {
+    if (!workspaceVisible) return;
+    const handleJumpEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ owner?: string; quote?: SerializedAssistantQuote }>).detail;
+      if (!detail?.quote || detail.owner !== citationOwner) return;
+      jumpToCitation(detail.quote);
+    };
+    window.addEventListener('eterx-jump-citation', handleJumpEvent);
+    return () => window.removeEventListener('eterx-jump-citation', handleJumpEvent);
+  }, [citationOwner, jumpToCitation, workspaceVisible]);
+
+  useEffect(() => () => {
+    clearCitationFlash();
+  }, []);
+
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findMatchCount, setFindMatchCount] = useState(0);
+  const [findActiveIndex, setFindActiveIndex] = useState(0);
+  const [findNavigationId, setFindNavigationId] = useState(0);
+  const [findFocusRequestId, setFindFocusRequestId] = useState(0);
+  const findRangesRef = useRef<ThreadFindRange[]>([]);
+  const findActiveIndexRef = useRef(0);
+  const findRevealScrollRef = useRef<number | null>(null);
+  const lastScrolledQueryRef = useRef('');
+  findActiveIndexRef.current = findActiveIndex;
+
+  const scrollFindRangeIntoView = useCallback((index: number, attempt = 0) => {
+    const container = scrollContainerRef.current;
+    const target = findRangesRef.current[index];
+    if (!container || !target) return;
+    const revealed = revealFolded(target.range, container);
+    if (revealed && attempt < 2) {
+      if (findRevealScrollRef.current !== null) cancelAnimationFrame(findRevealScrollRef.current);
+      findRevealScrollRef.current = requestAnimationFrame(() => {
+        findRevealScrollRef.current = null;
+        const refreshed = collectThreadFindRanges(container, findQuery);
+        findRangesRef.current = refreshed;
+        setFindMatchCount(refreshed.length);
+        const clamped = refreshed.length > 0 ? Math.min(index, refreshed.length - 1) : 0;
+        applyCssHighlights(refreshed, clamped);
+        scrollFindRangeIntoView(clamped, attempt + 1);
+      });
+      return;
+    }
+    const rangeRect = target.range.getBoundingClientRect();
+    const containerRect = container.getBoundingClientRect();
+    if (rangeRect.top >= containerRect.top + 64 && rangeRect.bottom <= containerRect.bottom - 140) return;
+    const nextTop = container.scrollTop + (rangeRect.top - containerRect.top) - Math.max(72, container.clientHeight * 0.32);
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
+  }, [findQuery]);
+
+  const closeFind = useCallback(() => {
+    setFindOpen(false);
+    findRangesRef.current = [];
+    lastScrolledQueryRef.current = '';
+    if (findRevealScrollRef.current !== null) {
+      cancelAnimationFrame(findRevealScrollRef.current);
+      findRevealScrollRef.current = null;
+    }
+    clearCssHighlights();
+  }, []);
+
+  const handleFindQueryChange = useCallback((nextQuery: string) => {
+    setFindQuery(nextQuery);
+    setFindActiveIndex(0);
+    setFindNavigationId((id) => id + 1);
+  }, []);
+
+  const stepFind = useCallback((delta: 1 | -1) => {
+    const ranges = findRangesRef.current;
+    if (!ranges.length) return;
+    pauseAutoFollow();
+    const nextIndex = stepThreadFindIndex(findActiveIndexRef.current, ranges.length, delta);
+    setFindActiveIndex(nextIndex);
+    setFindNavigationId((id) => id + 1);
+    applyCssHighlights(ranges, nextIndex);
+    scrollFindRangeIntoView(nextIndex);
+  }, [pauseAutoFollow, scrollFindRangeIntoView]);
+
+  useEffect(() => {
+    closeFind();
+  }, [closeFind, conversationIdentity]);
+
+  useEffect(() => () => {
+    if (findRevealScrollRef.current !== null) cancelAnimationFrame(findRevealScrollRef.current);
+    clearCssHighlights();
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceVisible) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+        const target = (event.target instanceof Element ? event.target : document.activeElement) as Element | null;
+        if (
+          target?.closest(
+            '.monaco-editor, .xterm, .eterx-side-workspace, [data-diff-find-scope], [role="dialog"], [aria-modal="true"]',
+          )
+        ) {
+          return;
+        }
+        if (!hasFeedContent) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setFindOpen(true);
+        setFindFocusRequestId((id) => id + 1);
+        return;
+      }
+      if (findOpen && event.key === 'Escape') {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest('[role="dialog"], [aria-modal="true"], [role="menu"]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeFind();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [closeFind, findOpen, hasFeedContent, workspaceVisible]);
+
+  useEffect(() => {
+    if (!findOpen) {
+      clearCssHighlights();
+      return;
+    }
+    const container = scrollContainerRef.current;
+    const trimmed = findQuery.trim();
+    if (!container || !trimmed) {
+      findRangesRef.current = [];
+      setFindMatchCount(0);
+      lastScrolledQueryRef.current = '';
+      clearCssHighlights();
+      return;
+    }
+
+    const refresh = (autoScrollFirst: boolean) => {
+      const ranges = collectThreadFindRanges(container, trimmed);
+      findRangesRef.current = ranges;
+      setFindMatchCount(ranges.length);
+      const nextIndex = ranges.length > 0 ? Math.min(findActiveIndexRef.current, ranges.length - 1) : 0;
+      if (nextIndex !== findActiveIndexRef.current) setFindActiveIndex(nextIndex);
+      applyCssHighlights(ranges, nextIndex);
+      if (autoScrollFirst && ranges.length > 0 && lastScrolledQueryRef.current !== trimmed) {
+        lastScrolledQueryRef.current = trimmed;
+        pauseAutoFollow();
+        scrollFindRangeIntoView(nextIndex);
+      }
+    };
+
+    refresh(true);
+
+    const observeTarget = feedContentRef.current;
+    if (!observeTarget || typeof MutationObserver === 'undefined') return;
+    let rafId: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        refresh(false);
+      });
+    });
+    observer.observe(observeTarget, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [conversationIdentity, findOpen, findQuery, hasFeedContent, pauseAutoFollow, scrollFindRangeIntoView]);
 
   React.useLayoutEffect(() => () => bottomFollow.cancel(), [bottomFollow, conversationIdentity, workspaceVisible]);
 
@@ -3274,23 +3591,32 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     scheduleAutoFollow();
   }, [traceActivitySignature, isThinking, scheduleAutoFollow]);
 
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     const content = feedContentRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
+    if (!container || !workspaceVisible || typeof ResizeObserver === 'undefined') return;
 
-    // Composer resizing, streamed content, images, and collapsing work panels
-    // can all change geometry without adding a trace. Keep a bottom-following
-    // reader pinned through those changes, but never move someone reading up.
-    const observer = new ResizeObserver(() => {
-      // Multiple children can resize in one commit (note arrival, action
-      // settlement, composer). Coalesce those callbacks into one scroll write.
+    let viewportWidth: number | undefined;
+    const observer = new ResizeObserver(entries => {
+      const viewport = entries.find(entry => entry.target === container);
+      if (viewport && viewport.contentRect.width !== viewportWidth) {
+        viewportWidth = viewport.contentRect.width;
+        // Rewrapping a long transcript can move its end by many screens.
+        // Settle before paint instead of easing through the old messages.
+        if (viewportWidth > 0 && shouldAutoFollowRef.current) {
+          bottomFollow.cancel();
+          container.scrollTop = container.scrollHeight;
+          lastScrollTopRef.current = container.scrollTop;
+        }
+        return;
+      }
+      // Height-only growth (streaming, images, composer) keeps normal follow.
       scheduleAutoFollow();
     });
     observer.observe(container);
     if (content) observer.observe(content);
     return () => observer.disconnect();
-  }, [conversationIdentity, hasFeedContent, scheduleAutoFollow]);
+  }, [conversationIdentity, hasFeedContent, scheduleAutoFollow, bottomFollow, workspaceVisible]);
 
   useEffect(() => {
     return () => {
@@ -3380,12 +3706,13 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   // late-arriving turns, and silently windowing the head of the feed makes
   // users believe history was lost behind a "previous messages" affordance.
   const visibleGroups = groups;
-  const startupIndicatorGroupIndex = resolveStartupPromptGroupIndex(visibleGroups);
+  const startupIndicatorGroupIndex = useMemo(() => resolveStartupPromptGroupIndex(visibleGroups), [visibleGroups]);
+  const groupDateKeys = useMemo(() => visibleGroups.map(getGroupDateKey), [visibleGroups]);
   const handoffsBeforeGroup = useMemo(
     () => projectChatModelHandoffs(visibleGroups, chatId, isSubAgentTab),
     [chatId, isSubAgentTab, visibleGroups],
   );
-  const visibleGroupMountKeys = (() => {
+  const visibleGroupMountKeys = useMemo(() => {
     const ownerOccurrences = new Map<string, number>();
     let currentOwner = 'preamble';
     return visibleGroups.map((group, groupIndex) => {
@@ -3408,7 +3735,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       // of remounting it over the previous query.
       return `assistant:${ currentOwner }`;
     });
-  })();
+  }, [visibleGroups]);
   const showConversationSkeleton = !hasFeedContent && isConversationLoading && liveState !== 'connecting';
   const isEmptyNewChatFeed = !hasFeedContent && !isThinking && !showConversationSkeleton;
   const navigateToTurn = (turn: { idx: number; responseIdx?: number | null }, turnIndex: number) => {
@@ -3491,9 +3818,26 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
           data-compressed={isCompressed ? 'true' : 'false'}
           data-agent-builder={isAgentBuilderFeed ? 'true' : 'false'}
         >
+          <ChatFindBar
+            open={findOpen}
+            query={findQuery}
+            matchCount={findMatchCount}
+            activeIndex={findActiveIndex}
+            navigationId={findNavigationId}
+            focusRequestId={findFocusRequestId}
+            onQueryChange={handleFindQueryChange}
+            onNext={() => stepFind(1)}
+            onPrevious={() => stepFind(-1)}
+            onClose={closeFind}
+          />
+          <AssistantSelectionToolbar
+            viewport={scrollViewport}
+            onCite={handleCiteSelection}
+          />
           {userTurns.length > 1 && (
             <motion.div
                             role="navigation"
+              data-thread-find-ignore="true"
               aria-label="Conversation turns"
               initial={{ opacity: 0, x: -8 }}
               animate={{ opacity: 1, x: 0 }}
@@ -3571,7 +3915,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
               paddingBottom: hasQuestionDock ? '0.75rem' : 'max(10rem, var(--eterx-chat-composer-inset, 10rem))',
               scrollPaddingBottom: hasQuestionDock ? '0.75rem' : 'max(10rem, var(--eterx-chat-composer-inset, 10rem))',
             }}
-            ref={scrollContainerRef}
+            ref={setScrollContainerRef}
             onScroll={handleScrollWrap}
             onPointerDownCapture={(event) => {
               // Expanding details or selecting text is reader intent too.
@@ -3619,6 +3963,29 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
               />
             )}
 
+            {forkedFrom && (
+              <div
+                data-thread-find-ignore="true"
+                className={`eterx-forked-banner shrink-0 ${hasFeedContent ? 'mt-16 -mb-10' : 'mt-16'}`}
+                role="status"
+              >
+                <GitFork className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                <span>Forked from</span>
+                {onOpenChat ? (
+                  <button
+                    type="button"
+                    className="eterx-forked-banner-link"
+                    onClick={() => onOpenChat(forkedFrom.chatId)}
+                  >
+                    {forkedFrom.title}
+                  </button>
+                ) : (
+                  <strong>{forkedFrom.title}</strong>
+                )}
+                <span className="eterx-forked-banner-note">· Workspace files are shared</span>
+              </div>
+            )}
+
             {hasFeedContent && (
               <div ref={feedContentRef} className={`eterx-chat-feed-content w-full mx-auto pb-4 relative ${ isAgentBuilderFeed ? 'eterx-agent-builder-feed-content' : '' } ${ isCompressed ? 'max-w-[460px] pt-14' : 'max-w-[var(--eterx-reference-composer-max)] pt-16' }`}>
                 <LocalFileWorkspaceContext.Provider value={workspacePath || null}>
@@ -3653,9 +4020,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                       && !log?._liveCommitKey && isFeedTraceOpen(log));
 
                   // --- Date divider logic ---
-                  const thisDateKey = getGroupDateKey(group);
+                  const thisDateKey = groupDateKeys[visibleGroupIdx];
                   const prevGroup = visibleGroupIdx > 0 ? visibleGroups[visibleGroupIdx - 1] : null;
-                  const prevDateKey = prevGroup ? getGroupDateKey(prevGroup) : '';
+                  const prevDateKey = groupDateKeys[visibleGroupIdx - 1];
                   const showDateDivider = Boolean(thisDateKey && thisDateKey !== prevDateKey);
                   const dateLabel = showDateDivider ? formatDateLabel(thisDateKey) : '';
 
@@ -3691,6 +4058,11 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                         onAnswerAskUser={onAnswerAskUser}
                         pinnedQuestionKeys={pinnedQuestionKeys}
                         onEditUserMessage={onEditUserMessage}
+                        onRewind={onRewind}
+                        rewindDisabled={rewindDisabled || isThinking || isLiveSessionActive || isConversationLoading}
+                        onForkFromAnswer={onForkFromAnswer}
+                        forkDisabled={forkDisabled || isThinking || isLiveSessionActive || isConversationLoading}
+                        onJumpToCitation={jumpToCitation}
                         isSubAgentTab={isSubAgentTab}
                         isAgentBuilder={isAgentBuilderFeed}
                         setPreviewUserMessage={setPreviewUserMessage}

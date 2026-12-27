@@ -3,7 +3,8 @@ import { meterModelStream } from '../usage/ledger';
 import { providerAvailabilitySignal } from '../app-presentation/posthog';
 import { providerSupportsStreamUsage } from './provider-capabilities';
 import type { MainAgentProvider } from './model-routing';
-import { applyOpenAIResponsesCachePolicy, mergeProviderUsageSnapshots, openAIPromptCacheKey, withOpenAICacheFallback } from './provider-prompt-cache';
+import { applyCompatibleCacheRouting, applyOpenAIResponsesCachePolicy, applyOpenRouterCachePolicy,
+  mergeProviderUsageSnapshots, openAIPromptCacheKey, withOpenAICacheFallback } from './provider-prompt-cache';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
 import { getProviderProtocol } from './provider-protocol';
 import { streamMessagesBridge, streamGenerateContentBridge } from './provider-native-bridge';
@@ -49,7 +50,9 @@ const toResponsesInput = (messages: any[] = [], codex = false) => {
   const input: any[] = [];
   for (const message of messages) {
     if (message?.role === 'assistant' && message.responses_output?.length) {
-      input.push(...message.responses_output);
+      // Clone items so cache breakpoints never mutate saved transcript objects.
+      input.push(...message.responses_output.map((item: any) =>
+        item && typeof item === 'object' ? { ...item } : item));
       continue;
     }
     if (message?.role === 'tool') {
@@ -118,19 +121,45 @@ function responsesRequest(params: Record<string, any>, provider: MainAgentProvid
 }
 
 function codexResponsesError(error: unknown): unknown {
-  const failure = error as { code?: string; status?: number; param?: string; requestID?: string; request_id?: string; cause?: { code?: string } } | null;
+  const failure = error as { code?: string; status?: number; param?: string; message?: string; requestID?: string; request_id?: string; cause?: { code?: string; message?: string } } | null;
   const code = failure?.code || failure?.cause?.code;
+  const rawMessage = String(failure?.message || failure?.cause?.message || '');
   let message: string;
   let limitClass: 'usage_limit' | 'rate_limit' | undefined;
-  if (code === 'subscription_sharing_usage_limit_exceeded' || failure?.status === 429) {
+  if (
+    code === 'subscription_sharing_usage_limit_exceeded'
+    || code === 'subscription_sharing_workplace_individual_usage_limit_exceeded'
+    || /has reached their Subscription Sharing usage limit/i.test(rawMessage)
+    || failure?.status === 429
+  ) {
     message = 'ChatGPT limited this request. Review your plan or EterX’s app limit in ChatGPT settings (https://chatgpt.com/settings/usage).';
-    limitClass = code === 'subscription_sharing_usage_limit_exceeded' ? 'usage_limit' : 'rate_limit';
-  } else if (code === 'subscription_sharing_user_not_eligible') {
+    limitClass = (code === 'subscription_sharing_usage_limit_exceeded'
+      || code === 'subscription_sharing_workplace_individual_usage_limit_exceeded'
+      || /has reached their Subscription Sharing usage limit/i.test(rawMessage)) ? 'usage_limit' : 'rate_limit';
+  } else if (
+    code === 'subscription_sharing_user_not_eligible'
+    || code === 'subscription_sharing_v2_user_not_eligible'
+    || code === 'subscription_sharing_v2_client_not_enabled'
+    || code === 'subscription_sharing_v2_route_not_supported'
+    || code === 'subscription_sharing_route_not_supported'
+  ) {
     message = 'ChatGPT plan usage is unavailable for this account or workspace.';
-  } else if (code === 'subscription_sharing_usage_unavailable' || code === 'subscription_sharing_user_unavailable') {
+  } else if (
+    code === 'subscription_sharing_usage_unavailable'
+    || code === 'subscription_sharing_user_unavailable'
+    || code === 'subscription_sharing_v2_user_unavailable'
+  ) {
     message = 'ChatGPT could not check plan usage. Try again in a moment.';
-  } else if (code === 'subscription_sharing_invalid_user' || (failure?.status === 401 && code !== 'chatgpt_sign_in_required')) {
+  } else if (
+    code === 'subscription_sharing_invalid_user'
+    || code === 'subscription_sharing_v2_invalid_user'
+    || code === 'chatpass_v2_scope_not_authorized'
+    || code === 'chatpass_v2_invalid_authorization_context'
+    || (failure?.status === 401 && code !== 'chatgpt_sign_in_required')
+  ) {
     message = 'ChatGPT could not authorize this account. Reconnect in Settings → Subscription.';
+  } else if (code === 'invalid_encrypted_content') {
+    message = 'ChatGPT could not restore encrypted reasoning context for this turn. Retry or start a fresh message.';
   } else if (code === 'subscription_sharing_unsupported_capability' && failure?.param === 'service_tier') {
     message = 'OpenAI rejected Fast for this ChatGPT model and account. Turn off Fast in the model picker to continue.';
   } else {
@@ -155,21 +184,26 @@ function codexResponsesError(error: unknown): unknown {
   });
 }
 
-// A subscription may reject cache controls supported by the API-key endpoint.
-// Remember that decision for the rest of this client's tool loop only.
-const rejectedCodexCacheHints = new WeakMap<OpenAI, string>();
+type CacheDispatch = {
+  route: readonly unknown[];
+  accepted: (request: Record<string, any>) => void;
+};
 
 async function* streamProviderResponses(
-  client: OpenAI, provider: MainAgentProvider, body: Record<string, any>, signal?: AbortSignal, fastAccount?: string,
+  client: OpenAI, provider: MainAgentProvider, body: Record<string, any>, cache: CacheDispatch, signal?: AbortSignal, fastAccount?: string,
 ): AsyncGenerator<any> {
   const options = fastAccount ? { signal, headers: { 'x-eterx-codex-fast-profile': fastAccount } } : signal ? { signal } : undefined;
-  const send = (request: Record<string, any>) => (client.responses.create as any)(request, options);
-  const codexResponse = provider === 'codex' ? await withOpenAICacheFallback(body, async request => {
-    if (request !== body) rejectedCodexCacheHints.set(client, body.model);
-    return send(request).withResponse();
-  }) : null;
-  const events: any = codexResponse ? codexResponse.data
-    : await (provider === 'openai' ? withOpenAICacheFallback(body, send) : send(body));
+  const send = async (request: Record<string, any>) => {
+    signal?.throwIfAborted();
+    const pending = (client.responses.create as any)(request, options);
+    const response = provider === 'codex' ? await pending.withResponse() : await pending;
+    cache.accepted(request);
+    return response;
+  };
+  const result = provider === 'codex' || provider === 'openai' || body.prompt_cache_key !== undefined
+    ? await withOpenAICacheFallback(body, send, cache.route) : await send(body);
+  const codexResponse = provider === 'codex' ? result : null;
+  const events: any = codexResponse ? codexResponse.data : result;
   type Call = { index: number; id: string; name: string; arguments: string; emitted: boolean };
   const calls: Call[] = [];
   const callKeys = new Map<string, Call>();
@@ -245,8 +279,13 @@ async function* streamProviderResponses(
     }
   }
 
+  let usage: any;
   for await (const event of events) {
     const type = String(event?.type || '');
+    if (type !== 'response.created' && type !== 'response.in_progress') {
+      usage = mergeProviderUsageSnapshots(usage, event.usage);
+      usage = mergeProviderUsageSnapshots(usage, event.response?.usage);
+    }
     // A gateway may omit item_id on deltas but include it in the final item.
     // Use the stable output position for both so snapshots do not duplicate
     // a streamed heading or open a second thought card for the same summary.
@@ -307,10 +346,10 @@ async function* streamProviderResponses(
       }
       if (calls.some(call => !call.emitted)) throw new Error(`MODEL_STREAM_INCOMPLETE: ${provider} did not finish its tool arguments.`);
       yield { choices: [{ finish_reason: calls.length > 0 ? 'tool_calls' : 'stop', delta: {} }],
-        model: event.response?.model, usage: event.response?.usage, responses_output: output };
+        model: event.response?.model, usage, responses_output: output };
       return;
     } else if (type === 'response.incomplete' || type === 'response.failed' || type === 'error') {
-      if (event.response?.usage) yield { choices: [], model: event.response.model, usage: event.response.usage };
+      if (usage) yield { choices: [], model: event.response?.model, usage };
       const failure = event?.response?.error || event?.error;
       const detail = event?.response?.incomplete_details?.reason || failure?.message || event?.message || type;
       throw Object.assign(new Error(`MODEL_STREAM_INCOMPLETE: ${provider} Responses API returned ${detail}.`), {
@@ -323,7 +362,7 @@ async function* streamProviderResponses(
 }
 
 async function* streamCompatibleChat(
-  client: OpenAI, provider: MainAgentProvider, params: Record<string, any>, signal?: AbortSignal,
+  client: OpenAI, provider: MainAgentProvider, params: Record<string, any>, cache: CacheDispatch, signal?: AbortSignal,
 ): AsyncGenerator<any> {
   const body: Record<string, any> = { ...params, stream: true };
   if (providerSupportsStreamUsage(provider)) body.stream_options ??= { include_usage: true };
@@ -333,19 +372,15 @@ async function* streamCompatibleChat(
   if (provider === 'openrouter' && body.reasoning && body.reasoning.enabled !== false && body.reasoning.effort !== 'none') {
     body.reasoning = { ...body.reasoning, exclude: false };
   }
-  const send = (request: Record<string, any>) => client.chat.completions.create(request as any, signal ? { signal } : undefined) as any;
-  let stream: AsyncIterable<any>;
-  try {
-    stream = await (provider === 'openai' ? withOpenAICacheFallback(body, send) : send(body));
-  } catch (error: any) {
-    const detail = String(error?.message || '') + ' ' + String(error?.error?.param || '');
-    const rejectedOption = /stream_options|include_usage/i.test(detail)
-      && /unsupported|not supported|unrecognized|unknown|unexpected|extra|not permitted|not allowed/i.test(detail);
-    if (!body.stream_options || ![400, 422].includes(error?.status) || !rejectedOption || signal?.aborted) throw error;
-    // Older compatible servers may reject this optional field before starting a stream.
-    const { stream_options: _usageOptions, ...compatibleBody } = body;
-    stream = await (provider === 'openai' ? withOpenAICacheFallback(compatibleBody, send) : send(compatibleBody));
-  }
+  const send = async (request: Record<string, any>) => {
+    signal?.throwIfAborted();
+    const stream = await client.chat.completions.create(request as any, signal ? { signal } : undefined) as any;
+    cache.accepted(request);
+    return stream;
+  };
+  // Remember an unsupported include_usage option on the same route as the
+  // cache hints. Otherwise every turn would start with a failed request.
+  const stream: AsyncIterable<any> = await withOpenAICacheFallback(body, send, cache.route);
   const textByChoice = new Map<number, string>();
   const reasoningByChoice = new Map<number, string>();
   for await (const chunk of stream) {
@@ -388,26 +423,27 @@ async function* streamCompatibleChat(
 
 export async function* createProviderChatStream(
   client: OpenAI, provider: MainAgentProvider, params: Record<string, any>, signal?: AbortSignal, capabilities: string[] = [],
-  conversationScope?: string,
+  conversationScope?: string, cacheScope?: any[],
 ): AsyncGenerator<any> {
   const available = await providerAvailabilitySignal(provider, signal);
-  yield* createAvailableProviderChatStream(client, provider, params, available, capabilities, conversationScope);
+  yield* createAvailableProviderChatStream(client, provider, params, available, capabilities, conversationScope, cacheScope);
 }
 
 function createAvailableProviderChatStream(
   client: OpenAI, provider: MainAgentProvider, params: Record<string, any>, signal?: AbortSignal, capabilities: string[] = [],
-  conversationScope?: string,
+  conversationScope?: string, cacheScope?: any[],
 ): AsyncIterable<any> {
   const model = String(params.model || '');
   const meter = (stream: AsyncIterable<any>, serviceTier = params.service_tier) =>
     meterModelStream(provider, model, stream, 'compatible', undefined, { signal, serviceTier });
   const fastAccount = provider === 'codex' ? requestedCodexFastAccount(model, capabilities) : undefined;
-  if (provider === 'codex') {
+  if (provider === 'codex' || provider === 'openai') {
     params = { ...params };
     if (fastAccount) params.service_tier = FAST_TIER;
-    else delete params.service_tier;
-    if (process.env.ETERX_DISABLE_CONTEXT_CACHE === '1' || rejectedCodexCacheHints.get(client) === model) {
+    else if (provider === 'codex') delete params.service_tier;
+    if (process.env.ETERX_DISABLE_CONTEXT_CACHE === '1') {
       delete params.prompt_cache_key;
+      delete params.prompt_cache_retention;
     } else {
       // Only the stable developer prefix and tool declarations identify the
       // route. Never include the evolving transcript or current user request.
@@ -424,34 +460,38 @@ function createAvailableProviderChatStream(
     params = { ...params, service_tier: FAST_TIER };
   }
   const protocol = getProviderProtocol(provider, model, capabilities);
+  if (protocol === 'chat' || protocol === 'responses') {
+    params = { ...params };
+    applyCompatibleCacheRouting(provider, params, conversationScope, protocol);
+  }
   const request = protocol === 'responses' ? responsesRequest(params, provider) : params;
   let stream: AsyncIterable<any>;
   let observation: ReturnType<typeof beginPromptCacheDiagnostics> | undefined;
+  const cache: CacheDispatch = {
+    route: [provider, protocol, client.baseURL, client.apiKey, fastAccount, provider === 'codex' ? conversationScope : undefined],
+    accepted: sent => {
+      observation = beginPromptCacheDiagnostics({
+        provider, model, scope: conversationScope, endpoint: client.baseURL,
+        apiKey: client.apiKey ?? '', request: sent,
+      });
+    },
+  };
   switch (protocol) {
     case 'responses':
-      if (provider === 'openai' || (provider === 'codex' && request.prompt_cache_key)) {
-        applyOpenAIResponsesCachePolicy(request, params.messages || []);
+      if (provider === 'openai' || provider === 'codex') {
+        applyOpenAIResponsesCachePolicy(request, cacheScope ?? params.messages ?? []);
       }
-      stream = streamProviderResponses(client, provider, request, signal, fastAccount);
-      observation = beginPromptCacheDiagnostics({
-        provider, model: String(params.model || ''), scope: conversationScope,
-        endpoint: client.baseURL, apiKey: client.apiKey ?? '',
-        request,
-      });
+      stream = streamProviderResponses(client, provider, request, cache, signal, fastAccount);
       break;
     case 'messages':
-      stream = streamMessagesBridge(client, params, signal, conversationScope);
+      stream = streamMessagesBridge(client, params, signal, conversationScope, cacheScope);
       break;
     case 'generateContent':
       stream = streamGenerateContentBridge(client, params, signal, conversationScope);
       break;
     default:
-      stream = streamCompatibleChat(client, provider, params, signal);
-      observation = beginPromptCacheDiagnostics({
-        provider, model: String(params.model || ''), scope: conversationScope,
-        endpoint: client.baseURL, apiKey: client.apiKey ?? '',
-        request,
-      });
+      if (provider === 'openrouter') applyOpenRouterCachePolicy(params, conversationScope);
+      stream = streamCompatibleChat(client, provider, params, cache, signal);
   }
   return meter((async function* () {
     let usage: any;

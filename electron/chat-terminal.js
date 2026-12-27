@@ -44,16 +44,24 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
   const attributionDir = path.join(workspaceRoot(), 'temp', 'preview-processes');
   const writeAttribution = session => {
     if (!session.pty.pid) return;
-    try {
-      fs.mkdirSync(attributionDir, { recursive: true });
-      fs.writeFileSync(path.join(attributionDir, session.id + '.json'), JSON.stringify({
-        pid: session.pty.pid, parentPid: process.pid, chatId: session.chatId,
-        source: 'terminal', startedAt: session.launchTime,
-      }));
-    } catch { /* Keep the terminal available if discovery metadata cannot be written. */ }
+    const metadata = JSON.stringify({
+      pid: session.pty.pid, parentPid: process.pid, chatId: session.chatId,
+      source: 'terminal', startedAt: session.launchTime,
+    });
+    // A transfer or a fast exit may arrive before the previous write finishes.
+    session.attribution = (session.attribution || Promise.resolve()).then(async () => {
+      await fs.promises.mkdir(attributionDir, { recursive: true });
+      await fs.promises.writeFile(path.join(attributionDir, session.id + '.json'), metadata);
+    }).catch(() => {});
   };
-  const removeAttribution = session => {
-    try { fs.unlinkSync(path.join(attributionDir, session.id + '.json')); } catch {}
+  const releaseProcess = session => {
+    session.dataListener?.dispose();
+    session.exitListener?.dispose();
+    session.dataListener = session.exitListener = undefined;
+    session.attribution?.then(() => fs.promises.unlink(path.join(attributionDir, session.id + '.json'))).catch(() => {});
+    session.attribution = undefined;
+    session.releaseWorkspace?.();
+    session.releaseWorkspace = undefined;
   };
   const close = (id) => {
     const session = sessions.get(id);
@@ -61,16 +69,14 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     sessions.delete(id);
     clearTimeout(session.timer);
     clearTimeout(session.attachTimer);
-    session.dataListener?.dispose();
-    session.exitListener?.dispose();
     finishTelemetry(session, 'closed');
     // An exited terminal can stay visible for hours. Its PID may have been
     // reused by then, so closing that tab must never signal it again.
+    const pty = session.pty;
+    releaseProcess(session);
     if (session.exitCode === undefined) {
-      try { session.pty.kill(); } catch {}
+      try { pty.kill(); } catch {}
     }
-    removeAttribution(session);
-    session.releaseWorkspace?.();
   };
   ipcMain.handle('chat-terminal-create', (event, options = {}) => {
     authorize(event);
@@ -136,16 +142,22 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
     session.dataListener = pty.onData(data => {
       session.pending += data;
       session.outstanding += data.length;
-      if (session.outstanding > 262144 && !session.paused) { session.paused = true; pty.pause(); }
+      if (session.outstanding > 262144 && !session.paused) {
+        session.paused = true;
+        pty.pause();
+        // Send a full batch immediately so acknowledgements can restart the PTY.
+        flush();
+        return;
+      }
       // Idle sessions schedule nothing. Background output is still consumed,
       // but larger batches avoid waking the renderer for every small chunk.
       if (!session.timer && session.attached) session.timer = setTimeout(flush, session.visible ? 16 : 160);
     });
     session.exitListener = pty.onExit(({ exitCode }) => {
       session.exitCode = exitCode;
-      removeAttribution(session);
+      releaseProcess(session);
+      session.pty = undefined;
       finishTelemetry(session, exitCode === 0 ? 'completed' : 'failed');
-      releaseWorkspace();
       flush();
       if (session.attached) send({ exitCode });
     });
@@ -158,7 +170,10 @@ function registerChatTerminals({ ipcMain, app, getWindow, loadPty = () => loadCh
       owners.add(event.sender);
       const disposeOwner = () => { for (const [key, item] of sessions) if (item.owner === event.sender) close(key); };
       event.sender.on('render-process-gone', disposeOwner);
-      event.sender.on('did-start-navigation', (_e, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) disposeOwner(); });
+      event.sender.on('did-start-navigation', (details, url, inPlace, mainFrame) => {
+        const navigation = typeof url === 'object' && url ? url : details;
+        if ((navigation?.isMainFrame ?? mainFrame) && !(navigation?.isSameDocument ?? inPlace)) disposeOwner();
+      });
       event.sender.once('destroyed', () => { disposeOwner(); owners.delete(event.sender); });
     }
     return { id, label: shell.label, cwd };

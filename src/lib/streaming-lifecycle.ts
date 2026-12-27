@@ -55,6 +55,20 @@ export function mergeStreamingText(
   return previous + incoming;
 }
 
+/** Explicit final answers and voice transcripts replace the draft, even
+ * when a correction is shorter. Sparse updates retain the delta rules. */
+export function isAnswerTextSnapshot(trace: Record<string, any> | null | undefined): boolean {
+  return Boolean(trace?.type === 'answer' && trace.isDelta !== true &&
+    (trace.final === true || trace.done === true || trace.voiceTranscript === true) &&
+    String(trace.text ?? '').trim());
+}
+
+export function mergeAnswerText(previous: unknown, trace: Record<string, any>): string {
+  return isAnswerTextSnapshot(trace)
+    ? String(trace.text)
+    : mergeStreamingText(previous, trace.text, trace.isDelta === true);
+}
+
 /**
  * Merge narration that has already been painted into the activity feed.
  *

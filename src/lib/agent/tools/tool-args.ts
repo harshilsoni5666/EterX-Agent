@@ -229,6 +229,23 @@ export function normalizeRegistryToolArgs(toolName: string, args: any): any {
   if (typeof parsedArgs !== 'object' || Array.isArray(parsedArgs)) return parsedArgs;
   const input = { ...parsedArgs };
 
+  if (name === 'device') {
+    delete input.uiActionText;
+    delete input.uiIcon;
+    delete input.chatId;
+  }
+  if (name === 'computer' || name === 'screen_agent') {
+    // Providers also send timeline decoration. It is not a desktop instruction.
+    delete input.uiActionText;
+    delete input.uiIcon;
+    delete input.chatId;
+    if (input.action === 'press') input.action = 'key';
+    if (input.action === 'key' && input.key != null) {
+      input.text ??= input.key;
+      delete input.key;
+    }
+  }
+
   if (name === 'workspace_edit_file') {
     if (input.files == null && input.file && typeof input.file === 'object' && !Array.isArray(input.file)) {
       input.files = [input.file];

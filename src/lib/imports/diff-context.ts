@@ -370,7 +370,7 @@ export function restoreImportedDiffContext(source: any[]): any[] {
 /** A project can be created in one imported chat and edited in another.
  * Consult only already-imported histories for the same files, in source time
  * order, then update only the chats being imported/repaired in this operation. */
-export function restoreProjectDiffContext(prepared: Map<string, any[]>, existing: any[]): void {
+export function restoreProjectDiffContext(prepared: Map<string, any[]>, existing: Iterable<any>): void {
   const logPaths = (log: any): string[] => !log.importedFrom ? [] : log.type === 'file_preview' ? [key(log.filepath)]
     : log.type === 'file_edit' && Array.isArray(log.toolResult?.changes) ? log.toolResult.changes.map((change: any) => key(change.path)) : [];
   const paths = new Set([...prepared.values()].flatMap(logs => logs.flatMap(logPaths)).filter(Boolean));

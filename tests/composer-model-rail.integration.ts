@@ -121,7 +121,8 @@ assert.equal(winningImportantValue(modelButtonDecls, 'justify-content', modelBut
 assert.equal(winningImportantValue(modelButtonDecls, 'padding', modelButtonMatch), '0 7px 0 8px');
 
 const chatInputSource = fs.readFileSync(path.join(root, 'src/components/layout/chat-input.tsx'), 'utf8');
-const modelButtonClassLine = chatInputSource.match(/className=\{`eterx-model-button[^`]+`\}/)?.[0] || '';
+const modelButtonClassMatch = chatInputSource.match(/className=(?:\{`(eterx-model-button[^`]+)`\}|"(eterx-model-button[^"]+)")/);
+const modelButtonClassLine = modelButtonClassMatch?.[1] ?? modelButtonClassMatch?.[2] ?? '';
 const modelButtonTokens = new Set(modelButtonClassLine.split(/\s+/));
 assert.ok(modelButtonTokens.has('w-fit'), 'model button must size to its content');
 assert.ok(modelButtonTokens.has('max-w-full'), 'model button must clamp cleanly at container edges');

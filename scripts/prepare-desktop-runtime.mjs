@@ -9,6 +9,12 @@ import { parseEnv } from 'node:util';
 import { createPackageWithOptions } from '@electron/asar';
 import { DEFAULT_POSTHOG_HOST, isPostHogProjectToken, postHogEndpoint } from '../src/lib/telemetry/protocol.ts';
 import desktopPostHogProject from '../telemetry/desktop-project.json' with { type: 'json' };
+import {
+  isExcludedRuntimeArtifact,
+  isPublicAssetAllowedForOs,
+  pruneTargetDependencies,
+  targetDirectoryName,
+} from './runtime-target-utils.mjs';
 
 const preparationStarted = performance.now();
 const require = createRequire(import.meta.url);
@@ -16,6 +22,7 @@ const { transcribeProvider, transcribeLibraryName } = require('../electron/trans
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const standaloneRoot = path.join(repositoryRoot, '.next', 'standalone');
 const runtimeRoot = path.join(repositoryRoot, 'desktop-runtime');
+const targetsOutputRoot = path.join(runtimeRoot, 'targets');
 let telemetryConfig = {};
 try { telemetryConfig = parseEnv(fs.readFileSync(path.join(repositoryRoot, 'telemetry', '.env.local'), 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -110,127 +117,27 @@ if (!applicationRoot) {
   throw new Error('The standalone build does not contain server.js.');
 }
 
-// Keep packaging intermediates outside the repository. Next.js and TypeScript
-// intentionally scan the project tree, so an interrupted in-repo staging copy
-// can otherwise be mistaken for application source during the next build.
-const stagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-desktop-runtime-'));
-const appFilesStarted = performance.now();
-function runtimeFileFilter(source) {
-  const name = path.basename(source);
-  return !name.endsWith('.map') && !name.startsWith('.env')
-    && !['.git', '.DS_Store', 'Thumbs.db'].includes(name)
-    && !/[\\/]\.next[\\/]cache(?:[\\/]|$)/.test(source);
-}
-for (const runtimeEntry of ['server.js', '.next']) {
-  const source = path.join(applicationRoot, runtimeEntry);
-  if (!fs.existsSync(source)) continue;
-  fs.cpSync(source, path.join(stagingRoot, runtimeEntry), {
-    recursive: true,
-    force: true,
-    filter: runtimeFileFilter,
-  });
-}
-
-const serverPath = path.join(stagingRoot, 'server.js');
-const serverSource = fs.readFileSync(serverPath, 'utf8');
-fs.writeFileSync(
-  serverPath,
-  serverSource.replace(
-    'process.chdir(__dirname)',
-    "if (!process.env.ETERX_DATA_DIR) process.chdir(__dirname)",
-  ),
-  'utf8',
-);
-
-// Electron's macOS utility process does not always rebuild Node's module
-// lookup paths from a late environment mutation. Start through a tiny CommonJS
-// launcher that explicitly activates the external dependency archive before
-// loading Next's standalone server. The same launcher is used by release
-// smoke tests and every desktop platform, keeping the tested and real paths
-// identical.
-fs.writeFileSync(
-  path.join(stagingRoot, 'server-launcher.js'),
-  `'use strict';\n`
-    + `const fs = require('fs');\n`
-    + `const path = require('path');\n`
-    + `const Module = require('module');\n`
-    + `globalThis.__eterxPostHogRelease = ${JSON.stringify(postHogRelease)};\n`
-    + `// Next joins cwd with a relative application path. Across Windows drives,\n`
-    + `// path.relative returns an absolute path, which path.join corrupts. Use\n`
-    + `// the physical archive parent on that drive; data stays in ETERX_DATA_DIR.\n`
-    + `if (process.platform === 'win32' && path.isAbsolute(path.relative(process.cwd(), __dirname))) {\n`
-    + `  let physicalRoot = __dirname;\n`
-    + `  while (physicalRoot.toLowerCase().includes('.asar' + path.sep)) {\n`
-    + `    physicalRoot = path.dirname(physicalRoot);\n`
-    + `  }\n`
-    + `  if (path.extname(physicalRoot).toLowerCase() === '.asar') physicalRoot = path.dirname(physicalRoot);\n`
-    + `  process.chdir(physicalRoot);\n`
-    + `}\n`
-    + `// Never leave the agent runtime alive after its desktop owner exits.\n`
-    + `const desktopParentPid = Number(process.env.ETERX_DESKTOP_PARENT_PID);\n`
-    + `if (Number.isInteger(desktopParentPid) && desktopParentPid > 0) {\n`
-    + `  process.once('disconnect', () => process.exit(0));\n`
-    + `  const ownerTimer = setInterval(() => {\n`
-    + `    try { process.kill(desktopParentPid, 0); }\n`
-    + `    catch (error) { if (error.code === 'ESRCH') process.exit(0); }\n`
-    + `  }, 1000);\n`
-    + `  ownerTimer.unref();\n`
-    + `}\n`
-    + `const configuredModulesRoot = String(process.env.ETERX_RUNTIME_MODULES || '').trim();\n`
-    + `const packagedModulesRoot = process.resourcesPath\n`
-    + `  ? path.join(process.resourcesPath, 'runtime', 'dependencies.asar', 'node_modules')\n`
-    + `  : '';\n`
-    + `const modulesRoot = [configuredModulesRoot, packagedModulesRoot]\n`
-    + `  .find((candidate) => candidate && fs.existsSync(candidate));\n`
-    + `if (!modulesRoot) {\n`
-    + `  throw new Error('EterX packaged dependency archive is missing or unreadable.');\n`
-    + `}\n`
-    + `process.env.ETERX_RUNTIME_MODULES = modulesRoot;\n`
-    + `process.env.NODE_PATH = [modulesRoot, process.env.NODE_PATH].filter(Boolean).join(path.delimiter);\n`
-    + `Module._initPaths();\n`
-    + `require.resolve('next/package.json');\n`
-    + `require(path.join(__dirname, 'server.js'));\n`,
-  'utf8',
-);
-
-const staticSource = path.join(repositoryRoot, '.next', 'static');
-const staticTarget = path.join(stagingRoot, '.next', 'static');
-if (fs.existsSync(staticSource)) {
-  fs.mkdirSync(path.dirname(staticTarget), { recursive: true });
-  fs.cpSync(staticSource, staticTarget, { recursive: true, force: true, filter: runtimeFileFilter });
-}
-
-const publicSource = path.join(repositoryRoot, 'public');
-if (fs.existsSync(publicSource)) {
-  fs.cpSync(publicSource, path.join(stagingRoot, 'public'), { recursive: true, force: true, filter: runtimeFileFilter });
-}
-logTiming('Staged Next.js output and public files', appFilesStarted);
-
 const repositoryPackage = JSON.parse(
   fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8'),
 );
-// The installed server needs identity and CommonJS semantics, not repository
-// scripts, development dependencies, or build configuration.
-fs.writeFileSync(path.join(stagingRoot, 'package.json'), `${JSON.stringify({
-  name: repositoryPackage.name,
-  version: repositoryPackage.version,
-  private: true,
-  type: 'commonjs',
-}, null, 2)}\n`);
 const lockfile = JSON.parse(
   fs.readFileSync(path.join(repositoryRoot, 'package-lock.json'), 'utf8'),
 );
-const productionDependencies = Object.fromEntries(
-  Object.keys(repositoryPackage.dependencies || {}).map((name) => {
-    const lockedPackage = lockfile.packages?.[`node_modules/${name}`];
-    if (!lockedPackage?.version) {
-      throw new Error(`Production dependency ${name} is not locked in package-lock.json.`);
-    }
-    return [name, lockedPackage.version];
-  }),
-);
-const stagedModules = path.join(stagingRoot, 'node_modules');
-const stagedPtyRoot = path.join(stagingRoot, 'terminal', 'node-pty');
+// Validate all top-level dependencies are locked before staging any target.
+for (const name of Object.keys(repositoryPackage.dependencies || {})) {
+  const lockedPackage = lockfile.packages?.[`node_modules/${name}`];
+  if (!lockedPackage?.version) {
+    throw new Error(`Production dependency ${name} is not locked in package-lock.json.`);
+  }
+}
+
+function runtimeFileFilter(source) {
+  const name = path.basename(source);
+  return !isExcludedRuntimeArtifact(name) && !name.startsWith('.env')
+    && !['.git', '.DS_Store', 'Thumbs.db'].includes(name)
+    && !/[\\/]\.next[\\/]cache(?:[\\/]|$)/.test(source);
+}
+
 const dependencyCopyOptions = {
   force: false,
   // npm creates executable shims in nested .bin directories. Some optional
@@ -241,287 +148,428 @@ const dependencyCopyOptions = {
   // shim directory and retain the actual dependency files and native modules.
   // node-pty is copied separately as a physical runtime below; neither its
   // workers nor its executable helpers may depend on ASAR path rewriting.
-  filter: (source) => path.basename(source) !== '.bin' && !/\/node_modules\/node-pty(?:\/|$)/.test(source.replace(/\\/g, '/')),
+  filter: (source) => path.basename(source) !== '.bin'
+    && !/\/node_modules\/node-pty(?:\/|$)/.test(source.replace(/\\/g, '/'))
+    && !isExcludedRuntimeArtifact(path.basename(source)),
   verbatimSymlinks: true,
 };
-
-function mergeMissingDependencies(source, destination) {
-  const entries = { withFileTypes: true };
-  const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
-  const staged = new Map(fs.readdirSync(destination, entries).map(entry => [key(entry.name), entry]));
-  for (const entry of fs.readdirSync(source, entries)) {
-    if (entry.name === '.bin' || (entry.name === 'node-pty' && path.basename(source) === 'node_modules')) continue;
-
-    const existing = staged.get(key(entry.name));
-    if (!existing) {
-      moveOrCopy(path.join(source, entry.name), path.join(destination, entry.name), dependencyCopyOptions);
-    } else if (entry.isDirectory() && existing.isDirectory()) {
-      mergeMissingDependencies(path.join(source, entry.name), path.join(destination, existing.name));
-    } else if (entry.isDirectory() !== existing.isDirectory()) {
-      throw new Error(`Incompatible dependency entries at ${path.join(destination, existing.name)}.`);
-    }
-  }
-}
 
 const targetSpec = String(process.env.ETERX_RUNTIME_TARGETS || '').trim();
 const targetSpecs = targetSpec
   ? targetSpec.split(',').map((entry) => entry.trim()).filter(Boolean)
   : [''];
 if (targetSpecs.length === 0) targetSpecs.push('');
-const preparedTargetArchitectures = [];
 
-// Both installs use the same lockfile and disable install scripts. Move the
-// first tree into place, then add missing optional files from the other
-// targets without copying the shared dependencies again.
-for (const [index, spec] of targetSpecs.entries()) {
-  const [targetOs = '', targetCpu = '', ...extra] = spec.split(':').map((part) => part.trim());
-  if (extra.length || (targetOs && !/^[a-z0-9_-]+$/i.test(targetOs)) || (targetCpu && !/^[a-z0-9_-]+$/i.test(targetCpu))) {
-    throw new Error(`Invalid ETERX_RUNTIME_TARGETS entry: ${spec}`);
-  }
-  const dependencyInstallRoot = path.join(stagingRoot, `.eterx-production-install-${index}`);
-  fs.mkdirSync(dependencyInstallRoot, { recursive: true });
-  fs.writeFileSync(
-    path.join(dependencyInstallRoot, 'package-lock.json'),
-    `${JSON.stringify(lockfile, null, 2)}\n`,
-    'utf8',
-  );
-  const ptyOs = targetOs || process.env.ETERX_RUNTIME_OS || process.platform;
-  const ptyCpu = targetCpu || process.env.ETERX_RUNTIME_CPU || process.arch;
-  preparedTargetArchitectures.push({ os: ptyOs, cpu: ptyCpu });
-  const targetLabel = `${ptyOs}/${ptyCpu}`;
-  const installStarted = performance.now();
-  installProductionDependencies(
-    dependencyInstallRoot,
-    { ...repositoryPackage, scripts: {} },
-    `the complete EterX production runtime (${targetLabel})`,
-    targetOs,
-    targetCpu,
-  );
-  logTiming(`Installed production dependencies for ${targetLabel}`, installStarted);
-  const installedModules = path.join(dependencyInstallRoot, 'node_modules');
-  const speechProvider = transcribeProvider(ptyOs, ptyCpu);
-  const speechRuntime = speechProvider ? path.join(installedModules, speechProvider)
-    : path.join(runtimeRoot, 'assets', 'native', 'transcribe', `${ptyOs}-${ptyCpu}`);
-  if (!fs.existsSync(path.join(speechRuntime, transcribeLibraryName(ptyOs)))) {
-    throw new Error(`The local speech runtime for ${targetLabel} is missing. Run npm run desktop:prepare-whisper and install locked optional dependencies.`);
-  }
-  const nativeStarted = performance.now();
-  const ptyRoot = path.join(installedModules, 'node-pty');
-  const ptyPrebuild = path.join(ptyRoot, 'prebuilds', `${ptyOs}-${ptyCpu}`);
-  const ptyNative = path.join(ptyPrebuild, ptyOs === 'win32' ? 'conpty.node' : 'pty.node');
-  if (!fs.existsSync(ptyNative)) {
-    const crossCompileLinuxArm64 = ptyOs === 'linux' && ptyCpu === 'arm64'
-      && process.platform === 'linux' && process.arch === 'x64';
-    if (!crossCompileLinuxArm64 && (ptyOs !== process.platform || ptyCpu !== process.arch)) {
-      throw new Error(`node-pty needs a native ${ptyOs}/${ptyCpu} build runner. Build this target on its matching OS and architecture.`);
-    }
-    const rebuildArguments = ['rebuild', 'node-pty', '--ignore-scripts=false', '--no-audit', '--fund=false'];
-    if (npmExecPath) rebuildArguments.unshift(npmExecPath);
-    const rebuilt = spawnSync(npmCommand, rebuildArguments, {
-      cwd: dependencyInstallRoot, stdio: 'inherit', shell: false, windowsHide: true,
-      env: {
-        ...process.env,
-        npm_config_build_from_source: 'true',
-        npm_config_arch: ptyCpu,
-        ...(crossCompileLinuxArm64 ? {
-          CC: 'aarch64-linux-gnu-gcc', CXX: 'aarch64-linux-gnu-g++',
-          AR: 'aarch64-linux-gnu-ar',
-        } : {}),
-      },
-    });
-    if (rebuilt.status !== 0) throw new Error('Could not compile the packaged terminal runtime.');
-    fs.mkdirSync(ptyPrebuild, { recursive: true });
-    fs.cpSync(path.join(ptyRoot, 'build', 'Release'), ptyPrebuild, { recursive: true });
-  }
-  if (!fs.existsSync(ptyNative)) throw new Error(`Missing terminal binary for ${ptyOs}/${ptyCpu}.`);
-  // node-pty uses posix_spawn and this helper on macOS. Linux uses forkpty
-  // directly and its binding.gyp intentionally does not build spawn-helper.
-  if (ptyOs === 'darwin') {
-    const helper = path.join(ptyPrebuild, 'spawn-helper');
-    if (!fs.existsSync(helper)) throw new Error(`Missing terminal spawn-helper for ${ptyOs}/${ptyCpu}.`);
-    fs.chmodSync(helper, 0o755);
-  }
-  // Copy the package metadata and every JS worker alongside the native
-  // runtime. Only merge the prepared target's prebuild directory: a generic
-  // build/Release directory would take precedence over the CPU-specific
-  // prebuild and could load the other architecture in a multi-arch release.
-  if (index === 0) {
-    fs.mkdirSync(stagedPtyRoot, { recursive: true });
-    for (const entry of ['package.json', 'lib', 'LICENSE']) {
-      const source = path.join(ptyRoot, entry);
-      if (entry === 'LICENSE' && !fs.existsSync(source)) continue;
-      fs.cpSync(source, path.join(stagedPtyRoot, entry), { recursive: true });
-    }
-  }
-  fs.cpSync(ptyPrebuild, path.join(stagedPtyRoot, 'prebuilds', `${ptyOs}-${ptyCpu}`), { recursive: true });
-  logTiming(`Prepared the terminal runtime for ${targetLabel}`, nativeStarted);
+const serverLauncherSource = `'use strict';\n`
+  + `const fs = require('fs');\n`
+  + `const path = require('path');\n`
+  + `const Module = require('module');\n`
+  + `globalThis.__eterxPostHogRelease = ${JSON.stringify(postHogRelease)};\n`
+  + `// Next joins cwd with a relative application path. Across Windows drives,\n`
+  + `// path.relative returns an absolute path, which path.join corrupts. Use\n`
+  + `// the physical archive parent on that drive; data stays in ETERX_DATA_DIR.\n`
+  + `if (process.platform === 'win32' && path.isAbsolute(path.relative(process.cwd(), __dirname))) {\n`
+  + `  let physicalRoot = __dirname;\n`
+  + `  while (physicalRoot.toLowerCase().includes('.asar' + path.sep)) {\n`
+  + `    physicalRoot = path.dirname(physicalRoot);\n`
+  + `  }\n`
+  + `  if (path.extname(physicalRoot).toLowerCase() === '.asar') physicalRoot = path.dirname(physicalRoot);\n`
+  + `  process.chdir(physicalRoot);\n`
+  + `}\n`
+  + `// Never leave the agent runtime alive after its desktop owner exits.\n`
+  + `const desktopParentPid = Number(process.env.ETERX_DESKTOP_PARENT_PID);\n`
+  + `if (Number.isInteger(desktopParentPid) && desktopParentPid > 0) {\n`
+  + `  process.once('disconnect', () => process.exit(0));\n`
+  + `  const ownerTimer = setInterval(() => {\n`
+  + `    try { process.kill(desktopParentPid, 0); }\n`
+  + `    catch (error) { if (error.code === 'ESRCH') process.exit(0); }\n`
+  + `  }, 1000);\n`
+  + `  ownerTimer.unref();\n`
+  + `}\n`
+  + `const configuredModulesRoot = String(process.env.ETERX_RUNTIME_MODULES || '').trim();\n`
+  + `const packagedModulesRoot = process.resourcesPath\n`
+  + `  ? path.join(process.resourcesPath, 'runtime', 'dependencies.asar', 'node_modules')\n`
+  + `  : '';\n`
+  + `const modulesRoot = [configuredModulesRoot, packagedModulesRoot]\n`
+  + `  .find((candidate) => candidate && fs.existsSync(candidate));\n`
+  + `if (!modulesRoot) {\n`
+  + `  throw new Error('EterX packaged dependency archive is missing or unreadable.');\n`
+  + `}\n`
+  + `process.env.ETERX_RUNTIME_MODULES = modulesRoot;\n`
+  + `process.env.NODE_PATH = [modulesRoot, process.env.NODE_PATH].filter(Boolean).join(path.delimiter);\n`
+  + `Module._initPaths();\n`
+  + `require.resolve('next/package.json');\n`
+  + `require(path.join(__dirname, 'server.js'));\n`;
 
-  const mergeStarted = performance.now();
-  if (index === 0) {
-    moveOrCopy(installedModules, stagedModules, dependencyCopyOptions);
-  } else {
-    mergeMissingDependencies(installedModules, stagedModules);
-  }
-  logTiming(`Staged dependencies for ${targetLabel}`, mergeStarted);
-  // Include runtime parsers as well as startup dependencies. The import route
-  // uses TypeScript's AST parser, so omitting it breaks every import provider
-  // before the route can return a JSON error.
-  for (const requiredModule of ['next', 'react', 'react-dom', 'ws', 'fraction.js', 'typescript', 'fzstd', 'transcribe-cpp']) {
-    const moduleManifest = path.join(stagedModules, requiredModule, 'package.json');
-    if (!fs.existsSync(moduleManifest)) {
-      throw new Error(`Required packaged dependency is missing: ${requiredModule}`);
-    }
-  }
-  const fractionRuntimeEntry = path.join(stagedModules, 'fraction.js', 'dist', 'fraction.js');
-  if (!fs.existsSync(fractionRuntimeEntry)) {
-    throw new Error('Required packaged dependency entry is missing: fraction.js/dist/fraction.js');
-  }
-  const cleanupStarted = performance.now();
-  fs.rmSync(dependencyInstallRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
-  logTiming(`Cleaned the install directory for ${targetLabel}`, cleanupStarted);
-}
-
-const assetsStarted = performance.now();
-const assetsRoot = path.join(stagingRoot, 'assets');
-fs.cpSync(
-  path.join(repositoryRoot, 'src', 'lib', 'agent', 'gateways'),
-  path.join(assetsRoot, 'gateways'),
-  { recursive: true, filter: (source) => fs.statSync(source).isDirectory() || source.endsWith('.cjs') },
-);
 const sourceSkillsRoot = path.join(repositoryRoot, 'src', 'lib', 'agent', 'skills-new');
-const generatedSkillsRoot = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'skills');
+const generatedSkillsRoot = path.join(runtimeRoot, 'assets', 'skills');
 const skillsRoot = fs.existsSync(path.join(sourceSkillsRoot, 'docx_skill.md'))
   ? sourceSkillsRoot
   : generatedSkillsRoot;
 if (!fs.existsSync(skillsRoot)) {
   throw new Error('The desktop runtime skill bundle is missing. Restore src/lib/agent/skills-new or desktop-runtime/assets/skills.');
 }
-fs.cpSync(
-  skillsRoot,
-  path.join(assetsRoot, 'skills'),
-  { recursive: true, force: true },
-);
-// The browser-control extension was retired when agent previews moved to the
-// shared browser runtime. Its former source directory no longer exists.
 
-const whisperRuntimeRoot = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'native', 'whisper');
-if (!fs.existsSync(whisperRuntimeRoot)) {
-  throw new Error('The whisper.cpp runtime is missing. Run npm run desktop:prepare-whisper first.');
-}
-fs.cpSync(
-  whisperRuntimeRoot,
-  path.join(assetsRoot, 'native', 'whisper'),
-  { recursive: true, force: true },
-);
-const transcribeRuntimeRoot = path.join(runtimeRoot, 'assets', 'native', 'transcribe');
-if (fs.existsSync(transcribeRuntimeRoot)) {
-  fs.cpSync(transcribeRuntimeRoot, path.join(assetsRoot, 'native', 'transcribe'), { recursive: true });
-}
+// Stage shared app files and Windows helper executables outside the repo once
+// so multi-arch builds stay fast without mixing target-specific native trees.
+const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'eterx-desktop-runtime-'));
+const preparedTargets = [];
 
-if (process.platform === 'win32') {
-  const windowsRoot = String(process.env.WINDIR || 'C:\\Windows');
-  const compiler = path.join(windowsRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  const nativeRoot = path.join(assetsRoot, 'native', 'win');
-  fs.mkdirSync(nativeRoot, { recursive: true });
-  const nativePrograms = [
-    {
-      source: path.join(repositoryRoot, 'src', 'lib', 'agent', 'computer', 'EterXManagedComputer.cs'),
-      output: path.join(nativeRoot, 'EterXManagedComputer.exe'),
-      references: ['System.Drawing.dll'],
-    },
-    {
-      source: path.join(repositoryRoot, 'src', 'lib', 'agent', 'computer', 'EterXScreenStream.cs'),
-      output: path.join(nativeRoot, 'EterXScreenStream.exe'),
-      references: ['System.Windows.Forms.dll', 'System.Drawing.dll'],
-    },
-  ];
-  for (const nativeProgram of nativePrograms) {
-    const compile = spawnSync(compiler, [
-      '/nologo',
-      '/target:exe',
-      ...nativeProgram.references.map((reference) => `/r:${reference}`),
-      `/out:${nativeProgram.output}`,
-      nativeProgram.source,
-    ], { stdio: 'inherit', shell: false });
-    if (compile.status !== 0) {
-      throw new Error(`Could not compile ${path.basename(nativeProgram.output)} (exit ${compile.status ?? 'unknown'}).`);
+try {
+  const appFilesStarted = performance.now();
+  const sharedAppRoot = path.join(sharedRoot, 'app');
+  fs.mkdirSync(sharedAppRoot, { recursive: true });
+  for (const runtimeEntry of ['server.js', '.next']) {
+    const source = path.join(applicationRoot, runtimeEntry);
+    if (!fs.existsSync(source)) continue;
+    fs.cpSync(source, path.join(sharedAppRoot, runtimeEntry), {
+      recursive: true,
+      force: true,
+      filter: runtimeFileFilter,
+    });
+  }
+  const serverPath = path.join(sharedAppRoot, 'server.js');
+  const serverSource = fs.readFileSync(serverPath, 'utf8');
+  fs.writeFileSync(
+    serverPath,
+    serverSource.replace(
+      'process.chdir(__dirname)',
+      'if (!process.env.ETERX_DATA_DIR) process.chdir(__dirname)',
+    ),
+    'utf8',
+  );
+  fs.writeFileSync(path.join(sharedAppRoot, 'server-launcher.js'), serverLauncherSource, 'utf8');
+
+  const staticSource = path.join(repositoryRoot, '.next', 'static');
+  const staticTarget = path.join(sharedAppRoot, '.next', 'static');
+  if (fs.existsSync(staticSource)) {
+    fs.mkdirSync(path.dirname(staticTarget), { recursive: true });
+    fs.cpSync(staticSource, staticTarget, { recursive: true, force: true, filter: runtimeFileFilter });
+  }
+
+  // The installed server needs identity and CommonJS semantics, not repository
+  // scripts, development dependencies, or build configuration.
+  fs.writeFileSync(path.join(sharedAppRoot, 'package.json'), `${JSON.stringify({
+    name: repositoryPackage.name,
+    version: repositoryPackage.version,
+    private: true,
+    type: 'commonjs',
+  }, null, 2)}\n`);
+
+  const sharedAssetsRoot = path.join(sharedAppRoot, 'assets');
+  fs.cpSync(
+    path.join(repositoryRoot, 'src', 'lib', 'agent', 'gateways'),
+    path.join(sharedAssetsRoot, 'gateways'),
+    { recursive: true, filter: (source) => fs.statSync(source).isDirectory() || source.endsWith('.cjs') },
+  );
+  fs.cpSync(skillsRoot, path.join(sharedAssetsRoot, 'skills'), { recursive: true, force: true });
+  logTiming('Staged shared Next.js output and app assets', appFilesStarted);
+
+  const sharedWinHelpersRoot = path.join(sharedRoot, 'win-helpers');
+  const needsWinHelpers = process.platform === 'win32' && targetSpecs.some((spec) => {
+    const [targetOs = ''] = spec.split(':').map((part) => part.trim());
+    return (targetOs || process.env.ETERX_RUNTIME_OS || process.platform) === 'win32';
+  });
+  if (needsWinHelpers) {
+    const windowsRoot = String(process.env.WINDIR || 'C:\\Windows');
+    const compiler = path.join(windowsRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    fs.mkdirSync(sharedWinHelpersRoot, { recursive: true });
+    const nativePrograms = [
+      {
+        source: path.join(repositoryRoot, 'src', 'lib', 'agent', 'computer', 'EterXManagedComputer.cs'),
+        output: path.join(sharedWinHelpersRoot, 'EterXManagedComputer.exe'),
+        references: ['System.Drawing.dll'],
+      },
+      {
+        source: path.join(repositoryRoot, 'src', 'lib', 'agent', 'computer', 'EterXScreenStream.cs'),
+        output: path.join(sharedWinHelpersRoot, 'EterXScreenStream.exe'),
+        references: ['System.Windows.Forms.dll', 'System.Drawing.dll'],
+      },
+    ];
+    for (const nativeProgram of nativePrograms) {
+      const compile = spawnSync(compiler, [
+        '/nologo',
+        '/target:exe',
+        ...nativeProgram.references.map((reference) => `/r:${reference}`),
+        `/out:${nativeProgram.output}`,
+        nativeProgram.source,
+      ], { stdio: 'inherit', shell: false });
+      if (compile.status !== 0) {
+        throw new Error(`Could not compile ${path.basename(nativeProgram.output)} (exit ${compile.status ?? 'unknown'}).`);
+      }
     }
   }
-}
-logTiming('Staged native and bundled assets', assetsStarted);
 
-// Preserve npm's exact nested dependency hierarchy in its own ASAR. Electron
-// Builder otherwise filters directories named node_modules at any depth,
-// flattening incompatible transitive versions. Native binaries are emitted to
-// the companion .unpacked directory for Electron's process.dlopen/spawn APIs.
-// The terminal package stays entirely outside this archive so package.json,
-// worker threads, and spawn-helper always resolve against the same real tree.
-const dependencyArchive = path.join(stagingRoot, 'dependencies.asar');
-const archiveStarted = performance.now();
-await createPackageWithOptions(stagingRoot, dependencyArchive, {
-  dot: true,
-  pattern: '/node_modules/**/*',
-  unpack: '{**/*.{node,dll,exe,so,dylib},**/*.so.*,**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*,**/@transcribe-cpp/**/*}',
-  // Match exclusions against the staging directory, which is outside the
-  // checkout. The moved tree retains npm's install index and shims.
-  globOptions: {
-    cwd: stagingRoot,
-    ignore: ['node_modules/.package-lock.json', '**/.bin{,/**}', '**/node_modules/node-pty{,/**}'],
-  },
-});
-logTiming('Created dependencies.asar', archiveStarted);
-const cleanupStarted = performance.now();
-fs.rmSync(stagedModules, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
-logTiming('Cleaned the merged dependency tree', cleanupStarted);
+  const publicSource = path.join(repositoryRoot, 'public');
+  fs.mkdirSync(targetsOutputRoot, { recursive: true });
 
-const required = [
-  'server.js',
-  'server-launcher.js',
-  'dependencies.asar',
-  path.join('dependencies.asar.unpacked', 'node_modules'),
-  path.join('terminal', 'node-pty', 'package.json'),
-  path.join('terminal', 'node-pty', 'lib', 'index.js'),
-  path.join('assets', 'skills'),
-  path.join('.next', 'BUILD_ID'),
-  path.join('.next', 'server', 'app-paths-manifest.json'),
-];
-for (const { os: targetOs, cpu: targetCpu } of preparedTargetArchitectures) {
-  const speechProvider = transcribeProvider(targetOs, targetCpu);
-  const libraryName = transcribeLibraryName(targetOs);
-  required.push(
-    speechProvider
-      ? path.join('dependencies.asar.unpacked', 'node_modules', ...speechProvider.split('/'), libraryName)
-      : path.join('assets', 'native', 'transcribe', `${targetOs}-${targetCpu}`, libraryName),
-  );
-}
-for (const relativePath of required) {
-  if (!fs.existsSync(path.join(stagingRoot, relativePath))) {
-    throw new Error(`Desktop runtime is incomplete: ${relativePath} is missing.`);
+  // Prepare an isolated, single-OS/single-architecture runtime tree for each target
+  // so electron-builder maps targets/${os}-${arch} into that exact artifact only.
+  for (const [index, spec] of targetSpecs.entries()) {
+    const [targetOs = '', targetCpu = '', ...extra] = spec.split(':').map((part) => part.trim());
+    if (extra.length || (targetOs && !/^[a-z0-9_-]+$/i.test(targetOs)) || (targetCpu && !/^[a-z0-9_-]+$/i.test(targetCpu))) {
+      throw new Error(`Invalid ETERX_RUNTIME_TARGETS entry: ${spec}`);
+    }
+    const ptyOs = targetOs || process.env.ETERX_RUNTIME_OS || process.platform;
+    const ptyCpu = targetCpu || process.env.ETERX_RUNTIME_CPU || process.arch;
+    const dirName = targetDirectoryName(ptyOs, ptyCpu);
+    const targetLabel = `${ptyOs}/${ptyCpu}`;
+    const targetStaging = path.join(sharedRoot, `target-${index}-${dirName}`);
+    const stagedModules = path.join(targetStaging, 'node_modules');
+    const stagedPtyRoot = path.join(targetStaging, 'terminal', 'node-pty');
+    const assetsRoot = path.join(targetStaging, 'assets');
+
+    fs.cpSync(sharedAppRoot, targetStaging, { recursive: true, force: true });
+    if (fs.existsSync(publicSource)) {
+      fs.cpSync(publicSource, path.join(targetStaging, 'public'), {
+        recursive: true,
+        force: true,
+        filter: (source) => runtimeFileFilter(source)
+          && isPublicAssetAllowedForOs(path.relative(publicSource, source), ptyOs),
+      });
+    }
+
+    const dependencyInstallRoot = path.join(sharedRoot, `.eterx-production-install-${index}`);
+    fs.mkdirSync(dependencyInstallRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(dependencyInstallRoot, 'package-lock.json'),
+      `${JSON.stringify(lockfile, null, 2)}\n`,
+      'utf8',
+    );
+    const installStarted = performance.now();
+    installProductionDependencies(
+      dependencyInstallRoot,
+      { ...repositoryPackage, scripts: {} },
+      `the complete EterX production runtime (${targetLabel})`,
+      ptyOs,
+      ptyCpu,
+    );
+    logTiming(`Installed production dependencies for ${targetLabel}`, installStarted);
+
+    const installedModules = path.join(dependencyInstallRoot, 'node_modules');
+    const speechProvider = transcribeProvider(ptyOs, ptyCpu);
+    const speechRuntime = speechProvider ? path.join(installedModules, speechProvider)
+      : path.join(runtimeRoot, 'assets', 'native', 'transcribe', `${ptyOs}-${ptyCpu}`);
+    if (!fs.existsSync(path.join(speechRuntime, transcribeLibraryName(ptyOs)))) {
+      throw new Error(`The local speech runtime for ${targetLabel} is missing. Run npm run desktop:prepare-whisper and install locked optional dependencies.`);
+    }
+
+    const nativeStarted = performance.now();
+    const ptyRoot = path.join(installedModules, 'node-pty');
+    const ptyPrebuild = path.join(ptyRoot, 'prebuilds', `${ptyOs}-${ptyCpu}`);
+    const ptyNative = path.join(ptyPrebuild, ptyOs === 'win32' ? 'conpty.node' : 'pty.node');
+    if (!fs.existsSync(ptyNative)) {
+      const crossCompileLinuxArm64 = ptyOs === 'linux' && ptyCpu === 'arm64'
+        && process.platform === 'linux' && process.arch === 'x64';
+      if (!crossCompileLinuxArm64 && (ptyOs !== process.platform || ptyCpu !== process.arch)) {
+        throw new Error(`node-pty needs a native ${ptyOs}/${ptyCpu} build runner. Build this target on its matching OS and architecture.`);
+      }
+      const rebuildArguments = ['rebuild', 'node-pty', '--ignore-scripts=false', '--no-audit', '--fund=false'];
+      if (npmExecPath) rebuildArguments.unshift(npmExecPath);
+      const rebuilt = spawnSync(npmCommand, rebuildArguments, {
+        cwd: dependencyInstallRoot, stdio: 'inherit', shell: false, windowsHide: true,
+        env: {
+          ...process.env,
+          npm_config_build_from_source: 'true',
+          npm_config_arch: ptyCpu,
+          ...(crossCompileLinuxArm64 ? {
+            CC: 'aarch64-linux-gnu-gcc', CXX: 'aarch64-linux-gnu-g++',
+            AR: 'aarch64-linux-gnu-ar',
+          } : {}),
+        },
+      });
+      if (rebuilt.status !== 0) throw new Error('Could not compile the packaged terminal runtime.');
+      fs.mkdirSync(ptyPrebuild, { recursive: true });
+      fs.cpSync(path.join(ptyRoot, 'build', 'Release'), ptyPrebuild, { recursive: true });
+    }
+    if (!fs.existsSync(ptyNative)) throw new Error(`Missing terminal binary for ${ptyOs}/${ptyCpu}.`);
+    // node-pty uses posix_spawn and this helper on macOS. Linux uses forkpty
+    // directly and its binding.gyp intentionally does not build spawn-helper.
+    if (ptyOs === 'darwin') {
+      const helper = path.join(ptyPrebuild, 'spawn-helper');
+      if (!fs.existsSync(helper)) throw new Error(`Missing terminal spawn-helper for ${ptyOs}/${ptyCpu}.`);
+      fs.chmodSync(helper, 0o755);
+    }
+    // Copy only this target's node-pty prebuild (omitting debug symbols and
+    // any generic build/Release directory).
+    fs.mkdirSync(stagedPtyRoot, { recursive: true });
+    for (const entry of ['package.json', 'lib', 'LICENSE']) {
+      const source = path.join(ptyRoot, entry);
+      if (entry === 'LICENSE' && !fs.existsSync(source)) continue;
+      fs.cpSync(source, path.join(stagedPtyRoot, entry), {
+        recursive: true,
+        filter: (file) => !isExcludedRuntimeArtifact(path.basename(file)),
+      });
+    }
+    fs.cpSync(ptyPrebuild, path.join(stagedPtyRoot, 'prebuilds', `${ptyOs}-${ptyCpu}`), {
+      recursive: true,
+      filter: (file) => !isExcludedRuntimeArtifact(path.basename(file)),
+    });
+    logTiming(`Prepared the terminal runtime for ${targetLabel}`, nativeStarted);
+
+    const assetsStarted = performance.now();
+    const whisperTargetSource = path.join(runtimeRoot, 'assets', 'native', 'whisper', `${ptyOs}-${ptyCpu}`);
+    if (!fs.existsSync(whisperTargetSource)) {
+      throw new Error(`The whisper.cpp runtime for ${targetLabel} is missing at ${whisperTargetSource}. Run npm run desktop:prepare-whisper first.`);
+    }
+    fs.cpSync(
+      whisperTargetSource,
+      path.join(assetsRoot, 'native', 'whisper', `${ptyOs}-${ptyCpu}`),
+      { recursive: true, force: true, filter: (file) => !isExcludedRuntimeArtifact(path.basename(file)) },
+    );
+
+    const transcribeTargetSource = path.join(runtimeRoot, 'assets', 'native', 'transcribe', `${ptyOs}-${ptyCpu}`);
+    if (fs.existsSync(transcribeTargetSource)) {
+      fs.cpSync(
+        transcribeTargetSource,
+        path.join(assetsRoot, 'native', 'transcribe', `${ptyOs}-${ptyCpu}`),
+        { recursive: true, force: true, filter: (file) => !isExcludedRuntimeArtifact(path.basename(file)) },
+      );
+    }
+
+    if (ptyOs === 'win32' && fs.existsSync(sharedWinHelpersRoot)) {
+      fs.cpSync(sharedWinHelpersRoot, path.join(assetsRoot, 'native', 'win'), { recursive: true, force: true });
+    }
+    logTiming(`Staged target-specific native assets for ${targetLabel}`, assetsStarted);
+
+    const pruneStarted = performance.now();
+    moveOrCopy(installedModules, stagedModules, dependencyCopyOptions);
+    const pruneStats = pruneTargetDependencies(stagedModules, ptyOs, ptyCpu);
+    logTiming(
+      `Pruned dependencies for ${targetLabel} (`
+      + `${pruneStats.removedPackages} foreign/unused pkgs, `
+      + `${pruneStats.removedPrebuilds} foreign prebuilds, `
+      + `${pruneStats.removedDebugFiles} map/pdb/dSYM files)`,
+      pruneStarted,
+    );
+
+    // Include runtime parsers as well as startup dependencies. EterX always
+    // executes a user/system or managed Claude Code CLI via pathToClaudeCodeExecutable,
+    // so only the JS @anthropic-ai/claude-agent-sdk wrapper must stay present.
+    for (const requiredModule of [
+      'next',
+      'react',
+      'react-dom',
+      'ws',
+      'fraction.js',
+      'typescript',
+      'fzstd',
+      'transcribe-cpp',
+      '@anthropic-ai/claude-agent-sdk',
+    ]) {
+      const moduleManifest = path.join(stagedModules, requiredModule, 'package.json');
+      if (!fs.existsSync(moduleManifest)) {
+        throw new Error(`Required packaged dependency is missing for ${targetLabel}: ${requiredModule}`);
+      }
+    }
+    const fractionRuntimeEntry = path.join(stagedModules, 'fraction.js', 'dist', 'fraction.js');
+    if (!fs.existsSync(fractionRuntimeEntry)) {
+      throw new Error(`Required packaged dependency entry is missing for ${targetLabel}: fraction.js/dist/fraction.js`);
+    }
+
+    // Preserve npm's exact nested dependency hierarchy in its own ASAR. Electron
+    // Builder otherwise filters directories named node_modules at any depth,
+    // flattening incompatible transitive versions. Native binaries are emitted to
+    // the companion .unpacked directory for Electron's process.dlopen/spawn APIs.
+    // The terminal package stays entirely outside this archive so package.json,
+    // worker threads, and spawn-helper always resolve against the same real tree.
+    const dependencyArchive = path.join(targetStaging, 'dependencies.asar');
+    const archiveStarted = performance.now();
+    await createPackageWithOptions(targetStaging, dependencyArchive, {
+      dot: true,
+      pattern: '/node_modules/**/*',
+      unpack: '{**/*.{node,dll,exe,so,dylib},**/*.so.*,**/@cursor/sdk-*/bin/*,**/@cursor/sdk-*/vendor/**/*,**/@transcribe-cpp/**/*}',
+      globOptions: {
+        cwd: targetStaging,
+        ignore: [
+          'node_modules/.package-lock.json',
+          '**/.bin{,/**}',
+          '**/node_modules/node-pty{,/**}',
+          '**/node_modules/@anthropic-ai/claude-agent-sdk-*{,/**}',
+          '**/*.map',
+          '**/*.pdb',
+          '**/*.dSYM{,/**}',
+        ],
+      },
+    });
+    logTiming(`Created dependencies.asar for ${targetLabel}`, archiveStarted);
+    fs.rmSync(stagedModules, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+    fs.rmSync(dependencyInstallRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+
+    const required = [
+      'server.js',
+      'server-launcher.js',
+      'dependencies.asar',
+      path.join('dependencies.asar.unpacked', 'node_modules'),
+      path.join('terminal', 'node-pty', 'package.json'),
+      path.join('terminal', 'node-pty', 'lib', 'index.js'),
+      path.join('terminal', 'node-pty', 'prebuilds', `${ptyOs}-${ptyCpu}`, ptyOs === 'win32' ? 'conpty.node' : 'pty.node'),
+      path.join('assets', 'skills'),
+      path.join('assets', 'native', 'whisper', `${ptyOs}-${ptyCpu}`, ptyOs === 'win32' ? 'whisper-server.exe' : 'whisper-server'),
+      path.join('.next', 'BUILD_ID'),
+      path.join('.next', 'server', 'app-paths-manifest.json'),
+      speechProvider
+        ? path.join('dependencies.asar.unpacked', 'node_modules', ...speechProvider.split('/'), transcribeLibraryName(ptyOs))
+        : path.join('assets', 'native', 'transcribe', `${ptyOs}-${ptyCpu}`, transcribeLibraryName(ptyOs)),
+    ];
+    if (ptyOs === 'win32') {
+      required.push(
+        path.join('assets', 'native', 'win', 'EterXManagedComputer.exe'),
+        path.join('assets', 'native', 'win', 'EterXScreenStream.exe'),
+      );
+    }
+    for (const relativePath of required) {
+      if (!fs.existsSync(path.join(targetStaging, relativePath))) {
+        throw new Error(`Desktop runtime for ${targetLabel} is incomplete: ${relativePath} is missing.`);
+      }
+    }
+
+    fs.writeFileSync(
+      path.join(targetStaging, 'eterx-runtime.json'),
+      `${JSON.stringify({
+        schema: 2,
+        target: `${ptyOs}:${ptyCpu}`,
+        appVersion: repositoryPackage.version,
+        createdAt: new Date().toISOString(),
+      }, null, 2)}\n`,
+      'utf8',
+    );
+
+    const publishStarted = performance.now();
+    const targetDestination = path.join(targetsOutputRoot, dirName);
+    fs.rmSync(targetDestination, { recursive: true, force: true });
+    moveOrCopy(targetStaging, targetDestination);
+    preparedTargets.push(targetDestination);
+    logTiming(`Placed prepared runtime at ${targetDestination}`, publishStarted);
+  }
+
+  // Remove legacy merged top-level artifacts while keeping dev whisper/transcribe
+  // runtimes under desktop-runtime/assets/native/ untouched.
+  for (const legacyEntry of [
+    'server.js',
+    'server-launcher.js',
+    'package.json',
+    'eterx-runtime.json',
+    '.next',
+    'public',
+    'dependencies.asar',
+    'dependencies.asar.unpacked',
+    'terminal',
+    path.join('assets', 'native', 'win'),
+    path.join('assets', 'gateways'),
+    path.join('assets', 'skills'),
+  ]) {
+    fs.rmSync(path.join(runtimeRoot, legacyEntry), { recursive: true, force: true });
+  }
+} finally {
+  try {
+    // Windows antivirus/indexer processes can briefly hold a freshly-created
+    // staging child after the copy completes.
+    fs.rmSync(sharedRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  } catch (error) {
+    console.warn(`[EterX build] Temporary staging cleanup deferred: ${error.message || error}`);
   }
 }
 
-fs.writeFileSync(
-  path.join(stagingRoot, 'eterx-runtime.json'),
-  `${JSON.stringify({
-    schema: 1,
-    appVersion: JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package.json'), 'utf8')).version,
-    createdAt: new Date().toISOString(),
-  }, null, 2)}\n`,
-  'utf8',
-);
-
-const publishStarted = performance.now();
-fs.rmSync(runtimeRoot, { recursive: true, force: true });
-moveOrCopy(stagingRoot, runtimeRoot);
-try {
-  // Windows antivirus/indexer processes can briefly hold a freshly-created
-  // staging child after the copy completes. Cleanup is non-functional: the
-  // runner removes its temp directory after the job, so never fail a valid
-  // packaged runtime only because this best-effort deletion raced a lock.
-  fs.rmSync(stagingRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
-} catch (error) {
-  console.warn(`[EterX build] Temporary staging cleanup deferred: ${error.message || error}`);
-}
-logTiming('Placed the prepared runtime', publishStarted);
 logTiming('Completed desktop runtime preparation', preparationStarted);
-console.log(`[EterX build] Desktop runtime prepared at ${runtimeRoot}`);
+console.log(`[EterX build] Prepared targets: ${preparedTargets.join(', ')}`);

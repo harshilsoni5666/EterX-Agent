@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { AsyncResource } from 'node:async_hooks';
 
 export class AntigravityRpcError extends Error {
   constructor(readonly code: number, message: string) {
@@ -72,36 +73,87 @@ function diagnoseStderrFailure(name: string, stderr: string, code: number | null
   return code !== null && code !== 0 ? `${name} exited unexpectedly (status ${code}).` : `${name} exited before responding.`;
 }
 
-function killProcessTree(child: ChildProcessWithoutNullStreams) {
+function killProcessTree(child: ChildProcessWithoutNullStreams): Promise<void> {
   if (process.platform === 'win32' && child.pid) {
     const systemRoot = process.env.SystemRoot || process.env.windir;
     const taskkill = systemRoot ? path.join(systemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
-    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, error => {
-      if (error) {
-        try { child.kill(); } catch { /* ignore */ }
-      }
+    return new Promise<void>(resolve => {
+      execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, error => {
+        if (error) {
+          try { child.kill(); } catch { /* ignore */ }
+        }
+        resolve();
+      });
     });
-    return;
   }
-  try { child.kill('SIGKILL'); } catch { /* ignore */ }
+  try {
+    if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
+    else child.kill('SIGKILL');
+  } catch {
+    try { child.kill('SIGKILL'); } catch { /* ignore */ }
+  }
+  return Promise.resolve();
+}
+
+const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
+const MAX_EARLY_UPDATES = 32;
+const ANTIGRAVITY_PROMPT_STEERING_MIN_VERSION = [1, 5, 0] as const;
+
+function parseAgentSemver(version: unknown): readonly [number, number, number] | undefined {
+  if (typeof version !== 'string') return undefined;
+  const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
+  if (!match) return undefined;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function isVersionAtLeast(
+  actual: readonly [number, number, number],
+  minimum: readonly [number, number, number],
+): boolean {
+  for (let i = 0; i < 3; i++) {
+    if (actual[i] !== minimum[i]) return actual[i] > minimum[i];
+  }
+  return true;
 }
 
 export class AntigravityAcpClient {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly exited: Promise<void>;
   private readonly pending = new Map<number, Pending>();
+  private readonly earlyUpdates: Array<{ sessionId: string; update: any; meta?: any }> = [];
   private nextId = 1;
   private closed: Error | null = null;
   private activePrompt?: ActivePrompt;
+  private agentInfo?: { name?: string; title?: string; version?: string };
   private stderrTail = '';
+  private stdoutLineBuffer = '';
+  private stdoutLineOverflow = false;
   private authBannerSeen = false;
+  private killPromise?: Promise<void>;
+  private cancelTimer?: ReturnType<typeof setTimeout>;
   sessionId = '';
   configOptions?: any[];
   private get name() { return this.options.name || 'Antigravity'; }
 
+  get available() {
+    return !this.closed && !this.activePrompt && this.child.exitCode === null &&
+      this.child.signalCode === null && this.child.stdin.writable;
+  }
+
+  // An ACP process may outlive the turn which launched it. No file access,
+  // permission grants or updates are routed while it is parked.
+  setTurnHandlers(handlers?: Pick<ClientOptions, 'onUpdate' | 'onPromptComplete' | 'onReadTextFile' | 'onPermission'>) {
+    this.options.onUpdate = handlers?.onUpdate && AsyncResource.bind(handlers.onUpdate);
+    this.options.onPromptComplete = handlers?.onPromptComplete && AsyncResource.bind(handlers.onPromptComplete);
+    this.options.onReadTextFile = handlers?.onReadTextFile && AsyncResource.bind(handlers.onReadTextFile);
+    this.options.onPermission = handlers?.onPermission && AsyncResource.bind(handlers.onPermission);
+  }
+
   constructor(private readonly options: ClientOptions) {
     options.signal.throwIfAborted();
-    this.child = spawn(options.command, options.args, { cwd: options.cwd, env: options.env, windowsHide: true });
+    this.child = spawn(options.command, options.args, {
+      cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32',
+    });
     this.exited = new Promise(resolve => {
       this.child.once('exit', () => resolve());
       this.child.once('error', () => resolve());
@@ -110,14 +162,21 @@ export class AntigravityAcpClient {
     this.child.stderr.on('data', chunk => {
       const next = `${this.stderrTail}${String(chunk)}`;
       this.stderrTail = next.length <= MAX_STDERR_TAIL ? next : next.slice(-MAX_STDERR_TAIL);
-      if (/no browser is available|open the following link to authenticate/i.test(String(chunk))) {
+      if (!this.authBannerSeen && /no browser is available|open the following link to authenticate/i.test(this.stderrTail)) {
         this.authBannerSeen = true;
+        this.close(new AntigravityRpcError(-32000, `${this.name} requires Google sign-in. Reconnect in Settings → Subscription.`));
       }
     });
-    createInterface({ input: this.child.stdout, crlfDelay: Infinity }).on('line', line => this.read(line));
+    this.child.stdout.setEncoding('utf8');
+    this.child.stdout.on('data', chunk => this.onStdoutChunk(String(chunk)));
     this.child.stdin.on('error', () => this.close(new Error(this.name + ' stopped accepting requests.')));
     this.child.on('error', () => this.close(new Error('Could not start ' + this.name + '.')));
     this.child.on('close', code => {
+      if (this.stdoutLineBuffer && !this.stdoutLineOverflow) {
+        const trailing = this.stdoutLineBuffer;
+        this.stdoutLineBuffer = '';
+        this.read(trailing);
+      }
       if (this.closed) return;
       if (this.authBannerSeen) {
         this.close(new AntigravityRpcError(-32000, `${this.name} requires Google sign-in. Reconnect in Settings → Subscription.`));
@@ -129,25 +188,87 @@ export class AntigravityAcpClient {
     options.signal.addEventListener('abort', this.abort, { once: true });
   }
 
+  private onStdoutChunk(chunk: string) {
+    if (this.closed) return;
+    let remaining = chunk;
+    while (remaining.length > 0) {
+      const newline = remaining.indexOf('\n');
+      if (newline === -1) {
+        if (this.stdoutLineOverflow) return;
+        if (this.stdoutLineBuffer.length + remaining.length > MAX_STDOUT_LINE_BYTES) {
+          this.stdoutLineBuffer = '';
+          this.stdoutLineOverflow = true;
+          return;
+        }
+        this.stdoutLineBuffer += remaining;
+        return;
+      }
+      const part = remaining.slice(0, newline);
+      remaining = remaining.slice(newline + 1);
+      if (this.stdoutLineOverflow) {
+        this.stdoutLineOverflow = false;
+        this.stdoutLineBuffer = '';
+        continue;
+      }
+      const line = `${this.stdoutLineBuffer}${part}`;
+      this.stdoutLineBuffer = '';
+      if (line.length <= MAX_STDOUT_LINE_BYTES) this.read(line);
+    }
+  }
+
   private abort = () => {
-    this.cancelPrompt();
-    this.close(this.options.signal.reason instanceof Error ? this.options.signal.reason : new Error('CANCELLED_BY_USER'));
+    const reason = this.options.signal.reason instanceof Error ? this.options.signal.reason : new Error('CANCELLED_BY_USER');
+    if (this.sessionId && this.activePrompt && !this.closed) {
+      this.cancelPrompt();
+      if (!this.cancelTimer) {
+        this.cancelTimer = setTimeout(() => {
+          this.cancelTimer = undefined;
+          this.close(reason);
+        }, 500);
+        this.cancelTimer.unref?.();
+      }
+      return;
+    }
+    this.close(reason);
   };
 
-  private cancelPrompt() {
+  public cancelPrompt() {
     if (this.sessionId && !this.closed) this.write({ method: 'session/cancel',
       params: { sessionId: this.sessionId, _meta: this.options.cancelMeta } });
+  }
+
+  public isPromptStarted(): boolean {
+    return Boolean(this.activePrompt?.started && !this.activePrompt.terminal && !this.closed);
+  }
+
+  public supportsPromptSteering(): boolean {
+    const parsed = parseAgentSemver(this.agentInfo?.version);
+    // `agy acp` 1.5.0+ accepts mid-turn `session/prompt` as live steer; 1.4 queues it.
+    return parsed === undefined || isVersionAtLeast(parsed, ANTIGRAVITY_PROMPT_STEERING_MIN_VERSION);
   }
 
   private write(message: Record<string, unknown>) {
     if (!this.closed && this.child.stdin.writable) this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
   }
 
+  private flushEarlyUpdates(sessionId: string) {
+    if (!this.earlyUpdates.length) return;
+    const queued = this.earlyUpdates.splice(0, this.earlyUpdates.length);
+    for (const item of queued) {
+      if (item.sessionId !== sessionId) continue;
+      if (item.update.sessionUpdate === 'config_option_update' && Array.isArray(item.update.configOptions)) {
+        this.configOptions = item.update.configOptions;
+      }
+      this.options.onUpdate?.(item.update, item.meta);
+      this.updatePrompt(item.update);
+    }
+  }
+
   private read(line: string) {
     if (this.closed) return;
     const trimmed = line.trimStart();
     if (!trimmed.startsWith('{')) {
-      if (/open the following link to authenticate|no browser is available|not authenticated|authentication required/i.test(trimmed)) {
+      if (/open the following link to authenticate|no browser is available/i.test(trimmed)) {
         this.authBannerSeen = true;
         this.close(new AntigravityRpcError(-32000, `${this.name} requires Google sign-in. Reconnect in Settings → Subscription.`));
       }
@@ -161,7 +282,9 @@ export class AntigravityAcpClient {
       const msgSessionId = params?.sessionId ?? params?.session_id;
       const forSession = Boolean(this.sessionId && msgSessionId === this.sessionId);
       if (message.method === 'session/update') {
-        if (forSession && params.update) {
+        if (!this.sessionId && typeof msgSessionId === 'string' && params?.update && this.earlyUpdates.length < MAX_EARLY_UPDATES) {
+          this.earlyUpdates.push({ sessionId: msgSessionId, update: params.update, meta: params._meta });
+        } else if (forSession && params.update) {
           if (params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
             this.configOptions = params.update.configOptions;
           }
@@ -229,7 +352,7 @@ export class AntigravityAcpClient {
       prompt.terminal = result;
       prompt.finish(result);
     } else if ((update.sessionUpdate === 'state_update' && (update.state === 'running' || update.state === 'requires_action')) ||
-      ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(update.sessionUpdate)) {
+      ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
       prompt.started = true;
     }
   }
@@ -271,14 +394,46 @@ export class AntigravityAcpClient {
       return { ...reply, ...result, usage: result.usage ?? reply?.usage, _meta: { ...reply?._meta, ...result._meta } };
     } finally {
       if (timer) clearTimeout(timer);
+      if (this.cancelTimer) { clearTimeout(this.cancelTimer); this.cancelTimer = undefined; }
       this.activePrompt = undefined;
     }
   }
 
-  request<T = any>(method: string, params: Record<string, unknown>, timeout = 90_000): Promise<T> {
+  /**
+   * Mid-turn steering via `session/prompt` (mirrors T3 Code's AntigravityAdapter
+   * `steersWithPrompt`). Only fires after the active prompt has started so early
+   * startup ordering stays intact; falls back cleanly on RPC error.
+   */
+  async steerPrompt(prompt: Record<string, unknown>[], meta?: Record<string, unknown>): Promise<'accepted' | 'declined'> {
+    if (!this.supportsPromptSteering() || !this.sessionId || !this.isPromptStarted()) {
+      return 'declined';
+    }
+    try {
+      const reply = await this.request<AcpPromptResult>('session/prompt', {
+        sessionId: this.sessionId,
+        prompt,
+        ...(meta && { _meta: meta }),
+      }, 15_000, { isSteer: true });
+      const stopReason = reply?.stopReason ?? reply?.stop_reason;
+      if (reply?.error != null || stopReason === 'cancelled') return 'declined';
+      return 'accepted';
+    } catch {
+      return 'declined';
+    }
+  }
+
+  request<T = any>(
+    method: string,
+    params: Record<string, unknown>,
+    timeout = 90_000,
+    options?: { isSteer?: boolean },
+  ): Promise<T> {
     if (this.closed) return Promise.reject(this.closed);
+    const isSteer = options?.isSteer === true;
     const id = this.nextId++;
-    if (method === 'session/prompt' && this.activePrompt) this.activePrompt.requestId = id;
+    if (!isSteer && method === 'session/prompt' && this.activePrompt && this.activePrompt.requestId === undefined) {
+      this.activePrompt.requestId = id;
+    }
     return new Promise<T>((resolve, reject) => {
       const settle = () => {
         clearTimeout(timer);
@@ -286,6 +441,12 @@ export class AntigravityAcpClient {
       };
       const timer = setTimeout(() => {
         const error = new Error(`${this.name} did not respond to ${method} in time.`);
+        // A timed-out mid-turn steer must NEVER cancel or close the healthy main prompt.
+        if (isSteer) {
+          settle();
+          reject(error);
+          return;
+        }
         // A timed-out prompt may still own tools or a permission request.
         if (method === 'session/prompt') this.cancelPrompt();
         this.close(error);
@@ -295,10 +456,12 @@ export class AntigravityAcpClient {
         resolve: result => {
           settle();
           // Same-read session/update frames can follow session/prompt or session/new immediately.
-          if (method === 'session/prompt' && this.activePrompt) this.activePrompt.started = true;
-          if (method === 'session/new' && typeof result?.sessionId === 'string' && result.sessionId) {
+          if (!isSteer && method === 'session/prompt' && this.activePrompt) this.activePrompt.started = true;
+          if ((method === 'session/new' || method === 'session/resume' || method === 'session/load')
+              && typeof result?.sessionId === 'string' && result.sessionId) {
             this.sessionId = result.sessionId;
             if (Array.isArray(result.configOptions)) this.configOptions = result.configOptions;
+            this.flushEarlyUpdates(result.sessionId);
           }
           resolve(result);
         },
@@ -310,7 +473,11 @@ export class AntigravityAcpClient {
 
   async initialize() {
     const clientInfo = { name: 'eterx', title: 'EterX', version: '1.0.0' };
-    const clientCapabilities = { fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false }, terminal: false };
+    const clientCapabilities = {
+      fs: { readTextFile: Boolean(this.options.onReadTextFile), writeTextFile: false },
+      terminal: false,
+      session: { notices: {}, compaction: {}, tokenUsage: {} },
+    };
     // Send both v1 and v2 capability shapes so Antigravity 1.5+ and future v2 servers negotiate cleanly.
     const raw = await this.request('initialize', {
       protocolVersion: 2,
@@ -324,6 +491,13 @@ export class AntigravityAcpClient {
     const agentCapabilities = raw?.agentCapabilities ?? raw?.capabilities;
     if ((raw?.protocolVersion !== 1 && raw?.protocolVersion !== 2) || (!agentInfo && !agentCapabilities)) {
       throw new Error(this.name + ' did not negotiate a compatible ACP protocol.');
+    }
+    if (agentInfo && typeof agentInfo === 'object') {
+      this.agentInfo = {
+        ...(typeof agentInfo.name === 'string' ? { name: agentInfo.name } : {}),
+        ...(typeof agentInfo.title === 'string' ? { title: agentInfo.title } : {}),
+        ...(typeof agentInfo.version === 'string' ? { version: agentInfo.version } : {}),
+      };
     }
     return { ...raw, agentInfo, agentCapabilities };
   }
@@ -344,15 +518,67 @@ export class AntigravityAcpClient {
     return session;
   }
 
+  async resumeSession(sessionId: string, { mcpServers = [], additionalDirectories, meta }: {
+    mcpServers?: AcpHttpMcpServer[];
+    additionalDirectories?: string[];
+    meta?: Record<string, unknown>;
+  } = {}) {
+    const session = await this.request('session/resume', {
+      sessionId,
+      cwd: this.options.cwd,
+      mcpServers,
+      ...(additionalDirectories?.length ? { additionalDirectories } : {}),
+      ...(meta && { _meta: meta }),
+    });
+    const resolvedId = typeof session?.sessionId === 'string' && session.sessionId ? session.sessionId : sessionId;
+    this.sessionId = resolvedId;
+    if (Array.isArray(session?.configOptions)) this.configOptions = session.configOptions;
+    this.flushEarlyUpdates(resolvedId);
+    return { ...session, sessionId: resolvedId };
+  }
+
+  async loadSession(sessionId: string, { mcpServers = [], additionalDirectories, meta }: {
+    mcpServers?: AcpHttpMcpServer[];
+    additionalDirectories?: string[];
+    meta?: Record<string, unknown>;
+  } = {}) {
+    const session = await this.request('session/load', {
+      sessionId,
+      cwd: this.options.cwd,
+      mcpServers,
+      ...(additionalDirectories?.length ? { additionalDirectories } : {}),
+      ...(meta && { _meta: meta }),
+    });
+    const resolvedId = typeof session?.sessionId === 'string' && session.sessionId ? session.sessionId : sessionId;
+    this.sessionId = resolvedId;
+    if (Array.isArray(session?.configOptions)) this.configOptions = session.configOptions;
+    this.flushEarlyUpdates(resolvedId);
+    return { ...session, sessionId: resolvedId };
+  }
+
+  async closeSession(timeout = 2_000) {
+    if (!this.sessionId || this.closed) return;
+    await this.request('session/close', { sessionId: this.sessionId }, timeout).catch(() => undefined);
+  }
+
   close(error = new Error(this.name + ' closed the session.')) {
     if (this.closed) return;
     this.closed = error;
+    if (this.cancelTimer) { clearTimeout(this.cancelTimer); this.cancelTimer = undefined; }
     this.options.signal.removeEventListener('abort', this.abort);
     this.activePrompt?.finish(error);
     for (const call of this.pending.values()) call.reject(error);
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    const alreadyExited = this.child.exitCode !== null || this.child.signalCode !== null;
+    if (alreadyExited) {
+      if (process.platform === 'win32' && this.child.pid) {
+        this.killPromise ??= killProcessTree(this.child);
+      }
+      return;
+    }
     this.child.stdin.end();
-    const terminate = setTimeout(() => killProcessTree(this.child), 1_000);
+    const terminate = setTimeout(() => {
+      this.killPromise ??= killProcessTree(this.child);
+    }, 250);
     terminate.unref();
     this.child.once('close', () => clearTimeout(terminate));
   }
@@ -360,5 +586,6 @@ export class AntigravityAcpClient {
   async dispose() {
     this.close();
     await this.exited;
+    if (this.killPromise) await this.killPromise;
   }
 }

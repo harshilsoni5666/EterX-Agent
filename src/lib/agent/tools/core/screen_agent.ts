@@ -83,6 +83,8 @@ import { getEterxWorkspaceDir } from '../../storage-paths';
 import { executePlatformScreenAction } from '../../computer/platform-control';
 import { readPlatformScreenText } from '../../computer/platform-ocr';
 import { executeDesktopAction } from '../../computer/desktop-session';
+import { usesNativeScreenshots } from '../../builtin-agent-tool-policy';
+import { nativeScreenshotSchema, nativeScreenDescription } from '../../computer/native-screenshots';
 
 const execFileAsync = promisify(execFile);
 
@@ -349,16 +351,20 @@ public class SA {
 
 // ─── Vision result ────────────────────────────────────────────────────────────
 interface VisionData {
-  inlineData: { data: string; mimeType: 'image/jpeg' };
+  inlineData: { data: string; mimeType: 'image/jpeg' | 'image/png' };
   width?: number;
   height?: number;
+}
+
+function sniffImageMimeType(base64: string): 'image/jpeg' | 'image/png' {
+  return base64.startsWith('iVBOR') ? 'image/png' : 'image/jpeg';
 }
 
 async function takeScreenshot(quality = 75, maxW = 1280, chatId = ''): Promise<VisionData | null> {
   const { captureFrameForVision } = await import('../../computer/live-stream');
   const b64 = await captureFrameForVision(quality, maxW, chatId);
   if (!b64 || b64.startsWith('ERROR') || b64.length < 100) return null;
-  return { inlineData: { data: b64, mimeType: 'image/jpeg' } };
+  return { inlineData: { data: b64, mimeType: sniffImageMimeType(b64) } };
 }
 
 async function takeRegionShot(x: number, y: number, w: number, h: number, quality = 85): Promise<VisionData | null> {
@@ -768,7 +774,7 @@ async function executeManagedScreenAction(action: string, input: any, chatId: st
   }
 }
 
-export const screenAgentTool = ({
+const cuaScreenAgent = ({
   name: 'screen_agent',
   modelDescription: 'Control native apps and OS dialogs. Web pages and browser screenshots use preview_open and preview_snapshot. Start with see on the requested app or exact pid and window_id. Use fresh element_token values or screenshot pixels. Inspect each result and never replay uncertain input. Finish with session_stop.',
 
@@ -1232,3 +1238,10 @@ Cua Driver must be available for native desktop control. Missing capture or inpu
     }
   },
 }) as unknown as ToolDefinition;
+
+export const screenAgentTool: ToolDefinition = {
+  ...cuaScreenAgent,
+  get inputSchema() { return usesNativeScreenshots() ? nativeScreenshotSchema : cuaScreenAgent.inputSchema; },
+  get description() { return usesNativeScreenshots() ? nativeScreenDescription : cuaScreenAgent.description; },
+  get modelDescription() { return usesNativeScreenshots() ? nativeScreenDescription : cuaScreenAgent.modelDescription; },
+};

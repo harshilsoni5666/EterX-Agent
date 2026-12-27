@@ -1,6 +1,7 @@
 'use client';
 import { formatModelName } from '../../lib/agent/model-presentation';
 import { requestJson } from '../../lib/request-json';
+import { readChatBody } from '../../lib/chat-json';
 import { isDesktopTelemetryRenderer, resolveTelemetryEnabled } from '../../lib/telemetry/preference';
 import { yieldToMainThread } from '../../lib/yield-to-main';
 import { DEFAULT_GIT_PREFERENCES, normalizeGitPreferences } from '../../lib/git/preferences';
@@ -18,17 +19,18 @@ import { PremiumSend } from '../ui/premium-icons';
 import { ScratchRetentionControl } from './scratch-retention-control';
 import { WorkspaceFolderSettings } from './workspace-folder-settings';
 import { ContrastControl, DiffPalettePicker } from './diff-appearance-controls';
+import { ComposerButtonColorPicker } from './composer-appearance-controls';
 import appearanceStyles from './appearance-controls.module.css';
 import settingsPanelStyles from './settings-panel.module.css';
 import {
-  hasDiscoveredModelCatalog, invalidateProviderModelCatalog, isModelCatalogStorageKey,
-  PROVIDER_BASE_URLS_STORAGE_KEY, readAvailableModelEntries, readSavedModelEntries, refreshSavedModelCatalog,
+  invalidateProviderModelCatalog, isModelCatalogStorageKey,
+  PROVIDER_BASE_URLS_STORAGE_KEY, readAvailableModelEntries, refreshSavedModelCatalog,
 } from '../../lib/model-catalog-client';
-import { useDesktopUpdates } from '../../lib/desktop-updates';
+import { formatUpdateBytes, formatUpdateEta, useDesktopUpdates } from '../../lib/desktop-updates';
 import { UpdateWhatsNew } from '../updates/release-notes';
 import { ProviderIconAsset } from '../ui/provider-icon';
-import { AgentToolsSettings } from './agent-tools-settings';
 import { ComputerUseSettings } from './computer-use-settings';
+import { normalizeComputerControl, type ComputerControl } from '../../lib/computer-control';
 import { ConnectionsSettings } from './connections-settings';
 import { RemoteSettings } from './remote-settings';
 import { SpeechModelSettings } from './speech-model-settings';
@@ -50,6 +52,7 @@ import themePreviewStyles from './theme-preview.module.css';
 import { buildProfileActivity, EMPTY_PROFILE_ACTIVITY, type ProfileActivityStats } from '../../lib/profile-activity';
 import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import * as Select from '@radix-ui/react-select';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
 import { MAIN_AGENT_MODEL_OPTIONS, type MainAgentMode, type MainAgentProvider } from '../../lib/agent/model-routing';
 import {
@@ -71,7 +74,6 @@ import {
   MODEL_THINKING_LEVELS_STORAGE_KEY,
   composeApiKeysForSelections,
   entriesToModelCatalog,
-  ensureModelSelectorEntry,
   isConcreteModelId,
   isEmbeddedModelLabel,
   isModelProvider,
@@ -100,18 +102,19 @@ import {
   RefreshCw,
   SquareCheck,
   Sparkle,
-  Users,
   ArrowDownToLine,
   ArrowUp,
   MonitorSmartphone,
   PanelRight,
   Sun,
   Moon,
+  ChevronDown,
+  RotateCcw,
 } from 'lucide-react';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../theme/theme-bridge';
 import { appStorage, appStorageReady, isAppStorageLoaded, registerDurableFlush, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
-import { isLocalModelProvider, normalizeProviderBaseURL } from '../../lib/agent/provider-runtime';
-import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import { normalizeProviderBaseURL } from '../../lib/agent/provider-runtime';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { resolveModelContextWindow } from '../../lib/agent/model-context-window';
 import { readContextUsageMeter } from '../../lib/context-usage-meter';
 import { contextMeasurementModel } from '../../lib/context-usage-snapshot';
@@ -123,12 +126,12 @@ import {
 } from '../../lib/context-window-policy';
 import {
   LIVE_PROVIDER_OPTIONS,
-  getLiveModelOptions,
+  type LiveModelOption,
   getLiveProvider,
   isLiveModelForProvider,
   normalizeLiveProvider,
 } from '../../lib/live/live-provider';
-import { getLiveVoiceOptions, getSystemLiveVoiceOptions } from '../../lib/live/voice-catalog';
+import { getSystemLiveVoiceOptions } from '../../lib/live/voice-catalog';
 import { getGeminiLiveThinkingLevels } from '../../lib/live/gemini-live-contract';
 import { safeCopyTextToClipboard, safeReadTextFromClipboard } from '../ui/copy-button';
 import {
@@ -362,7 +365,6 @@ export interface AppSettings extends AppearancePreferences {
   streamResponses: boolean;
   maxRetries: number;
   alwaysFullAccess: boolean;
-  autoReview: boolean;
   shellIntegration: boolean;
   autoOpenEditedFiles: boolean;
   contextCompactionEnabled: boolean;
@@ -388,6 +390,7 @@ export interface AppSettings extends AppearancePreferences {
   worktreesEnabled: boolean;
   browserAccess: boolean;
   computerUse: boolean;
+  computerControl: ComputerControl;
   showTokenCount: boolean;
   archiveRetention: '30' | '90' | 'forever';
 
@@ -445,7 +448,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   streamResponses: true,
   maxRetries: 0,
   alwaysFullAccess: false,
-  autoReview: true,
   shellIntegration: true,
   autoOpenEditedFiles: true,
   contextCompactionEnabled: true,
@@ -464,6 +466,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   worktreesEnabled: false,
   browserAccess: true,
   computerUse: false,
+  computerControl: normalizeComputerControl(),
   showTokenCount: true,
   archiveRetention: '90',
   dictationModel: '',
@@ -501,6 +504,7 @@ const normalizeAppSettings = (value: unknown): AppSettings => {
     ? value as Partial<AppSettings>
     : {};
   const next = { ...DEFAULT_SETTINGS, ...stored, ...normalizeAppearancePreferences(stored) } as AppSettings;
+  next.computerControl = normalizeComputerControl(stored.computerControl || { review: (stored as { autoReview?: boolean }).autoReview });
   next.promptEnterBehavior = normalizePromptEnterBehavior(stored);
   next.telemetry = resolveTelemetryEnabled(stored.telemetry, DEFAULT_SETTINGS.telemetry);
   Object.assign(next, normalizeGitPreferences(stored));
@@ -578,7 +582,6 @@ const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'import', label: 'Import', icon: ArrowDownToLine },
   { id: 'configuration', label: 'Configuration', icon: ShieldCheck },
-  { id: 'agents', label: 'Agents', icon: Users },
   { id: 'personalization', label: 'Personalization', icon: Wand2 },
   { id: 'tokens', label: 'Tokens', icon: Coins },
   { id: 'context', label: 'Context', icon: BookText },
@@ -594,6 +597,16 @@ const SETTINGS_TABS: readonly SettingsSearchTabInfo[] = [
   { id: 'remote', label: 'Remote', icon: MonitorSmartphone },
 ];
 
+const SETTINGS_NAV_GROUPS: ReadonlyArray<{ label?: string; tabIds: readonly Tab[] }> = [
+  { tabIds: ['general', 'appearance', 'personalization', 'profile', 'voice'] },
+  { label: 'Agents', tabIds: ['configuration', 'context', 'live-convo', 'computer'] },
+  { label: 'Models & billing', tabIds: ['subscription', 'api', 'tokens'] },
+  { label: 'Code & integrations', tabIds: ['git', 'connections', 'browser', 'import'] },
+  { label: 'System', tabIds: ['remote', 'environments', 'updates'] },
+];
+
+const SettingsSearchTargetContext = React.createContext<string | null>(null);
+
 type LegacyTab = 'agent' | 'advanced' | 'account' | 'models';
 
 type ApiProviderStatus = {
@@ -604,33 +617,6 @@ type ApiProviderStatus = {
 };
 
 type ModelOverrides = Record<string, string>;
-type LiveModelOption = { value: string; label: string; tag?: string; description?: string };
-const formatUpdateBytes = (value?: number) => {
-  const bytes = Math.max(0, Number(value) || 0);
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let size = bytes / 1024;
-  let unit = units[0];
-  for (let index = 1; index < units.length && size >= 1024; index += 1) {
-    size /= 1024;
-    unit = units[index];
-  }
-  return `${size >= 100 ? size.toFixed(0) : size.toFixed(1)} ${unit}`;
-};
-
-const formatUpdateEta = (transferred = 0, total = 0, bytesPerSecond = 0) => {
-  const remaining = Math.max(0, Number(total) - Number(transferred));
-  const rate = Number(bytesPerSecond) || 0;
-  if (remaining <= 0 || rate <= 0) return '';
-  const seconds = Math.max(1, Math.round(remaining / rate));
-  if (seconds < 60) return `${seconds}s left`;
-  const minutes = Math.floor(seconds / 60);
-  const remSeconds = seconds % 60;
-  if (minutes < 60) return remSeconds > 0 ? `${minutes}m ${remSeconds}s left` : `${minutes}m left`;
-  const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  return remMinutes > 0 ? `${hours}h ${remMinutes}m left` : `${hours}h left`;
-};
 
 type RuntimeSettingsSnapshot = {
   apiKeys: Record<string, string>;
@@ -847,8 +833,11 @@ const EMPTY_STORED_TOKEN_METRICS: StoredTokenMetrics = {
   toolUsePromptTokens: 0,
 };
 
-const tokenMetricsForStoredLog = (log: any): StoredTokenMetrics =>
-  log?.type === 'model_usage' ? readModelUsage(log) : EMPTY_STORED_TOKEN_METRICS;
+const tokenMetricsForStoredLog = (log: any): StoredTokenMetrics => {
+  if (log?.type !== 'model_usage') return EMPTY_STORED_TOKEN_METRICS;
+  const usage = readModelUsage(log);
+  return { ...usage, uncachedPromptTokens: Math.max(0, usage.cacheMeasuredInputTokens - usage.cachedTokens) };
+};
 const tokenCountForStoredLog = (log: any): number =>
   tokenMetricsForStoredLog(log).processedTokens;
 
@@ -867,7 +856,6 @@ const sumStoredTokenMetrics = (logs: any[]): StoredTokenMetrics =>
 
 const normalizeSettingsTab = (tab: any): Tab => {
   const validTabs: Tab[] = [
-    'agents',
     'import',
     'general',
     'profile',
@@ -953,10 +941,10 @@ const SettingRow: React.FC<{
 // ─── Section Header ────────────────────────────────────
 const InfoHint: React.FC<{ text: string; className?: string }> = ({ text, className = '' }) => (
   <span className={`group/info relative inline-flex shrink-0 items-center ${className}`}>
-    <span className="grid h-5 w-5 place-items-center rounded-full bg-white/[0.045] text-[#A7A7A7] transition-colors hover:bg-white/[0.08] hover:text-[#F1F1F1]">
+    <span className={settingsPanelStyles.infoBadge}>
       <Info className="h-3 w-3" strokeWidth={2.2} />
     </span>
-    <span className="pointer-events-none absolute left-1/2 top-[calc(100%+8px)] z-[80] w-[260px] -translate-x-1/2 rounded-xl bg-[#111111] px-3 py-2 text-[11.5px] font-medium leading-5 text-[#D6D6D6] opacity-0 shadow-none transition-opacity duration-150 group-hover/info:opacity-100">
+    <span className={`${settingsPanelStyles.infoTooltip} pointer-events-none absolute left-1/2 top-[calc(100%+8px)] z-[80] w-[260px] -translate-x-1/2 px-3 py-2 text-[11.5px] font-medium leading-5 opacity-0 transition-opacity duration-150 group-hover/info:opacity-100`}>
       {text}
     </span>
   </span>
@@ -972,61 +960,89 @@ const SectionHeader: React.FC<{ title: string; badge?: string; info?: string }> 
   </div>
 );
 
-function SendPromptSettings({ value, onChange }: {
+const SettingsAdvanced: React.FC<{
+  label?: string;
+  targets?: readonly string[];
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}> = ({ label = 'Advanced', targets = [], defaultOpen = false, children }) => {
+  const searchTarget = React.useContext(SettingsSearchTargetContext);
+  const matchedTarget = Boolean(searchTarget && targets.includes(searchTarget));
+  const [open, setOpen] = useState(defaultOpen);
+  const isOpen = open || matchedTarget;
+  const panelId = React.useId();
+
+  useEffect(() => {
+    if (matchedTarget) setOpen(true);
+  }, [matchedTarget]);
+
+  return (
+    <div className={settingsPanelStyles.advancedSection}>
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        aria-controls={panelId}
+        onClick={() => setOpen(current => !current)}
+        className={settingsPanelStyles.advancedTrigger}
+      >
+        <ChevronRight className={settingsPanelStyles.advancedChevron} />
+        <span>{label}</span>
+      </button>
+      {isOpen && (
+        <div id={panelId} className={settingsPanelStyles.advancedBody}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+};
+
+function SendPromptRadioRows({ value, onChange, describedBy }: {
   value: PromptEnterBehavior;
   onChange: (value: PromptEnterBehavior) => void;
+  describedBy?: string;
 }) {
   const name = React.useId();
-  const hintId = `${name}-hint`;
   const options = [
     { value: 'send', label: 'Enter sends the prompt' },
     { value: 'newline', label: 'Enter adds a new line' },
   ] as const;
 
   return (
-    <>
-      <SectionHeader title="Send a prompt" />
-      <p id={hintId} className={settingsPanelStyles.sectionIntro}>
-        Press <kbd className={settingsPanelStyles.promptKey}>
-          <span aria-hidden="true">↓</span>
-          <span className="sr-only">Down Arrow</span>
-        </kbd> at the end of your draft to add a line in either mode.
-      </p>
-      <div role="radiogroup" aria-label="Send a prompt" aria-describedby={hintId} className={`eterx-settings-stack ${settingsPanelStyles.workModes}`}>
-        {options.map(option => {
-          const labelId = `${name}-${option.value}-label`;
-          const descriptionId = `${name}-${option.value}-description`;
-          return (
-            <label key={option.value} className={`${settingsPanelStyles.modeOption} ${settingsPanelStyles.promptSendOption}`}>
-              <span className="min-w-0 flex-1">
-                <span id={labelId} className="eterx-setting-label block">{option.label}</span>
-                <span id={descriptionId} className="eterx-setting-description block">
-                  {option.value === 'send' ? (
-                    <>Press <span className={settingsPanelStyles.promptInlineHint}>
-                      <kbd className={settingsPanelStyles.promptKey}>Shift</kbd> + <kbd className={settingsPanelStyles.promptKey}>Enter</kbd>
-                    </span> to add a new line.</>
-                  ) : (
-                    <>Click <span className={settingsPanelStyles.promptInlineHint}>
-                      <span aria-hidden="true" className={settingsPanelStyles.promptSendIcon}><PremiumSend /></span>Send
-                    </span> when your prompt is ready.</>
-                  )}
-                </span>
+    <div data-settings-search-target="Send a prompt" tabIndex={-1} role="radiogroup" aria-label="Send a prompt" aria-describedby={describedBy} className={settingsPanelStyles.workModes}>
+      {options.map(option => {
+        const labelId = `${name}-${option.value}-label`;
+        const descriptionId = `${name}-${option.value}-description`;
+        return (
+          <label key={option.value} className={`${settingsPanelStyles.modeOption} ${settingsPanelStyles.promptSendOption}`}>
+            <span className="min-w-0 flex-1">
+              <span id={labelId} className="eterx-setting-label block">{option.label}</span>
+              <span id={descriptionId} className="eterx-setting-description block">
+                {option.value === 'send' ? (
+                  <>Press <span className={settingsPanelStyles.promptInlineHint}>
+                    <kbd className={settingsPanelStyles.promptKey}>Shift</kbd> + <kbd className={settingsPanelStyles.promptKey}>Enter</kbd>
+                  </span> to add a new line.</>
+                ) : (
+                  <>Click <span className={settingsPanelStyles.promptInlineHint}>
+                    <span aria-hidden="true" className={settingsPanelStyles.promptSendIcon}><PremiumSend /></span>Send
+                  </span> when your prompt is ready.</>
+                )}
               </span>
-              <input
-                type="radio"
-                name={name}
-                value={option.value}
-                checked={value === option.value}
-                onChange={() => onChange(option.value)}
-                aria-labelledby={labelId}
-                aria-describedby={descriptionId}
-                className={settingsPanelStyles.promptSendRadio}
-              />
-            </label>
-          );
-        })}
-      </div>
-    </>
+            </span>
+            <input
+              type="radio"
+              name={name}
+              value={option.value}
+              checked={value === option.value}
+              onChange={() => onChange(option.value)}
+              aria-labelledby={labelId}
+              aria-describedby={descriptionId}
+              className={settingsPanelStyles.promptSendRadio}
+            />
+          </label>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1044,11 +1060,24 @@ const SettingsStackRow: React.FC<{
   children?: React.ReactNode;
   tall?: boolean;
   info?: string;
-}> = ({ title, searchTarget = title, description, children, tall, info }) => (
-  <div data-settings-search-target={searchTarget} tabIndex={-1} className={`eterx-settings-stack-row flex ${tall ? 'flex-col items-start gap-3' : 'flex-wrap items-center justify-between gap-x-5 gap-y-2'}`}>
-    <div className={`min-w-0 ${tall ? 'w-full' : 'flex-[1_1_8rem]'}`}>
-      <div className="eterx-setting-label flex items-center gap-2">
+  onReset?: () => void;
+  resetLabel?: string;
+}> = ({ title, searchTarget = title, description, children, tall, info, onReset, resetLabel }) => (
+  <div data-settings-search-target={searchTarget} tabIndex={-1} className={`eterx-settings-stack-row flex ${tall ? 'flex-col items-start gap-3' : 'flex-wrap items-center justify-between gap-x-5 gap-y-2.5'}`}>
+    <div className={`min-w-0 ${tall ? 'w-full' : 'flex-[1_1_12rem]'}`}>
+      <div className="eterx-setting-label flex items-center gap-1.5">
         <span>{title}</span>
+        {onReset && (
+          <button
+            type="button"
+            onClick={onReset}
+            aria-label={resetLabel || `Reset ${title} to default`}
+            title={resetLabel || `Reset ${title} to default`}
+            className={settingsPanelStyles.resetRowButton}
+          >
+            <RotateCcw size={12.5} strokeWidth={2} aria-hidden="true" />
+          </button>
+        )}
         {info && <InfoHint text={info} />}
       </div>
       {description && <div className="eterx-setting-description">{description}</div>}
@@ -1060,12 +1089,13 @@ const SettingsStackRow: React.FC<{
 const SelectControl: React.FC<{
   value: string;
   onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; description?: string }>;
   width?: string;
   openUp?: boolean;
-}> = ({ value, onChange, options, width = 'w-[240px]', openUp = false }) => (
+  ariaLabel?: string;
+}> = ({ value, onChange, options, width = 'w-[196px] max-w-full', openUp = false, ariaLabel }) => (
   <div className={`relative ${width} shrink-0`}>
-    <ModernSelect value={value} onChange={onChange} options={options} openUp={openUp} />
+    <ModernSelect value={value} onChange={onChange} options={options} openUp={openUp} ariaLabel={ariaLabel} />
   </div>
 );
 
@@ -1393,25 +1423,25 @@ const ApiKeyPoolEditor: React.FC<{
   const hasScroll = rows.length > 3;
 
   return (
-    <div className="w-full max-w-[520px] space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#171717] px-3 py-2">
+    <div className="w-full max-w-[560px] space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--settings-border)] bg-[var(--settings-control)] px-3.5 py-2.5">
         <div className="min-w-0 flex-[1_1_10rem]">
-          <div className="text-[12px] font-semibold text-[#F1F1F1]">
+          <div className="text-[12.5px] font-semibold text-[var(--settings-text)]">
             <span className="truncate">{providerLabel} pool</span>
           </div>
-          <div className="mt-1 text-[11px] text-[#8F8F8F]">
+          <div className="mt-0.5 text-[11.5px] text-[var(--settings-muted)]">
             Drag rows to set priority. Valid keys sync to the local gateway in real time.
           </div>
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {scopeControl}
-          <span className="rounded-full bg-white/[0.045] px-2 py-1 text-[11px] font-medium text-[#D8D8D8]">
+          <span className="rounded-full border border-[var(--settings-border)] bg-[var(--settings-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--settings-muted)]">
             {acceptedCount || configuredCount} active
           </span>
           {(!maxRows || rows.length < maxRows) && <button
               type="button"
               onClick={addRow}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#303030] px-2.5 text-[12px] font-medium text-[#F2F2F2] transition-colors hover:bg-[#393939]"
+              className={settingsPanelStyles.softButton}
             >
               <Plus className="h-3.5 w-3.5" />
               Add
@@ -1444,7 +1474,7 @@ const ApiKeyPoolEditor: React.FC<{
                 if (draggedIndex !== null) moveRow(draggedIndex, index);
                 setDraggedIndex(null);
               }}
-              className={`rounded-xl bg-[#202020] p-2.5 transition-colors ${draggedIndex === index ? 'bg-[#292929]' : ''}`}
+              className={`rounded-xl border border-[var(--settings-border)] bg-[var(--settings-canvas)] p-3 transition-colors ${draggedIndex === index ? 'border-[var(--settings-border-strong)] bg-[var(--settings-surface-hover)]' : ''}`}
             >
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1456,22 +1486,22 @@ const ApiKeyPoolEditor: React.FC<{
                       event.dataTransfer.effectAllowed = 'move';
                     }}
                     onDragEnd={() => setDraggedIndex(null)}
-                    className="grid h-6 w-6 cursor-grab place-items-center rounded-md text-[#777] transition-colors hover:bg-white/[0.06] hover:text-[#D8D8D8] active:cursor-grabbing"
+                    className="grid h-6 w-6 cursor-grab place-items-center rounded-md text-[var(--settings-subtle)] transition-colors hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)] active:cursor-grabbing"
                     title="Drag to reorder key priority"
                     aria-label={`Drag API key slot ${index + 1}`}
                   >
                     <GripVertical className="h-3.5 w-3.5" />
                   </button>
-                  <span className="text-[11px] font-semibold tracking-[0.08em] text-[#8E8E8E]">
+                  <span className="text-[11px] font-medium tracking-[0.04em] text-[var(--settings-muted)]">
                     Slot {String(index + 1).padStart(2, '0')}
                   </span>
                 </div>
-                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-[0.08em] ${
+                <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
                   rowStatus === 'Ready'
-                    ? 'bg-emerald-500/10 text-emerald-300'
+                    ? 'bg-emerald-500/12 text-[var(--settings-success)]'
                     : rowStatus === 'Check' || rowStatus === 'Duplicate'
-                      ? 'bg-[var(--secondary)] text-[var(--foreground)]'
-                      : 'bg-white/[0.035] text-[#777]'
+                      ? 'bg-[var(--settings-control)] text-[var(--settings-text)]'
+                      : 'bg-[var(--settings-control)] text-[var(--settings-subtle)]'
                 }`}>
                   {sentenceCaseLabel(rowStatus)}
                 </span>
@@ -1485,12 +1515,12 @@ const ApiKeyPoolEditor: React.FC<{
                   type={isVisible ? 'text' : 'password'}
                   spellCheck={false}
                   placeholder={index === 0 ? 'Paste provider API key' : 'Paste another key'}
-                  className={`${settingsPanelStyles.field} h-9 min-w-0 flex-[1_1_8rem] rounded-xl px-3 text-[12px] font-mono transition-colors`}
+                  className={`${settingsPanelStyles.field} h-[34px] min-w-0 flex-[1_1_8rem] rounded-lg px-3 text-[12px] font-mono transition-colors`}
                 />
                 <button
                   type="button"
                   onClick={() => setVisibleRows(prev => ({ ...prev, [index]: !prev[index] }))}
-                  className="grid h-9 w-9 place-items-center rounded-lg bg-white/[0.045] text-[#A7A7A7] transition-colors hover:bg-white/[0.08] hover:text-[#F1F1F1]"
+                  className="grid h-[34px] w-[34px] place-items-center rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-muted)] transition-colors hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)]"
                   title={isVisible ? 'Hide key' : 'Show key'}
                 >
                   {isVisible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
@@ -1499,14 +1529,14 @@ const ApiKeyPoolEditor: React.FC<{
                   type="button"
                   onClick={() => testKeyConnection(index, row)}
                   disabled={testDisabled || !keyValue || testingStatus[index] === 'testing'}
-                  className={`inline-flex h-9 items-center justify-center gap-1 rounded-lg px-2 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  className={`inline-flex h-[34px] items-center justify-center gap-1 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
                     testingStatus[index] === 'testing'
-                      ? 'bg-white/[0.045] text-[#A7A7A7]'
+                      ? 'border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-muted)]'
                       : testingStatus[index] === 'success'
-                        ? 'bg-emerald-500/10 text-emerald-300 '
+                        ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--settings-success)]'
                         : testingStatus[index] === 'failed'
-                          ? 'bg-red-500/10 text-red-300 '
-                          : 'bg-white/[0.045] text-[#A7A7A7] hover:bg-white/[0.08] hover:text-[#F1F1F1]'
+                          ? 'border-red-500/25 bg-red-500/10 text-[var(--settings-danger)]'
+                          : 'border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-muted)] hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)]'
                   }`}
                   title={testingStatus[index] === 'partial' ? 'The read-only check passed. Key access is checked during generation.' : 'Test key connection'}
                 >
@@ -1526,23 +1556,23 @@ const ApiKeyPoolEditor: React.FC<{
                   type="button"
                   onClick={() => copyRow(index, row)}
                   disabled={!keyValue}
-                  className="grid h-9 w-9 place-items-center rounded-lg bg-white/[0.045] text-[#A7A7A7] transition-colors hover:bg-white/[0.08] hover:text-[#F1F1F1] disabled:cursor-not-allowed disabled:opacity-35"
+                  className="grid h-[34px] w-[34px] place-items-center rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-muted)] transition-colors hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)] disabled:cursor-not-allowed disabled:opacity-35"
                   title="Copy key"
                 >
-                  {copiedIndex === index ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedIndex === index ? <Check className="h-3.5 w-3.5 text-[var(--settings-success)]" /> : <Copy className="h-3.5 w-3.5" />}
                 </button>
                 <button
                   type="button"
                   onClick={() => removeRow(index)}
                   disabled={rows.length === 1 && !keyValue}
-                  className="grid h-9 w-9 place-items-center rounded-lg bg-white/[0.045] text-[#A7A7A7] transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-35"
+                  className="grid h-[34px] w-[34px] place-items-center rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] text-[var(--settings-muted)] transition-colors hover:border-red-500/25 hover:bg-red-500/10 hover:text-[var(--settings-danger)] disabled:cursor-not-allowed disabled:opacity-35"
                   title="Remove key"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
               {keyValue && !isVisible && (
-                <div className="mt-2 truncate px-1 text-[11px] font-mono text-[#777]">
+                <div className="mt-2 truncate px-1 text-[11px] font-mono text-[var(--settings-subtle)]">
                   {maskApiKey(keyValue)}
                 </div>
               )}
@@ -1551,12 +1581,12 @@ const ApiKeyPoolEditor: React.FC<{
         })}
       </div>
 
-      <div className="flex items-center justify-between gap-3 text-[11px] text-[#8F8F8F]">
+      <div className="flex items-center justify-between gap-3 text-[11.5px] text-[var(--settings-muted)]">
         <span>
           {invalidCount > 0 ? `${invalidCount} key${invalidCount === 1 ? '' : 's'} need review.` : 'Valid keys are synced into the local gateway only.'}
         </span>
         {configuredCount > 0 && (
-          <button type="button" onClick={clearPool} className="text-[#BDBDBD] transition-colors hover:text-red-300">
+          <button type="button" onClick={clearPool} className="text-[var(--settings-muted)] transition-colors hover:text-[var(--settings-danger)]">
             Clear pool
           </button>
         )}
@@ -1566,7 +1596,7 @@ const ApiKeyPoolEditor: React.FC<{
 };
 
 const ProviderMark: React.FC<{ provider: string; className?: string }> = ({ provider, className = '' }) => (
-  <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-white/[0.045] ${className}`}>
+  <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-md border border-[var(--settings-border)] bg-[var(--settings-control)] ${className}`}>
     <ProviderIconAsset provider={provider} className="h-4 w-4" />
   </span>
 );
@@ -1679,8 +1709,8 @@ function MediaProviderEditor({ kind, provider, meta, model, baseURL, keys, capab
         </div>
       </SettingsStackRow>
       {!!capabilities.length && (
-        <div className="flex flex-wrap gap-2 px-4 py-3" aria-label="Provider capabilities">
-          {capabilities.map(label => <span key={label} className="rounded-md border border-[var(--border)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]">{label}</span>)}
+        <div className="flex flex-wrap gap-2 px-[18px] py-3" aria-label="Provider capabilities">
+          {capabilities.map(label => <span key={label} className="rounded-md border border-[var(--settings-border)] bg-[var(--settings-control)] px-2 py-0.5 text-[11px] text-[var(--settings-muted)]">{label}</span>)}
         </div>
       )}
       <SettingsStackRow title="Provider credentials" searchTarget={`${kind}-credentials`}
@@ -1693,13 +1723,13 @@ function MediaProviderEditor({ kind, provider, meta, model, baseURL, keys, capab
         description="Checks the provider without starting a generation request.">
         <button type="button" disabled={invalidEndpoint || currentProbe?.status === 'testing'}
           onClick={() => void checkConnection()}
-          className="rounded-lg border border-[var(--border)] bg-[var(--muted)] px-3 py-2 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-40">
+          className={settingsPanelStyles.softButton}>
           {currentProbe?.status === 'testing' ? 'Checking…' : 'Check connection'}
         </button>
       </SettingsStackRow>
       {(currentProbe || notice) && (
-        <p role="status" className={`px-4 py-3 text-[12px] leading-5 ${currentProbe?.status === 'failed' ? 'text-red-300'
-          : currentProbe?.status === 'success' ? 'text-emerald-300' : 'text-[var(--muted-foreground)]'}`}>
+        <p role="status" className={`px-[18px] py-3 text-[12px] leading-5 ${currentProbe?.status === 'failed' ? 'text-[var(--settings-danger)]'
+          : currentProbe?.status === 'success' ? 'text-[var(--settings-success)]' : 'text-[var(--settings-muted)]'}`}>
           {currentProbe?.message || notice}
         </p>
       )}
@@ -1743,7 +1773,7 @@ function MediaProviderSettings<Provider extends string, Settings extends MediaRo
     <>
       <SettingsStack>
         <SettingsStackRow title="Primary provider" searchTarget={`${kind}-provider`} description={description}>
-          <ModernSelect value={settings.provider} options={options} className="w-[270px]" onChange={value => {
+          <ModernSelect value={settings.provider} options={options} className="w-[232px] max-w-full" onChange={value => {
             const provider = readSelection(value);
             if (!provider || provider === settings.provider) return;
             setSelected(null);
@@ -1753,7 +1783,7 @@ function MediaProviderSettings<Provider extends string, Settings extends MediaRo
         <SettingsStackRow title="Configure provider" searchTarget={`${kind}-configure`}
           description={`${meta.label} · ${providerRole(edited, settings)}`}>
           <ModernSelect value={edited} options={options.map(option => ({ ...option, tag: providerRole(option.value, settings) }))}
-            className="w-[270px]" onChange={value => { const provider = readSelection(value); if (provider) setSelected(provider); }} />
+            className="w-[232px] max-w-full" onChange={value => { const provider = readSelection(value); if (provider) setSelected(provider); }} />
         </SettingsStackRow>
         <MediaProviderEditor key={edited} kind={kind} provider={edited} meta={meta} model={settings.modelByProvider[edited] || meta.defaultModel}
           baseURL={baseURL} keys={settings.apiKeys[edited] || []} capabilities={capabilities(edited)} notice={providerNotice?.(edited, baseURL)}
@@ -1873,6 +1903,60 @@ function exportModelCatalog() {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+function useFloatingMenuPosition(
+  open: boolean,
+  triggerRef: React.RefObject<HTMLElement | null>,
+  options: { openUp?: boolean; minWidth?: number; maxWidth?: number; maxHeight?: number } = {},
+) {
+  const { openUp: preferUp = false, minWidth = 176, maxWidth = 360, maxHeight = 304 } = options;
+  const [style, setStyle] = useState<React.CSSProperties | null>(null);
+  const [resolvedUp, setResolvedUp] = useState(preferUp);
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') {
+      setStyle(null);
+      return;
+    }
+    const update = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const pad = 12;
+      const gap = 5;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const spaceBelow = vh - rect.bottom - gap - pad;
+      const spaceAbove = rect.top - gap - pad;
+      const shouldOpenUp = preferUp
+        ? spaceAbove >= 140 || spaceAbove > spaceBelow
+        : spaceBelow < 220 && spaceAbove > spaceBelow;
+      const availableHeight = Math.max(120, Math.min(maxHeight, shouldOpenUp ? spaceAbove : spaceBelow));
+      const desiredWidth = Math.min(Math.max(rect.width, minWidth), Math.min(maxWidth, vw - pad * 2));
+      const alignedLeft = rect.right - desiredWidth;
+      const clampedLeft = Math.max(pad, Math.min(alignedLeft, vw - desiredWidth - pad));
+
+      setResolvedUp(shouldOpenUp);
+      setStyle({
+        position: 'fixed',
+        left: clampedLeft,
+        width: desiredWidth,
+        maxHeight: availableHeight,
+        ...(shouldOpenUp ? { bottom: vh - rect.top + gap } : { top: rect.bottom + gap }),
+      });
+    };
+
+    update();
+    window.addEventListener('resize', update);
+    window.addEventListener('scroll', update, true);
+    return () => {
+      window.removeEventListener('resize', update);
+      window.removeEventListener('scroll', update, true);
+    };
+  }, [open, triggerRef, preferUp, minWidth, maxWidth, maxHeight]);
+
+  return { style, openUp: resolvedUp };
+}
+
 const ModernSelect: React.FC<{
   value: string;
   onChange: (value: string) => void;
@@ -1884,8 +1968,28 @@ const ModernSelect: React.FC<{
 }> = ({ value, onChange, options, placeholder = 'Select', ariaLabel, className = '', openUp = false }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<object>({});
+  const listId = React.useId();
+
+  const selected = options.find(option => option.value === value);
+  const searchable = options.length > 6;
+  const hasEmptyValue = options.some(option => option.value === '');
+  const useRadix = !searchable && !hasEmptyValue;
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleOptions = normalizedQuery
+    ? options.filter(option => `${option.label} ${option.value} ${option.description || ''} ${option.tag || ''}`.toLowerCase().includes(normalizedQuery))
+    : options;
+  const { style: menuStyle, openUp: resolvedOpenUp } = useFloatingMenuPosition(
+    open && !useRadix,
+    triggerRef,
+    { openUp, minWidth: 184, maxWidth: 380, maxHeight: 312 },
+  );
+
   useEffect(() => {
     const closeOtherDropdowns = (event: Event) => {
       const source = (event as CustomEvent<object>).detail;
@@ -1894,80 +1998,240 @@ const ModernSelect: React.FC<{
     window.addEventListener(SETTINGS_DROPDOWN_OPEN_EVENT, closeOtherDropdowns);
     return () => window.removeEventListener(SETTINGS_DROPDOWN_OPEN_EVENT, closeOtherDropdowns);
   }, []);
-  const selected = options.find(option => option.value === value);
-  const searchable = options.length > 6;
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleOptions = normalizedQuery
-    ? options.filter(option => `${option.label} ${option.value} ${option.description || ''}`.toLowerCase().includes(normalizedQuery))
-    : options;
+
+  useEffect(() => {
+    if (!open || useRadix) return;
+    const handleOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [open, useRadix]);
+
+  useEffect(() => {
+    if (!open || useRadix) return;
+    const selectedIdx = visibleOptions.findIndex(option => option.value === value);
+    setActiveIndex(selectedIdx >= 0 ? selectedIdx : (visibleOptions.length ? 0 : -1));
+  }, [open, useRadix, normalizedQuery]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open || useRadix) return;
+    const el = listRef.current?.querySelector<HTMLElement>('[data-keyboard-active="true"]');
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open, useRadix]);
+
+  const openPortalMenu = () => {
+    window.dispatchEvent(new CustomEvent(SETTINGS_DROPDOWN_OPEN_EVENT, { detail: instanceRef.current }));
+    setQuery('');
+    setOpen(true);
+    if (searchable) {
+      window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  };
+
+  const handlePortalKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (event.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
+    if (!visibleOptions.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex(current => (current + 1) % visibleOptions.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex(current => (current <= 0 ? visibleOptions.length - 1 : current - 1));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveIndex(visibleOptions.length - 1);
+    } else if (event.key === 'Enter' && activeIndex >= 0 && visibleOptions[activeIndex]) {
+      event.preventDefault();
+      onChange(visibleOptions[activeIndex].value);
+      setOpen(false);
+      triggerRef.current?.focus();
+    }
+  };
+
+  if (useRadix) {
+    return (
+      <div className={`relative ${className}`}>
+        <Select.Root
+          value={value}
+          open={open}
+          onOpenChange={(next) => {
+            if (next) window.dispatchEvent(new CustomEvent(SETTINGS_DROPDOWN_OPEN_EVENT, { detail: instanceRef.current }));
+            setOpen(next);
+          }}
+          onValueChange={onChange}
+        >
+          <Select.Trigger
+            ref={triggerRef}
+            aria-label={ariaLabel ? `${ariaLabel}, ${selected?.label || placeholder}` : undefined}
+            className={`eterx-settings-select-trigger ${settingsPanelStyles.selectTrigger}`}
+          >
+            <span className="min-w-0 truncate">
+              <Select.Value placeholder={placeholder}>
+                {selected ? <ModelOptionLabel value={selected.value} label={selected.label} /> : undefined}
+              </Select.Value>
+            </span>
+            <Select.Icon asChild>
+              <ChevronDown className={settingsPanelStyles.selectChevron} aria-hidden="true" />
+            </Select.Icon>
+          </Select.Trigger>
+          <Select.Portal>
+            <Select.Content
+              position="popper"
+              side={openUp ? 'top' : 'bottom'}
+              align="end"
+              sideOffset={5}
+              collisionPadding={12}
+              data-settings-select-menu="true"
+              className={`eterx-settings-select-menu ${settingsPanelStyles.selectMenuPortal}`}
+              style={{
+                minWidth: 'max(var(--radix-select-trigger-width), 176px)',
+                maxWidth: 'min(360px, calc(100vw - 24px))',
+                maxHeight: 'min(19rem, var(--radix-select-content-available-height))',
+              }}
+            >
+              <Select.Viewport className={`${settingsPanelStyles.selectViewport} eterx-scrollbar`}>
+                {options.map(option => (
+                  <Select.Item
+                    key={option.value}
+                    value={option.value}
+                    data-active={value === option.value}
+                    className={`eterx-settings-select-option ${settingsPanelStyles.selectOption}`}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center justify-between gap-2">
+                        <Select.ItemText>{option.label}</Select.ItemText>
+                        {option.tag && <span className={settingsPanelStyles.selectOptionTag}>{option.tag}</span>}
+                      </span>
+                      {option.description && (
+                        <span className={settingsPanelStyles.selectDescription}>
+                          {option.description}
+                        </span>
+                      )}
+                    </span>
+                    <Select.ItemIndicator className={settingsPanelStyles.selectCheck}>
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Select.ItemIndicator>
+                  </Select.Item>
+                ))}
+              </Select.Viewport>
+            </Select.Content>
+          </Select.Portal>
+        </Select.Root>
+      </div>
+    );
+  }
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div className={`relative ${className}`}>
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => {
-          setOpen(prev => {
-            const next = !prev;
-            if (next) window.dispatchEvent(new CustomEvent(SETTINGS_DROPDOWN_OPEN_EVENT, { detail: instanceRef.current }));
-            return next;
-          });
-          setQuery('');
-        }}
-        onBlur={() => window.setTimeout(() => {
-          if (!rootRef.current?.contains(document.activeElement)) setOpen(false);
-        }, 0)}
+        aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
         aria-label={ariaLabel ? `${ariaLabel}, ${selected?.label || placeholder}` : undefined}
+        onClick={() => (open ? setOpen(false) : openPortalMenu())}
+        onKeyDown={event => {
+          if (open) {
+            handlePortalKeyDown(event);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openPortalMenu();
+          }
+        }}
         className={`eterx-settings-select-trigger ${settingsPanelStyles.selectTrigger}`}
       >
-        <span className="truncate">{selected?.label || placeholder}</span>
-        <ChevronRight className={settingsPanelStyles.selectChevron} />
+        <span className="min-w-0 truncate">{selected?.label || placeholder}</span>
+        <ChevronDown className={settingsPanelStyles.selectChevron} aria-hidden="true" />
       </button>
-      {open && (
-        <div data-open-up={openUp} className={`eterx-settings-select-menu ${settingsPanelStyles.selectMenu} ${settingsPanelStyles.menuSurface}`}>
+      {open && menuStyle && createPortal(
+        <div
+          ref={menuRef}
+          data-settings-select-menu="true"
+          data-open-up={resolvedOpenUp}
+          style={menuStyle}
+          className={`eterx-settings-select-menu ${settingsPanelStyles.selectMenuPortal}`}
+        >
           {searchable && (
             <div className={settingsPanelStyles.selectSearch}>
               <Search className={settingsPanelStyles.selectSearchIcon} />
               <input
-                autoFocus
+                ref={searchInputRef}
                 value={query}
                 onChange={event => setQuery(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Escape') setOpen(false);
-                }}
+                onKeyDown={handlePortalKeyDown}
                 placeholder={`Search ${options.length} options`}
+                aria-label="Filter options"
                 className={settingsPanelStyles.selectSearchInput}
               />
             </div>
           )}
-          <div className="min-h-0 overflow-y-auto eterx-scrollbar">
-          {visibleOptions.map(option => (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => {
-                onChange(option.value);
-                setOpen(false);
-              }}
-              data-active={value === option.value}
-              className={`eterx-settings-select-option ${settingsPanelStyles.selectOption}`}
-            >
-              <span className="min-w-0 flex-1">
-                <ModelOptionLabel value={option.value} label={option.label} />
-                {option.description && (
-                  <span className={settingsPanelStyles.selectDescription}>
-                    {option.description}
+          <div ref={listRef} id={listId} role="listbox" className={`${settingsPanelStyles.selectViewport} eterx-scrollbar`}>
+            {visibleOptions.map((option, index) => (
+              <button
+                key={option.value}
+                type="button"
+                role="option"
+                aria-selected={value === option.value}
+                data-active={value === option.value}
+                data-keyboard-active={index === activeIndex}
+                onMouseEnter={() => setActiveIndex(index)}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => {
+                  onChange(option.value);
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                className={`eterx-settings-select-option ${settingsPanelStyles.selectOption}`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2">
+                    <ModelOptionLabel value={option.value} label={option.label} />
+                    {option.tag && <span className={settingsPanelStyles.selectOptionTag}>{option.tag}</span>}
                   </span>
-                )}
-              </span>
-              {value === option.value && <Check className={settingsPanelStyles.selectCheck} />}
-            </button>
-          ))}
-          {visibleOptions.length === 0 && (
-            <div className={settingsPanelStyles.selectEmpty}>No matching options</div>
-          )}
+                  {option.description && (
+                    <span className={settingsPanelStyles.selectDescription}>
+                      {option.description}
+                    </span>
+                  )}
+                </span>
+                {value === option.value && <Check className={settingsPanelStyles.selectCheck} />}
+              </button>
+            ))}
+            {visibleOptions.length === 0 && (
+              <div className={settingsPanelStyles.selectEmpty}>No matching options</div>
+            )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -1981,8 +2245,26 @@ const ProviderSelect: React.FC<{
 }> = ({ value, onChange, providers, className = '' }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const instanceRef = useRef<object>({});
+  const listId = React.useId();
+
+  const label = PROVIDER_LABEL[value] || value || 'Select provider';
+  const searchable = providers.length > 6;
+  const normalizedQuery = query.trim().toLowerCase();
+  const visibleProviders = normalizedQuery
+    ? providers.filter(provider => `${PROVIDER_LABEL[provider] || provider} ${provider}`.toLowerCase().includes(normalizedQuery))
+    : providers;
+  const { style: menuStyle, openUp: resolvedOpenUp } = useFloatingMenuPosition(
+    open,
+    triggerRef,
+    { minWidth: 236, maxWidth: 340, maxHeight: 320 },
+  );
+
   useEffect(() => {
     const closeOtherDropdowns = (event: Event) => {
       const source = (event as CustomEvent<object>).detail;
@@ -1991,66 +2273,147 @@ const ProviderSelect: React.FC<{
     window.addEventListener(SETTINGS_DROPDOWN_OPEN_EVENT, closeOtherDropdowns);
     return () => window.removeEventListener(SETTINGS_DROPDOWN_OPEN_EVENT, closeOtherDropdowns);
   }, []);
-  const label = PROVIDER_LABEL[value] || value || 'Select provider';
-  const searchable = providers.length > 6;
-  const normalizedQuery = query.trim().toLowerCase();
-  const visibleProviders = normalizedQuery
-    ? providers.filter(provider => `${PROVIDER_LABEL[provider] || provider} ${provider}`.toLowerCase().includes(normalizedQuery))
-    : providers;
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const selectedIdx = visibleProviders.indexOf(value);
+    setActiveIndex(selectedIdx >= 0 ? selectedIdx : (visibleProviders.length ? 0 : -1));
+  }, [open, normalizedQuery]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>('[data-keyboard-active="true"]');
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, open]);
+
+  const openMenu = () => {
+    window.dispatchEvent(new CustomEvent(SETTINGS_DROPDOWN_OPEN_EVENT, { detail: instanceRef.current }));
+    setQuery('');
+    setOpen(true);
+    if (searchable) {
+      window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+      return;
+    }
+    if (event.key === 'Tab') {
+      setOpen(false);
+      return;
+    }
+    if (!visibleProviders.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex(current => (current + 1) % visibleProviders.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex(current => (current <= 0 ? visibleProviders.length - 1 : current - 1));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveIndex(visibleProviders.length - 1);
+    } else if (event.key === 'Enter' && activeIndex >= 0 && visibleProviders[activeIndex]) {
+      event.preventDefault();
+      onChange(visibleProviders[activeIndex]);
+      setOpen(false);
+      triggerRef.current?.focus();
+    }
+  };
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div className={`relative ${className}`}>
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => {
-          setOpen(prev => {
-            const next = !prev;
-            if (next) window.dispatchEvent(new CustomEvent(SETTINGS_DROPDOWN_OPEN_EVENT, { detail: instanceRef.current }));
-            return next;
-          });
-          setQuery('');
-        }}
-        onBlur={() => window.setTimeout(() => {
-          if (!rootRef.current?.contains(document.activeElement)) setOpen(false);
-        }, 0)}
+        aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        onKeyDown={event => {
+          if (open) {
+            handleKeyDown(event);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openMenu();
+          }
+        }}
         className={`eterx-settings-select-trigger ${settingsPanelStyles.selectTrigger}`}
       >
         <span className="flex min-w-0 items-center gap-2">
           <ProviderMark provider={value} />
           <span className="truncate">{label}</span>
         </span>
-        <ChevronRight className={settingsPanelStyles.selectChevron} />
+        <ChevronDown className={settingsPanelStyles.selectChevron} aria-hidden="true" />
       </button>
-      {open && (
-        <div className={`eterx-settings-select-menu ${settingsPanelStyles.selectMenu} ${settingsPanelStyles.menuSurface}`}>
+      {open && menuStyle && createPortal(
+        <div
+          ref={menuRef}
+          data-settings-select-menu="true"
+          data-open-up={resolvedOpenUp}
+          style={menuStyle}
+          className={`eterx-settings-select-menu ${settingsPanelStyles.selectMenuPortal}`}
+        >
           {searchable && (
             <div className={settingsPanelStyles.selectSearch}>
               <Search className={settingsPanelStyles.selectSearchIcon} />
               <input
-                autoFocus
+                ref={searchInputRef}
                 value={query}
                 onChange={event => setQuery(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Escape') setOpen(false);
-                }}
+                onKeyDown={handleKeyDown}
                 placeholder={`Search ${providers.length} providers`}
+                aria-label="Filter providers"
                 className={settingsPanelStyles.selectSearchInput}
               />
             </div>
           )}
-          <div className="min-h-0 overflow-y-auto eterx-scrollbar">
-          {visibleProviders.map(provider => {
-            return (
+          <div ref={listRef} id={listId} role="listbox" className={`${settingsPanelStyles.selectViewport} eterx-scrollbar`}>
+            {visibleProviders.map((provider, index) => (
               <button
                 key={provider}
                 type="button"
-                onMouseDown={(event) => {
-                  event.preventDefault();
+                role="option"
+                aria-selected={value === provider}
+                data-active={value === provider}
+                data-keyboard-active={index === activeIndex}
+                onMouseEnter={() => setActiveIndex(index)}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => {
                   onChange(provider);
                   setOpen(false);
+                  triggerRef.current?.focus();
                 }}
-                data-active={value === provider}
                 className={`eterx-settings-select-option ${settingsPanelStyles.selectOption}`}
               >
                 <span className="flex min-w-0 items-center gap-2">
@@ -2059,13 +2422,13 @@ const ProviderSelect: React.FC<{
                 </span>
                 {value === provider && <Check className={settingsPanelStyles.selectCheck} />}
               </button>
-            );
-          })}
-          {visibleProviders.length === 0 && (
-            <div className={settingsPanelStyles.selectEmpty}>No matching providers</div>
-          )}
+            ))}
+            {visibleProviders.length === 0 && (
+              <div className={settingsPanelStyles.selectEmpty}>No matching providers</div>
+            )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -2204,8 +2567,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const [apiSyncStatus, setApiSyncStatus] = useState<'idle' | 'syncing' | 'synced' | 'error'>('idle');
   const [apiSyncMessage, setApiSyncMessage] = useState('Runtime keys are local until synced.');
   const [apiProviderStatus, setApiProviderStatus] = useState<ApiProviderStatus[]>([]);
-  const [liveModelOptionsFromApi, setLiveModelOptionsFromApi] = useState<Record<string, LiveModelOption[]>>({});
-  const [liveVoiceOptionsFromApi, setLiveVoiceOptionsFromApi] = useState<Record<string, Array<{ value: string; label: string; tag?: string; description?: string }>>>({});
+  const [liveModelCatalog, setLiveModelCatalog] = useState<{ connection: object; models: LiveModelOption[] } | null>(null);
+  const [systemLiveVoices, setSystemLiveVoices] = useState<LiveModelOption[]>([]);
+  const [liveVoiceCatalog, setLiveVoiceCatalog] = useState<{
+    connection: object; model: string; voices: LiveModelOption[];
+  } | null>(null);
   const [liveCatalogStatus, setLiveCatalogStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [liveCatalogMessage, setLiveCatalogMessage] = useState('Select a provider to load its live catalog.');
   const [modelOverrides, setModelOverrides] = useState<ModelOverrides>({});
@@ -2237,7 +2603,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const [providerBaseURLs, setProviderBaseURLs] = useState<Record<string, string>>({});
   const [selectedApiProviderValue, setSelectedApiProviderValue] = useState<MainAgentProvider>('gemini');
   const [selectedApiModelValue, setSelectedApiModelValue] = useState('');
-  const [exactModelDraft, setExactModelDraft] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
   const [computerAccessError, setComputerAccessError] = useState('');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -2437,7 +2802,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
         fetch('/api/settings/runtime', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ settings: { ...snapshot, computerUse, browserAccess: settingsRef.current.browserAccess } }),
+          body: JSON.stringify({ settings: { ...snapshot, computerUse, computerControl: settingsRef.current.computerControl, browserAccess: settingsRef.current.browserAccess } }),
           signal: AbortSignal.timeout(10_000),
         }).then(response => {
           if (!response.ok) throw new Error(`Folder runtime settings HTTP ${ response.status }`);
@@ -2555,7 +2920,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       });
     };
 
-    const durableLoad = requestJson('/api/chats?summary=1', { cache: 'no-store', signal: controller.signal }, 15_000)
+    const durableLoad = requestJson('/api/chats?summary=1', { cache: 'no-store', signal: controller.signal }, 120_000, readChatBody)
       .then(response => response.ok ? response.json() : Promise.reject(new Error('Unable to load chats')));
     Promise.resolve(durableLoad)
       .then(async (snapshot: any) => {
@@ -2579,7 +2944,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     const controller = new AbortController();
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshInFlight: Promise<void> | null = null;
-    let lastSnapshotText: string | null = null;
+    let lastRevision: number | null = null;
     let lastStatisticsDay = '';
 
     const updateUsageStatus = (getStatus: (previous: TokenUsageStatus) => TokenUsageStatus) => {
@@ -2593,18 +2958,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       if (cancelled || !isAppVisible()) return;
       if (refreshInFlight) return refreshInFlight;
       refreshInFlight = (async () => {
-       if (lastSnapshotText === null) updateUsageStatus(status => status === 'error' ? 'loading' : status);
+       if (lastRevision === null) updateUsageStatus(status => status === 'error' ? 'loading' : status);
        try {
-      const snapshot = await requestJson('/api/chats?summary=1', { cache: 'no-store', signal: controller.signal }, 15_000)
-        .then(response => response.ok ? response.json() : Promise.reject(new Error('Unable to load chats')));
-      if (cancelled || !isAppVisible()) return;
-      const snapshotText = JSON.stringify(snapshot);
       const statisticsDay = new Date().toDateString();
-      if (cancelled) return;
-      if (snapshotText === lastSnapshotText && statisticsDay === lastStatisticsDay) {
+      const endpoint = lastRevision && statisticsDay === lastStatisticsDay
+        ? `/api/chats?summary=1&knownRevision=${lastRevision}` : '/api/chats?summary=1';
+      const response = await requestJson(endpoint, { cache: 'no-store', signal: controller.signal }, 120_000, readChatBody);
+      if (cancelled || !isAppVisible()) return;
+      if (!response.ok) throw new Error('Unable to load chats');
+      if (response.status === 204) {
         updateUsageStatus(() => 'ready');
         return;
       }
+      const snapshot = await response.json();
       if (!Array.isArray(snapshot?.chats)) throw new Error('Invalid chat snapshot');
       const chats = snapshot.chats;
       const uniqueProviderUsageLogs = (logs: any[]) => uniqueModelUsageLogs(logs)
@@ -2682,7 +3048,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       } else {
         setTokenStats(buildProfileActivity(chats));
       }
-      lastSnapshotText = snapshotText;
+      lastRevision = snapshot.savedAt;
       lastStatisticsDay = statisticsDay;
       updateUsageStatus(() => 'ready');
        } catch {
@@ -2705,15 +3071,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       }, 250);
     };
     void refreshTokenStats();
-    const interval = window.setInterval(refreshTokenStats, 5000);
     window.addEventListener('eterx_chats_updated', scheduleRefresh);
     window.addEventListener('eterx-settings-updated', scheduleRefresh);
-    const unsubscribeVisibility = subscribeAppVisibility(refreshTokenStats);
+    const unsubscribeVisibility = subscribeVisibleInterval(refreshTokenStats, 5000);
     return () => {
       cancelled = true;
       controller.abort();
       clearTimeout(refreshTimer);
-      window.clearInterval(interval);
       window.removeEventListener('eterx_chats_updated', scheduleRefresh);
       window.removeEventListener('eterx-settings-updated', scheduleRefresh);
       unsubscribeVisibility();
@@ -2891,6 +3255,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       if (typeof folderRuntimeSettings?.computerUse === 'boolean') {
         nextSettings.computerUse = folderRuntimeSettings.computerUse;
       }
+      if (folderRuntimeSettings?.computerControl) {
+        nextSettings.computerControl = normalizeComputerControl(folderRuntimeSettings.computerControl);
+      }
       if (typeof folderRuntimeSettings?.browserAccess === 'boolean') {
         nextSettings.browserAccess = folderRuntimeSettings.browserAccess;
       }
@@ -3033,13 +3400,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       appStorage.setItem(PROVIDER_BASE_URLS_STORAGE_KEY, JSON.stringify(effectiveBaseURLs));
       setProviderBaseURLs(effectiveBaseURLs);
 
-      if (needsSelectorSchemaMigration) {
-        const savedEntries = readSavedModelEntries();
-        appStorage.setItems({
-          [MODEL_SELECTOR_STORAGE_KEY]: JSON.stringify(savedEntries),
-          [MODEL_CATALOG_STORAGE_KEY]: JSON.stringify(entriesToModelCatalog(savedEntries)),
-        });
-      }
       const needsRuntimeConnectionMigration = (folderApiKeys === null && Object.keys(normalizedApiKeys).length > 0)
         || (folderBaseURLs === null && Object.keys(effectiveBaseURLs).length > 0);
       if (needsSelectorSchemaMigration || needsRuntimeConnectionMigration) {
@@ -3157,10 +3517,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
           invalidateProviderModelCatalog(provider);
         }
       }
+      for (const key of new Set([...Object.keys(modelApiKeysRef.current), ...Object.keys(runtimeModelApiKeys)])) {
+        if (modelApiKeysRef.current[key] === runtimeModelApiKeys[key]) continue;
+        const entry = parseModelEntryKey(key);
+        if (entry) invalidateProviderModelCatalog(entry.provider, undefined, entry.modelId);
+      }
+      persistApiKeyPresence(runtimeApiKeys, runtimeModelApiKeys);
 
       const nextAppSettings = normalizeAppSettings({
         ...settingsRef.current, ...storedSettings,
         ...(typeof runtime.computerUse === 'boolean' ? { computerUse: runtime.computerUse } : {}),
+        ...(runtime.computerControl ? { computerControl: runtime.computerControl } : {}),
         ...(typeof runtime.browserAccess === 'boolean' ? { browserAccess: runtime.browserAccess } : {}),
       });
       settingsRef.current = nextAppSettings;
@@ -3170,7 +3537,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       setImageSettings(current => JSON.stringify(current) === JSON.stringify(nextImageSettings) ? current : nextImageSettings);
       setVideoSettings(current => JSON.stringify(current) === JSON.stringify(nextVideoSettings) ? current : nextVideoSettings);
       setLiveApiKeys(runtimeLiveApiKeys);
-      setModelApiKeys(runtimeModelApiKeys);
+      setModelApiKeys(current => JSON.stringify(current) === JSON.stringify(runtimeModelApiKeys) ? current : runtimeModelApiKeys);
       setModelOverrides(current => JSON.stringify(current) === JSON.stringify(nextOverrides) ? current : nextOverrides);
       setProviderBaseURLs(current => JSON.stringify(current) === JSON.stringify(nextBaseURLs) ? current : nextBaseURLs);
       apiKeysRef.current = runtimeApiKeys;
@@ -3198,28 +3565,33 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       window.removeEventListener('eterx-folder-storage-updated', onExternalCommit);
       window.removeEventListener('focus', onExternalCommit);
     };
-  }, [hasChanges]);
+  }, [hasChanges, persistApiKeyPresence]);
 
   useEffect(() => {
     const modelKeys = new Set([
-      API_KEY_PRESENCE_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY, MODEL_SELECTOR_STORAGE_KEY,
-      MODEL_CATALOG_STORAGE_KEY, PROVIDER_BASE_URLS_STORAGE_KEY, MODEL_CONTEXT_WINDOWS_STORAGE_KEY,
+      API_KEY_PRESENCE_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY,
+      PROVIDER_BASE_URLS_STORAGE_KEY, MODEL_CONTEXT_WINDOWS_STORAGE_KEY,
     ]);
     const readModels = (event?: Event) => {
       const key = (event as CustomEvent | undefined)?.detail?.key;
       if (key && !modelKeys.has(key) && !isModelCatalogStorageKey(key)) return;
-      setModelEntries(readAvailableModelEntries());
+      setModelEntries(withSubscriptionModels(readAvailableModelEntries()));
     };
     readModels();
+    window.addEventListener('eterx-settings-updated', readModels);
     window.addEventListener(FOLDER_STORAGE_READY_EVENT, readModels);
     window.addEventListener('eterx-folder-storage-updated', readModels);
     return () => {
+      window.removeEventListener('eterx-settings-updated', readModels);
       window.removeEventListener(FOLDER_STORAGE_READY_EVENT, readModels);
       window.removeEventListener('eterx-folder-storage-updated', readModels);
     };
   }, []);
 
   useEffect(() => {
+    // The initial empty React state must not hide cached catalogs for saved
+    // endpoints while the runtime settings request is still in flight.
+    if (!runtimeSettingsHydratedRef.current && !providerBaseURLDirtyRef.current) return;
     providerBaseURLsRef.current = providerBaseURLs;
     appStorage.setItem(PROVIDER_BASE_URLS_STORAGE_KEY, JSON.stringify(providerBaseURLs));
     if (!providerBaseURLDirtyRef.current) return;
@@ -3271,7 +3643,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [apiKeys, providerBaseURLs]);
+  }, [apiKeys, modelApiKeys, providerBaseURLs]);
 
   const updateProviderBaseURL = (provider: MainAgentProvider, value: string) => {
     settingsRevisionRef.current += 1;
@@ -3419,22 +3791,24 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
         };
         runtimeSettingsWriteRef.current = runtimeSettingsWriteRef.current.then(write, write);
       }
-      if (key === 'computerUse') {
+      if (key === 'computerUse' || key === 'computerControl') {
         setComputerAccessError('');
         const write = async () => {
-          const computerUse = settingsRef.current.computerUse;
+          const { computerUse, computerControl } = settingsRef.current;
+          const current = () => settingsRef.current.computerUse === computerUse
+            && JSON.stringify(settingsRef.current.computerControl) === JSON.stringify(computerControl);
           try {
             const response = await fetch('/api/settings/runtime', {
               method: 'PUT', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ settings: { computerUse } }),
+              body: JSON.stringify({ settings: { computerUse, computerControl } }),
               signal: AbortSignal.timeout(10_000),
             });
             if (!response.ok) throw new Error('Desktop access could not be saved.');
-            if (settingsRef.current.computerUse === computerUse) setComputerAccessError('');
+            if (current()) setComputerAccessError('');
             return true;
           } catch (error) {
-            if (settingsRef.current.computerUse === computerUse) {
-              setComputerAccessError('Desktop access could not be saved. Save settings again; press Escape to stop any active computer use.');
+            if (current()) {
+              setComputerAccessError('Could not save Computer Use settings. Try again. Press Escape to stop an active session.');
             }
             console.warn('Could not persist desktop access:', error);
             return false;
@@ -3505,12 +3879,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     const trimmed = value.trim();
     if (trimmed === (apiKeysRef.current[name] || '')) return;
     settingsRevisionRef.current += 1;
-    invalidateProviderModelCatalog(name);
     const next = { ...apiKeysRef.current, [name]: trimmed };
     apiKeysRef.current = next;
     setApiKeys(next);
     persistApiKeyPresence(next, modelApiKeysRef.current);
-    void persistDesktopRuntimeSettings(next, modelApiKeysRef.current, modelOverridesRef.current);
+    invalidateProviderModelCatalog(name, persistDesktopRuntimeSettings(next, modelApiKeysRef.current, modelOverridesRef.current));
     broadcastEterxSettingsUpdate({ type: 'api-keys-updated', apiKeysUpdated: [name] });
     queueRuntimeSync({
       apiKeys: next,
@@ -3694,7 +4067,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented
-        && !document.querySelector('[data-import-dialog], [data-subscription-dialog]')) handleClose();
+        && !document.querySelector('[data-import-dialog], [data-subscription-dialog], [data-settings-select-menu], [data-radix-popper-content-wrapper]')) handleClose();
     };
     if (isOpen) window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -3709,7 +4082,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     });
     const handleTab = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
-      if (document.querySelector('[data-import-dialog], [data-subscription-dialog]')) return;
+      if (document.querySelector('[data-import-dialog], [data-subscription-dialog], [data-settings-select-menu], [data-radix-popper-content-wrapper]')) return;
       const focusable = Array.from(settingsDialogRef.current?.querySelectorAll<HTMLElement>(
         'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
       ) || []).filter(element => element.offsetParent !== null);
@@ -3743,14 +4116,44 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const liveApiKeyProvider = activeLiveProvider.keyProvider;
   const liveApiKeyLabel = activeLiveProvider.label;
   const activeLiveApiKey = liveApiKeys[liveApiKeyProvider] || '';
+  const selectedLiveModel = settings.liveConvoModel || 'auto';
   const [liveCatalogRefresh, setLiveCatalogRefresh] = useState(0);
+  // Keep a confirmed list on screen when changing the voice or reloading the
+  // same connection. Never reuse it for a new key, gateway or agent.
+  const sharedLiveKey = activeLiveApiKey ? '' : apiKeys[liveApiKeyProvider];
+  const preferredLivePool = activeLiveApiKey ? '' : modelApiKeys[modelEntryKey(activeLiveProvider.provider, selectedLiveModel)];
+  const sharedLivePools = activeLiveApiKey ? '' : JSON.stringify(Object.entries(modelApiKeys)
+    .filter(([key]) => key.startsWith(activeLiveProvider.provider + ':')));
+  const liveBaseURL = providerBaseURLs[activeLiveProvider.provider];
+  const liveAgentId = settings.liveConvoAgentId;
+  const liveConnection = useMemo(() => ({}),
+    [activeLiveProviderValue, activeLiveApiKey, sharedLiveKey, sharedLivePools, preferredLivePool, liveBaseURL, liveAgentId]);
+  const liveModels = liveModelCatalog?.connection === liveConnection ? liveModelCatalog.models : undefined;
+  const hasLiveModels = Boolean(liveModels?.length);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'live-convo' || activeLiveProviderValue === 'model-voice') return;
+    const wake = () => {
+      if (isAppVisible() && navigator.onLine !== false) setLiveCatalogRefresh(current => current + 1);
+    };
+    const unsubscribe = subscribeVisibleInterval(wake, 5 * 60_000);
+    window.addEventListener('online', wake);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('online', wake);
+    };
+  }, [activeLiveProviderValue, activeTab, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'live-convo' || activeLiveProviderValue === 'model-voice' || hasLiveModels) return;
+    setLiveCatalogStatus('loading');
+    setLiveCatalogMessage('Loading ' + activeLiveProviderLabel + ' models and voices…');
+  }, [isOpen, activeTab, activeLiveProviderValue, activeLiveProviderLabel, hasLiveModels, liveConnection, liveCatalogRefresh, selectedLiveModel]);
 
   useEffect(() => {
     if (!isOpen || activeTab !== 'live-convo') return;
     if (activeLiveProviderValue === 'model-voice') {
-      const loadVoices = () => setLiveVoiceOptionsFromApi(previous => ({
-        ...previous, 'model-voice': getSystemLiveVoiceOptions(),
-      }));
+      const loadVoices = () => setSystemLiveVoices(getSystemLiveVoiceOptions());
       loadVoices();
       window.speechSynthesis?.addEventListener('voiceschanged', loadVoices);
       setLiveCatalogStatus('ready');
@@ -3761,17 +4164,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     const providerValue = activeLiveProviderValue;
     let cancelled = false;
     const timer = window.setTimeout(async () => {
-      setLiveCatalogStatus('loading');
-      setLiveCatalogMessage('Loading ' + activeLiveProviderLabel + ' models and voices…');
-      // An earlier key or agent must never supply choices for a new connection.
-      setLiveModelOptionsFromApi(previous => ({ ...previous, [providerValue]: [] }));
-      setLiveVoiceOptionsFromApi(previous => ({ ...previous, [providerValue]: [] }));
       const load = async (endpoint: string) => {
         const response = await requestJson(endpoint, {
           signal: controller.signal, method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ provider: providerValue, ...(activeLiveApiKey.trim() ? { key: activeLiveApiKey } : {}),
-            agentId: settings.liveConvoAgentId || '', modelId: settings.liveConvoModel || 'auto' }),
+            agentId: settings.liveConvoAgentId || '', modelId: selectedLiveModel }),
         }, 40_000);
         const payload = await response.json();
         if (!response.ok || !payload?.ok) throw new Error(payload?.error || 'Catalog request failed.');
@@ -3779,19 +4177,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
       };
       const [modelResult, voiceResult] = await Promise.allSettled([
         load('/api/live/models').then(payload => {
-          if (!cancelled) setLiveModelOptionsFromApi(previous => ({ ...previous,
-            [providerValue]: (Array.isArray(payload.models) ? payload.models : []).map((model: any) => ({
+          if (!cancelled) setLiveModelCatalog({
+            connection: liveConnection,
+            models: (Array.isArray(payload.models) ? payload.models : []).map((model: any) => ({
               value: String(model.id || '').trim(), label: String(model.name || model.id || '').trim(),
               tag: model.tag || (payload.source === 'live' ? 'LIVE API' : 'CATALOG'),
               description: String(model.description || model.id || ''),
             })).filter((model: LiveModelOption) => model.value),
-          }));
+          });
           return payload;
         }),
         load('/api/settings/live-voices').then(payload => {
-          if (!cancelled) setLiveVoiceOptionsFromApi(previous => ({ ...previous,
-            [providerValue]: Array.isArray(payload.voices) ? payload.voices : [],
-          }));
+          if (!cancelled) setLiveVoiceCatalog({
+            connection: liveConnection, model: selectedLiveModel,
+            voices: Array.isArray(payload.voices) ? payload.voices : [],
+          });
           return payload;
         }),
       ]);
@@ -3803,8 +4203,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
         : 'Models and voices loaded. Realtime access is confirmed when you start a session.');
     }, 350);
     return () => { cancelled = true; controller.abort(); window.clearTimeout(timer); };
-  }, [activeLiveApiKey, activeLiveProviderLabel, activeLiveProviderValue, activeTab, isOpen,
-    settings.liveConvoModel, settings.liveConvoAgentId, liveCatalogRefresh]);
+  }, [activeLiveApiKey, activeLiveProviderValue, activeTab, isOpen, liveConnection,
+    selectedLiveModel, settings.liveConvoAgentId, liveCatalogRefresh]);
 
   const liveCatalogOptions = activeLiveProvider.transport === 'model-voice'
     ? [
@@ -3815,8 +4215,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
           description: 'Uses this exact model and its saved connection for agent work',
         })),
       ]
-    : liveModelOptionsFromApi[activeLiveProvider.value] || [];
-  const selectedLiveModel = settings.liveConvoModel || 'auto';
+    : liveModels || [];
   const resolvedGeminiLiveModel = selectedLiveModel === 'auto'
     ? liveCatalogOptions.find(option => option.value !== 'auto')?.value || ''
     : selectedLiveModel;
@@ -3827,17 +4226,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     ...(geminiLiveThinkingLevels.includes('medium') ? [{ value: 'balanced', label: 'Medium' }] : []),
     ...(geminiLiveThinkingLevels.includes('high') ? [{ value: 'high-quality', label: 'High' }] : []),
   ] : [];
-  // Saved choices remain preferences, but never become available catalog entries.
-  const activeLiveModelOptions = liveCatalogOptions.length ? liveCatalogOptions
-    : [{ value: 'auto', label: 'Auto (Available provider model)' }];
-  const displayedLiveModelOptions = selectedLiveModel !== 'auto'
-    && activeLiveProvider.transport !== 'model-voice'
-    && !activeLiveModelOptions.some(option => option.value === selectedLiveModel)
-    ? [...activeLiveModelOptions, { value: selectedLiveModel, label: selectedLiveModel, description: 'Exact model ID; availability is resolved when connecting' }]
-    : activeLiveModelOptions;
+  // An old preference is never evidence that a connection still offers a model.
   const selectedLiveModelUnavailable = selectedLiveModel !== 'auto' && liveCatalogOptions.length > 0
     && !liveCatalogOptions.some(option => option.value === selectedLiveModel);
-  const liveVoiceOptions = liveVoiceOptionsFromApi[activeLiveProvider.value] || [];
+  const liveVoiceOptions = activeLiveProvider.transport === 'model-voice' ? systemLiveVoices
+    : liveVoiceCatalog?.connection === liveConnection && liveVoiceCatalog.model === selectedLiveModel
+      ? liveVoiceCatalog.voices : [];
   const selectedLiveVoice = settings.liveConvoVoice || 'auto';
   const activeLiveVoiceOptions = liveVoiceOptions.length ? liveVoiceOptions
     : [{ value: 'auto', label: 'Auto (Provider default)' }];
@@ -3892,7 +4286,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     ...modelEntries.filter(entry => entry.provider === selectedApiProvider).map(entry => ({
       value: modelEntryKey(entry.provider, entry.modelId),
       label: formatModelName(entry.modelId),
-      description: 'Custom model pool',
+      description: 'Model-specific keys',
       isProviderPool: false,
     })),
   ], [modelEntries, selectedApiProvider, selectedApiProviderLabel, selectedApiProviderPoolValue]);
@@ -3902,20 +4296,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   const selectedApiPoolValue = selectedApiPoolEntry?.isProviderPool
     ? apiKeys[selectedApiProvider] || ''
     : modelApiKeys[selectedApiPoolEntry?.value || ''] || '';
-  const showExactModel = (isLocalModelProvider(selectedApiProvider) || Boolean(apiKeys[selectedApiProvider]))
-    && (selectedApiProvider === 'custom' || isLocalModelProvider(selectedApiProvider) || Boolean(providerBaseURLs[selectedApiProvider]))
-    && !hasDiscoveredModelCatalog(selectedApiProvider);
-  const exactModelId = exactModelDraft.trim();
-  const canAddExactModel = isConcreteModelId(exactModelId) && !isEmbeddedModelLabel(exactModelId);
-  const addExactModel = () => {
-    if (!canAddExactModel) return;
-    const entries = ensureModelSelectorEntry(readSavedModelEntries(), selectedApiProvider, exactModelId);
-    appStorage.setItems({
-      [MODEL_SELECTOR_STORAGE_KEY]: JSON.stringify(entries),
-      [MODEL_CATALOG_STORAGE_KEY]: JSON.stringify(entriesToModelCatalog(entries)),
-    });
-    setExactModelDraft('');
-  };
 
   useEffect(() => {
     if (!apiPoolEntries.some(entry => entry.value === selectedApiModelValue)) {
@@ -3924,7 +4304,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
   }, [apiPoolEntries, selectedApiProviderPoolValue, selectedApiModelValue]);
 
   const updateModelApiKey = useCallback((modelKey: string, value: string) => {
-    if (!parseModelEntryKey(modelKey)) return;
+    const entry = parseModelEntryKey(modelKey);
+    if (!entry || value.trim() === (modelApiKeysRef.current[modelKey] || '')) return;
     settingsRevisionRef.current += 1;
     const next = { ...modelApiKeysRef.current };
     const cleanValue = value.trim();
@@ -3933,7 +4314,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
     modelApiKeysRef.current = next;
     setModelApiKeys(next);
     persistApiKeyPresence(apiKeysRef.current, next);
-    void persistDesktopRuntimeSettings(apiKeysRef.current, next, modelOverridesRef.current);
+    invalidateProviderModelCatalog(entry.provider,
+      persistDesktopRuntimeSettings(apiKeysRef.current, next, modelOverridesRef.current), entry.modelId);
     broadcastEterxSettingsUpdate({ type: 'model-api-keys-updated', modelKey });
     queueRuntimeSync({
       apiKeys: apiKeysRef.current,
@@ -3989,21 +4371,39 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                 <div className={`eterx-settings-scroll-frame eterx-settings-nav-frame ${settingsPanelStyles.navFrame}`}>
                   <nav ref={settingsNavRef} aria-label="Settings sections" className={`eterx-scrollbar ${settingsPanelStyles.navigation}`}>
-                    {SETTINGS_TABS.map(tab => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        aria-current={activeTab === tab.id ? 'page' : undefined}
-                        onClick={() => {
-                          setSearchDestination(null);
-                          setActiveTab(tab.id);
-                          onTabChange?.(tab.id);
-                        }}
-                        className={settingsPanelStyles.tab}
+                    {SETTINGS_NAV_GROUPS.map((group, groupIndex) => (
+                      <div
+                        key={group.label ?? `group-${groupIndex}`}
+                        className={settingsPanelStyles.navGroup}
+                        role={group.label ? 'group' : undefined}
+                        aria-labelledby={group.label ? `settings-nav-group-${groupIndex}` : undefined}
                       >
-                        <tab.icon size={15} strokeWidth={1.75} aria-hidden="true" />
-                        <span>{tab.label}</span>
-                      </button>
+                        {group.label && (
+                          <div id={`settings-nav-group-${groupIndex}`} className={settingsPanelStyles.navGroupLabel}>
+                            {group.label}
+                          </div>
+                        )}
+                        {group.tabIds.map(tabId => {
+                          const tab = SETTINGS_TABS.find(item => item.id === tabId);
+                          if (!tab) return null;
+                          return (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              aria-current={activeTab === tab.id ? 'page' : undefined}
+                              onClick={() => {
+                                setSearchDestination(null);
+                                setActiveTab(tab.id);
+                                onTabChange?.(tab.id);
+                              }}
+                              className={settingsPanelStyles.tab}
+                            >
+                              <tab.icon size={15} strokeWidth={1.75} aria-hidden="true" />
+                              <span>{tab.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     ))}
                   </nav>
                 </div>
@@ -4012,35 +4412,32 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
               <div className={settingsPanelStyles.content} data-tab={activeTab}>
                 <header className={settingsPanelStyles.topbar}>
-                  <div className={`${settingsPanelStyles.column} ${settingsPanelStyles.topbarInner}`}>
+                  <div className={settingsPanelStyles.topbarInner}>
                     <div className={settingsPanelStyles.breadcrumb}>
                       <span>Settings</span>
-                      <ChevronRight width={12} height={12} aria-hidden="true" />
+                      <span aria-hidden="true" className={settingsPanelStyles.breadcrumbSlash}>/</span>
                       <TabHeading data-settings-search-target={SETTINGS_TAB_HEADING} tabIndex={-1} className={settingsPanelStyles.title}>
                         {SETTINGS_TABS.find(tab => tab.id === activeTab)?.label}
                       </TabHeading>
                     </div>
-                    {(activeTab === 'tokens' || standalone) && (
-                      <div className={settingsPanelStyles.headerActions}>
-                        {activeTab === 'tokens' && (
-                          <div data-settings-search-target="token-count" tabIndex={-1} className={settingsPanelStyles.headerControl}>
-                            <span>Show token count</span>
-                            <Toggle label="Show token count" enabled={settings.showTokenCount} onChange={value => updateSetting('showTokenCount', value)} />
-                          </div>
-                        )}
-                        {standalone && (
-                          <button type="button" className={settingsPanelStyles.closeButton} aria-label="Close settings" title="Close settings" onClick={handleClose}>
-                            <X width={16} height={16} aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                    )}
+                    <div className={settingsPanelStyles.headerActions}>
+                      {activeTab === 'tokens' && (
+                        <div data-settings-search-target="token-count" tabIndex={-1} className={settingsPanelStyles.headerControl}>
+                          <span>Show token count</span>
+                          <Toggle label="Show token count" enabled={settings.showTokenCount} onChange={value => updateSetting('showTokenCount', value)} />
+                        </div>
+                      )}
+                      <button type="button" className={settingsPanelStyles.closeButton} aria-label="Close settings" title="Close settings" onClick={handleClose}>
+                        <X width={16} height={16} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </header>
 
                 {/* Scrollable Body */}
                 <div className="eterx-settings-scroll-frame relative flex min-h-0 flex-1">
                   <div ref={settingsBodyRef} className={`eterx-scrollbar ${settingsPanelStyles.body}`}>
+                    <SettingsSearchTargetContext.Provider value={searchDestination?.tab === activeTab ? searchDestination.target : null}>
                     <div key={activeTab} className={settingsPanelStyles.column}>
 
                       {/* ═══ GENERAL TAB ═══ */}
@@ -4073,42 +4470,88 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             })}
                           </div>
 
+                          <SectionHeader title="Composer" />
+                          <p id="settings-send-prompt-hint" className={settingsPanelStyles.sectionIntro}>
+                            Press <kbd className={settingsPanelStyles.promptKey}>
+                              <span aria-hidden="true">↓</span>
+                              <span className="sr-only">Down Arrow</span>
+                            </kbd> at the end of your draft to add a line in either mode.
+                          </p>
+                          <SettingsStack>
+                            <SendPromptRadioRows
+                              value={settings.promptEnterBehavior}
+                              describedBy="settings-send-prompt-hint"
+                              onChange={value => updateSetting('promptEnterBehavior', value)}
+                            />
+                            <SettingsStackRow
+                              title="Follow-up behavior"
+                              description="Queue follow-ups while EterX runs or steer the current run."
+                              onReset={settings.followUpBehavior !== 'steer' ? () => updateSetting('followUpBehavior', 'steer') : undefined}
+                              resetLabel="Reset follow-up behavior to Steer"
+                            >
+                              <SelectControl
+                                ariaLabel="Follow-up behavior"
+                                width="w-[168px] max-w-full"
+                                value={settings.followUpBehavior}
+                                onChange={(value) => updateSetting('followUpBehavior', value === 'queue' ? 'queue' : 'steer')}
+                                options={[
+                                  { value: 'steer', label: 'Steer (default)' },
+                                  { value: 'queue', label: 'Queue' },
+                                ]}
+                              />
+                            </SettingsStackRow>
+                            <SettingsAdvanced targets={['Code review']}>
+                              <SettingsStackRow
+                                title="Code review"
+                                description="Start review in the current chat when possible or launch a separate review chat."
+                                onReset={settings.codeReviewMode !== 'inline' ? () => updateSetting('codeReviewMode', 'inline') : undefined}
+                                resetLabel="Reset code review mode to Inline"
+                              >
+                                <SelectControl
+                                  ariaLabel="Code review"
+                                  width="w-[168px] max-w-full"
+                                  value={settings.codeReviewMode}
+                                  onChange={(value) => updateSetting('codeReviewMode', value === 'detached' ? 'detached' : 'inline')}
+                                  options={[
+                                    { value: 'inline', label: 'Inline' },
+                                    { value: 'detached', label: 'Detached' },
+                                  ]}
+                                />
+                              </SettingsStackRow>
+                            </SettingsAdvanced>
+                          </SettingsStack>
+
+                          <SectionHeader title="Chat" />
+                          <SettingsStack>
+                            <SettingsStackRow title="Show thinking in container" description="Display a separate expandable card for thinking details in chat.">
+                              <Toggle label="Show thinking in container" enabled={settings.showThinkingInContainer} onChange={value => updateSetting('showThinkingInContainer', value)} />
+                            </SettingsStackRow>
+                          </SettingsStack>
+
                           <SectionHeader title="Permissions" />
                           <SettingsStack>
                             <SettingsStackRow title="Default to full access" description="Hide the permissions button in all chats. Chats use their saved permission mode when available and Full access otherwise.">
                               <Toggle label="Default to full access" enabled={settings.alwaysFullAccess} onChange={value => updateSetting('alwaysFullAccess', value)} />
                             </SettingsStackRow>
+                            <div data-settings-search-target="standalone-computer-use" tabIndex={-1}>
+                              <SettingsStackRow title="Computer Use" description="Show the Computer Use button above Usage. Start a desktop task without a chat. Control agent access separately in Computer.">
+                                <Toggle label="Computer Use" enabled={settings.computerControl.standalone}
+                                  onChange={standalone => updateSetting('computerControl', { ...settings.computerControl, standalone })} />
+                              </SettingsStackRow>
+                              {computerAccessError && <p className="eterx-setting-description px-[18px] pb-3 -mt-2 text-[var(--settings-danger)]" role="alert">{computerAccessError}</p>}
+                            </div>
                           </SettingsStack>
 
-                          <SendPromptSettings
-                            value={settings.promptEnterBehavior}
-                            onChange={value => updateSetting('promptEnterBehavior', value)}
-                          />
-
-                          <SectionHeader title="General" />
+                          <SectionHeader title="Workspace & terminal" />
                           <SettingsStack>
-                            <SettingsStackRow title="Continue active chats in background" description="Normal chat runs keep working when the EterX window is closed or hidden.">
-                              <div className="flex items-center gap-3">
-                                <span className={settingsPanelStyles.rowStatus} data-active={gatewayRunning}>{gatewayRunning ? 'Running' : 'Off'}</span>
-                                <Toggle enabled={Boolean(gatewayConfig?.enabled && gatewayConfig?.keepActiveChatsOnClose !== false)} onChange={value => saveBackgroundMode('chats', value)} />
-                              </div>
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Run scheduled chats in background" description="Wake due tasks, create or continue their full chats, and record every run while the window is hidden.">
-                              <Toggle enabled={Boolean(gatewayConfig?.enabled && gatewayConfig?.runScheduledTasksInBackground !== false)} onChange={value => saveBackgroundMode('schedules', value)} />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Start background companion at sign-in" description="Resume enabled background chats, channels, and due schedules automatically on Windows, macOS, or Linux.">
-                              <Toggle enabled={Boolean(gatewayConfig?.launchAtLogin)} onChange={value => void saveGatewayPatch({
-                                launchAtLogin: value,
-                                ...(value && !gatewayConfig?.enabled ? {
-                                  enabled: true,
-                                  keepRunningOnClose: true,
-                                  keepActiveChatsOnClose: true,
-                                  runScheduledTasksInBackground: true,
-                                } : {}),
-                              })} />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Default open destination" description="Where files and folders open by default">
+                            <SettingsStackRow
+                              title="Default open destination"
+                              description="Where files and folders open by default."
+                              onReset={settings.openDestination !== DEFAULT_SETTINGS.openDestination ? () => updateSetting('openDestination', DEFAULT_SETTINGS.openDestination) : undefined}
+                              resetLabel="Reset default open destination"
+                            >
                               <SelectControl
+                                ariaLabel="Default open destination"
                                 value={settings.openDestination}
                                 onChange={(value) => updateSetting('openDestination', value as AppSettings['openDestination'])}
                                 options={[
@@ -4118,16 +4561,57 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 ]}
                               />
                             </SettingsStackRow>
-                            <SettingsStackRow title="Scratch workspace retention" description="Delete temporary workspace files after this many days from creation. Applies to new workspaces; active agents and open terminals delay cleanup. Chat history is kept.">
-                              <ScratchRetentionControl value={settings.scratchRetentionDays} onChange={days => updateSetting('scratchRetentionDays', days)} />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Integrated terminal shell" description="Smart automatically selects the best available shell for this operating system.">
+                            <SettingsStackRow
+                              title="Integrated terminal shell"
+                              description="Smart automatically selects the best available shell for this operating system."
+                              onReset={settings.terminalShell !== 'auto' ? () => updateSetting('terminalShell', 'auto') : undefined}
+                              resetLabel="Reset terminal shell to Smart"
+                            >
                               <SelectControl
+                                ariaLabel="Integrated terminal shell"
                                 value={settings.terminalShell}
                                 onChange={(value) => updateSetting('terminalShell', value as AppSettings['terminalShell'])}
                                 options={terminalShellOptions}
                               />
                             </SettingsStackRow>
+                            <SettingsAdvanced targets={['Scratch workspace retention']}>
+                              <SettingsStackRow
+                                title="Scratch workspace retention"
+                                description="Delete temporary workspace files after this many days from creation. Applies to new workspaces; active agents and open terminals delay cleanup. Chat history is kept."
+                                onReset={settings.scratchRetentionDays !== DEFAULT_SCRATCH_RETENTION_DAYS ? () => updateSetting('scratchRetentionDays', DEFAULT_SCRATCH_RETENTION_DAYS) : undefined}
+                                resetLabel="Reset scratch workspace retention"
+                              >
+                                <ScratchRetentionControl value={settings.scratchRetentionDays} onChange={days => updateSetting('scratchRetentionDays', days)} />
+                              </SettingsStackRow>
+                            </SettingsAdvanced>
+                          </SettingsStack>
+
+                          <SectionHeader title="Background companion" />
+                          <SettingsStack>
+                            <SettingsStackRow title="Continue active chats in background" description="Normal chat runs keep working when the EterX window is closed or hidden.">
+                              <div className="flex items-center gap-3">
+                                <span className={settingsPanelStyles.rowStatus} data-active={gatewayRunning}>{gatewayRunning ? 'Running' : 'Off'}</span>
+                                <Toggle label="Continue active chats in background" enabled={Boolean(gatewayConfig?.enabled && gatewayConfig?.keepActiveChatsOnClose !== false)} onChange={value => saveBackgroundMode('chats', value)} />
+                              </div>
+                            </SettingsStackRow>
+                            <SettingsStackRow title="Run scheduled chats in background" description="Wake due tasks, create or continue their full chats, and record every run while the window is hidden.">
+                              <Toggle label="Run scheduled chats in background" enabled={Boolean(gatewayConfig?.enabled && gatewayConfig?.runScheduledTasksInBackground !== false)} onChange={value => saveBackgroundMode('schedules', value)} />
+                            </SettingsStackRow>
+                            <SettingsStackRow title="Start background companion at sign-in" description="Resume enabled background chats, channels, and due schedules automatically on Windows, macOS, or Linux.">
+                              <Toggle label="Start background companion at sign-in" enabled={Boolean(gatewayConfig?.launchAtLogin)} onChange={value => void saveGatewayPatch({
+                                launchAtLogin: value,
+                                ...(value && !gatewayConfig?.enabled ? {
+                                  enabled: true,
+                                  keepRunningOnClose: true,
+                                  keepActiveChatsOnClose: true,
+                                  runScheduledTasksInBackground: true,
+                                } : {}),
+                              })} />
+                            </SettingsStackRow>
+                          </SettingsStack>
+
+                          <SectionHeader title="Memory & learning" />
+                          <SettingsStack>
                             <SettingsStackRow
                               title="Self-improvement"
                               description="Learn a durable model of how you work, plus reusable strategies, failure boundaries, tool affordances, and procedures from completed experience. Turning this off pauses both learning and learned guidance without deleting anything."
@@ -4138,6 +4622,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   {settings.selfImprovementEnabled ? 'Learning' : 'Paused'}
                                 </span>
                                 <Toggle
+                                  label="Self-improvement"
                                   enabled={settings.selfImprovementEnabled}
                                   onChange={value => updateSetting('selfImprovementEnabled', value)}
                                 />
@@ -4152,34 +4637,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 <span className={settingsPanelStyles.rowStatus} data-active={settings.synapseGraphEnabled}>
                                   {settings.synapseGraphEnabled ? 'On' : 'Off'}
                                 </span>
-                                <Toggle enabled={settings.synapseGraphEnabled} onChange={value => updateSetting('synapseGraphEnabled', value)} />
+                                <Toggle label="Synapse Graph" enabled={settings.synapseGraphEnabled} onChange={value => updateSetting('synapseGraphEnabled', value)} />
                               </div>
                             </SettingsStackRow>
+                          </SettingsStack>
 
-                            <SettingsStackRow title="Follow-up behavior" description="Queue follow-ups while EterX runs or steer the current run.">
-                              <SegmentedControl
-                                value={settings.followUpBehavior}
-                                onChange={(value) => updateSetting('followUpBehavior', value)}
+                          <SectionHeader title="Notifications" />
+                          <SettingsStack>
+                            <SettingsStackRow
+                              title="Turn completion notifications"
+                              description="Get notified when long-running agent work completes."
+                              onReset={settings.completionNotifications !== DEFAULT_SETTINGS.completionNotifications ? () => updateSetting('completionNotifications', DEFAULT_SETTINGS.completionNotifications) : undefined}
+                              resetLabel="Reset turn completion notifications"
+                            >
+                              <SelectControl
+                                ariaLabel="Turn completion notifications"
+                                width="w-[168px] max-w-full"
+                                value={settings.completionNotifications}
+                                onChange={(value) => updateSetting('completionNotifications', value as AppSettings['completionNotifications'])}
                                 options={[
-                                  { value: 'steer', label: 'Steer (default)' },
-                                  { value: 'queue', label: 'Queue' },
+                                  { value: 'always', label: 'Always' },
+                                  { value: 'important', label: 'Important only' },
+                                  { value: 'never', label: 'Never' },
                                 ]}
                               />
                             </SettingsStackRow>
-                            <SettingsStackRow title="Show thinking in container" description="Display a separate expandable card for thinking details in chat.">
-                              <Toggle label="Show thinking in container" enabled={settings.showThinkingInContainer} onChange={value => updateSetting('showThinkingInContainer', value)} />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Code review" description="Start review in the current chat when possible or launch a separate review chat.">
-                              <SegmentedControl
-                                value={settings.codeReviewMode}
-                                onChange={(value) => updateSetting('codeReviewMode', value)}
-                                options={[
-                                  { value: 'inline', label: 'Inline' },
-                                  { value: 'detached', label: 'Detached' },
-                                ]}
-                              />
-                            </SettingsStackRow>
-                            <SettingsStackRow title="Open source licenses" description="Third-party notices for bundled dependencies">
+                          </SettingsStack>
+
+                          <SectionHeader title="About" />
+                          <SettingsStack>
+                            <SettingsStackRow title="Open source licenses" description="Third-party notices for bundled dependencies.">
                               <SoftButton
                                 onClick={() => {
                                   const url = 'https://github.com/harshilsoni5666/EterX-Agent/blob/main/LICENSE';
@@ -4189,24 +4676,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               >
                                 View
                               </SoftButton>
-                            </SettingsStackRow>
-                          </SettingsStack>
-
-
-
-                          <SectionHeader title="Notifications" />
-                          <SettingsStack>
-                            <SettingsStackRow title="Turn completion notifications" description="Get notified when long-running agent work completes.">
-                              <SelectControl
-                                value={settings.completionNotifications}
-                                onChange={(value) => updateSetting('completionNotifications', value as AppSettings['completionNotifications'])}
-                                openUp
-                                options={[
-                                  { value: 'always', label: 'Always' },
-                                  { value: 'important', label: 'Important only' },
-                                  { value: 'never', label: 'Never' },
-                                ]}
-                              />
                             </SettingsStackRow>
                           </SettingsStack>
                         </div>
@@ -4242,9 +4711,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                         </div>
                       )}
 
-                      {activeTab === 'agents' && (
-                        <div data-settings-search-target="agent-tools" tabIndex={-1}><AgentToolsSettings /></div>
-                      )}
                       {activeTab === 'import' && <ImportSettings />}
 
                       {activeTab === 'appearance' && (
@@ -4257,8 +4723,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               />
                             </SettingsStackRow>
 
-                            <SettingsStackRow title="UI density" description="Adjust spacing and text size.">
+                            <SettingsStackRow
+                              title="UI density"
+                              description="Adjust spacing and text size."
+                              onReset={settings.fontSize !== DEFAULT_SETTINGS.fontSize ? () => updateSetting('fontSize', DEFAULT_SETTINGS.fontSize) : undefined}
+                              resetLabel="Reset UI density to Default"
+                            >
                               <SelectControl
+                                ariaLabel="UI density"
                                 value={settings.fontSize}
                                 width="w-[var(--appearance-control-width)]"
                                 onChange={(value) => updateSetting('fontSize', value as AppSettings['fontSize'])}
@@ -4400,13 +4872,36 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 title="Reset Focus sidebar layout"
                                 description="Restore default Focus card density, shelves, and auto-settle rules."
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => updateDesktopSidebarPreferences(DEFAULT_DESKTOP_SIDEBAR_PREFERENCES)}
-                                  className="rounded-lg border border-white/[0.1] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] transition-colors hover:bg-white/[0.06]"
-                                >
+                                <SoftButton onClick={() => updateDesktopSidebarPreferences(DEFAULT_DESKTOP_SIDEBAR_PREFERENCES)}>
                                   Reset to defaults
-                                </button>
+                                </SoftButton>
+                              </SettingsStackRow>
+                            </SettingsStack>
+                          </div>
+                          <div>
+                            <SectionHeader title="Composer" />
+                            <SettingsStack>
+                              <SettingsStackRow
+                                title="Send button color"
+                                description="Choose the color for the active send button in the message composer."
+                                tall
+                              >
+                                <ComposerButtonColorPicker
+                                  kind="send"
+                                  value={settings.sendButtonColor}
+                                  onChange={value => updateSetting('sendButtonColor', value)}
+                                />
+                              </SettingsStackRow>
+                              <SettingsStackRow
+                                title="Stop button color"
+                                description="Choose the color for the stop button while a response is running."
+                                tall
+                              >
+                                <ComposerButtonColorPicker
+                                  kind="stop"
+                                  value={settings.stopButtonColor}
+                                  onChange={value => updateSetting('stopButtonColor', value)}
+                                />
                               </SettingsStackRow>
                             </SettingsStack>
                           </div>
@@ -4449,19 +4944,19 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <ModernSelect
                                 value={settings.contextWindowSizeSelection}
                                 onChange={value => updateSetting('contextWindowSizeSelection', value)}
-                                className="w-[360px]"
+                                className="w-[260px] max-w-full"
                                 options={CONTEXT_WINDOW_SIZE_OPTIONS}
                               />
                             </SettingsStackRow>
                             <SettingsStackRow
                               title="Compaction model"
                               description="Used only to create the continuation capsule. Auto follows the model selected for the active chat run."
-                              info="The compaction request uses the API pool already configured for the chosen provider."
+                              info="The compaction request uses the chosen model’s configured connection."
                             >
                               <ModernSelect
                                 value={settings.contextCompactionModelSelection}
                                 onChange={updateContextCompactionModelSelection}
-                                className="w-[360px]"
+                                className="w-[260px] max-w-full"
                                 options={[
                                   {
                                     value: AUTO_MODEL_SELECTION,
@@ -4470,7 +4965,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   },
                                   ...modelEntries.map(entry => ({
                                     value: modelEntryKey(entry.provider, entry.modelId),
-                                    label: formatModelName(entry.modelId),
+                                    label: subscriptionModelLabel(entry.provider, entry.modelId) || formatModelName(entry.modelId),
                                     description: PROVIDER_LABEL[entry.provider] || entry.provider,
                                   })),
                                 ]}
@@ -4482,7 +4977,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             title="Custom instructions"
                             info="These supplement the built-in loss-aware state-transfer prompt without replacing its continuity requirements."
                           />
-                          <div className="rounded-xl bg-[#202020] p-4">
+                          <div className="rounded-xl border border-[var(--settings-border)] bg-[var(--settings-surface)] p-4">
                             <textarea
                               data-settings-search-target="compaction-instructions"
                               aria-label="Context compaction instructions"
@@ -4490,11 +4985,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               onChange={event => updateSetting('contextCompactionInstructions', event.target.value.slice(0, 12000))}
                               placeholder="Add details the context compactor should preserve or emphasize..."
                               rows={10}
-                              className={`${settingsPanelStyles.field} min-h-[210px] w-full resize-y rounded-xl px-4 py-3 text-[13px] leading-6 transition-colors`}
+                              className={`${settingsPanelStyles.field} min-h-[210px] w-full resize-y rounded-lg px-3.5 py-3 text-[13px] leading-6 transition-colors`}
                             />
-                            <div className="mt-2 flex items-center justify-between text-[11px] text-[#777]">
+                            <div className="mt-2 flex items-center justify-between text-[11.5px] text-[var(--settings-subtle)]">
                               <span>Applied to every model-generated capsule.</span>
-                              <span>{settings.contextCompactionInstructions.length.toLocaleString()} / 12,000</span>
+                              <span className="tabular-nums">{settings.contextCompactionInstructions.length.toLocaleString()} / 12,000</span>
                             </div>
                           </div>
 
@@ -4502,11 +4997,11 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             title="Per-chat context"
                             info="Overrides are stored by exact chat ID. Selecting a larger budget here never changes any other chat."
                           />
-                          <div data-settings-search-target="chat-context" tabIndex={-1} className="rounded-xl bg-[#202020] p-4">
+                          <div data-settings-search-target="chat-context" tabIndex={-1} className="rounded-xl border border-[var(--settings-border)] bg-[var(--settings-surface)] p-4">
                             {contextChats.length > 0 ? (
                               <div className="space-y-4">
                                 <div>
-                                  <div className="mb-2 text-[11.5px] font-medium text-[#9B9B9B]">Chat</div>
+                                  <div className="mb-2 text-[12px] font-medium text-[var(--settings-muted)]">Chat</div>
                                   <ModernSelect
                                     value={selectedContextChatId}
                                     onChange={setSelectedContextChatId}
@@ -4520,7 +5015,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   />
                                 </div>
                                 <div>
-                                  <div className="mb-2 text-[11.5px] font-medium text-[#9B9B9B]">Context budget for this chat</div>
+                                  <div className="mb-2 text-[12px] font-medium text-[var(--settings-muted)]">Context budget for this chat</div>
                                   <ModernSelect
                                     value={selectedContextChatBudget}
                                     onChange={updateContextChatOverride}
@@ -4536,14 +5031,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   />
                                 </div>
                                 {selectedContextChat && (
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <div className="rounded-xl bg-[#171717] px-3 py-2.5">
-                                      <div className="text-[10.5px] font-medium tracking-[0.08em] text-[#707070]">Current usage</div>
-                                      <div className="mt-1 text-[14px] font-medium text-[#EAEAEA]">{compactTokenLabel(selectedContextChat.usedTokens)}</div>
+                                  <div className="grid grid-cols-2 gap-2.5">
+                                    <div className="rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] px-3.5 py-2.5">
+                                      <div className="text-[11px] font-medium text-[var(--settings-subtle)]">Current usage</div>
+                                      <div className="mt-0.5 text-[14px] font-semibold tabular-nums text-[var(--settings-text)]">{compactTokenLabel(selectedContextChat.usedTokens)}</div>
                                     </div>
-                                    <div className="rounded-xl bg-[#171717] px-3 py-2.5">
-                                      <div className="text-[10.5px] font-medium tracking-[0.08em] text-[#707070]">Effective budget</div>
-                                      <div className="mt-1 text-[14px] font-medium text-[#EAEAEA]">
+                                    <div className="rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] px-3.5 py-2.5">
+                                      <div className="text-[11px] font-medium text-[var(--settings-subtle)]">Effective budget</div>
+                                      <div className="mt-0.5 text-[14px] font-semibold tabular-nums text-[var(--settings-text)]">
                                         {effectiveSelectedChatWindow > 0
                                           ? `${formatExactContextTokens(effectiveSelectedChatWindow)} tokens`
                                           : 'Model limit not available yet'}
@@ -4551,13 +5046,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     </div>
                                   </div>
                                 )}
-                                <p className="text-[11.5px] leading-5 text-[#777]">
+                                <p className="text-[12px] leading-5 text-[var(--settings-muted)]">
                                   {selectedChatLimitNote ? `${selectedChatLimitNote}. ` : ''}
                                   Applies at the next safe request boundary for this chat, including an active run.
                                 </p>
                               </div>
                             ) : (
-                              <div className="flex min-h-[96px] items-center justify-center text-center text-[12.5px] text-[#777]">
+                              <div className="flex min-h-[96px] items-center justify-center text-center text-[12.5px] text-[var(--settings-muted)]">
                                 {contextChatsLoading ? 'Loading chats…' : 'Start a chat to configure its individual context budget.'}
                               </div>
                             )}
@@ -4611,31 +5106,31 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               });
                               return <>
                               <span className="sr-only" role="status">{loading ? 'Loading token usage…' : ''}</span>
-                              <div aria-busy={loading} className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-2xl bg-[#171717]">
+                              <div aria-busy={loading} className="flex min-h-[340px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--settings-border)] bg-[var(--settings-surface)]">
                                 <div data-settings-search-target="chat-token-usage" tabIndex={-1} className="eterx-settings-token-list flex min-h-0 flex-1 flex-col p-2">
-                                  <div className="px-3 py-2 text-[11px] font-medium tracking-[0.02em] text-[#777]">All chats</div>
+                                  <div className="px-3 py-2 text-[11px] font-medium tracking-[0.02em] text-[var(--settings-subtle)]">All chats</div>
                                   <SettingsScrollList className="pr-1" frameClassName="flex-1" enabled={!loading}>
                                     {loading ? <TokenUsageRowsSkeleton showCounts={settings.showTokenCount} />
-                                      : loadFailed ? <div role="status" className="px-3 py-8 text-center text-[13px] text-[#777]">Unable to load token usage. Retrying automatically…</div>
+                                      : loadFailed ? <div role="status" className="px-3 py-8 text-center text-[13px] text-[var(--settings-muted)]">Unable to load token usage. Retrying automatically…</div>
                                       : tokenChats.length > 0 ? tokenChats.map(chat => (
-                                      <button key={chat.id} type="button" onClick={event => { setSelectedTokenChatId(chat.id); hoverChat(event, chat.totalTokens, chat.recentRunUsage, chat.model, new Date(chat.updatedAt || Date.now()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), { scope: 'chat', promptTokens: chat.promptTokens, cachedTokens: chat.cachedTokens, uncachedPromptTokens: chat.uncachedPromptTokens, outputTokens: chat.outputTokens }); }} onMouseEnter={event => hoverChat(event, chat.totalTokens, chat.recentRunUsage, chat.model, new Date(chat.updatedAt || Date.now()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), { scope: 'chat', promptTokens: chat.promptTokens, cachedTokens: chat.cachedTokens, uncachedPromptTokens: chat.uncachedPromptTokens, outputTokens: chat.outputTokens })} onMouseLeave={() => setHoveredToken(null)} className={`mb-1 flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${selectedTokenChatId === chat.id ? 'bg-white/[0.10]' : 'hover:bg-white/[0.055]'}`}>
-                                        <span className="min-w-0 truncate text-[13px] text-[#E8E8E8]">{chat.title}</span>
-                                        {settings.showTokenCount && <span className="shrink-0 inline-flex items-center gap-2 text-[11px] text-[#888]" title="Provider-reported input and output tokens"><span>Input {formatTokenMetric(chat.promptTokens)}</span><span className="text-[#555]" aria-hidden="true">|</span><span>Output {formatTokenMetric(chat.outputTokens)}</span></span>}
+                                      <button key={chat.id} type="button" onClick={event => { setSelectedTokenChatId(chat.id); hoverChat(event, chat.totalTokens, chat.recentRunUsage, chat.model, new Date(chat.updatedAt || Date.now()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), { scope: 'chat', promptTokens: chat.promptTokens, cachedTokens: chat.cachedTokens, uncachedPromptTokens: chat.uncachedPromptTokens, outputTokens: chat.outputTokens }); }} onMouseEnter={event => hoverChat(event, chat.totalTokens, chat.recentRunUsage, chat.model, new Date(chat.updatedAt || Date.now()).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), { scope: 'chat', promptTokens: chat.promptTokens, cachedTokens: chat.cachedTokens, uncachedPromptTokens: chat.uncachedPromptTokens, outputTokens: chat.outputTokens })} onMouseLeave={() => setHoveredToken(null)} className={`mb-1 flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors ${selectedTokenChatId === chat.id ? 'bg-[var(--settings-selected)] text-[var(--settings-text)]' : 'text-[var(--settings-text)] hover:bg-[var(--settings-surface-hover)]'}`}>
+                                        <span className="min-w-0 truncate text-[13px]">{chat.title}</span>
+                                        {settings.showTokenCount && <span className="shrink-0 inline-flex items-center gap-2 text-[11px] tabular-nums text-[var(--settings-muted)]" title="Provider-reported input and output tokens"><span>Input {formatTokenMetric(chat.promptTokens)}</span><span className="text-[var(--settings-subtle)]" aria-hidden="true">|</span><span>Output {formatTokenMetric(chat.outputTokens)}</span></span>}
                                       </button>
-                                    )) : <div className="px-3 py-8 text-center text-[13px] text-[#777]">No saved chats yet.</div>}
+                                    )) : <div className="px-3 py-8 text-center text-[13px] text-[var(--settings-muted)]">No saved chats yet.</div>}
                                   </SettingsScrollList>
                                 </div>
-                                <div data-settings-search-target="action-token-usage" tabIndex={-1} className="eterx-settings-token-list flex min-h-0 flex-1 flex-col p-2">
-                                  <div className="flex min-h-[34px] items-center justify-between px-3 py-2"><span className="text-[11px] font-medium tracking-[0.02em] text-[#777]">Action usage</span>{!loading && !loadFailed && <span className="max-w-[55%] truncate text-[12px] text-[#888]">{selected?.title || 'Choose a chat'}</span>}</div>
+                                <div data-settings-search-target="action-token-usage" tabIndex={-1} className="eterx-settings-token-list flex min-h-0 flex-1 flex-col border-t border-[var(--settings-divider)] p-2">
+                                  <div className="flex min-h-[34px] items-center justify-between px-3 py-2"><span className="text-[11px] font-medium tracking-[0.02em] text-[var(--settings-subtle)]">Action usage</span>{!loading && !loadFailed && <span className="max-w-[55%] truncate text-[12px] text-[var(--settings-muted)]">{selected?.title || 'Choose a chat'}</span>}</div>
                                   <SettingsScrollList className="pr-1" frameClassName="flex-1" enabled={!loading}>
                                     {loading ? <TokenUsageRowsSkeleton actions showCounts={settings.showTokenCount} />
-                                      : loadFailed ? <div className="px-3 py-8 text-center text-[13px] text-[#777]">Unable to load action usage.</div>
+                                      : loadFailed ? <div className="px-3 py-8 text-center text-[13px] text-[var(--settings-muted)]">Unable to load action usage.</div>
                                       : selected?.actions?.length ? selected.actions.slice().reverse().map(action => (
-                                      <button key={action.id} type="button" onClick={event => hoverChat(event, action.tokens, action.tokens, action.model, action.label, { scope: 'action', promptTokens: action.promptTokens, cachedTokens: action.cachedTokens, uncachedPromptTokens: action.uncachedPromptTokens, outputTokens: action.outputTokens })} onMouseEnter={event => hoverChat(event, action.tokens, action.tokens, action.model, action.label, { scope: 'action', promptTokens: action.promptTokens, cachedTokens: action.cachedTokens, uncachedPromptTokens: action.uncachedPromptTokens, outputTokens: action.outputTokens })} onMouseLeave={() => setHoveredToken(null)} className="mb-1 flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-white/[0.055]">
-                                        <span className="min-w-0 truncate"><span className="mr-2 normal-case text-[10px] tracking-[0.04em] text-[#666]">{action.kind.charAt(0).toUpperCase() + action.kind.slice(1).toLowerCase()}</span><span className="text-[13px] text-[#D8D8D8]">{action.label}</span></span>
-                                        {settings.showTokenCount && <span className="shrink-0 inline-flex items-center gap-2 text-[11px] text-[#888]" title="Provider-reported input and output tokens"><span>Input {formatTokenMetric(action.promptTokens)}</span><span className="text-[#555]" aria-hidden="true">|</span><span>Output {formatTokenMetric(action.outputTokens)}</span></span>}
+                                      <button key={action.id} type="button" onClick={event => hoverChat(event, action.tokens, action.tokens, action.model, action.label, { scope: 'action', promptTokens: action.promptTokens, cachedTokens: action.cachedTokens, uncachedPromptTokens: action.uncachedPromptTokens, outputTokens: action.outputTokens })} onMouseEnter={event => hoverChat(event, action.tokens, action.tokens, action.model, action.label, { scope: 'action', promptTokens: action.promptTokens, cachedTokens: action.cachedTokens, uncachedPromptTokens: action.uncachedPromptTokens, outputTokens: action.outputTokens })} onMouseLeave={() => setHoveredToken(null)} className="mb-1 flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-[var(--settings-surface-hover)]">
+                                        <span className="min-w-0 truncate"><span className="mr-2 normal-case text-[10.5px] tracking-[0.02em] text-[var(--settings-subtle)]">{action.kind.charAt(0).toUpperCase() + action.kind.slice(1).toLowerCase()}</span><span className="text-[13px] text-[var(--settings-text)]">{action.label}</span></span>
+                                        {settings.showTokenCount && <span className="shrink-0 inline-flex items-center gap-2 text-[11px] tabular-nums text-[var(--settings-muted)]" title="Provider-reported input and output tokens"><span>Input {formatTokenMetric(action.promptTokens)}</span><span className="text-[var(--settings-subtle)]" aria-hidden="true">|</span><span>Output {formatTokenMetric(action.outputTokens)}</span></span>}
                                       </button>
-                                    )) : <div className="px-3 py-8 text-center text-[13px] text-[#777]">No recorded actions for this chat.</div>}
+                                    )) : <div className="px-3 py-8 text-center text-[13px] text-[var(--settings-muted)]">No recorded actions for this chat.</div>}
                                   </SettingsScrollList>
                                 </div>
                               </div>
@@ -4644,8 +5139,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   <div className="flex justify-between gap-6"><span>Processed</span><strong>{formatTokenMetric(hoveredToken.value)}</strong></div>
                                   {hoveredToken.scope !== 'action' && <div className="flex justify-between gap-6"><span>Recent run</span><strong>{formatTokenMetric(hoveredToken.recentRunUsage || 0)}</strong></div>}
                                   <div className="flex justify-between gap-6"><span>Input</span><strong>{formatTokenMetric(hoveredToken.promptTokens || 0)}</strong></div>
-                                  <div className="flex justify-between gap-6"><span>Uncached input</span><strong>{formatTokenMetric(hoveredToken.uncachedPromptTokens || 0)}</strong></div>
-                                  <div className="flex justify-between gap-6"><span>Cached input</span><strong>{formatTokenMetric(hoveredToken.cachedTokens || 0)}</strong></div>
+                                  {hoveredToken.cachedTokens || hoveredToken.uncachedPromptTokens ? <>
+                                    <div className="flex justify-between gap-6"><span>Uncached input</span><strong>{formatTokenMetric(hoveredToken.uncachedPromptTokens || 0)}</strong></div>
+                                    <div className="flex justify-between gap-6"><span>Cached input</span><strong>{formatTokenMetric(hoveredToken.cachedTokens || 0)}</strong></div>
+                                  </> : <div className="flex justify-between gap-6"><span>Cache</span><strong>Not reported</strong></div>}
                                   <div className="flex justify-between gap-6"><span>Output</span><strong>{formatTokenMetric(hoveredToken.outputTokens || 0)}</strong></div>
                                   <div className="flex justify-between gap-6"><span>Model</span><strong className="max-w-[140px] truncate">{formatModelName(hoveredToken.model)}</strong></div>
                                 </div>
@@ -4728,9 +5225,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   if (!isModelProvider(value)) return;
                                   setSelectedApiProviderValue(value);
                                   setSelectedApiModelValue(`provider:${value}`);
-                                  setExactModelDraft('');
                                 }}
-                                className="w-[240px]"
+                                className="w-[224px] max-w-full"
                                 providers={MODEL_PROVIDER_ORDER}
                               />
                             </SettingsStackRow>
@@ -4738,14 +5234,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               title="API base URL"
                               description="Use the default endpoint or enter the URL for a gateway or local server."
                             >
-                              <div className="flex w-full max-w-[360px] items-center gap-2">
+                              <div className="flex w-full max-w-[320px] items-center gap-2">
                                 <input
                                   aria-label="API base URL"
                                   value={providerBaseURLs[selectedApiProvider] || ''}
                                   onChange={event => updateProviderBaseURL(selectedApiProvider, event.target.value)}
                                   placeholder={selectedApiProvider === 'custom' ? 'https://host.example/v1' : 'Use provider default'}
                                   spellCheck={false}
-                                  className={`${settingsPanelStyles.field} h-9 min-w-0 flex-1 rounded-xl px-3 text-[12px] font-mono transition-colors`}
+                                  className={`${settingsPanelStyles.field} h-[34px] min-w-0 flex-1 rounded-lg px-3 text-[12px] font-mono transition-colors`}
                                 />
                                 {providerBaseURLs[selectedApiProvider] && (
                                   <SoftButton onClick={() => updateProviderBaseURL(selectedApiProvider, '')}>Default</SoftButton>
@@ -4790,26 +5286,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             <SettingsStackRow title="Export model catalog" description="Download the models available in EterX, including connected subscriptions.">
                               <SoftButton onClick={exportModelCatalog}>Export model catalog</SoftButton>
                             </SettingsStackRow>
-                            {showExactModel && (
-                              <SettingsStackRow
-                                searchTarget="exact-model"
-                                title="Exact model ID"
-                                description="Enter the model ID if your endpoint does not list its models."
-                              >
-                                <div className="flex w-full max-w-[300px] items-center gap-2">
-                                  <input
-                                    aria-label="Exact model ID"
-                                    value={exactModelDraft}
-                                    onChange={event => setExactModelDraft(event.target.value)}
-                                    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addExactModel(); } }}
-                                    placeholder="model-id"
-                                    spellCheck={false}
-                                    className={`${settingsPanelStyles.field} h-9 min-w-0 flex-1 rounded-xl px-3 text-[12px] font-mono transition-colors`}
-                                  />
-                                  <SoftButton onClick={addExactModel} disabled={!canAddExactModel}>Add</SoftButton>
-                                </div>
-                              </SettingsStackRow>
-                            )}
                           </SettingsStack>
 
                           {apiSyncStatus === 'error' && <p className="mt-2 text-[12px] text-red-300" role="status">{apiSyncMessage}</p>}
@@ -4863,7 +5339,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                             <SettingsStackRow
                               title="Live Provider"
-                              description="Use a native voice provider or any model you have added in Models."
+                              description="Use a native voice provider or a model from a connected API or subscription."
                               info="Any configured model uses local desktop dictation and system speech. Native providers use their own realtime audio transports."
                             >
                               <ModernSelect
@@ -4873,7 +5349,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   updateSetting('liveConvoModel', 'auto');
                                   updateSetting('liveConvoVoice', 'auto');
                                 }}
-                                className="w-[280px]"
+                                className="w-[248px] max-w-full"
                                 options={LIVE_PROVIDER_OPTIONS.map(option => ({
                                   value: option.value,
                                   label: option.label,
@@ -4884,29 +5360,17 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                             <SettingsStackRow
                               title="Live Model"
-                              description={selectedLiveModelUnavailable ? (activeLiveProvider.transport === 'model-voice' ? 'The saved model was removed. Choose another added model.' : 'This ID is not listed. The provider will resolve it when connecting.') : activeLiveProvider.transport === 'model-voice' ? 'Choose any added provider/model, including local and custom endpoints.' : 'Specific model engine active for current provider stream.'}
+                              description={selectedLiveModelUnavailable ? 'The saved model is unavailable. Choose another model from this connection.' : activeLiveProvider.transport === 'model-voice' ? 'Choose a model from a connected API provider or subscription.' : 'Choose a realtime model offered by this provider.'}
                               info={activeLiveProvider.transport === 'model-voice' ? 'Use selected chat model follows your chat picker selection. Tool use depends on the model and server capabilities.' : `Models are loaded for ${activeLiveProvider.label} and never fall back to another provider.`}
                             >
                               <ModernSelect
                                 value={settings.liveConvoModel || 'auto'}
                                 onChange={(val) => updateSetting('liveConvoModel', val)}
-                                className="w-[340px]"
+                                className="w-[260px] max-w-full"
                                 placeholder={selectedLiveModelUnavailable ? 'Model unavailable — choose another' : 'Load available models'}
-                                options={displayedLiveModelOptions}
+                                options={liveCatalogOptions}
                               />
                             </SettingsStackRow>
-
-                            {activeLiveProvider.transport !== 'model-voice' && !activeLiveProvider.requiresAgentId && (
-                              <SettingsStackRow title="Exact model ID" description="Use an account-specific model or snapshot even when the provider directory omits it. Leave empty for automatic selection.">
-                                <input
-                                  aria-label="Exact Live model ID"
-                                  value={settings.liveConvoModel === 'auto' ? '' : settings.liveConvoModel || ''}
-                                  onChange={event => updateSetting('liveConvoModel', event.target.value.trim() || 'auto')}
-                                  placeholder="Provider model ID"
-                                  className={`${settingsPanelStyles.field} h-9 w-[340px] rounded-xl px-3 text-[13px]`}
-                                />
-                              </SettingsStackRow>
-                            )}
 
                             <SettingsStackRow
                               title="Voice Persona"
@@ -4916,7 +5380,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <ModernSelect
                                 value={settings.liveConvoVoice || 'auto'}
                                 onChange={(val) => updateSetting('liveConvoVoice', val)}
-                                className="w-[340px]"
+                                className="w-[260px] max-w-full"
                                 placeholder={selectedLiveVoiceUnavailable ? 'Voice unavailable — choose another' : 'Load available voices'}
                                 options={activeLiveVoiceOptions}
                               />
@@ -4932,7 +5396,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   value={settings.liveConvoAgentId || ''}
                                   onChange={(event) => updateSetting('liveConvoAgentId', event.target.value.trim())}
                                   placeholder="agent_…"
-                                  className={`${settingsPanelStyles.field} h-9 w-[340px] rounded-xl px-3 text-[13px] transition-colors`}
+                                  className={`${settingsPanelStyles.field} h-[34px] w-[260px] max-w-full rounded-lg px-3 text-[13px] transition-colors`}
                                 />
                               </SettingsStackRow>
                             )}
@@ -4942,8 +5406,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               description="Live model and voice catalogs are refreshed whenever the provider, model, or key changes."
                               tall
                             >
-                              <div className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg bg-[#171717] px-3 py-2">
-                                <div role="status" className="flex min-w-0 flex-[1_1_12rem] items-start gap-2 text-[12px] leading-relaxed text-[var(--foreground)]">
+                              <div className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-[var(--settings-border)] bg-[var(--settings-control)] px-3 py-2.5">
+                                <div role="status" className="flex min-w-0 flex-[1_1_12rem] items-start gap-2 text-[12px] leading-relaxed text-[var(--settings-text)]">
                                   {liveCatalogStatus === 'loading' && <Spinner className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
                                   <span className="min-w-0 [overflow-wrap:anywhere]">{liveCatalogMessage}</span>
                                 </div>
@@ -4969,7 +5433,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
 
                           {activeLiveProvider.transport !== 'model-voice' && <>
                           <SectionHeader title="Live System Instructions" />
-                          <p className="-mt-2 mb-4 text-[14px] leading-relaxed text-[#A5A5A5]">
+                          <p className={settingsPanelStyles.sectionIntro}>
                             Custom system directives sent to the live API session to define how the live agent speaks and behaves during realtime interaction.
                           </p>
                           <textarea
@@ -5014,14 +5478,14 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <input
                                 value={settings.userName || ''}
                                 onChange={(e) => updateSetting('userName', e.target.value)}
-                                className={`${settingsPanelStyles.field} h-9 w-[240px] rounded-xl px-3 text-[13px] transition-colors`}
+                                className={`${settingsPanelStyles.field} h-[34px] w-[220px] max-w-full rounded-lg px-3 text-[13px] transition-colors`}
                               />
                             </SettingsStackRow>
                             <SettingsStackRow title="Language" description="Interface language preference for the local app shell.">
                               <ModernSelect
                                 value={settings.language}
                                 onChange={(value) => updateSetting('language', value)}
-                                className="w-[200px]"
+                                className="w-[180px] max-w-full"
                                 options={[
                                   { value: 'en', label: 'English' },
                                   { value: 'hi', label: 'Hindi' },
@@ -5037,7 +5501,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <ModernSelect
                                 value={settings.workMode}
                                 onChange={(value) => updateSetting('workMode', value as AppSettings['workMode'])}
-                                className="w-[200px]"
+                                className="w-[180px] max-w-full"
                                 options={[
                                   { value: 'everyday', label: 'Everyday' },
                                   { value: 'specialist', label: 'Specialist' },
@@ -5047,7 +5511,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                           </SettingsStack>
 
                           <SectionHeader title="Custom instructions" />
-                          <p className="-mt-2 mb-4 text-[14px] leading-relaxed text-[#A5A5A5]">Tell EterX more about you, your workflow preferences, and how you want it to behave.</p>
+                          <p className={settingsPanelStyles.sectionIntro}>Tell EterX more about you, your workflow preferences, and how you want it to behave.</p>
                           <textarea
                             data-settings-search-target="personal-instructions"
                             aria-label="Custom instructions"
@@ -5093,7 +5557,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               <Toggle enabled={settings.gitConfirmPush} onChange={v => updateSetting('gitConfirmPush', v)} />
                             </SettingsStackRow>
                           </SettingsStack>
-                          <p className="mt-4 text-[13px] leading-6 text-[#A5A5A5]">Open the workspace + menu and choose Git, or use Ctrl/⌘ + Alt + G while the workspace is open. Commits include staged files only. Pull uses fast-forward only. Authentication uses your existing system Git credentials.</p>
+                          <p className="mt-3 px-0.5 text-[12.5px] leading-6 text-[var(--settings-muted)]">Open the workspace + menu and choose Git, or use Ctrl/⌘ + Alt + G while the workspace is open. Commits include staged files only. Pull uses fast-forward only. Authentication uses your existing system Git credentials.</p>
                         </div>
                       )}
 
@@ -5122,10 +5586,10 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             </SettingsStackRow>
                           </SettingsStack>
 
-                          <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-[#858585]">
-                            <span>Route: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.label}</span>{searchSettings.fallbackProviders.length ? ` + ${searchSettings.fallbackProviders.length} fallback${searchSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
-                            <span>Credentials: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.requiresKey ? `${(searchSettings.apiKeys[searchSettings.provider] || []).length}/3` : 'Not required'}</span></span>
-                            <span>Research: <span className="font-medium text-[#D7D7D7]">{primarySearchMeta.deepResearch === 'native' ? 'Provider-native' : 'Agent-led'}</span></span>
+                          <div className="mb-4 mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11.5px] text-[var(--settings-muted)]">
+                            <span>Route: <span className="font-medium text-[var(--settings-text)]">{primarySearchMeta.label}</span>{searchSettings.fallbackProviders.length ? ` + ${searchSettings.fallbackProviders.length} fallback${searchSettings.fallbackProviders.length === 1 ? '' : 's'}` : ''}</span>
+                            <span>Credentials: <span className="font-medium text-[var(--settings-text)]">{primarySearchMeta.requiresKey ? `${(searchSettings.apiKeys[searchSettings.provider] || []).length}/3` : 'Not required'}</span></span>
+                            <span>Research: <span className="font-medium text-[var(--settings-text)]">{primarySearchMeta.deepResearch === 'native' ? 'Provider-native' : 'Agent-led'}</span></span>
                           </div>
 
                           <SettingsStack>
@@ -5143,7 +5607,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     fallbackProviders: [current.provider, ...current.fallbackProviders].filter(item => item !== provider),
                                   }));
                                 }}
-                                className="w-[280px]"
+                                className="w-[232px] max-w-full"
                                 options={SEARCH_PROVIDER_IDS.map(provider => ({
                                   value: provider,
                                   label: SEARCH_PROVIDER_META[provider].label,
@@ -5153,7 +5617,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             </SettingsStackRow>
                             <SettingsStackRow title="Configure provider" searchTarget="search-configure"
                               description={`${selectedSearchMeta.label} · ${providerRole(editedSearchProvider, searchSettings)}`}>
-                              <ModernSelect value={editedSearchProvider} className="w-[270px]"
+                              <ModernSelect value={editedSearchProvider} className="w-[232px] max-w-full"
                                 options={SEARCH_PROVIDER_IDS.map(provider => ({
                                   value: provider, label: SEARCH_PROVIDER_META[provider].label, tag: providerRole(provider, searchSettings),
                                 }))}
@@ -5185,28 +5649,28 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                 />
                               </SettingsStackRow>
                             )}
-                            <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-                              <span className="mr-1 text-[11px] text-[#777]">This route provides</span>
+                            <div className="flex flex-wrap items-center gap-2 px-[18px] py-3">
+                              <span className="mr-1 text-[11px] text-[var(--settings-subtle)]">This route provides</span>
                               {selectedSearchMeta.capabilities.map(capability => (
-                                <span key={capability} className="rounded-full bg-white/[0.04] px-2.5 py-1 text-[10px] font-medium text-[#BDBDBD]">{SEARCH_CAPABILITY_LABELS[capability]}</span>
+                                <span key={capability} className="rounded-full border border-[var(--settings-border)] bg-[var(--settings-control)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--settings-muted)]">{SEARCH_CAPABILITY_LABELS[capability]}</span>
                               ))}
-                              <span className="rounded-full bg-sky-300/[0.07] px-2.5 py-1 text-[10px] font-medium text-sky-200">{selectedSearchMeta.deepResearch === 'native' ? 'Native research' : 'Agent-led research'}</span>
+                              <span className="rounded-full border border-sky-400/20 bg-sky-400/10 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300">{selectedSearchMeta.deepResearch === 'native' ? 'Native research' : 'Agent-led research'}</span>
                             </div>
                             <SettingsStackRow title="Provider services" description="Choose which services this provider can receive. Changes apply to the next agent request and stay scoped to this provider." tall>
-                              <div className="w-full overflow-hidden rounded-xl bg-[#141414]">
+                              <div className="w-full divide-y divide-[var(--settings-divider)] overflow-hidden rounded-xl border border-[var(--settings-border)] bg-[var(--settings-canvas)]">
                                 {SEARCH_SERVICE_IDS.map(service => {
                                   const enabled = selectedSearchServices.includes(service);
                                   const native = service === 'research'
                                     ? selectedSearchMeta.deepResearch === 'native'
                                     : selectedSearchMeta.capabilities.includes(service === 'read' ? 'read' : service as 'search' | 'crawl' | 'map');
                                   return (
-                                    <div key={service} className="flex items-center gap-3 px-3.5 py-2.5 ">
+                                    <div key={service} className="flex items-center gap-3 px-3.5 py-2.5">
                                       <Toggle label={SEARCH_SERVICE_META[service].label} enabled={enabled} onChange={() => toggleSearchService(editedSearchProvider, service)} />
                                       <div className="min-w-0 flex-1">
-                                        <div className="text-[12px] font-medium text-[#E5E5E5]">{SEARCH_SERVICE_META[service].label}</div>
-                                        <div className="mt-0.5 text-[10.5px] leading-4 text-[#777]">{SEARCH_SERVICE_META[service].description}</div>
+                                        <div className="text-[12.5px] font-medium text-[var(--settings-text)]">{SEARCH_SERVICE_META[service].label}</div>
+                                        <div className="mt-0.5 text-[11px] leading-4 text-[var(--settings-muted)]">{SEARCH_SERVICE_META[service].description}</div>
                                       </div>
-                                      <span className={`shrink-0 rounded-full px-2 py-1 text-[9px] font-medium ${native ? 'bg-emerald-300/10 text-emerald-200' : 'bg-white/[0.05] text-[#898989]'}`}>{native ? 'Provider route' : 'Agent fallback'}</span>
+                                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${native ? 'bg-emerald-500/12 text-[var(--settings-success)]' : 'bg-[var(--settings-control)] text-[var(--settings-muted)]'}`}>{native ? 'Provider route' : 'Agent fallback'}</span>
                                     </div>
                                   );
                                 })}
@@ -5226,28 +5690,28 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                   onChange={value => updateSearchKeyPool(editedSearchProvider, value)}
                                 />
                               ) : (
-                                <div className="flex w-full items-center justify-between gap-3 rounded-xl bg-[#141414] px-4 py-3">
+                                <div className="flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--settings-border)] bg-[var(--settings-canvas)] px-4 py-3">
                                   <div className="flex min-w-0 items-center gap-3">
-                                    <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-300/10 text-emerald-300"><Check className="h-4 w-4" /></div>
-                                    <div className="min-w-0"><div className="text-[12px] font-medium text-[#E5E5E5]">No API key required</div><div className="mt-0.5 truncate text-[11px] text-[#777]">The endpoint and live response are the connection check.</div></div>
+                                    <div className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-emerald-500/12 text-[var(--settings-success)]"><Check className="h-4 w-4" /></div>
+                                    <div className="min-w-0"><div className="text-[12.5px] font-medium text-[var(--settings-text)]">No API key required</div><div className="mt-0.5 truncate text-[11.5px] text-[var(--settings-muted)]">The endpoint and live response are the connection check.</div></div>
                                   </div>
-                                  <button type="button" data-settings-search-target="test-search-connection" onClick={() => void testSearchConnection(editedSearchProvider)} disabled={searchProbe.status === 'testing'} className="shrink-0 rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{searchProbe.provider === editedSearchProvider && searchProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
+                                  <button type="button" data-settings-search-target="test-search-connection" onClick={() => void testSearchConnection(editedSearchProvider)} disabled={searchProbe.status === 'testing'} className={settingsPanelStyles.softButton}>{searchProbe.provider === editedSearchProvider && searchProbe.status === 'testing' ? 'Testing...' : 'Test connection'}</button>
                                 </div>
                               )}
                             </SettingsStackRow>
                           </SettingsStack>
 
                           <SectionHeader title="Automatic failover" info="Every enabled provider is tried in order. Each route advertises its own search, reading, crawl, map, and research capabilities so the agent can choose the right action after settings or model changes." />
-                          <div className="overflow-hidden rounded-xl bg-[#202020]">
+                          <div className="divide-y divide-[var(--settings-divider)] overflow-hidden rounded-xl border border-[var(--settings-border)] bg-[var(--settings-surface)]">
                             {SEARCH_PROVIDER_IDS.filter(provider => provider !== searchSettings.provider).map(provider => {
                               const enabled = searchSettings.fallbackProviders.includes(provider);
                               const order = searchSettings.fallbackProviders.indexOf(provider);
                               return (
-                                <div key={provider} className="flex items-center gap-3 px-4 py-3 ">
-                                  <button type="button" role="switch" aria-checked={enabled} aria-label={`${enabled ? 'Disable' : 'Enable'} ${SEARCH_PROVIDER_META[provider].label} fallback`} onClick={() => toggleSearchFallback(provider)} className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${enabled ? 'bg-sky-400' : 'bg-white/[0.12]'}`}><span className={`absolute left-1 top-1 h-3 w-3 rounded-full bg-white transition-transform ${enabled ? 'translate-x-4' : 'translate-x-0'}`} /></button>
+                                <div key={provider} className="flex items-center gap-3 px-[18px] py-3">
+                                  <Toggle label={`${enabled ? 'Disable' : 'Enable'} ${SEARCH_PROVIDER_META[provider].label} fallback`} enabled={enabled} onChange={() => toggleSearchFallback(provider)} />
                                   <ProviderMark provider={provider} />
-                                  <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-medium text-[#E9E9E9]">{SEARCH_PROVIDER_META[provider].label}</div><div className="mt-0.5 truncate text-[11px] text-[#777]">{SEARCH_PROVIDER_META[provider].description}</div><div className="mt-1 flex flex-wrap gap-1.5">{SEARCH_PROVIDER_META[provider].capabilities.map(capability => <span key={capability} className="rounded-full bg-white/[0.04] px-1.5 py-0.5 text-[9px] text-[#8F8F8F]">{SEARCH_CAPABILITY_LABELS[capability]}</span>)}<span className="rounded-full bg-white/[0.04] px-1.5 py-0.5 text-[9px] text-[#8F8F8F]">{SEARCH_PROVIDER_META[provider].deepResearch === 'native' ? 'Native research' : 'Agent-led research'}</span></div></div>
-                                  {enabled && <><span className="rounded-full bg-sky-300/10 px-2 py-1 text-[10px] font-semibold text-sky-200">Fallback {order + 1}</span><button type="button" onClick={() => moveSearchFallback(provider, -1)} disabled={order === 0} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↑</button><button type="button" onClick={() => moveSearchFallback(provider, 1)} disabled={order === searchSettings.fallbackProviders.length - 1} className="rounded-md px-2 py-1 text-[11px] text-[#A7A7A7] hover:bg-white/[0.06] disabled:opacity-25">↓</button></>}
+                                  <div className="min-w-0 flex-1"><div className="truncate text-[13px] font-medium text-[var(--settings-text)]">{SEARCH_PROVIDER_META[provider].label}</div><div className="mt-0.5 truncate text-[11.5px] text-[var(--settings-muted)]">{SEARCH_PROVIDER_META[provider].description}</div><div className="mt-1.5 flex flex-wrap gap-1.5">{SEARCH_PROVIDER_META[provider].capabilities.map(capability => <span key={capability} className="rounded-full border border-[var(--settings-border)] bg-[var(--settings-control)] px-1.5 py-0.5 text-[9.5px] text-[var(--settings-muted)]">{SEARCH_CAPABILITY_LABELS[capability]}</span>)}<span className="rounded-full border border-[var(--settings-border)] bg-[var(--settings-control)] px-1.5 py-0.5 text-[9.5px] text-[var(--settings-muted)]">{SEARCH_PROVIDER_META[provider].deepResearch === 'native' ? 'Native research' : 'Agent-led research'}</span></div></div>
+                                  {enabled && <><span className="rounded-full bg-blue-500/12 px-2 py-0.5 text-[10.5px] font-medium text-blue-400">Fallback {order + 1}</span><button type="button" onClick={() => moveSearchFallback(provider, -1)} disabled={order === 0} className="rounded-md px-2 py-1 text-[11.5px] text-[var(--settings-muted)] hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)] disabled:opacity-25">↑</button><button type="button" onClick={() => moveSearchFallback(provider, 1)} disabled={order === searchSettings.fallbackProviders.length - 1} className="rounded-md px-2 py-1 text-[11.5px] text-[var(--settings-muted)] hover:bg-[var(--settings-surface-hover)] hover:text-[var(--settings-text)] disabled:opacity-25">↓</button></>}
                                 </div>
                               );
                             })}
@@ -5261,7 +5725,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                             </SettingsStackRow>
                             <SettingsStackRow title="Use Codex for ChatGPT plan models" searchTarget="image-codex" description="Images use the ChatGPT account signed in to the local Codex CLI. Run codex login to connect that account.">
                               <div className="flex flex-wrap items-center justify-end gap-3">
-                                <button type="button" onClick={() => void checkCodexImageSignIn()} disabled={codexImageProbe?.status === 'testing'} className="rounded-lg bg-white/[0.07] px-3 py-2 text-[11px] font-semibold text-[#D8D8D8] transition-colors hover:bg-white/[0.12] disabled:opacity-40">{codexImageProbe?.status === 'testing' ? 'Checking sign-in…' : 'Check sign-in'}</button>
+                                <button type="button" onClick={() => void checkCodexImageSignIn()} disabled={codexImageProbe?.status === 'testing'} className={settingsPanelStyles.softButton}>{codexImageProbe?.status === 'testing' ? 'Checking sign-in…' : 'Check sign-in'}</button>
                                 <Toggle enabled={imageSettings.useCodexForPlanModels} onChange={v => updateImageSettings(current => ({ ...current, useCodexForPlanModels: v }))} />
                               </div>
                             </SettingsStackRow>
@@ -5302,6 +5766,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                       {activeTab === 'computer' && (
                         <ComputerUseSettings
                           settings={settings}
+                          onControlChange={value => updateSetting('computerControl', value)}
                           runtimeMessage={browserRuntimeMessage}
                           accessError={computerAccessError}
                           platform={terminalPlatform}
@@ -5353,7 +5818,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     appStorage.removeItem(MODEL_THINKING_LEVELS_STORAGE_KEY);
                                     appStorage.removeItem(MODEL_CONTEXT_WINDOWS_STORAGE_KEY);
                                     appStorage.removeItem(PROVIDER_BASE_URLS_STORAGE_KEY);
-                                    MODEL_PROVIDER_ORDER.forEach(invalidateProviderModelCatalog);
+                                    MODEL_PROVIDER_ORDER.forEach(provider => invalidateProviderModelCatalog(provider));
                                     appStorage.removeItem(CHAT_CONTEXT_WINDOW_OVERRIDES_STORAGE_KEY);
                                     settingsRef.current = DEFAULT_SETTINGS;
                                     transitionEterxTheme(DEFAULT_SETTINGS.theme, () => {
@@ -5401,7 +5866,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                                     })();
                                   }
                                 }}
-                                className="rounded-lg bg-red-500/10 px-3 py-1.5 text-[12px] font-medium text-red-400 transition-colors hover:bg-red-500/20"
+                                className={settingsPanelStyles.dangerButton}
                               >
                                 Clear data
                               </button>
@@ -5445,12 +5910,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               {installResult.message}
                             </p>
                           )}
-                          <div className="mb-5 rounded-xl bg-white/[0.025] p-5">
+                          <div className="mb-5 rounded-xl border border-[var(--settings-border)] bg-[var(--settings-surface)] p-5">
                             <div className="flex items-start justify-between gap-5">
                               <div>
-                                <div className="text-[15px] font-semibold text-[#F1F1F1]">EterX {updateState.currentVersion}</div>
+                                <div className="text-[15px] font-semibold text-[var(--settings-text)]">EterX {updateState.currentVersion}</div>
                                 {!quietUpdateCheck && updateState.message && (
-                                  <div role={updateState.status === 'error' ? 'alert' : 'status'} className={`mt-1.5 text-[13px] leading-relaxed ${updateState.status === 'error' ? 'text-red-400' : 'text-[#9A9A9A]'}`}>
+                                  <div role={updateState.status === 'error' ? 'alert' : 'status'} className={`mt-1.5 text-[13px] leading-relaxed ${updateState.status === 'error' ? 'text-[var(--settings-danger)]' : 'text-[var(--settings-muted)]'}`}>
                                     {updateState.message}
                                   </div>
                                 )}
@@ -5489,12 +5954,12 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               updateState.status === 'error' && Boolean(updateState.availableVersion) && updateState.percent > 0
                             )) && (
                               <div className="mt-5">
-                                <div className="mb-2 flex justify-between text-[11px] text-[#777]">
+                                <div className="mb-2 flex justify-between text-[11.5px] text-[var(--settings-muted)]">
                                   <span>{updateState.availableVersion ? `Version ${updateState.availableVersion}` : 'Update package'}</span>
-                                  <span>{Math.round(updateState.percent)}%</span>
+                                  <span className="tabular-nums">{Math.round(updateState.percent)}%</span>
                                 </div>
-                                <div className="h-1.5 overflow-hidden rounded-full bg-white/[0.07]" role="progressbar" aria-label="Update download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(updateState.percent)}>
-                                  <div className="h-full rounded-full bg-[#168eea] transition-[width] duration-300" style={{ width: `${Math.max(0, Math.min(100, updateState.percent))}%` }} />
+                                <div className="h-1.5 overflow-hidden rounded-full bg-[var(--settings-control)]" role="progressbar" aria-label="Update download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(updateState.percent)}>
+                                  <div className="h-full rounded-full bg-[#2563eb] transition-[width] duration-300" style={{ width: `${Math.max(0, Math.min(100, updateState.percent))}%` }} />
                                 </div>
                                 {Boolean(updateState.status === 'downloading' || updateState.transferred || updateState.total || updateState.bytesPerSecond) && (
                                   <div className="mt-2 flex justify-between text-[11px] text-[#5E5E5E]">
@@ -5553,7 +6018,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                               </SoftButton>
                             )}
                             {!quietUpdateCheck && (updateState.status === 'error' || updateState.status === 'pending' || updateState.status === 'unsupported') && updateState.releasePage && (
-                              <a href={updateState.releasePage} target="_blank" rel="noopener noreferrer" className="inline-flex items-center rounded-lg bg-white/[0.08] px-3 py-2 text-[13px] font-medium text-[#E8E6E3] hover:bg-white/[0.12]">
+                              <a href={updateState.releasePage} target="_blank" rel="noopener noreferrer" className={settingsPanelStyles.softButton}>
                                 Open official releases
                               </a>
                             )}
@@ -5629,6 +6094,7 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = React.memo(({ isOpen,
                       )}
 
                     </div>
+                    </SettingsSearchTargetContext.Provider>
                   </div>
                 </div>
 

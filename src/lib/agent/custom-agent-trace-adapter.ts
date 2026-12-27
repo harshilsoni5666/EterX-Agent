@@ -361,7 +361,7 @@ export const createCustomToolResultLogs = (
   // --- Add Professional Tool Result Previews ---
   const EXCLUDED_PREVIEW_TOOLS = new Set([
     'skill_loader', 'screenshot_capture',
-    'browser_control', 'checkpoint', 'computer', 'screen_agent'
+    'browser_control', 'checkpoint', 'computer', 'screen_agent', 'device'
   ]);
 
   if (result !== undefined && result !== null && !isPreviewTool(active.toolName) && !EXCLUDED_PREVIEW_TOOLS.has(active.toolName)) {

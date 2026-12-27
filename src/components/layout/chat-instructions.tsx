@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AnimatePresence } from 'framer-motion';
 import { BookText, Check, ChevronDown, CircleSlash, Heading2, List, ListOrdered, Plus, X } from 'lucide-react';
@@ -13,7 +13,8 @@ import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
 import styles from './chat-instructions.module.css';
 
 const LIBRARY_PREFIX = 'eterx_chat_instruction_v1:';
-const menuClass = 'eterx-composer-popout eterx-status-popout eterx-status-popout-project';
+const menuClass = 'eterx-composer-popout eterx-status-popout eterx-status-popout-project eterx-frosted-overlay';
+const emptySubscribe = () => () => {};
 
 function readInstructionLibrary() {
   const saved = appStorage.entries(LIBRARY_PREFIX).reverse().flatMap(([, value]) => {
@@ -182,8 +183,9 @@ export function ChatInstructionPicker({ open, selection, onToggle, onSelect }: {
     return unsubscribe;
   }, [open]);
 
+  const hydrated = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const selectedIds = new Set(selection.map(instruction => instruction.id));
-  const selectedCount = selection.length;
+  const selectedCount = hydrated ? selection.length : 0;
   const compactCount = selectedCount > 99;
   return (
     <div ref={anchor} className="eterx-new-chat-status-anchor">

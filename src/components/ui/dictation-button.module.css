@@ -122,10 +122,12 @@
 
 .meter > span {
   width: 2px;
+  height: 12px;
   flex: none;
   border-radius: 2px;
   background: color-mix(in srgb, currentColor 72%, transparent);
-  transition: height 80ms linear;
+  transform: scaleY(0.167);
+  transition: transform 95ms ease-out;
 }
 
 .control[data-compact="true"] .meter {

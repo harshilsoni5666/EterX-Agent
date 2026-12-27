@@ -22,6 +22,18 @@ const runtimeHydrationGlobal = globalThis as typeof globalThis & {
  * from server entry points. This module must never be imported by client UI
  * code because runtime-settings-store uses node:crypto and filesystem APIs.
  */
+export function refreshStoredModelOverrides(previousRevision: string): boolean {
+  if (runtimeHydrationGlobal.__eterxServerRuntimeSettingsRevision !== previousRevision) return false;
+  try {
+    const stored = readStoredRuntimeSettings();
+    applyRuntimeModelOverrides(stored.modelOverrides || {});
+    runtimeHydrationGlobal.__eterxServerRuntimeSettingsRevision = getStoredRuntimeSettingsRevision();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function hydrateServerRuntimeSettings(force = false): RuntimeApiKeyApplyResult | undefined {
   const revision = getStoredRuntimeSettingsRevision();
   if (!force && runtimeHydrationGlobal.__eterxServerRuntimeSettingsRevision === revision) return;

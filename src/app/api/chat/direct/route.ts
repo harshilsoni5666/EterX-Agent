@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { streamDirectChat } from '../../../../lib/chat/direct-chat';
+import { loadConversationScope } from '../../../../lib/chat-store';
+import { isRewinding } from '../../../../lib/agent/rewind-activity';
 import { normalizeChatInstructions } from '../../../../lib/chat-instructions';
 import { runWithSubscriptionAccount } from '../../../../lib/agent/native-provider/turn';
 import { isNativeSessionProvider } from '../../../../lib/native-provider-contract';
@@ -65,6 +67,7 @@ export async function POST(req: NextRequest) {
       contextCompaction = null,
       runId = '',
       replacesRunIds = [],
+      rewindVersion,
     } = await readJsonObject(req);
     const prompt = cleanContextText(rawPrompt).trim();
     const chatId = String(projectId || '');
@@ -124,6 +127,8 @@ export async function POST(req: NextRequest) {
       }
     }
     if (req.signal.aborted) return new Response(null, { status: 499 });
+    const conversationScopeId = await loadConversationScope(chatId, rewindVersion);
+    if (isRewinding(chatId)) return attachAgentApiSessionCookie(jsonError('This chat is being rewound.', 409), session);
     const blockingRun = getDirectCompactionRun(chatId);
     if (blockingRun) {
       const message = blockingRun.signal.aborted
@@ -176,6 +181,7 @@ export async function POST(req: NextRequest) {
           await waitForSubscriptionHandoff(streamAbortController.signal);
           const run = () => streamDirectChat({
             chatId,
+            conversationScopeId,
             prompt,
             chatInstructions: normalizeChatInstructions(chatInstructions),
             useChatInstructions: useChatInstructions === true,

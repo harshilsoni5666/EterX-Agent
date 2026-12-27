@@ -8,7 +8,7 @@ import {
   computeDefaultMiniPlayerGeometry,
   MiniPlayerObstacleRect,
 } from '../../lib/preview-mini-player-layout';
-import { previewMiniPlayerStore, usePreviewState, type PreviewMiniPlayerGeometry } from '../../lib/preview-mini-player-store';
+import { previewMiniPlayerStore, usePreviewSelector, type PreviewMiniPlayerGeometry } from '../../lib/preview-mini-player-store';
 import { ServerBrowserSurface } from './server-browser-surface';
 import { DesktopPreviewSlot } from './desktop-preview-slot';
 import type { PreviewSessionSnapshot } from '../../lib/preview/contracts';
@@ -22,8 +22,10 @@ type ResizeDirection = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 const RESIZE_HANDLES: ResizeDirection[] = ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'];
 
 export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps) {
-  const snap = usePreviewState();
-  const session = snap.sessions.find(item => item.id === snap.activePreviewId);
+  const session = usePreviewSelector(state => state.miniPlayerOpen && !state.sidePanelOpen
+    ? state.sessions.find(item => item.id === state.activePreviewId) : undefined);
+  const pointer = usePreviewSelector(state => session ? state.recentPointers[session.id] : undefined);
+  const sessionId = session?.id;
   const [error, setError] = useState('');
   const [hovered, setHovered] = useState(false);
   const [geometry, setGeometry] = useState<PreviewMiniPlayerGeometry>();
@@ -72,7 +74,7 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
   }, [readLayoutContext]);
 
   useEffect(() => {
-    if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session) return;
+    if (!sessionId) return;
     setError('');
     syncGeometry();
     window.addEventListener('resize', syncGeometry);
@@ -81,9 +83,11 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
       pendingGeometry.current = undefined;
       window.removeEventListener('resize', syncGeometry);
     };
-  }, [snap.miniPlayerOpen, snap.sidePanelOpen, session?.id, syncGeometry]);
+  }, [sessionId, syncGeometry]);
 
   useEffect(() => {
+    if (!sessionId) return;
+    let frame: number | undefined;
     const onMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
       if (!drag || drag.pointerId !== e.pointerId) return;
@@ -111,28 +115,37 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
       const clamped = clampMiniPlayerGeometry(candidate, { width: window.innerWidth, height: window.innerHeight });
       // Keep pointer movement local so chat activities do not re-render during a drag.
       pendingGeometry.current = clamped;
-      setGeometry(clamped);
+      if (frame === undefined) frame = requestAnimationFrame(() => {
+        frame = undefined;
+        if (pendingGeometry.current) setGeometry(pendingGeometry.current);
+      });
     };
 
     const onUp = (event: PointerEvent) => {
       if (dragStateRef.current?.pointerId !== event.pointerId) return;
       dragStateRef.current = null;
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
       const geo = pendingGeometry.current;
       pendingGeometry.current = undefined;
-      if (geo) previewMiniPlayerStore.setMiniPlayerGeometry(geo, true);
+      if (geo) {
+        setGeometry(geo);
+        previewMiniPlayerStore.setMiniPlayerGeometry(geo, true);
+      }
     };
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
     };
-  }, []);
+  }, [sessionId]);
 
-  if (!snap.miniPlayerOpen || snap.sidePanelOpen || !session || !geometry) {
+  if (!session || !geometry) {
     return null;
   }
 
@@ -240,7 +253,7 @@ export function PreviewMiniPlayer({ onOpenInSidePanel }: PreviewMiniPlayerProps)
           previewId={session.id}
           viewport={session.viewport}
           control={session.control}
-          pointer={snap.recentPointers[session.id] || session.lastPointer}
+          pointer={pointer || session.lastPointer}
           compact
         /> : <DesktopPreviewSlot tabId={session.id} x={geo.x} y={geo.y} />}
       </div>

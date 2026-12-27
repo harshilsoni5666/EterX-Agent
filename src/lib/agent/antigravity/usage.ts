@@ -1,4 +1,5 @@
 import { lstatSync } from 'node:fs';
+import path from 'node:path';
 import { openReadonlyDatabase } from '../../imports/sqlite-reader';
 
 type Fields = Map<number, Array<number | Uint8Array>>;
@@ -6,25 +7,29 @@ type Fields = Map<number, Array<number | Uint8Array>>;
 function decodeFields(bytes: Uint8Array): Fields {
   let cursor = 0;
   const fields: Fields = new Map();
-  const varint = () => {
-    let value = 0;
-    for (let shift = 0; shift < 70; shift += 7) {
+  const varint = (): bigint => {
+    let value = BigInt(0);
+    for (let shift = BigInt(0); shift < BigInt(70); shift += BigInt(7)) {
       const byte = bytes[cursor++];
-      if (byte === undefined) break;
-      value += (byte & 0x7f) * 2 ** shift;
+      if (byte === undefined) throw new Error('Truncated Antigravity usage varint.');
+      value |= BigInt(byte & 0x7f) << shift;
       if (byte < 0x80) return value;
     }
     throw new Error('Invalid Antigravity usage metadata.');
   };
+  const safeNumber = (v: bigint): number => {
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+  };
   while (cursor < bytes.length) {
     const tag = varint();
-    const field = Math.floor(tag / 8);
-    const wire = tag % 8;
-    if (!field || !Number.isSafeInteger(tag)) throw new Error('Invalid Antigravity usage field.');
+    const field = Number(tag >> BigInt(3));
+    const wire = Number(tag & BigInt(7));
+    if (!field || !Number.isSafeInteger(field)) throw new Error('Invalid Antigravity usage field.');
     let value: number | Uint8Array;
-    if (wire === 0) value = varint();
+    if (wire === 0) value = safeNumber(varint());
     else if (wire === 2 || wire === 1 || wire === 5) {
-      const size = wire === 2 ? varint() : wire === 1 ? 8 : 4;
+      const size = wire === 2 ? safeNumber(varint()) : wire === 1 ? 8 : 4;
       if (size > bytes.length - cursor) throw new Error('Truncated Antigravity usage field.');
       value = bytes.subarray(cursor, cursor + size);
       cursor += size;
@@ -50,8 +55,14 @@ function message(fields: Fields, field: number) {
 function readSessionLog<T>(file: string, read: (db: ReturnType<typeof openReadonlyDatabase>) => T): T | undefined {
   let db: ReturnType<typeof openReadonlyDatabase> | undefined;
   try {
-    if (!lstatSync(file).isFile()) return undefined;
+    const parent = lstatSync(path.dirname(file));
+    if (!parent.isDirectory() || parent.isSymbolicLink()) return undefined;
+    const before = lstatSync(file);
+    if (!before.isFile() || before.isSymbolicLink()) return undefined;
     db = openReadonlyDatabase(file);
+    try { db.exec?.('PRAGMA busy_timeout = 100'); } catch { /* ignore on older builds */ }
+    const after = lstatSync(file);
+    if (after.dev !== before.dev || after.ino !== before.ino) return undefined;
     return read(db);
   } catch { return undefined; }
   finally { try { db?.close(); } catch { /* The native log is advisory. */ } }
@@ -104,7 +115,7 @@ export function parseAntigravityDiagnostic(payload: string): AntigravityParsedDi
     : undefined;
   const resetCandidate = labeledReset ?? fallbackReset;
   const resetAt = resetCandidate && Number.isFinite(Date.parse(resetCandidate)) ? resetCandidate : undefined;
-  const resetDelay = /(?:quota[_ ]?reset[_ ]?delay|retry[_ ]?after|reset\s+after)\W*(\d+(?:\.\d+)?\s*(?:h\d+m(?:\d+s)?|m\d+s|hours?|minutes?|seconds?|hr|mins?|secs?|[hms]))/i
+  const resetDelay = /(?:quota[_ ]?reset[_ ]?delay|retry[_ ]?delay|retry[_ ]?after|resets?\s+(?:in|after))\W*((?:\d+(?:\.\d+)?\s*(?:days?|hours?|minutes?|seconds?|mins?|secs?|hrs?|ms|us|µs|μs|ns|[dhms])\s*)+)/i
     .exec(payload)?.[1]?.trim();
 
   return {
@@ -120,20 +131,22 @@ export function parseAntigravityDiagnostic(payload: string): AntigravityParsedDi
   };
 }
 
-// The runtime can emit trailing steps after step_type = 17 or hit transient 404s after step_type = 15.
+// Check only the terminal step for an error so recovered turns do not false-fail,
+// while scanning the full turn range for reachedModel evidence.
 export function readAntigravityTurnOutcome(file: string, after: number): AntigravityTurnOutcome | undefined {
   return readSessionLog(file, db => {
-    const rows = db.prepare(`SELECT step_type AS type,
-      CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
-      FROM steps WHERE idx > CAST(? AS INTEGER) ORDER BY idx ASC`).all(String(after));
-    let reachedModel = false;
-    let errorPayload: string | undefined;
-    for (const row of rows) {
-      if (row?.type === 15) reachedModel = true;
-      else if (row?.type === 17) {
-        errorPayload = row.payload instanceof Uint8Array ? new TextDecoder().decode(row.payload) : '';
-      }
-    }
+    const modelRow = db.prepare(
+      'SELECT 1 AS hit FROM steps WHERE idx > CAST(? AS INTEGER) AND step_type = 15 LIMIT 1',
+    ).get(String(after));
+    const reachedModel = Boolean(modelRow?.hit);
+    const lastRow = db.prepare(
+      `SELECT step_type AS type,
+       CASE WHEN step_type = 17 THEN substr(step_payload, 1, 16384) END AS payload
+       FROM steps WHERE idx > CAST(? AS INTEGER) ORDER BY idx DESC LIMIT 1`,
+    ).get(String(after));
+    const errorPayload = lastRow?.type === 17
+      ? (lastRow.payload instanceof Uint8Array ? new TextDecoder().decode(lastRow.payload) : '')
+      : undefined;
     const parsed = errorPayload ? parseAntigravityDiagnostic(errorPayload) : undefined;
     return {
       errorPayload,
@@ -154,54 +167,86 @@ export function readAntigravityTurnError(file: string, after: number): string | 
   return readAntigravityTurnOutcome(file, after)?.errorPayload;
 }
 
+// Reused sessions append metadata to two different tables. Take both cursors
+// before dispatch. If a CLI lacks rowids, use only its indexed steps.
+export function antigravityUsageBoundary(file: string) {
+  return readSessionLog(file, db => {
+    const step = db.prepare('SELECT MAX(idx) AS n FROM steps').get()?.n;
+    let generation: number | undefined;
+    try {
+      const value = db.prepare('SELECT MAX(rowid) AS n FROM gen_metadata').get()?.n;
+      if (value === null) generation = 0;
+      else if (typeof value === 'number' && Number.isSafeInteger(value)) generation = value;
+    } catch { /* The generation table is optional. */ }
+    if (typeof step === 'number' && Number.isSafeInteger(step)) return { step, generation };
+  });
+}
+
 // Older ACP responses omit turn token counts. Read just the numeric usage
 // fields recorded by the native runtime for this EterX-created conversation.
-export function readAntigravityTurnUsage(file: string) {
+export function readAntigravityTurnUsage(file: string, after?: ReturnType<typeof antigravityUsageBoundary>) {
   return readSessionLog(file, db => {
-    const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
-    const sources = [
-      { table: 'gen_metadata', query: 'SELECT hex(data) AS metadata FROM gen_metadata WHERE length(data) BETWEEN 1 AND 8388608', generated: true },
-      { table: 'steps', query: 'SELECT hex(metadata) AS metadata FROM steps WHERE length(metadata) BETWEEN 1 AND 8388608', generated: false },
-    ];
-    for (const source of sources) {
-      if (!tables.has(source.table)) continue;
+    const inTx = (() => {
+      try { if (db.exec) { db.exec('BEGIN'); return true; } return false; } catch { return false; }
+    })();
+    try {
+      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+      const sources = [
+        { table: 'gen_metadata', query: 'SELECT hex(data) AS metadata FROM gen_metadata WHERE length(data) BETWEEN 1 AND 8388608', generated: true },
+        { table: 'steps', query: 'SELECT hex(metadata) AS metadata FROM steps WHERE length(metadata) BETWEEN 1 AND 8388608', generated: false },
+      ];
       let input = 0;
       let cached = 0;
       let written = 0;
+      let reportedRead = false;
+      let reportedWrite = false;
       let output = 0;
       let reasoning = 0;
       const seen = new Set<string>();
-      for (const row of db.prepare(source.query).iterate()) {
-        const root = decodeFields(Buffer.from(row.metadata, 'hex'));
-        const metadata = source.generated ? message(root, 1) : root;
-        if (!metadata) continue;
-        const usages = [message(metadata, source.generated ? 4 : 9)];
-        for (const retry of metadata.get(source.generated ? 17 : 28) || []) {
-          if (retry instanceof Uint8Array) usages.push(message(decodeFields(retry), 2));
-        }
-        for (const usage of usages) {
-          if (!usage) continue;
-          const identities = [7, 11, 12].flatMap(field => {
-            const id = usage.get(field)?.[0];
-            return id instanceof Uint8Array && id.length ? [`${field}:${Buffer.from(id).toString('base64')}`] : [];
-          });
-          const duplicate = identities.some(id => seen.has(id));
-          for (const id of identities) seen.add(id);
-          if (duplicate) continue;
-          const read = counts(usage, 5);
-          const write = counts(usage, 4);
-          const thought = counts(usage, 9);
-          input += counts(usage, 2) + read + write;
-          cached += read;
-          written += write;
-          output += Math.max(counts(usage, 3), thought + counts(usage, 10));
-          reasoning += thought;
+      for (const source of sources) {
+        if (!tables.has(source.table)) continue;
+        const cursor = source.generated ? after?.generation : after?.step;
+        if (after && cursor === undefined) continue;
+        const rows = cursor === undefined ? db.prepare(source.query).iterate()
+          : db.prepare(source.query + (source.generated ? ' AND rowid' : ' AND idx') + ' > CAST(? AS INTEGER)').iterate(String(cursor));
+        for (const row of rows) {
+          const root = decodeFields(Buffer.from(row.metadata, 'hex'));
+          const metadata = source.generated ? message(root, 1) : root;
+          if (!metadata) continue;
+          const usages = [message(metadata, source.generated ? 4 : 9)];
+          for (const retry of metadata.get(source.generated ? 17 : 28) || []) {
+            if (retry instanceof Uint8Array) usages.push(message(decodeFields(retry), 2));
+          }
+          for (const usage of usages) {
+            if (!usage) continue;
+            const identities = [7, 11, 12].flatMap(field => {
+              const id = usage.get(field)?.[0];
+              return id instanceof Uint8Array && id.length ? [`${field}:${Buffer.from(id).toString('base64')}`] : [];
+            });
+            const duplicate = identities.some(id => seen.has(id));
+            for (const id of identities) seen.add(id);
+            if (duplicate) continue;
+            const read = counts(usage, 5);
+            const write = counts(usage, 4);
+            reportedRead ||= usage.has(5);
+            reportedWrite ||= usage.has(4);
+            const thought = counts(usage, 9);
+            const rowOutput = Math.max(counts(usage, 3), thought + counts(usage, 10));
+            input += counts(usage, 2) + read + write;
+            cached += read;
+            written += write;
+            output += rowOutput;
+            reasoning += Math.min(thought, rowOutput);
+          }
         }
       }
       if (input || output) return { prompt_tokens: input, completion_tokens: output, total_tokens: input + output,
-        prompt_tokens_details: { cached_tokens: cached }, cache_write_tokens: written,
+        ...(reportedRead ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+        ...(reportedWrite ? { cache_write_tokens: written } : {}),
         completion_tokens_details: { reasoning_tokens: reasoning } };
+      return undefined;
+    } finally {
+      if (inTx) { try { db.exec?.('ROLLBACK'); } catch { /* ignore */ } }
     }
-    return undefined;
   });
 }

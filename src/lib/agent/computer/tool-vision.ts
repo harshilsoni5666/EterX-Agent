@@ -1,4 +1,6 @@
 const desktopTools = new Set(['computer', 'screen_agent']);
+// Symbol keys survive object spreads but never become JSON trace or archive fields.
+export const deviceVision = Symbol.for('eterx.device.vision');
 export const MAX_DESKTOP_IMAGE_BASE64_LENGTH = 28 * 1024 * 1024;
 
 /** Only small outcome fields belong on the chat activity row. */
@@ -16,8 +18,9 @@ export function splitComputerToolResult(toolName: string, value: any): {
   output: any;
   image?: { data: string; mimeType: 'image/png' | 'image/jpeg' };
 } {
-  if ((!desktopTools.has(toolName) && toolName !== 'preview_snapshot') || !value || typeof value !== 'object') return { output: value };
-  const { vision, _visionParts, ...output } = value;
+  if ((!desktopTools.has(toolName) && toolName !== 'preview_snapshot' && toolName !== 'device') || !value || typeof value !== 'object') return { output: value };
+  const { [deviceVision]: mobile, vision: standard, _visionParts, ...output } = value;
+  const vision = mobile ?? standard;
   const data = vision?.inlineData?.data;
   const mimeType = vision?.inlineData?.mimeType;
   if (typeof data === 'string' && data.length > 16 && data.length <= MAX_DESKTOP_IMAGE_BASE64_LENGTH

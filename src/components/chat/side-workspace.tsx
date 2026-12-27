@@ -1,12 +1,11 @@
 'use client';
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
-import { usePresence } from 'framer-motion';
-import { FolderOpen, GitBranch, GitFork, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, TerminalSquare, X } from 'lucide-react';
+import { FolderOpen, GitBranch, Globe, Lightbulb, Loader2, Maximize2, Minimize2, PanelRightClose, Plus, Smartphone, TerminalSquare, UsersRound, X } from 'lucide-react';
 import { openPlanInWorkspace, WorkspacePlan } from './task-plan-card';
 import { planViewKey, type TaskTrackerState } from '../../lib/task-plan-trace';
-import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, DEFAULT_WORKSPACE_WIDTH_RATIO, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
+import { addWorkspaceFolder, addWorkspaceTab, closeWorkspaceTab, DEFAULT_WORKSPACE_WIDTH_RATIO, lastDeviceNotice, updateWorkspace, useSideWorkspace, type WorkspaceKind } from '../../lib/side-workspace-store';
 import { openTerminalDock, useChatTerminalControls } from '../../lib/chat-terminal-store';
 import { ChatTerminalDock } from './chat-terminal-dock';
 import type { SideChatActions, SideChatSession } from './workspace-side-chat';
@@ -33,17 +32,39 @@ import { useWorkspacePaneVisible, WorkspacePaneVisibleContext } from '../ui/work
 const workspaceChoices = [
   { kind: 'plan', title: 'Plan', icon: Lightbulb, key: 'P' },
   { kind: 'chat', title: 'Side chat', icon: MessagesCircle, key: 'S' },
-  { kind: 'subagents', title: 'Sub-Agents', icon: GitFork, key: 'A' },
+  { kind: 'subagents', title: 'Sub-Agents', icon: UsersRound, key: 'A' },
   { kind: 'files', title: 'Files', icon: FolderOpen, key: 'F' },
   { kind: 'review', title: 'Review', icon: FileCodeCorner, key: 'R' },
   { kind: 'git', title: 'Git', icon: GitBranch, key: 'G' },
   { kind: 'terminal', title: 'Terminal', icon: TerminalSquare, key: 'T' },
   { kind: 'browser', title: 'Browser', icon: Globe, key: 'B' },
+  { kind: 'device', title: 'Device', icon: Smartphone, key: 'D' },
 ] as const;
 const name = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const Files = memo(WorkspaceFiles);
 const Browser = memo(WorkspaceBrowser);
-const Review = memo(WorkspaceReview);
+const Device = dynamic(() => import('./device/device-panel'), { ssr: false });
+const ReviewContent = memo(WorkspaceReview);
+function Review({ traceLogs, ...props }: Omit<ComponentProps<typeof WorkspaceReview>, 'files'> & { traceLogs: any[] }) {
+  const { owner, workspacePath } = props;
+  const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
+  const files = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath), [reviewLogs, owner, workspacePath]);
+  return <ReviewContent {...props} files={files} />;
+}
+
+// On chat restore, only mount the selected editor. Once visited, keep it
+// mounted across tab changes so its selection and scroll position survive.
+function RetainedWorkspacePanel({ active, children }: { active: boolean; children: ReactNode }) {
+  const parentVisible = useWorkspacePaneVisible();
+  const [visited, setVisited] = useState(active);
+  useEffect(() => {
+    if (active && !visited) setVisited(true);
+  }, [active, visited]);
+  if (!active && !visited) return null;
+  return <div className="eterx-workspace-retained-panel" hidden={!active}>
+    <WorkspacePaneVisibleContext.Provider value={parentVisible && active}>{children}</WorkspacePaneVisibleContext.Provider>
+  </div>;
+}
 const Git = dynamic(() => import('./workspace-git').then(module => module.WorkspaceGit), {
   ssr: false,
   loading: () => <div className="eterx-workspace-empty"><Loader2 size={22} className="animate-spin" /><p>Opening Git…</p></div>,
@@ -54,17 +75,14 @@ const resolveTabTitle = (tab: { kind: WorkspaceKind; chatId?: string; title: str
 
 export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, plan, planRunning, chats, liveChatLedger, runningChats, historyStatus, retryHistory, actions, agentNavigation, onCapture, restoreTriggerFocus, development }: { owner: string; mainChatId: string | null; workspacePath?: string | null; traceLogs: any[]; plan: TaskTrackerState | null; planRunning: boolean; chats: SideChatSession[]; liveChatLedger?: LiveChatLedger; runningChats: Set<string>; historyStatus: ChatHistoryStatus; retryHistory: () => void; actions: SideChatActions; agentNavigation: WorkspaceSubAgentsProps; onCapture: (capture: BrowserCapture, tabId: string) => Promise<void>; restoreTriggerFocus: () => void; development: DevelopmentWorkspaceActions }) {
   const state = useSideWorkspace(owner);
-  const [present, safeToRemove] = usePresence();
   const gitPreferences = useGitPreferences();
   const gitEnabled = gitPreferences.ready && gitPreferences.gitIntegration && gitPreferences.gitWorkspaceEnabled;
   const planAvailable = Boolean(mainChatId && plan);
-  const paneVisible = useWorkspacePaneVisible() && present;
+  const paneVisible = useWorkspacePaneVisible();
   const choices = useMemo(() => workspaceChoices.filter(choice =>
     (choice.kind !== 'git' || gitEnabled) && (choice.kind !== 'plan' || planAvailable),
   ), [gitEnabled, planAvailable]);
   const menuChoices = choices;
-  const reviewLogs = useTraceSelection(traceLogs, isWorkspaceReviewTrace);
-  const reviewFiles = useMemo(() => collectWorkspaceReviewFiles(reviewLogs, owner, workspacePath), [reviewLogs, owner, workspacePath]);
   const openedPaths = useMemo(() => state.tabs.filter(tab => tab.kind === 'files' && tab.path).map(tab => tab.path!), [state.tabs]);
   const folderState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, state.folders || emptyFolders);
   const addFolder = useCallback((path: string) => addWorkspaceFolder(owner, path), [owner]);
@@ -75,62 +93,34 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
   const [menu, setMenu] = useState(false);
 
   const panel = useRef<HTMLElement>(null);
-  const restoreFocus = useRef(false);
   const [containerWidth, setContainerWidth] = useState(1000);
   const maxWorkspaceWidth = containerWidth - Math.min(320, containerWidth * .45);
   const minWorkspaceWidth = Math.min(260, containerWidth * .45);
-  const workspaceWidth = `${state.widthRatio * 100}%`;
   useLayoutEffect(() => {
     const parent = panel.current?.parentElement;
     if (!parent) return;
-    const measure = () => { if (parent.clientWidth) setContainerWidth(parent.clientWidth); };
-    const observer = new ResizeObserver(measure); observer.observe(parent); measure();
+    const observer = new ResizeObserver(([entry]) => {
+      const nextWidth = Math.round(entry.contentRect.width);
+      if (nextWidth) setContainerWidth(previous => Math.abs(previous - nextWidth) < 1 ? previous : nextWidth);
+    });
+    observer.observe(parent);
     return () => observer.disconnect();
   }, []);
   useWorkspaceScrollBoundary(panel);
   const strip = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointerId: number; start: number; width: number; scale: number; next: number; moved: boolean; frame: number }>(undefined);
+  const drag = useRef<{ pointerId: number; start: number; width: number; parentWidth: number; scale: number; next: number; moved: boolean; frame: number }>(undefined);
   const active = state.tabs.find(tab => tab.id === state.activeId);
   useLayoutEffect(() => {
     const parent = panel.current?.parentElement;
-    if (!parent) return;
-    parent.style.setProperty('--eterx-side-workspace-width', workspaceWidth);
-    return () => { parent.style.removeProperty('--eterx-side-workspace-width'); };
-  }, [workspaceWidth]);
-  useLayoutEffect(() => {
-    const workspace = panel.current;
-    const parent = workspace?.parentElement;
-    if (!workspace || !parent) return;
-    if (present) {
-      parent.style.removeProperty('--eterx-side-pane-drag-width');
-      delete workspace.dataset.closeReady;
-      return;
-    }
-    if (drag.current) {
-      cancelAnimationFrame(drag.current.frame);
+    return () => {
+      if (drag.current) cancelAnimationFrame(drag.current.frame);
       drag.current = undefined;
-      delete workspace.dataset.workspaceResizing;
-    }
-    if (restoreFocus.current) {
-      restoreFocus.current = false;
-      restoreTriggerFocus();
-    }
-    // Keep the pane mounted until the same transition that releases the chat ends.
-    const closing = parent.getAnimations().find(animation =>
-      'transitionProperty' in animation && animation.transitionProperty === '--eterx-side-pane-progress');
-    if (!closing) { safeToRemove?.(); return; }
-    let cancelled = false;
-    const remove = () => { if (!cancelled) safeToRemove?.(); };
-    void closing.finished.then(remove, remove);
-    return () => { cancelled = true; };
-  }, [present, restoreTriggerFocus, safeToRemove]);
-  useLayoutEffect(() => {
-    const parent = panel.current?.parentElement;
-    return () => { parent?.style.removeProperty('--eterx-side-pane-drag-width'); };
+      parent?.style.removeProperty('--eterx-side-pane-drag-width');
+    };
   }, []);
   const closeWorkspace = () => {
-    restoreFocus.current = Boolean(panel.current?.contains(document.activeElement));
+    if (panel.current?.contains(document.activeElement)) restoreTriggerFocus();
     updateWorkspace(owner, { open: false });
   };
   const resolveTerminalRoot = useCallback(async (): Promise<string | undefined> => {
@@ -164,16 +154,25 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     const rail = strip.current;
     if (!rail) return;
     let cancelled = false;
+    const titles = Array.from(rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)'));
+    const syncFades = () => {
+      const left = String(rail.scrollLeft > 2);
+      const right = String(rail.scrollWidth - rail.clientWidth - rail.scrollLeft > 2);
+      if (rail.dataset.fadeLeft !== left) rail.dataset.fadeLeft = left;
+      if (rail.dataset.fadeRight !== right) rail.dataset.fadeRight = right;
+    };
     const sync = () => {
       if (cancelled) return;
-      rail.dataset.fadeLeft = String(rail.scrollLeft > 2);
-      rail.dataset.fadeRight = String(rail.scrollWidth - rail.clientWidth - rail.scrollLeft > 2);
-      for (const title of rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)')) title.dataset.overflow = String(title.scrollWidth > title.clientWidth);
+      const overflow = titles.map(title => String(title.scrollWidth > title.clientWidth));
+      syncFades();
+      titles.forEach((title, index) => {
+        if (title.dataset.overflow !== overflow[index]) title.dataset.overflow = overflow[index];
+      });
     };
     const observer = new ResizeObserver(sync); observer.observe(rail);
     for (const child of rail.children) observer.observe(child);
-    for (const title of rail.querySelectorAll<HTMLElement>('[role="tab"] > span:not(.eterx-workspace-file-badge)')) observer.observe(title);
-    rail.addEventListener('scroll', sync, { passive: true }); sync();
+    for (const title of titles) observer.observe(title);
+    rail.addEventListener('scroll', syncFades, { passive: true });
     void document.fonts?.ready?.then(sync);
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || rail.scrollWidth <= rail.clientWidth) return;
@@ -185,15 +184,15 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
       rail.scrollBy({ left: event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rail.clientWidth : 1), behavior: 'auto' });
     };
     rail.addEventListener('wheel', wheel, { passive: false });
-    return () => { cancelled = true; observer.disconnect(); rail.removeEventListener('scroll', sync); rail.removeEventListener('wheel', wheel); };
-  }, [state.tabs, state.activeId, tabLabelsKey]);
+    return () => { cancelled = true; observer.disconnect(); rail.removeEventListener('scroll', syncFades); rail.removeEventListener('wheel', wheel); };
+  }, [tabLabelsKey]);
   useEffect(() => {
     const rail = strip.current;
     const selected = rail?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (rail && selected) revealInWorkspaceScroller(rail, selected);
-  }, [state.tabs, state.activeId]);
+  }, [state.activeId]);
   useEffect(() => {
-    if (!present) return;
+    if (!paneVisible) return;
     const key = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || !event.altKey || event.repeat) return;
       const choice = choices.find(choice => choice.key.toLowerCase() === event.key.toLowerCase());
@@ -201,8 +200,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [choices, choose, present]);
-  useEffect(() => () => { if (drag.current) cancelAnimationFrame(drag.current.frame); }, []);
+  }, [choices, choose, paneVisible]);
   const finish = (cancel = false) => {
     const movement = drag.current;
     const workspace = panel.current;
@@ -214,8 +212,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     const min = Math.min(260, parentWidth * .45);
     const max = parentWidth - Math.min(320, parentWidth * .45);
     if (!cancel && movement.moved && movement.next < Math.min(100, min / 2)) {
-      parent.style.setProperty('--eterx-side-pane-drag-width', `${movement.next}px`);
-      workspace.dataset.closeReady = 'true';
+      delete workspace.dataset.closeReady;
+      parent.style.removeProperty('--eterx-side-pane-drag-width');
       closeWorkspace();
       return;
     }
@@ -255,7 +253,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     };
   }, [menu]);
   return <aside ref={panel} id="eterx-side-workspace" className="eterx-side-workspace" data-expanded={state.expanded}
-    aria-label="Side workspace" inert={!present || undefined} aria-hidden={!present || undefined}
+    aria-label="Side workspace"
     onKeyDown={event => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       event.preventDefault();
@@ -284,21 +282,19 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         const workspace = panel.current;
         const parent = workspace?.parentElement;
         if (event.button !== 0 || !workspace || !parent || drag.current) return;
-        const split = getComputedStyle(parent);
-        if (Number(split.getPropertyValue('--eterx-side-pane-progress')) < 1 ||
-          Number(split.getPropertyValue('--eterx-side-pane-expansion')) > 0) return;
+        if (state.expanded) return;
         event.preventDefault();
         event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
         const width = workspace.offsetWidth;
         const scale = workspace.getBoundingClientRect().width / width || 1;
-        drag.current = { pointerId: event.pointerId, start: event.clientX, width, scale, next: width, moved: false, frame: 0 };
+        drag.current = { pointerId: event.pointerId, start: event.clientX, width, parentWidth: parent.clientWidth, scale, next: width, moved: false, frame: 0 };
         workspace.dataset.workspaceResizing = 'true';
       }}
       onPointerMove={event => {
         const movement = drag.current;
-        const parentWidth = panel.current?.parentElement?.clientWidth;
-        if (!movement || movement.pointerId !== event.pointerId || !parentWidth) return;
+        if (!movement || movement.pointerId !== event.pointerId || !movement.parentWidth) return;
+        const { parentWidth } = movement;
         const delta = (movement.start - event.clientX) / movement.scale;
         if (!movement.moved && Math.abs(delta) < 1) return;
         movement.moved = true;
@@ -308,7 +304,8 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
           movement.frame = 0;
           if (!panel.current) return;
           panel.current.parentElement?.style.setProperty('--eterx-side-pane-drag-width', `${movement.next}px`);
-          panel.current.dataset.closeReady = String(movement.next < Math.min(100, Math.min(260, parentWidth * .45) / 2));
+          const closeReady = String(movement.next < Math.min(100, Math.min(260, parentWidth * .45) / 2));
+          if (panel.current.dataset.closeReady !== closeReady) panel.current.dataset.closeReady = closeReady;
         });
       }}
       onPointerUp={event => {
@@ -321,7 +318,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
     <div className="eterx-workspace-toolbar" data-empty={!state.tabs.length}>
       
       <div ref={strip} className="eterx-workspace-tabs" role="tablist" aria-label="Workspace tabs">
-        {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); const title = resolveTabTitle(tab, chats); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${title}`} onClick={() => closeWorkspaceTab(owner, tab.id)}><X size={13} /></button></div>; })}
+        {state.tabs.map(tab => { const Icon = (tab.kind === 'changes' ? FileCodeCorner : workspaceChoices.find(choice => choice.kind === tab.kind)?.icon || FileCodeCorner); const title = resolveTabTitle(tab, chats); return <div key={tab.id} className={`eterx-workspace-tab ${state.activeId === tab.id ? 'is-active' : ''}`}><button role="tab" tabIndex={state.activeId === tab.id ? 0 : -1} aria-selected={state.activeId === tab.id} onClick={() => updateWorkspace(owner, { activeId: tab.id })} onKeyDown={event => { const index = state.tabs.indexOf(tab); if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? state.tabs.length - 1 : (index + (event.key === 'ArrowLeft' ? -1 : 1) + state.tabs.length) % state.tabs.length; updateWorkspace(owner, { activeId: state.tabs[next].id }); strip.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus(); } }}><>{tab.kind === 'browser' ? <WorkspaceSiteIcon url={tab.favicon} /> : tab.kind === 'files' ? <WorkspaceFileIcon path={tab.path} /> : <Icon size={15} />}</><span>{title}</span>{tab.kind === 'chat' && tab.chatId && runningChats.has(tab.chatId) && <Loader2 size={13} className="animate-spin" />}</button><button aria-label={`Close ${title}`} onClick={() => { if (state.tabs.length === 1 && panel.current?.contains(document.activeElement)) restoreTriggerFocus(); closeWorkspaceTab(owner, tab.id); }}><X size={13} /></button></div>; })}
       </div>
       {state.tabs.length > 0 && <div ref={menuRef} className="eterx-workspace-add">
         <button type="button" aria-label="Add workspace tab" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(open => !open)}><Plus size={18} /></button>
@@ -330,6 +327,7 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
         }} onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault();
+            event.stopPropagation();
             setMenu(false);
             menuRef.current?.querySelector('button')?.focus();
           } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -370,13 +368,14 @@ export function SideWorkspace({ owner, mainChatId, workspacePath, traceLogs, pla
             running={active.planChatId && active.planChatId !== owner ? runningChats.has(active.planChatId)
               : planRunning && Boolean(plan && (!active.plan || planViewKey(active.plan) === planViewKey(plan)))}
             logs={active.planChatId && active.planChatId !== owner ? chats.find(chat => chat.id === active.planChatId)?.traceLogs || [] : traceLogs} />
+        : active.kind === 'device' ? <Device key={owner} chat={owner} notice={lastDeviceNotice(owner)} />
         : active.kind === 'browser' ? <Browser key={active.id} owner={owner} tab={active} occluded={menu} onCapture={capture} />
         : active.kind === 'subagents' ? <WorkspaceSubAgents key={active.id} {...agentNavigation} onSelect={agentId => { agentNavigation.onSelect(agentId); if (state.expanded) updateWorkspace(owner, { expanded: false }); }} />
         : active.kind === 'chat' ? <SideChat key={active.id} owner={owner} tab={active} chats={chats} liveChatLedger={liveChatLedger} mainChatId={mainChatId} runningChats={runningChats} historyStatus={historyStatus} retryHistory={retryHistory} actions={actions} /> : null}
-      {state.tabs.filter(tab => tab.kind === 'files' || tab.kind === 'review' || tab.kind === 'changes' || tab.kind === 'git').map(tab => <div key={tab.id} className="eterx-workspace-retained-panel" hidden={tab.id !== state.activeId}>
+      {state.tabs.filter(tab => tab.kind === 'files' || tab.kind === 'review' || tab.kind === 'changes' || tab.kind === 'git').map(tab => <RetainedWorkspacePanel key={tab.id} active={tab.id === state.activeId}>
         {tab.kind === 'git' ? <Git development={development} owner={owner} chatId={mainChatId} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} /> : tab.kind === 'changes' ? <WorkspaceTurnChanges key={tab.changes?.id || tab.id} owner={owner} tab={tab} isActive={tab.id === state.activeId} /> : tab.kind === 'files' ? <Files owner={owner} tab={tab} isActive={tab.id === state.activeId} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />
-          : <Review owner={owner} tab={tab} isActive={tab.id === state.activeId} files={reviewFiles} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />}
-      </div>)}
+          : <Review owner={owner} tab={tab} isActive={tab.id === state.activeId} traceLogs={traceLogs} workspacePath={workspacePath} roots={folderState.roots} rootsLoading={folderState.loading} rootError={folderState.error} onAddFolder={addFolder} onOpenFile={openFile} />}
+      </RetainedWorkspacePanel>)}
       </WorkspacePaneVisibleContext.Provider>
     </div>
   </aside>;

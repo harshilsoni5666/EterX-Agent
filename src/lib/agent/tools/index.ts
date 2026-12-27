@@ -17,6 +17,7 @@ import { PREVIEW_TOOLS } from './core/preview_tools';
 import { askUserTool } from './core/ask_user';
 import { checkpointTool } from './core/checkpoint';
 import { computerTool } from './core/computer';
+import { deviceTool } from './core/device';
 import { screenAgentTool } from './core/screen_agent';
 import { waitTimerTool } from './core/wait_timer';
 import { agentCommTool } from './core/agent_comm';
@@ -81,6 +82,7 @@ const BUILTIN_TOOLS = [
   taskDecomposerTool,
   spawnSubAgentTool,
   ...PREVIEW_TOOLS,
+  deviceTool,
   askUserTool,
   checkpointTool,
   waitTimerTool,

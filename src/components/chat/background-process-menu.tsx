@@ -26,7 +26,7 @@ export function BackgroundProcessMenu({ chatId, onOpen, onMouseEnter }: { chatId
     let busy = false;
     let failures = 0;
     let polls = 0;
-    let previous = JSON.stringify(cached);
+    let refreshQueued = false;
     const refresh = async () => {
       if (busy || controller.signal.aborted || !isAppVisible()) return;
       clearTimeout(timer);
@@ -36,8 +36,7 @@ export function BackgroundProcessMenu({ chatId, onOpen, onMouseEnter }: { chatId
         const result = await listManagedTerminals(chatId, controller.signal);
         if (controller.signal.aborted) return;
         active = result.some(task => task.status === 'running');
-        const signature = JSON.stringify(result);
-        if (signature !== previous) { previous = signature; setTasks(result); }
+        setTasks(result);
         setLoaded(true); setError(''); failures = 0;
       } catch (e) {
         if (!controller.signal.aborted) {
@@ -50,13 +49,16 @@ export function BackgroundProcessMenu({ chatId, onOpen, onMouseEnter }: { chatId
         polls++;
         if (!controller.signal.aborted && isAppVisible()) {
           const delay = failures ? Math.min(30_000, 4000 * failures) : active || polls < 3 ? 2500 : 10_000;
-          timer = setTimeout(refresh, delay);
+          timer = setTimeout(refresh, refreshQueued ? 0 : delay);
+          refreshQueued = false;
         }
       }
     };
     void refresh();
     const changed = (event: Event) => {
-      if ((event as CustomEvent).detail?.chatId === chatId) void refresh();
+      if ((event as CustomEvent).detail?.chatId !== chatId) return;
+      if (busy) refreshQueued = true;
+      else void refresh();
     };
     const visibility = () => { clearTimeout(timer); if (isAppVisible()) void refresh(); };
     window.addEventListener('eterx-terminal-task-changed', changed);
@@ -94,7 +96,8 @@ export function BackgroundProcessMenu({ chatId, onOpen, onMouseEnter }: { chatId
             event.stopPropagation(); setActionError(''); setStopping(ids => [...ids, task.id]);
             try {
               const result = await stopManagedTerminal(chatId, task.id);
-              setTasks(items => items.map(item => item.id === task.id ? { ...item, ...result, id: task.id } : item));
+              setTasks(items => items.map(item => item.id === task.id
+                ? { ...item, status: result.status, completedAt: result.completedAt, exitCode: result.exitCode } : item));
             } catch (e) { setActionError(e instanceof Error ? e.message : 'Could not stop process.'); }
             finally { setStopping(ids => ids.filter(id => id !== task.id)); }
           }}><Square className="h-3.5 w-3.5" /></button>}

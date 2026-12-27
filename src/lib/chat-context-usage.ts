@@ -65,7 +65,7 @@ export function readChatContextUsage({ logs, chatId, draft = '', selectedModel, 
   const discoveredMaximum = normalizeContextWindow(readPreference('eterx_model_context_windows')[modelEntryKey(provider, modelId)]);
   const measuredMaximum = modelMatches ? normalizeContextWindow(latestUsage?.modelContextWindow) : 0;
   const currentTurn = running && contextTraceMatchesBoundary(latestUsage, logs.findLast(isContextTurnBoundary), activeRunId);
-  const modelMaximum = (currentTurn ? measuredMaximum || discoveredMaximum : discoveredMaximum || measuredMaximum)
+  const modelMaximum = (currentTurn || latestUsage?.nativeWindowMeasured ? measuredMaximum || discoveredMaximum : discoveredMaximum || measuredMaximum)
     || resolveModelContextWindow(provider, modelId);
   const savedSettings = readPreference('eterx_settings');
   const override = readPreference('eterx_chat_context_window_overrides')[chatId || ''];

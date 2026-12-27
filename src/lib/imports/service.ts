@@ -3,10 +3,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { getEterxDataDir, getEterxWorkspaceDir } from '../agent/storage-paths';
-import { loadChatSnapshot, updateImportedChats } from '../chat-store';
+import { getChatStoreFileRevision, loadChatById, openChatHistory, updateImportedChats, withImportedChatHistory } from '../chat-store';
 import { visibleUserRequest } from '../chat-user-payload';
 import { IMPORT_PRESENTATION_VERSION, mergeImportedAttachments, normalizeImportedTraces } from './presentation';
 import { retainImportedMedia } from './media';
+import type { ImportMonitor } from './types';
 import { expandImportedActions } from './source-actions';
 import { restoreImportedDiffContext, restoreProjectDiffContext } from './diff-context';
 import { getMcpServerRecord, saveMcpServerRecord, type McpServerRecord } from '../connectors/store';
@@ -44,6 +45,8 @@ interface ImportRuntime {
   activeJob?: string;
   lastAutoAttempt: number;
   repairAttempted?: Set<string>;
+  repairSignature?: string;
+  monitor?: { signature: string; state: Pick<ImportState, 'autoSync' | 'sources'> };
 }
 const shared = globalThis as typeof globalThis & { __eterxImports?: ImportRuntime };
 const runtime: ImportRuntime = shared.__eterxImports ||= { jobs: new Map(), previews: new Map(), queue: Promise.resolve(), lastAutoAttempt: 0 };
@@ -100,6 +103,7 @@ async function writeState(state: ImportState) {
     if (valid) await atomicWrite(`${statePath()}.backup`, previous);
   }
   await atomicWrite(statePath(), JSON.stringify(state));
+  runtime.monitor = undefined;
 }
 function exclusive<T>(operation: () => Promise<T>): Promise<T> {
   const next = runtime.queue.catch(() => undefined).then(operation);
@@ -141,6 +145,53 @@ function startJob(provider: ImportProvider, kind: ImportJob['kind'], work: (job:
 }
 export const getImportJob = (id: string) => { prune(); return runtime.jobs.get(id) || null; };
 
+// Background windows need only source schedules and recent receipts. Avoid
+// retaining per-message hashes, listing import roots or building a preview.
+async function monitorState(): Promise<Pick<ImportState, 'autoSync' | 'sources'>> {
+  const file = statePath();
+  const signatureFor = async (target: string) => {
+    try {
+      const info = await fs.stat(target);
+      return [target, info.dev, info.ino, info.size, info.ctimeMs, info.mtimeMs].join('|');
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const signature = await signatureFor(file) ?? await signatureFor(`${file}.backup`);
+  if (!signature) return { autoSync: false, sources: {} };
+  if (runtime.monitor?.signature === signature) return runtime.monitor.state;
+  const { autoSync, sources } = await readImportState();
+  const state = { autoSync, sources };
+  runtime.monitor = { signature, state };
+  return state;
+}
+
+function nextSyncSource(state: Pick<ImportState, 'autoSync' | 'sources'>, provider?: ImportProvider, automatic = false) {
+  const now = Date.now();
+  if (automatic && (runtime.previews.size || !state.autoSync || now - runtime.lastAutoAttempt < 10_000)) return;
+  return Object.values(state.sources).filter((value): value is ImportSourceState => Boolean(value))
+    .filter(value => !value.uploaded && (!provider || value.provider === provider) && (!automatic || value.enabled))
+    .sort((a, b) => (a.lastSyncAt || 0) - (b.lastSyncAt || 0))
+    .find(value => !automatic || now - (value.lastSyncAt || 0) >= 30_000);
+}
+
+export async function monitorImports(since: number): Promise<ImportMonitor> {
+  prune();
+  const state = await monitorState();
+  await repairPreviousImport(state);
+  const job = runtime.activeJob ? runtime.jobs.get(runtime.activeJob) : undefined;
+  const reports: ImportReport[] = [];
+  for (const source of Object.values(state.sources)) {
+    if (source?.lastReport && source.lastReport.completedAt >= since) reports.push(source.lastReport);
+  }
+  return {
+    syncDue: !job && Boolean(nextSyncSource(state, undefined, true)),
+    activeJob: job?.kind === 'scan' ? undefined : job,
+    reports,
+  };
+}
+
 export async function getImportStatus(): Promise<ImportStatus> {
   prune();
   const state = await readImportState();
@@ -151,12 +202,24 @@ export async function getImportStatus(): Promise<ImportStatus> {
 
 /** Upgrade already imported history after adapter changes. Only conversations
  * already present are repaired; saved selections and sync preferences stay put. */
-async function repairPreviousImport(state: ImportState) {
+async function repairPreviousImport(state: Pick<ImportState, 'sources'>) {
   if (runtime.activeJob || !Object.keys(state.sources).length) return;
   runtime.repairAttempted ||= new Set();
-  const snapshot = await loadChatSnapshot();
-  const oldChats = (snapshot.chats as any[]).filter(chat => chat.importOrigin && chat.importPresentationVersion !== IMPORT_PRESENTATION_VERSION);
+  const { signature } = await getChatStoreFileRevision();
+  if (runtime.repairSignature === signature) return;
+  const history = await openChatHistory(undefined, { summary: true, sidebar: true });
+  const oldChats: any[] = [];
+  try {
+    for (const chat of history.chats) {
+      if (chat.importOrigin && chat.importPresentationVersion !== IMPORT_PRESENTATION_VERSION) {
+        oldChats.push({ id: chat.id, importOrigin: chat.importOrigin });
+      }
+    }
+  } finally {
+    history.close();
+  }
   const provider = oldChats.find(chat => !runtime.repairAttempted!.has(`${chat.importOrigin.provider}:${IMPORT_PRESENTATION_VERSION}`))?.importOrigin.provider as ImportProvider | undefined;
+  if (!provider) runtime.repairSignature = signature;
   if (!provider || runtime.activeJob) return;
   runtime.repairAttempted.add(`${provider}:${IMPORT_PRESENTATION_VERSION}`);
   startJob(provider, 'import', async job => {
@@ -179,13 +242,15 @@ async function repairPreviousImport(state: ImportState) {
     for (const chat of selectedChats) {
       const item = sourceItems.get(chat.id);
       workspaceRoots.set(chat.id, await resolveWorkspace(item?.workspace || chat.importOrigin?.sourceWorkspace));
-      const sourceLogs = item ? traceLogs(item, provider) : restoreImportedDiffContext(normalizeImportedTraces(expandImportedActions(chat.traceLogs || [])).filter(log => log.importedFrom));
+      const stored = item ? null : await loadChatById(chat.id) as { traceLogs?: any[] } | null;
+      if (!item && !stored) continue;
+      const sourceLogs = item ? traceLogs(item, provider) : restoreImportedDiffContext(normalizeImportedTraces(expandImportedActions(stored?.traceLogs || [])).filter(log => log.importedFrom));
       for (const log of sourceLogs) log.importRevision = Date.now();
       prepared.set(chat.id, await retainImportedMedia(chat.id, sourceLogs, report.warnings));
       job.processed++;
     }
     job.phase = 'Restoring file positions and project context';
-    restoreProjectDiffContext(prepared, snapshot.chats as any[]);
+    await withImportedChatHistory(existing => restoreProjectDiffContext(prepared, existing));
     const latestState = await readImportState();
     const saved = await updateImportedChats(current => {
       let changed = false;
@@ -214,7 +279,7 @@ async function repairPreviousImport(state: ImportState) {
           importOrigin: withImportOriginSourceSettings({ ...chat.importOrigin, syncedAt: Date.now() }, original) };
       });
       return changed ? chats : current;
-    });
+    }, { ids: [...prepared.keys()] });
     report.savedAt = saved.savedAt; report.completedAt = Date.now();
     if (latestState.sources[provider]) latestState.sources[provider]!.lastReport = report;
     await writeState(latestState);
@@ -389,7 +454,7 @@ async function commitDiscovery(discovery: Discovery, selection: ImportSelection,
     preparedChats.set(item.id, await retainImportedMedia(`import-${item.id}`, traceLogs(item, provider), report.warnings));
   }
   const projectHistories = new Map([...preparedChats].map(([id, logs]) => [`import-${id}`, logs]));
-  restoreProjectDiffContext(projectHistories, (await loadChatSnapshot()).chats as any[]);
+  if (projectHistories.size) await withImportedChatHistory(existing => restoreProjectDiffContext(projectHistories, existing));
   for (const [id, logs] of projectHistories) preparedChats.set(id.replace(/^import-/, ''), logs);
   job.phase = 'Saving conversations';
   const snapshot = await updateImportedChats(current => {
@@ -471,6 +536,9 @@ async function commitDiscovery(discovery: Discovery, selection: ImportSelection,
       changed = true;
     }
     return changed ? [...byId.values()] : current;
+  }, {
+    ids: chatItems.map(item => `import-${item.id}`),
+    metadataOnly: new Set(chatItems.filter(item => !preparedChats.has(item.id)).map(item => `import-${item.id}`)),
   });
   report.savedAt = snapshot.savedAt;
   // Journal chat receipts immediately: a setup failure can be retried safely.
@@ -525,12 +593,7 @@ export async function syncImports(provider?: ImportProvider, automatic = false):
   if (active?.status === 'running') return active;
   const state = await readImportState();
   prune();
-  if (automatic && runtime.previews.size > 0) return null;
-  if (automatic && (!state.autoSync || Date.now() - runtime.lastAutoAttempt < 10_000)) return null;
-  const source = Object.values(state.sources).filter((value): value is ImportSourceState => Boolean(value))
-    .filter(value => !value.uploaded && (!provider || value.provider === provider) && (!automatic || value.enabled))
-    .sort((a, b) => (a.lastSyncAt || 0) - (b.lastSyncAt || 0))
-    .find(value => !automatic || Date.now() - (value.lastSyncAt || 0) >= 30_000);
+  const source = nextSyncSource(state, provider, automatic);
   if (!source) return null;
   runtime.lastAutoAttempt = Date.now();
   return startJob(source.provider, 'sync', async job => {

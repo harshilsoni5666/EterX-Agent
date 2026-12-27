@@ -12,9 +12,15 @@ import {
 import { cuaDriverProvider, getCuaDriverStatus } from '../../computer/cua-driver';
 import { enforceToolCapability } from '../security/tool_policy';
 import { formatUnknownError } from '../../error-format';
+import { canDelegateDesktop, getComputerControl, usesLiveComputer, usesNativeScreenshots } from '../../builtin-agent-tool-policy';
+import { parseDesktopModel } from '../../../computer-control';
+import { nativeScreenshotSchema, nativeScreenDescription } from '../../computer/native-screenshots';
 
 async function executePortableComputerAction(action: string, input: any, ctx: any, chatId?: string) {
   const { screenAgentTool } = await import('./screen_agent');
+  if (usesNativeScreenshots()) {
+    return screenAgentTool.execute({ ...input, action, chatId }, ctx);
+  }
   const acceptsAppText = ['find_app', 'connect', 'launch_app', 'focus_app', 'see_window', 'get_controls'].includes(action);
   const appName = String(input.app || (acceptsAppText ? input.text : '') || '').trim();
   const invoke = (screenAction: string, extra: Record<string, any> = {}) => (
@@ -115,7 +121,7 @@ async function executePortableComputerAction(action: string, input: any, ctx: an
   return { ...(await invoke(mapped)), action };
 }
 
-export const computerTool: ToolDefinition = {
+const screenshotComputer = {
   name: 'computer',
   modelDescription: 'Select a native application on Windows, macOS or Linux. For websites or localhost use preview_open. Use connect with app to open or reuse its window, or list_apps then see_window with pid and window_id. Inspect the screenshot after each action. Only use open_external_url when the user explicitly asks for the system browser. End with session_stop.',
   description: `Select and inspect native apps on Windows, macOS and Linux. Use preview_open for websites, links, localhost and web app testing.
@@ -426,5 +432,72 @@ Desktop and browser access are separate settings. Use screen_agent for detailed 
       const error = formatUnknownError(e, 'The computer action failed.', 700);
       return { success: false, action, result: error, error };
     }
+  },
+} satisfies ToolDefinition;
+
+const liveSchema = z.object({
+  action: z.enum(['live_task']),
+  goal: z.string().trim().min(1).max(2000).describe('One authorized native desktop task, constraints and visible success criteria. Exclude secrets.'),
+});
+const handoffSchema = liveSchema.extend({
+  return_image: z.boolean().optional().describe('For live_task with visual input only. Request the last image sent to the desktop model for verification after success.'),
+});
+const liveDescription = 'Delegate a native desktop goal to EterX Computer Use via live_task. The configured model operates the primary display after approval. Wait for its result. You retain responsibility for the rest of the task. Never use this for websites, code edits or commands.';
+const automaticSchema = screenshotComputer.inputSchema.extend({
+  action: z.enum([...screenshotComputer.inputSchema.shape.action.options, 'live_task']),
+  goal: liveSchema.shape.goal.optional(),
+  return_image: handoffSchema.shape.return_image,
+});
+const nativeAutomaticSchema = nativeScreenshotSchema.extend({
+  action: z.enum([...nativeScreenshotSchema.shape.action.options, 'live_task']),
+  goal: liveSchema.shape.goal.optional(),
+  return_image: handoffSchema.shape.return_image,
+});
+const automaticDescription = 'Choose per task. Use live_task with a goal for multi-step desktop interaction, changing screens, or if you cannot see images. For precise checks inspect screenshots yourself. ';
+function description(compact = false) {
+  const kind = parseDesktopModel(getComputerControl().liveModel)?.kind;
+  const delivery = kind === 'text' ? 'The desktop model sees only OCR text and label positions. Do not request return_image or rely on icons. '
+    : kind === 'video' ? 'The desktop model receives live video frames. '
+    : 'The desktop model receives screenshots after each step. ';
+  if (usesLiveComputer()) return liveDescription + ' ' + delivery;
+  const direct = usesNativeScreenshots() ? nativeScreenDescription
+    : compact ? screenshotComputer.modelDescription : screenshotComputer.description;
+  return (canDelegateDesktop() ? automaticDescription + delivery : '') + direct;
+}
+
+// Resolve the declaration at request time. A settings change must affect the
+// next model turn without rebuilding the registry or restarting the desktop.
+export const computerTool: ToolDefinition = {
+  ...screenshotComputer,
+  get inputSchema() {
+    if (usesLiveComputer()) return liveSchema;
+    if (usesNativeScreenshots()) return canDelegateDesktop() ? nativeAutomaticSchema : nativeScreenshotSchema;
+    return canDelegateDesktop() ? automaticSchema : screenshotComputer.inputSchema;
+  },
+  get description() { return description(); },
+  get modelDescription() { return description(true); },
+  async execute(input: any, context: any) {
+    if (input.action !== 'live_task' && (!usesLiveComputer() || input.action === 'session_stop')) {
+      const { return_image: _returnImage, goal: _goal, ...direct } = input;
+      return screenshotComputer.execute(direct, context);
+    }
+    const parsed = handoffSchema.safeParse(input);
+    if (!parsed.success || !canDelegateDesktop()) {
+      return { success: false, action: input.action, error: 'Computer Use mode changed. Check the desktop tool declaration before continuing.' };
+    }
+    const { runComputerTask } = await import('../../computer/computer-task');
+    const task = await runComputerTask({ source: 'agent', context, goal: parsed.data.goal,
+      signal: context?.abortSignal, returnImage: parsed.data.return_image });
+    const { success, message, model, steps, frames } = task;
+    const next = 'next' in task ? task.next : undefined;
+    const desktopSession = next
+      ? await (await import('../../computer/desktop-session')).desktopSessionStatus(context)
+      : { active: false };
+    // Keep pixels in the existing native image path, outside text and traces.
+    return { success, action: 'live_task', provider: 'EterX Computer Use',
+      result: { message, model, steps, frames, next },
+      ...('vision' in task && task.vision ? { vision: task.vision } : {}),
+      ...(!success ? { error: [message, next].filter(Boolean).join(' ') } : {}),
+      desktopSession };
   },
 };

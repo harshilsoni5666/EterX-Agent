@@ -1,9 +1,36 @@
 export type DictationPhase = 'idle' | 'starting' | 'listening' | 'finishing';
+export type MicrophoneIssue = 'denied' | 'restricted' | 'missing' | 'selected' | 'busy' | 'disconnected' | 'silent';
+
+class MicrophoneError extends Error {
+  constructor(readonly issue: MicrophoneIssue, message: string) { super(message); }
+}
+
+export function requireMicrophonePermission(status?: string) {
+  if (status === 'denied' || status === 'restricted') {
+    throw new MicrophoneError(status, 'Allow EterX to use the microphone in system settings.');
+  }
+}
+
+export function microphoneIssue(error: unknown): MicrophoneIssue | undefined {
+  if (error instanceof MicrophoneError) return error.issue;
+  // Media errors can cross a preload boundary and lose their DOM prototype.
+  if (!error || typeof error !== 'object' || !('name' in error)) return;
+  switch (error.name) {
+    case 'NotAllowedError':
+    case 'PermissionDeniedError':
+    case 'SecurityError': return 'denied';
+    case 'NotFoundError': return 'missing';
+    case 'OverconstrainedError': return 'selected';
+    case 'NotReadableError':
+    case 'TrackStartError':
+    case 'AbortError': return 'busy';
+  }
+}
 
 // Leave time for the desktop engine's five-minute drain and its final IPC event.
 export const DICTATION_FINISH_TIMEOUT_MS = 315_000;
 
-const DICTATION_PROCESSOR_URL = '/audio/dictation-processor.js';
+const DICTATION_PROCESSOR_URL = '/audio/dictation-processor.js?v=2';
 const FLUSH_TIMEOUT_MS = 500;
 
 export function microphoneConstraints(deviceId?: string, extra: MediaTrackConstraints = {}): MediaTrackConstraints {
@@ -17,14 +44,21 @@ export function microphoneConstraints(deviceId?: string, extra: MediaTrackConstr
   };
 }
 
-export async function captureMicrophone(deviceId?: string, extra: MediaTrackConstraints = {}): Promise<MediaStream> {
+export async function captureMicrophone(deviceId?: string, extra: MediaTrackConstraints = {}, signal?: AbortSignal): Promise<MediaStream> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone capture is unavailable in this app session.');
   const open = async () => {
+    signal?.throwIfAborted();
     try {
-      return await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(deviceId, extra) });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: microphoneConstraints(deviceId, extra) });
+      // getUserMedia can resolve well after a permission prompt was cancelled.
+      if (signal?.aborted) {
+        stream.getTracks().forEach(track => track.stop());
+        signal.throwIfAborted();
+      }
+      return stream;
     } catch (error) {
       if (deviceId && deviceId !== 'default' && error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name)) {
-        throw new Error('The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → Voice.');
+        throw new MicrophoneError('selected', 'The selected microphone is unavailable. Reconnect it or choose another microphone in Settings → Voice.');
       }
       throw error;
     }
@@ -34,7 +68,7 @@ export async function captureMicrophone(deviceId?: string, extra: MediaTrackCons
   } catch (error) {
     const api = (window as Window & { electronAPI?: { platform?: string; restartVoiceAudioService?: () => Promise<boolean> } }).electronAPI;
     if (
-      error instanceof DOMException
+      !signal?.aborted && error instanceof DOMException
       && ['NotFoundError', 'NotReadableError'].includes(error.name)
       && api?.platform === 'linux'
       && await api.restartVoiceAudioService?.().catch(() => false)
@@ -47,11 +81,12 @@ export async function captureMicrophone(deviceId?: string, extra: MediaTrackCons
 
 // Resume during the click, before waiting for permission or model loading.
 export function createDictationCapture(
-  onAudio: (pcm: ArrayBuffer, revision: number) => void,
+  onAudio: (pcm: ArrayBuffer, revision: number, rms: number) => void,
   onEnded: () => void,
   onError: (message: string) => void,
 ) {
   const context = new AudioContext({ latencyHint: 'interactive' });
+  const controller = new AbortController();
   let stopped = false;
   let revision = 0;
   let stream: MediaStream | null = null;
@@ -66,9 +101,14 @@ export function createDictationCapture(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    controller.abort();
     completeFlush?.();
     stream?.getTracks().forEach(track => track.stop());
     source?.disconnect();
+    if (processor) {
+      processor.onprocessorerror = null;
+      processor.port.onmessage = null;
+    }
     processor?.disconnect();
     processor?.port.close();
     if (context.state !== 'closed') void context.close().catch(() => {});
@@ -100,13 +140,13 @@ export function createDictationCapture(
     },
     async start(deviceId?: string) {
       if (stopped) return false;
-      stream = await captureMicrophone(deviceId);
+      stream = await captureMicrophone(deviceId, {}, controller.signal);
       if (stopped) {
         stream.getTracks().forEach(track => track.stop());
         return false;
       }
       const tracks = stream.getAudioTracks();
-      if (!tracks.some(track => track.readyState === 'live')) throw new Error('The microphone disconnected. Reconnect it and try again.');
+      if (!tracks.some(track => track.readyState === 'live')) throw new MicrophoneError('disconnected', 'The microphone disconnected. Reconnect it and try again.');
       tracks.forEach(track => track.addEventListener('ended', () => { if (!stopped) onEnded(); }, { once: true }));
       if (context.state === 'suspended') await context.resume();
       if (stopped) {
@@ -126,7 +166,7 @@ export function createDictationCapture(
       processor.port.onmessage = ({ data }) => {
         if (stopped) return;
         if (data.type === 'flushed') completeFlush?.();
-        else if (data.revision === revision) onAudio(data.pcm, data.revision);
+        else if (data.type === 'audio' && data.revision === revision) onAudio(data.pcm, data.revision, data.rms);
       };
       source.connect(processor);
       // The worklet emits silence to the output and sends the captured PCM over its port.

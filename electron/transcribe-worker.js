@@ -47,7 +47,8 @@ port.on('message', ({ data }) => {
         port.postMessage({ id: data.id });
       } else if (data.type === 'decode') {
         if (!session) throw new Error('The local speech model is not loaded.');
-        const pcm = Float32Array.from(data.samples, sample => sample / 32768);
+        const pcm = new Float32Array(data.samples.length);
+        for (let i = 0; i < pcm.length; i++) pcm[i] = data.samples[i] / 32768;
         const result = await session.run(pcm, {
           language: data.language === 'auto' ? undefined : data.language,
           timestamps: 'none',

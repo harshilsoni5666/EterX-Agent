@@ -13,6 +13,38 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
   let stage = '', error = '', online = false;
   let writes = Promise.resolve();
   const file = () => path.join(app.getPath('userData'), 'remote-access.bin');
+  const machineIdFile = () => path.join(app.getPath('userData'), 'remote-machine-id');
+  const isUuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value.trim());
+  async function getOrCreateMachineId(preferredId) {
+    if (isUuid(preferredId)) {
+      const clean = preferredId.trim().toLowerCase();
+      await fs.writeFile(machineIdFile(), clean, { mode: 0o600 }).catch(() => {});
+      return clean;
+    }
+    const existing = await fs.readFile(machineIdFile(), 'utf8').catch(() => '');
+    if (isUuid(existing)) return existing.trim().toLowerCase();
+    const generated = randomUUID();
+    await fs.writeFile(machineIdFile(), generated, { mode: 0o600 }).catch(() => {});
+    return generated;
+  }
+  function dedupeDevices(devices) {
+    if (!Array.isArray(devices)) return [];
+    const byConnectId = new Map();
+    const out = [];
+    for (const entry of devices) {
+      if (!entry || typeof entry !== 'object') continue;
+      const cid = typeof entry.connectDeviceId === 'string' ? entry.connectDeviceId.trim() : '';
+      if (!cid) {
+        out.push(entry);
+        continue;
+      }
+      const prev = byConnectId.get(cid);
+      const entryTs = Number(entry.lastSeen || entry.pairedAt || 0);
+      const prevTs = Number(prev?.lastSeen || prev?.pairedAt || 0);
+      if (!prev || entryTs >= prevTs) byConnectId.set(cid, entry);
+    }
+    return [...out, ...byConnectId.values()];
+  }
   const progress = label => { stage = label; };
   async function secure() {
     if (!await safeStorage.isAsyncEncryptionAvailable() ||
@@ -27,6 +59,12 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
         await secure();
         const { result } = await safeStorage.decryptStringAsync(raw);
         config = JSON.parse(result);
+        if (config) {
+          config.id = await getOrCreateMachineId(config.id);
+          if (Array.isArray(config.devices)) {
+            config.devices = dedupeDevices(config.devices);
+          }
+        }
       }
     })().catch(e => { loading = null; throw e; });
     await loading;
@@ -232,7 +270,7 @@ module.exports = function registerRemoteAccess({ getWindow, getSession, channels
       return { ...status(), zones: zones.map(({ id, name }) => ({ id, name })) };
     }
     if (action === 'enable' && !config) {
-      const base = { id: randomUUID(), devices: [] };
+      const base = { id: await getOrCreateMachineId(), devices: [] };
       if (input.method === 'eterx-connect') {
         return operation(async () => {
           await secure();

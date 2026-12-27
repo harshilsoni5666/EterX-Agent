@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { operateBotRoutine } from '../../telegram-bot-routines';
 import { z } from 'zod';
 import { ToolDefinition } from '../../schemas';
-import { loadChatById } from '../../../chat-store';
+import { loadChatMetadataById } from '../../../chat-store';
 import { MAX_SCHEDULED_TASKS, mutateScheduledTasks, loadScheduledTaskSnapshot } from '../../../scheduled-task-store';
 import { cancelScheduledTask, isValidScheduledRecurrence, normalizeScheduledTask, pauseScheduledTask, queueScheduledTaskRunNow, rescheduleTask, resumeScheduledTask, SCHEDULED_TASK_MODES, type ScheduledTaskRecord } from '../../../scheduled-tasks';
 import { isModelProvider, modelEntryKey, parseModelEntryKey } from '../../model-selector-store';
@@ -98,7 +98,7 @@ Operations: list, get, create, update, rename, run_now, pause, resume, cancel, d
         chatId = chatId.trim();
         if (!chatId || isAgentBuilderChatId(chatId)) return { success: false, message: 'Choose an existing conversation as the destination.' };
         if (chatId !== originChatId) {
-          const chat = await loadChatById(chatId) as typeof destination | null;
+          const chat = await loadChatMetadataById(chatId) as typeof destination | null;
           if (!chat) return { success: false, message: 'The destination conversation is unavailable.' };
           destination = { workspacePath: chat.workspacePath ?? null, runLocation: chat.runLocation, importFolder: chat.importFolder };
         }

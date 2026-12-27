@@ -62,6 +62,12 @@ export function runWithToolApprovals<T>(run: RunScope, execute: () => T): T {
   return scope.run({ ...run, decisions: new Map() }, execute);
 }
 
+/** Use the authenticated run owner, never a model-supplied chat identifier. */
+export function currentToolChat() {
+  const current = scope.getStore();
+  return current?.sessionId ? current.chatId : undefined;
+}
+
 function needsPathReview(relative: string): boolean {
   return path.isAbsolute(relative) || relative.split(path.sep).some(part => part.startsWith('.') || /[:\u0000-\u001f]/.test(part) ||
     /^(?:credentials?|secrets?|passwd|id_(?:rsa|ed25519))(?:\.|$)|\.(?:pem|key|pfx|p12)$/i.test(part) ||

@@ -30,7 +30,25 @@ function formatPlanLabel(raw) {
   if (typeof raw !== 'string') return undefined;
   const clean = raw.trim().toLowerCase();
   if (!clean) return undefined;
-  return clean.charAt(0).toUpperCase() + clean.slice(1);
+  switch (clean) {
+    case 'free': return 'Free';
+    case 'go': return 'Go';
+    case 'plus': return 'Plus';
+    case 'pro': return 'Pro 200';
+    case 'prolite': return 'Pro 100';
+    case 'promax': return 'Pro 500';
+    case 'team': return 'Team';
+    case 'business':
+    case 'self_serve_business_usage_based': return 'Business';
+    case 'enterprise':
+    case 'ent26':
+    case 'enterprise_cbp_usage_based': return 'Enterprise';
+    case 'edu': return 'Edu';
+    case 'edu_plus': return 'Edu Plus';
+    case 'edu_pro': return 'Edu Pro';
+    case 'unknown': return 'ChatGPT Subscription';
+    default: return clean.charAt(0).toUpperCase() + clean.slice(1);
+  }
 }
 
 function usageWindowsFromHeaders(headers, nowMs = Date.now()) {
@@ -106,14 +124,28 @@ function resetAtFromError(payload, nowMs = Date.now()) {
 function usageFromError(payload) {
   const code = payload?.response?.error?.code
     ?? payload?.error?.code ?? payload?.detail?.code ?? payload?.code
-    ?? payload?.error;
+    ?? (typeof payload?.error === 'string' ? payload.error : undefined);
   switch (code) {
-    case 'subscription_sharing_usage_limit_exceeded': return 'plan-limit';
+    case 'subscription_sharing_usage_limit_exceeded':
+    case 'subscription_sharing_workplace_individual_usage_limit_exceeded':
+      return 'plan-limit';
     case 'subscription_sharing_usage_unavailable':
-    case 'subscription_sharing_user_unavailable': return 'unavailable';
+    case 'subscription_sharing_user_unavailable':
+    case 'subscription_sharing_v2_user_unavailable':
+      return 'unavailable';
     case 'subscription_sharing_user_not_eligible':
-    case 'subscription_sharing_v2_user_not_eligible': return 'ineligible';
-    default: return null;
+    case 'subscription_sharing_v2_user_not_eligible':
+    case 'subscription_sharing_v2_client_not_enabled':
+    case 'subscription_sharing_v2_route_not_supported':
+    case 'subscription_sharing_route_not_supported':
+    case 'chatpass_v2_scope_not_authorized':
+    case 'chatpass_v2_invalid_authorization_context':
+      return 'ineligible';
+    default: {
+      const msg = String(payload?.response?.error?.message ?? payload?.error?.message ?? payload?.detail?.message ?? '');
+      if (/has reached their Subscription Sharing usage limit/i.test(msg)) return 'plan-limit';
+      return null;
+    }
   }
 }
 
@@ -167,6 +199,19 @@ function observeEvents(report) {
       }
       done(null, chunk);
     },
+    flush(done) {
+      if (!reported && !discardFrame) {
+        buffer += decoder.end();
+        if (buffer.trim()) {
+          const outcome = usageFromEvent(buffer);
+          if (outcome?.status) {
+            reported = true;
+            report(outcome.status, outcome);
+          }
+        }
+      }
+      done();
+    },
   });
 }
 
@@ -202,4 +247,4 @@ function observeChatGptUsage(response, report) {
   return null;
 }
 
-module.exports = { observeChatGptUsage, usageWindowsFromHeaders };
+module.exports = { observeChatGptUsage, usageWindowsFromHeaders, formatPlanLabel };

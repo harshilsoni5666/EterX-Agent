@@ -3,6 +3,7 @@ import { AsyncResource } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { NativeConversation } from './conversation';
 
 type NativeMcpResult = {
   content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>;
@@ -18,7 +19,10 @@ export type NativeMcp = {
   url: string;
   authorization: string;
   toolNames: string[];
+  declarations: Pick<NativeMcpTool, 'name' | 'description' | 'inputSchema'>[];
   waitForToolsList(timeoutMs?: number): Promise<boolean>;
+  attach(tools: NativeMcpTool[], signal: AbortSignal): void;
+  detach(): void;
   dispose(): void;
 };
 
@@ -209,16 +213,12 @@ function buildDeferredProxyTools(
 
 /** A per-turn MCP endpoint for CLI providers. It is never exposed to the app's
  * public HTTP server and the provider receives only this turn's tool list. */
-export async function openNativeMcp(
-  tools: NativeMcpTool[],
-  signal: AbortSignal,
-  options?: NativeMcpOptions,
-): Promise<NativeMcp | undefined> {
-  if (!tools.length) return undefined;
-  signal.throwIfAborted();
-  const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
+function bindNativeTools(tools: NativeMcpTool[], signal: AbortSignal, options?: NativeMcpOptions) {
   // The incoming HTTP request does not own the chat's approval scope.
-  const execute = AsyncResource.bind((tool: NativeMcpTool, args: unknown) => tool.execute(args));
+  const execute = AsyncResource.bind((tool: NativeMcpTool, args: unknown) => {
+    signal.throwIfAborted();
+    return tool.execute(args);
+  });
   const exposedTools = options?.exposure === 'deferred-proxy'
     ? buildDeferredProxyTools(
         tools,
@@ -228,7 +228,26 @@ export async function openNativeMcp(
         options.autoDirectLimit,
       )
     : tools;
-  const index = new Map(exposedTools.map(tool => [tool.name, tool]));
+  return { index: new Map(exposedTools.map(tool => [tool.name, tool])), execute, signal };
+}
+
+export async function openNativeMcp(
+  tools: NativeMcpTool[],
+  turnSignal: AbortSignal,
+  options?: NativeMcpOptions,
+  conversation?: NativeConversation,
+): Promise<NativeMcp | undefined> {
+  if (!tools.length) return undefined;
+  turnSignal.throwIfAborted();
+  const session = conversation?.session;
+  if (session?.mcp) {
+    session.mcp.attach(tools, turnSignal);
+    return session.mcp;
+  }
+  const signal = conversation?.signal ?? turnSignal;
+  const authorization = 'Bearer ' + randomBytes(32).toString('base64url');
+  let binding: ReturnType<typeof bindNativeTools> | undefined = bindNativeTools(tools, turnSignal, options);
+  const declarations = Array.from(binding.index.values(), ({ name, description, inputSchema }) => ({ name, description, inputSchema }));
   let toolsListed = false;
   let resolveToolsList: (() => void) | undefined;
   const toolsListPromise = new Promise<void>(resolve => { resolveToolsList = resolve; });
@@ -238,6 +257,7 @@ export async function openNativeMcp(
     resolveToolsList?.();
   };
   const server = createServer(async (request, response) => {
+    const active = binding;
     function reply(status: number, body?: unknown) {
       if (response.destroyed) return;
       response.writeHead(status, { 'Cache-Control': 'no-store', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) });
@@ -247,7 +267,7 @@ export async function openNativeMcp(
       reply(404);
       return;
     }
-    if (signal.aborted || request.url !== '/mcp' || request.headers.authorization !== authorization || request.headers.origin) {
+    if (!active || signal.aborted || active.signal.aborted || request.url !== '/mcp' || request.headers.authorization !== authorization || request.headers.origin) {
       reply(403);
       return;
     }
@@ -260,6 +280,7 @@ export async function openNativeMcp(
         if (bytes > 4 * 1024 * 1024) { reply(413); return; }
         parts.push(chunk);
       }
+      if (active !== binding || active.signal.aborted) { reply(403); return; }
       const rpc = JSON.parse(Buffer.concat(parts).toString('utf8'));
       if (rpc?.jsonrpc !== '2.0' || typeof rpc.method !== 'string') { reply(400); return; }
       if (rpc.id === undefined && rpc.method.startsWith('notifications/')) { reply(202); return; }
@@ -271,14 +292,14 @@ export async function openNativeMcp(
         respond({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: 'eterx', version: '1.0.0' } });
       } else if (rpc.method === 'ping') respond({});
       else if (rpc.method === 'tools/list') {
-        respond({ tools: exposedTools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+        respond({ tools: declarations });
         markToolsListed();
       } else if (rpc.method === 'tools/call') {
-        const tool = index.get(rpc.params?.name);
+        const tool = active.index.get(rpc.params?.name);
         if (!tool) { reply(200, { jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Unknown EterX tool.' } }); return; }
         try {
           signal.throwIfAborted();
-          const result = await execute(tool, sanitizeToolArguments(tool, rpc.params?.arguments ?? {}));
+          const result = await active.execute(tool, sanitizeToolArguments(tool, rpc.params?.arguments ?? {}));
           respond(typeof result === 'string' ? { content: [{ type: 'text', text: result }] } : result);
         } catch (error) {
           const message = error instanceof Error && error.message ? error.message.slice(0, 400) : 'The EterX tool could not complete.';
@@ -319,7 +340,14 @@ export async function openNativeMcp(
       void toolsListPromise.then(() => done(true));
     });
   };
-  return { url: 'http://127.0.0.1:' + port + '/mcp', authorization, toolNames: [...index.keys()], waitForToolsList, dispose };
+  const bridge: NativeMcp = {
+    url: 'http://127.0.0.1:' + port + '/mcp', authorization,
+    toolNames: declarations.map(tool => tool.name), declarations, waitForToolsList, dispose,
+    attach(next, activeSignal) { binding = bindNativeTools(next, activeSignal, options); },
+    detach() { binding = undefined; },
+  };
+  if (session) session.mcp = bridge;
+  return bridge;
 }
 
 export const acpNativeMcp = (bridge: NativeMcp) =>

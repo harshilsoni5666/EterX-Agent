@@ -13,22 +13,23 @@ type Setting = {
 const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   general: [
     { title: 'Work mode', keywords: 'general everyday specialist autonomous proxy agent workflow', target: 'work-mode' },
+    { title: 'Send a prompt', section: 'Composer', keywords: 'chat composer enter return shift newline multiline send button keyboard down arrow shortcut' },
+    { title: 'Follow-up behavior', section: 'Composer', keywords: 'followup steer queue messages interrupt running send' },
+    { title: 'Code review', section: 'Composer', keywords: 'inline detached separate review chat' },
+    { title: 'Show thinking in container', section: 'Chat', keywords: 'thought reasoning details expandable card chat activity' },
     { title: 'Permissions', keywords: 'sandbox file access allow workspace network commands approvals' },
     { title: 'Default to full access', section: 'Permissions', keywords: 'always full access hide permission selector unrestricted file access network commands approvals' },
-    { title: 'Send a prompt', keywords: 'chat composer enter return shift newline multiline send button keyboard down arrow shortcut' },
-    { title: 'Continue active chats in background', keywords: 'keep running closed hidden minimized window tasks gateway' },
-    { title: 'Run scheduled chats in background', keywords: 'automation scheduled tasks recurring due wake gateway' },
-    { title: 'Start background companion at sign-in', keywords: 'launch at login startup boot open automatically gateway tray' },
-    { title: 'Default open destination', keywords: 'default editor open files folders workspace last used' },
-    { title: 'Scratch workspace retention', keywords: 'temporary project cleanup expiry expiration delete files days storage' },
-    { title: 'Integrated terminal shell', keywords: 'command line console powershell pwsh bash cmd zsh smart default' },
-    { title: 'Self-improvement', keywords: 'learning reflection learned guidance adaptation agent memory pause' },
-    { title: 'Synapse Graph', keywords: 'local graph memory context routing topic continuity file evidence' },
-    { title: 'Follow-up behavior', keywords: 'followup steer queue messages interrupt running send' },
-    { title: 'Show thinking in container', keywords: 'thought reasoning details expandable card chat activity' },
-    { title: 'Code review', keywords: 'inline detached separate review chat' },
-    { title: 'Open source licenses', keywords: 'third party dependencies legal notices license' },
+    { title: 'Computer Use', section: 'Permissions', keywords: 'standalone direct desktop shortcut button above usage sidebar independent', target: 'standalone-computer-use' },
+    { title: 'Default open destination', section: 'Workspace & terminal', keywords: 'default editor open files folders workspace last used' },
+    { title: 'Integrated terminal shell', section: 'Workspace & terminal', keywords: 'command line console powershell pwsh bash cmd zsh smart default' },
+    { title: 'Scratch workspace retention', section: 'Workspace & terminal', keywords: 'temporary project cleanup expiry expiration delete files days storage' },
+    { title: 'Continue active chats in background', section: 'Background companion', keywords: 'keep running closed hidden minimized window tasks gateway' },
+    { title: 'Run scheduled chats in background', section: 'Background companion', keywords: 'automation scheduled tasks recurring due wake gateway' },
+    { title: 'Start background companion at sign-in', section: 'Background companion', keywords: 'launch at login startup boot open automatically gateway tray' },
+    { title: 'Self-improvement', section: 'Memory & learning', keywords: 'learning reflection learned guidance adaptation agent memory pause' },
+    { title: 'Synapse Graph', section: 'Memory & learning', keywords: 'local graph memory context routing topic continuity file evidence' },
     { title: 'Turn completion notifications', section: 'Notifications', keywords: 'alerts notification task finished done desktop notify complete important' },
+    { title: 'Open source licenses', section: 'About', keywords: 'third party dependencies legal notices license' },
   ],
   profile: [
     { title: 'Profile name', keywords: 'my name account identity display name rename', target: 'profile-name' },
@@ -50,6 +51,8 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'UI density', keywords: 'spacing text size font size compact comfortable default scaling zoom layout' },
     { title: 'Workspace folder', section: 'Project/Folder', target: 'workspace-folder', keywords: 'project folder directory path choose new chats recent' },
     { title: 'Focus sidebar icon', section: 'Project/Folder', target: 'focus-sidebar-icon', fallbackTarget: 'workspace-folder', keywords: 'project workspace folder icon logo avatar initials text letters lucide glyph background color hex custom image upload' },
+    { title: 'Send button color', section: 'Composer', keywords: 'composer send button action arrow circle blue color colour hex swatch appearance' },
+    { title: 'Stop button color', section: 'Composer', keywords: 'composer stop button cancel square circle default theme color colour hex swatch appearance' },
     { title: 'Contrast', section: 'Readability', keywords: 'accessibility readability contrast text borders visibility' },
     { title: 'Diff colors', section: 'Readability', keywords: 'diff color scheme palette code review changes additions deletions accessibility' },
   ],
@@ -72,9 +75,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Auto sub-agent spawning', section: 'Sub-agents', keywords: 'subagent subagents automatic parallel helper agents delegation spawn' },
     { title: 'Auto-open Work Panel', section: 'Sub-agents', keywords: 'work panel subagent spawned open navigation sidebar' },
     { title: 'Concurrent sub-agents', section: 'Sub-agents', keywords: 'subagent subagents count limit maximum number parallel helpers slots concurrency workers' },
-  ],
-  agents: [
-    { title: 'Agent tools', keywords: 'tool permissions enabled available search agent coding lite heavy general chat restore defaults tool access', target: 'agent-tools' },
   ],
   personalization: [
     { title: 'User name', keywords: 'display name nickname username prompt workspace labels titles' },
@@ -103,6 +103,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   ],
   subscription: [
     { title: 'Codex accounts', section: 'Codex', keywords: 'sign in openai chatgpt subscription plan add connect switch active workspace sign out', target: 'chatgpt-subscription' },
+    { title: 'Codex CLI', section: 'Codex', keywords: 'runtime install download update find executable app-server live steering direct', target: 'codex-runtime', fallbackTarget: 'chatgpt-subscription' },
     { title: 'Codex usage status', section: 'Codex', keywords: 'chatgpt subscription rate limits quota last request', target: 'chatgpt-usage', fallbackTarget: 'chatgpt-subscription' },
     { title: 'Available models', section: 'Codex', keywords: 'chatgpt catalog refresh models', target: 'chatgpt-models', fallbackTarget: 'chatgpt-subscription' },
     { title: 'Google account', section: 'Antigravity', keywords: 'sign in connect install runtime subscription Google ACP', target: 'antigravity-connection' },
@@ -116,7 +117,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Provider', section: 'API connections', keywords: 'select model provider vendor key pool credentials' },
     { title: 'API keys', section: 'API connections', keywords: 'apikey key pool credentials secret authentication provider model access token add rotate chat picker catalog discovery' },
     { title: 'API base URL', section: 'API connections', keywords: 'custom endpoint server gateway override openai compatible host docker local ollama' },
-    { title: 'Exact model ID', section: 'API connections', keywords: 'custom manual model slug local endpoint snapshot add', target: 'exact-model', fallbackTarget: 'API base URL' },
     { title: 'API retries', section: 'Service APIs', keywords: 'retry attempts provider key failover maximum max retry count' },
     { title: 'Code platform', section: 'Service APIs', keywords: 'github token personal access pat git repository api key credentials' },
   ],
@@ -124,7 +124,6 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Live Convo Engine', keywords: 'voice chat real time conversation audio enable streaming' },
     { title: 'Live Provider', keywords: 'voice backend native provider realtime audio transport system speech' },
     { title: 'Live Model', keywords: 'voice model engine realtime ai selected chat model' },
-    { title: 'Exact model ID', keywords: 'live provider account snapshot manual override', fallbackTarget: 'Live Provider' },
     { title: 'Voice Persona', keywords: 'voice speaking tts text to speech speaker narrator synthesized output accent' },
     { title: 'Conversational Agent ID', keywords: 'elevenlabs agent identifier native realtime', fallbackTarget: 'Live Provider' },
     { title: 'Provider catalog status', keywords: 'reload refresh available live models voices' },
@@ -185,6 +184,9 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Allow browser control', section: 'Browser control', keywords: 'automation access browser tabs websites navigation', target: 'computer-browser-access' },
     { title: 'Browser session', section: 'Browser control', keywords: 'shared isolated browser preview floating player tabs profiles take control', target: 'browser-session' },
     { title: 'Allow computer actions', section: 'Desktop control', keywords: 'desktop access control screen screenshot mouse keyboard native apps computer use', target: 'computer-desktop-access' },
+    { title: 'Agent control mode', section: 'Desktop control', keywords: 'auto screenshots live computer use Gemini video model native desktop', target: 'computer-agent-mode' },
+    { title: 'Computer Use model', section: 'Desktop control', keywords: 'dedicated model live video openai realtime gemini chat subscription API local provider screenshot screen text OCR', target: 'computer-model' },
+    { title: 'Screenshot provider', section: 'Screenshot control', keywords: 'built-in primary display cua windows apps macos desktop driver', target: 'computer-screenshot-driver' },
     { title: 'Connection details', section: 'Desktop control', keywords: 'runtime status desktop driver service screen input provider setup macos permissions', target: 'computer-connection-details' },
     { title: 'Permission review', section: 'Safety & permissions', keywords: 'approve sensitive desktop actions auto review access permissions', target: 'computer-permission-review' },
   ],
@@ -196,7 +198,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
 };
 
 export type SettingsSearchTab =
-  | 'general' | 'profile' | 'voice' | 'appearance' | 'import' | 'configuration' | 'agents'
+  | 'general' | 'profile' | 'voice' | 'appearance' | 'import' | 'configuration'
   | 'personalization' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
   | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates' | 'remote';
 

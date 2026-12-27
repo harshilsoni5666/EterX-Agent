@@ -70,63 +70,126 @@ async function testElectronBuilderCopiesUnpackedRuntime() {
   const unpackedResourceRule = extraResources.find(
     (entry: any) =>
       typeof entry === 'object' &&
-      entry.from === 'desktop-runtime/dependencies.asar.unpacked/node_modules' &&
+      entry.from === 'desktop-runtime/targets/${os}-${arch}/dependencies.asar.unpacked/node_modules' &&
       entry.to === 'runtime/dependencies.asar.unpacked/node_modules',
   );
   assert.ok(
     unpackedResourceRule,
-    'package.json must map desktop-runtime/dependencies.asar.unpacked/node_modules explicitly so app-builder-lib does not filter root node_modules',
+    'package.json must map per-target dependencies.asar.unpacked/node_modules explicitly so app-builder-lib does not filter root node_modules',
   );
   assert.ok(
-    asarUnpack.includes('desktop-runtime/assets/native/**/*'),
-    'package.json must unpack desktop-runtime/assets/native/**/* from app.asar',
+    asarUnpack.includes('desktop-runtime/targets/*/assets/native/**/*'),
+    'package.json must unpack desktop-runtime/targets/*/assets/native/**/* from app.asar',
+  );
+  assert.ok(
+    asarUnpack.includes('runtime/assets/native/**/*'),
+    'package.json must unpack runtime/assets/native/**/* from app.asar',
   );
 
   const { getFileMatchers, copyFiles } = require('app-builder-lib/out/fileMatcher');
+  const { expandMacro } = require('app-builder-lib/out/util/macroExpander');
+  const runtimeUtilsUrl = require('node:url').pathToFileURL(
+    path.join(process.cwd(), 'scripts', 'runtime-target-utils.mjs'),
+  ).href;
+  const {
+    findDisallowedDependencyEntry,
+    inferArchiveTarget,
+    isPublicAssetAllowedForOs,
+    pruneTargetDependencies,
+  } = await import(runtimeUtilsUrl);
+
+  const appInfo = { productName: pkg.build.productName, sanitizedProductName: pkg.build.productName, version: pkg.version };
 
   await withTempDir('eterx-pack-matcher-', async (tempRoot) => {
     const appDir = path.join(tempRoot, 'app');
-    const outDir = path.join(tempRoot, 'resources');
     const distDir = path.join(tempRoot, 'dist');
-    const sourceTargets = [
-      'desktop-runtime/dependencies.asar',
-      'desktop-runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/win32-x64-cpu-vulkan/transcribe.dll',
-      'desktop-runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib',
-      'desktop-runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so',
-      'desktop-runtime/dependencies.asar.unpacked/node_modules/@koromix/koffi-win32-x64/koffi.node',
-      'desktop-runtime/assets/native/transcribe/win32-arm64/transcribe.dll',
-      'desktop-runtime/assets/native/win/EterXManagedComputer.exe',
-      'desktop-runtime/assets/native/whisper/models/ggml-large-v3-q5_0.bin',
-      'desktop-runtime/terminal/placeholder.txt',
-      'public/icon.ico',
-      'public/logo.png',
+    const matrix: Array<{ osKey: 'win' | 'mac' | 'linux'; platform: string; arch: 'x64' | 'arm64'; speechRel: string; libFile: string }> = [
+      { osKey: 'win', platform: 'win32', arch: 'x64', speechRel: '@transcribe-cpp/win32-x64-cpu-vulkan/transcribe.dll', libFile: 'whisper-server.exe' },
+      { osKey: 'mac', platform: 'darwin', arch: 'arm64', speechRel: '@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib', libFile: 'whisper-server' },
+      { osKey: 'linux', platform: 'linux', arch: 'x64', speechRel: '@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so', libFile: 'whisper-server' },
     ];
-    for (const rel of sourceTargets) {
-      touchFile(path.join(appDir, rel));
+    touchFile(path.join(appDir, 'public/icon.ico'));
+    touchFile(path.join(appDir, 'public/logo.png'));
+    touchFile(path.join(appDir, 'desktop-runtime/assets/native/whisper/models/ggml-large-v3-q5_0.bin'));
+
+    for (const target of matrix) {
+      const base = `desktop-runtime/targets/${target.osKey}-${target.arch}`;
+      touchFile(path.join(appDir, base, 'dependencies.asar'));
+      touchFile(path.join(appDir, base, 'dependencies.asar.unpacked/node_modules', target.speechRel));
+      touchFile(path.join(appDir, base, `dependencies.asar.unpacked/node_modules/@koromix/koffi-${target.platform}-${target.arch}/koffi.node`));
+      touchFile(path.join(appDir, base, `assets/native/whisper/${target.platform}-${target.arch}`, target.libFile));
+      touchFile(path.join(appDir, base, 'terminal/placeholder.txt'));
+      touchFile(path.join(appDir, base, 'terminal/node-pty/prebuilds', `${target.platform}-${target.arch}`, 'conpty.pdb'));
+      touchFile(path.join(appDir, base, 'terminal/node-pty/prebuilds', `${target.platform}-${target.arch}`, 'pty.js.map'));
+      if (target.platform === 'win32') {
+        touchFile(path.join(appDir, base, 'assets/native/win/EterXManagedComputer.exe'));
+      }
+    }
+    touchFile(path.join(appDir, 'desktop-runtime/targets/win-arm64/assets/native/transcribe/win32-arm64/transcribe.dll'));
+
+    for (const target of matrix) {
+      const outDir = path.join(tempRoot, `resources-${target.osKey}-${target.arch}`);
+      const macroExpander = (it: string) => expandMacro(it, target.arch, appInfo, { os: target.osKey, '/*': '{,/**/*}' });
+      const matchers = getFileMatchers(pkg.build, 'extraResources', outDir, {
+        defaultSrc: appDir,
+        globalOutDir: distDir,
+        macroExpander,
+        customBuildOptions: pkg.build[target.osKey] || {},
+      });
+      assert.ok(matchers && matchers.length > 0, 'Expected extraResources FileMatchers');
+      await copyFiles(matchers);
+
+      assert.equal(
+        fs.existsSync(path.join(outDir, 'runtime/dependencies.asar.unpacked/node_modules', target.speechRel)),
+        true,
+        `${target.osKey}-${target.arch} native transcribe library must be copied into packaged resources`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(outDir, `runtime/dependencies.asar.unpacked/node_modules/@koromix/koffi-${target.platform}-${target.arch}/koffi.node`)),
+        true,
+        `${target.osKey}-${target.arch} koffi native binding must be copied into packaged resources`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(outDir, 'icon.ico')),
+        target.osKey === 'win',
+        `icon.ico should only be copied into Windows resources (got ${target.osKey})`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(outDir, 'runtime/terminal/node-pty/prebuilds', `${target.platform}-${target.arch}`, 'conpty.pdb')),
+        false,
+        '.pdb debug symbols must be excluded from runtime/terminal',
+      );
+      assert.equal(
+        fs.existsSync(path.join(outDir, 'runtime/terminal/node-pty/prebuilds', `${target.platform}-${target.arch}`, 'pty.js.map')),
+        false,
+        '.map source maps must be excluded from runtime/terminal',
+      );
+      const whisperOutDir = path.join(outDir, 'runtime', 'assets', 'native', 'whisper');
+      assert.deepEqual(
+        fs.readdirSync(whisperOutDir),
+        [`${target.platform}-${target.arch}`],
+        `${target.osKey}-${target.arch} must only ship its own whisper runtime directory`,
+      );
+      if (target.osKey === 'win' && target.arch === 'x64') {
+        const { SpeechModelStore } = require('../electron/speech-model-store');
+        const store = new SpeechModelStore({ app: makeFakeApp(true, appDir) });
+        const previousResources = (process as any).resourcesPath;
+        try {
+          (process as any).resourcesPath = outDir;
+          assert.equal(fs.existsSync(path.join(whisperOutDir, 'ggml-large-v3-q5_0.ggml')), false);
+          assert.equal(fs.existsSync(path.join(whisperOutDir, 'models')), false);
+          const modelState = store.state(store.model('large-v3-q5_0'));
+          assert.equal(modelState.bundled, false, 'large-v3-q5_0 must not be marked bundled when excluded from the package');
+          assert.equal(modelState.status, 'available', 'large-v3-q5_0 must remain downloadable on demand');
+        } finally {
+          (process as any).resourcesPath = previousResources;
+        }
+      }
     }
 
-    const matchers = getFileMatchers(pkg.build, 'extraResources', outDir, {
-      defaultSrc: appDir,
-      globalOutDir: distDir,
-      macroExpander: (value: string) => value,
-      customBuildOptions: {},
-    });
-
-    assert.ok(matchers && matchers.length > 0, 'Expected extraResources FileMatchers');
-    await copyFiles(matchers);
-    const { SpeechModelStore } = require('../electron/speech-model-store');
-    const store = new SpeechModelStore({ app: makeFakeApp(true, appDir) });
-    const previousResources = (process as any).resourcesPath;
-    try {
-      (process as any).resourcesPath = outDir;
-      const [bundled] = store.bundledPaths(store.model('large-v3-q5_0'));
-      assert.equal(path.extname(bundled), '.ggml');
-      assert.ok(fs.existsSync(bundled), 'The packaged model must be discoverable without a download');
-    } finally {
-      (process as any).resourcesPath = previousResources;
-    }
-    assert.ok(pkg.build.nsis.preCompressedFileExtensions.includes('.ggml'));
-    assert.ok(!pkg.build.nsis.preCompressedFileExtensions.includes('.bin'));
+    const preCompressed = pkg.build.nsis.preCompressedFileExtensions || [];
+    assert.ok(!preCompressed.includes('.ggml'));
+    assert.ok(!preCompressed.includes('.bin'));
 
     const asarUnpackMatchers = getFileMatchers(pkg.build, 'asarUnpack', appDir, {
       defaultSrc: appDir,
@@ -138,49 +201,92 @@ async function testElectronBuilderCopiesUnpackedRuntime() {
     const unpackFilter = asarUnpackMatchers[0].createFilter();
     assert.equal(
       unpackFilter(
-        path.join(appDir, 'desktop-runtime/assets/native/transcribe/win32-arm64/transcribe.dll'),
-        fs.statSync(path.join(appDir, 'desktop-runtime/assets/native/transcribe/win32-arm64/transcribe.dll')),
+        path.join(appDir, 'desktop-runtime/targets/win-arm64/assets/native/transcribe/win32-arm64/transcribe.dll'),
+        fs.statSync(path.join(appDir, 'desktop-runtime/targets/win-arm64/assets/native/transcribe/win32-arm64/transcribe.dll')),
       ),
       true,
       'asarUnpack must match win32-arm64 native speech DLL',
     );
     assert.equal(
       unpackFilter(
-        path.join(appDir, 'desktop-runtime/assets/native/win/EterXManagedComputer.exe'),
-        fs.statSync(path.join(appDir, 'desktop-runtime/assets/native/win/EterXManagedComputer.exe')),
+        path.join(appDir, 'desktop-runtime/targets/win-x64/assets/native/win/EterXManagedComputer.exe'),
+        fs.statSync(path.join(appDir, 'desktop-runtime/targets/win-x64/assets/native/win/EterXManagedComputer.exe')),
       ),
       true,
       'asarUnpack must match desktop-runtime native Windows helpers',
     );
 
-    assert.equal(
-      fs.existsSync(
-        path.join(outDir, 'runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/win32-x64-cpu-vulkan/transcribe.dll'),
-      ),
-      true,
-      'win32 native transcribe DLL must be copied into packaged resources',
-    );
-    assert.equal(
-      fs.existsSync(
-        path.join(outDir, 'runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib'),
-      ),
-      true,
-      'darwin native transcribe dylib must be copied into packaged resources',
-    );
-    assert.equal(
-      fs.existsSync(
-        path.join(outDir, 'runtime/dependencies.asar.unpacked/node_modules/@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so'),
-      ),
-      true,
-      'linux native transcribe shared object must be copied into packaged resources',
-    );
-    assert.equal(
-      fs.existsSync(
-        path.join(outDir, 'runtime/dependencies.asar.unpacked/node_modules/@koromix/koffi-win32-x64/koffi.node'),
-      ),
-      true,
-      'koffi native binding must be copied into packaged resources',
-    );
+    // Verify pruning removes dead Claude SDK binaries, foreign OS/arch packages,
+    // foreign prebuilds, foreign koffi binaries, and .map/.pdb/.dSYM files
+    // while keeping the JS wrapper and the target's own binaries intact.
+    const pruneRoot = path.join(tempRoot, 'prune-node_modules');
+    const keepFiles = [
+      '@anthropic-ai/claude-agent-sdk/sdk.mjs',
+      '@anthropic-ai/sdk/index.js',
+      '@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node',
+      '@img/sharp-win32-x64/lib/libvips-42.dll',
+      '@img/sharp-wasm32/index.js',
+      '@koromix/koffi-win32-x64/win32_x64/koffi.node',
+      'bufferutil/prebuilds/win32-x64/bufferutil.node',
+      'utf-8-validate/prebuilds/win32-x64/node.napi.node',
+      'koffi/build/koffi/win32_x64/koffi.node',
+      'mermaid/dist/mermaid.min.js',
+    ];
+    const dropFiles = [
+      '.bin/nanoid',
+      '.package-lock.json',
+      'node-pty/package.json',
+      '@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe',
+      '@anthropic-ai/claude-agent-sdk-win32-arm64/claude.exe',
+      '@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
+      '@next/swc-win32-arm64-msvc/next-swc.win32-arm64-msvc.node',
+      '@img/sharp-win32-arm64/lib/libvips-42.dll',
+      '@img/sharp-darwin-arm64/lib/sharp.node',
+      '@img/sharp-libvips-linux-x64/lib/libvips.so',
+      '@img/sharp-freebsd-wasm32/index.js',
+      '@koromix/koffi-win32-arm64/win32_arm64/koffi.node',
+      '@koromix/koffi-linux-x64/linux_x64/koffi.node',
+      '@transcribe-cpp/darwin-arm64-metal/libtranscribe.dylib',
+      'bufferutil/prebuilds/win32-ia32/bufferutil.node',
+      'bufferutil/prebuilds/darwin-arm64/bufferutil.node',
+      'bufferutil/prebuilds/linux-x64/bufferutil.node',
+      'utf-8-validate/prebuilds/darwin-x64+arm64/node.napi.node',
+      'utf-8-validate/prebuilds/linux-x64/node.napi.node',
+      'koffi/build/koffi/openbsd_x64/koffi.node',
+      'koffi/build/koffi/darwin_arm64/koffi.node',
+      'koffi/build/koffi/win32_ia32/koffi.node',
+      'mermaid/dist/mermaid.min.js.map',
+      'some-native/debug.pdb',
+      'some-native/helper.dSYM/Contents/Info.plist',
+    ];
+    for (const rel of [...keepFiles, ...dropFiles]) {
+      touchFile(path.join(pruneRoot, rel));
+    }
+    pruneTargetDependencies(pruneRoot, 'win32', 'x64');
+    for (const rel of keepFiles) {
+      assert.equal(fs.existsSync(path.join(pruneRoot, rel)), true, `pruneTargetDependencies must keep ${rel}`);
+      assert.equal(findDisallowedDependencyEntry(`node_modules/${rel}`, 'win32', 'x64'), null);
+    }
+    for (const rel of dropFiles) {
+      assert.equal(fs.existsSync(path.join(pruneRoot, rel)), false, `pruneTargetDependencies must remove ${rel}`);
+    }
+
+    assert.deepEqual(inferArchiveTarget('/dist/win-unpacked/resources/app.asar'), { os: 'win32', cpu: 'x64' });
+    assert.deepEqual(inferArchiveTarget('/dist/win-arm64-unpacked/resources/app.asar'), { os: 'win32', cpu: 'arm64' });
+    assert.deepEqual(inferArchiveTarget('/dist/mac/EterX.app/Contents/Resources/app.asar'), { os: 'darwin', cpu: 'x64' });
+    assert.deepEqual(inferArchiveTarget('/dist/mac-arm64/EterX.app/Contents/Resources/app.asar'), { os: 'darwin', cpu: 'arm64' });
+    assert.deepEqual(inferArchiveTarget('/dist/linux-unpacked/resources/app.asar'), { os: 'linux', cpu: 'x64' });
+    assert.deepEqual(inferArchiveTarget('/dist/linux-arm64-unpacked/resources/app.asar'), { os: 'linux', cpu: 'arm64' });
+    assert.equal(isPublicAssetAllowedForOs('icon.icns', 'win32'), false);
+    assert.equal(isPublicAssetAllowedForOs('icon.icns', 'linux'), false);
+    assert.equal(isPublicAssetAllowedForOs('icon.icns', 'darwin'), true);
+    assert.equal(isPublicAssetAllowedForOs('icon.ico', 'darwin'), false);
+    assert.equal(isPublicAssetAllowedForOs('icon.ico', 'linux'), false);
+    assert.equal(isPublicAssetAllowedForOs('icon.ico', 'win32'), true);
+    assert.equal(findDisallowedDependencyEntry('node_modules/@img/sharp-libvips-linuxmusl-x64/lib/libvips.so', 'linux', 'x64'), null);
+    assert.ok(findDisallowedDependencyEntry('node_modules/@img/sharp-libvips-linuxmusl-x64/lib/libvips.so', 'linux', 'arm64'));
+    assert.equal(findDisallowedDependencyEntry('node_modules/utf-8-validate/prebuilds/darwin-x64+arm64/node.napi.node', 'darwin', 'arm64'), null);
+    assert.ok(findDisallowedDependencyEntry('node_modules/utf-8-validate/prebuilds/darwin-x64+arm64/node.napi.node', 'win32', 'x64'));
   });
 }
 

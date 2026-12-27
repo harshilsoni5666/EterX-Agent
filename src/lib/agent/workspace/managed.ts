@@ -7,6 +7,7 @@ export const managedWorkspaces = require('../../../../electron/managed-workspace
   findByPath(path: string): ManagedWorkspace | null;
   update(id: string, action: string, options?: { days?: number; name?: unknown; expectedBranch?: unknown }): Promise<ManagedWorkspace>;
   acquireWorkspaceLease(path: string): (() => void) & { setProcess?: (pid?: number) => void };
+  acquireRestoreLock(path: string, chatId: string): () => void;
   cleanupExpiredWorkspaces(): Promise<void>;
   startWorkspaceCleanup(): void;
   retentionDays(): number;

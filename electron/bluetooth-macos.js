@@ -217,6 +217,8 @@ class MacBluetoothBackend extends EventEmitter {
   constructor() {
     super();
     this.pollTimer = null;
+    this.generation = 0;
+    this.refreshPromise = null;
     this.scanChild = null;
     this.pairedDevices = [];
     this.discoveredByAddr = new Map();
@@ -243,13 +245,29 @@ class MacBluetoothBackend extends EventEmitter {
     return JSON.parse(String(out || '{}').trim() || '{}');
   }
 
-  async refresh() {
+  async refresh(afterChange = false) {
+    // A device action needs a read started after the change. Normal polls
+    // share a slow system_profiler invocation instead of spawning another.
+    const generation = this.generation;
+    if (afterChange && this.refreshPromise) await this.refreshPromise.catch(() => {});
+    if (generation !== this.generation) return this.getSnapshot();
+    if (!this.refreshPromise) {
+      const read = this._readSnapshot(generation).finally(() => {
+        if (this.refreshPromise === read) this.refreshPromise = null;
+      });
+      this.refreshPromise = read;
+    }
+    return this.refreshPromise;
+  }
+
+  async _readSnapshot(generation) {
     const [profilerResult, jxaResult] = await Promise.allSettled([
       readCommand('/usr/sbin/system_profiler', ['SPBluetoothDataType', '-detailLevel', 'basic', '-json'], 8000)
         .then(parseSystemProfilerBluetooth),
       this._jxa(JXA_STATUS, 5000),
     ]);
 
+    if (generation !== this.generation) return this.getSnapshot();
     const profiler = profilerResult.status === 'fulfilled' ? profilerResult.value : null;
     const jxa = jxaResult.status === 'fulfilled' ? jxaResult.value : null;
 
@@ -309,20 +327,23 @@ class MacBluetoothBackend extends EventEmitter {
   }
 
   async ensureStarted() {
+    if (this.pollTimer) return false;
+    const generation = this.generation;
     await this.refresh();
-    if (!this.pollTimer) {
+    if (generation === this.generation && !this.pollTimer) {
       this.pollTimer = setInterval(() => {
         void this.refresh().catch(() => {});
       }, 2500);
       if (typeof this.pollTimer.unref === 'function') this.pollTimer.unref();
     }
+    return true;
   }
 
   async setPower(enabled) {
     try {
       const result = await this._jxa(jxaSetPower(Boolean(enabled)), 6000);
       if (result.powered === Boolean(enabled)) {
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       }
     } catch {}
@@ -330,11 +351,11 @@ class MacBluetoothBackend extends EventEmitter {
     if (blueutil) {
       try {
         await readCommand(blueutil, ['--power', enabled ? '1' : '0'], 6000);
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       } catch {}
     }
-    await this.refresh();
+    await this.refresh(true);
     if (this.adapter.powered === Boolean(enabled)) return { ok: true };
     return {
       ok: false,
@@ -345,13 +366,16 @@ class MacBluetoothBackend extends EventEmitter {
 
   async startScan() {
     if (this.scanChild) return { ok: true };
+    const generation = this.generation;
     await this.refresh();
+    if (generation !== this.generation) return { ok: false, error: 'Bluetooth settings were closed.' };
+    if (this.scanChild) return { ok: true };
     if (!this.adapter.powered) {
       return { ok: false, error: 'Turn on Bluetooth to scan for nearby devices.' };
     }
     this.discoveredByAddr.clear();
     const child = spawn('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA_SCAN_SCRIPT], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
     this.scanChild = child;
     this.adapter = normalizeAdapter({ ...this.adapter, scanning: true });
@@ -360,6 +384,7 @@ class MacBluetoothBackend extends EventEmitter {
     let buffer = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
+      if (this.scanChild !== child) return;
       buffer += chunk;
       let idx;
       while ((idx = buffer.indexOf('\n')) !== -1) {
@@ -379,14 +404,16 @@ class MacBluetoothBackend extends EventEmitter {
       }
     });
 
-    child.once('exit', () => {
+    const finishScan = () => {
       if (this.scanChild === child) {
         this.scanChild = null;
         this.adapter = normalizeAdapter({ ...this.adapter, scanning: false });
         this.emit('change');
-        void this.refresh().catch(() => {});
+        void this.refresh(true).catch(() => {});
       }
-    });
+    };
+    child.once('error', finishScan);
+    child.once('exit', finishScan);
     return { ok: true };
   }
 
@@ -411,7 +438,7 @@ class MacBluetoothBackend extends EventEmitter {
       try {
         await readCommand(blueutil, ['--pair', addr], 20_000);
         await readCommand(blueutil, ['--connect', addr], 12_000).catch(() => {});
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error.message || 'Could not pair device.' };
@@ -420,7 +447,7 @@ class MacBluetoothBackend extends EventEmitter {
     // Attempt native IOBluetooth connection/SDP pairing via JXA
     try {
       const res = await this._jxa(jxaDeviceAction(addr.replace(/:/g, '-'), 'connect'), 15_000);
-      await this.refresh();
+      await this.refresh(true);
       if (res.ok) return { ok: true };
     } catch {}
     return {
@@ -441,7 +468,7 @@ class MacBluetoothBackend extends EventEmitter {
     try {
       const res = await this._jxa(jxaDeviceAction(macAddr, 'connect'), 14_000);
       if (res.ok) {
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       }
     } catch {}
@@ -449,11 +476,11 @@ class MacBluetoothBackend extends EventEmitter {
     if (blueutil) {
       try {
         await readCommand(blueutil, ['--connect', addr], 14_000);
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       } catch {}
     }
-    await this.refresh();
+    await this.refresh(true);
     return { ok: false, error: 'Could not connect. Check that the device is on and within range.' };
   }
 
@@ -464,7 +491,7 @@ class MacBluetoothBackend extends EventEmitter {
     try {
       const res = await this._jxa(jxaDeviceAction(macAddr, 'disconnect'), 10_000);
       if (res.ok) {
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       }
     } catch {}
@@ -472,11 +499,11 @@ class MacBluetoothBackend extends EventEmitter {
     if (blueutil) {
       try {
         await readCommand(blueutil, ['--disconnect', addr], 10_000);
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       } catch {}
     }
-    await this.refresh();
+    await this.refresh(true);
     return { ok: false, error: 'Could not disconnect this device.' };
   }
 
@@ -488,7 +515,7 @@ class MacBluetoothBackend extends EventEmitter {
       try {
         await readCommand(blueutil, ['--unpair', addr], 10_000);
         this.discoveredByAddr.delete(addr);
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       } catch {}
     }
@@ -496,7 +523,7 @@ class MacBluetoothBackend extends EventEmitter {
       const res = await this._jxa(jxaDeviceAction(addr.replace(/:/g, '-'), 'unpair'), 8000);
       if (res.ok) {
         this.discoveredByAddr.delete(addr);
-        await this.refresh();
+        await this.refresh(true);
         return { ok: true };
       }
       return { ok: false, permissionHelp: true, error: res.error || 'Could not remove device.' };
@@ -506,6 +533,8 @@ class MacBluetoothBackend extends EventEmitter {
   }
 
   stop() {
+    this.generation++;
+    this.refreshPromise = null;
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;

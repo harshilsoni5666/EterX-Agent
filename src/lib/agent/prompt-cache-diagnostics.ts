@@ -5,6 +5,8 @@ import { writeRuntimeTrace } from './runtime-trace';
 
 export type PromptCacheDiagnostics = {
   version: 1;
+  nativeInput?: boolean;
+  nativeSessionReused?: boolean;
   reason: 'first_observation' | 'model_changed' | 'route_changed' | 'tools_changed'
     | 'settings_changed' | 'system_changed' | 'history_changed' | 'prefix_preserved';
   sharedPrefixChars: number;
@@ -34,6 +36,7 @@ const serialize = (value: any): string => {
 const cleanBlock = (block: any) => {
   if (!block || typeof block !== 'object') return block;
   const { cache_control: _cache, prompt_cache_breakpoint: _boundary, ...content } = block;
+  if (content.type === 'input_text') content.type = 'text';
   return content;
 };
 // These are visible-content character counts, never provider token counts.
@@ -68,10 +71,11 @@ export function beginPromptCacheDiagnostics(input: {
       for (const block of blocks(content ?? output ?? parts)) target.push(atom(block, index));
     }
     const controls = ['tool_choice', 'parallel_tool_calls', 'thinking', 'reasoning', 'reasoning_effort',
-      'output_config', 'output_format', 'response_format', 'context_management', 'text', 'thinkingConfig', 'toolConfig'];
+      'output_config', 'output_format', 'response_format', 'context_management', 'text', 'thinkingConfig', 'toolConfig',
+      'prompt_cache_options', 'prompt_cache_retention'];
     const current: Snapshot = {
       model: input.model,
-      route: hash(`${input.endpoint}\0${input.apiKey}\0${request.prompt_cache_key || ''}`),
+      route: hash([input.endpoint, input.apiKey, request.prompt_cache_key, request.session_id, request.cachedContent].join('\0')),
       settings: hash(serialize(Object.fromEntries(controls.filter(key => request[key] !== undefined).map(key => [key, request[key]])))),
       tools: atom((request.tools || []).map(cleanBlock)),
       system, history, chars: 0, completedAt: 0,
@@ -79,6 +83,7 @@ export function beginPromptCacheDiagnostics(input: {
     current.chars = [current.tools, ...system, ...history].reduce((sum, item) => sum + item.chars, 0);
     const previous = snapshots.get(scope);
     const report: PromptCacheDiagnostics = {
+      ...(input.endpoint === 'native' ? { nativeInput: true } : {}),
       version: 1, reason: 'first_observation', sharedPrefixChars: 0,
       requestChars: current.chars, addedChars: current.chars,
     };

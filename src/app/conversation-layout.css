@@ -150,34 +150,8 @@
   display: flex;
 }
 
-/* On wide panes the card occupies a reserved content gutter. The pane and
-   its native scrollbar keep their full width when Proxy is toggled. */
-@container eterx-conversation-layout (min-width: 1000px) {
-  .eterx-conversation-layout:not([data-work-panel-open="true"]) > .eterx-proxy-dock ~ .eterx-conversation-pane {
-    --eterx-proxy-side-space: 248px;
-  }
-  .eterx-conversation-layout:not([data-work-panel-open="true"]) > .eterx-proxy-dock {
-    position: absolute;
-    grid-area: auto;
-    inset: 12px calc(12px + var(--eterx-sb-size, 9px)) 12px auto;
-    justify-content: center;
-    width: 224px;
-    max-height: calc(100% - 24px);
-    margin: 0;
-    padding: 0;
-  }
-  .eterx-conversation-layout:not([data-work-panel-open="true"]) .eterx-proxy-compact-bar {
-    display: none;
-  }
-  .eterx-conversation-layout:not([data-work-panel-open="true"]) .eterx-proxy-card {
-    display: flex;
-    position: relative;
-    inset: auto;
-    width: 100%;
-    max-width: 100%;
-    max-height: 100%;
-  }
-}
+/* Keep the Proxy controls collapsible at every width so the card never stays
+   stuck open over the conversation gutter. */
 
 /* The floating chat has an explicit size. Bound its growing sections to that
    size so long drafts and expanded context leave room for the message feed. */

@@ -41,7 +41,7 @@ export function usageSource(provider: string): UsageSource {
 export function receiptMetrics(provider: string, log: any, media = false) {
   const raw = log?.usageMetadata || log?.usage || log || {};
   const m = readModelUsage(log);
-  const inputDetails = raw.input_token_details || raw.input_tokens_details || raw.prompt_tokens_details;
+  const inputDetails = raw.input_token_details || raw.input_tokens_details || raw.prompt_tokens_details || raw.prompt_token_details;
   const outputDetails = raw.output_token_details || raw.output_tokens_details || raw.completion_tokens_details;
   const googleModality = (list: any, modality: string) => Array.isArray(list)
     ? list.reduce((sum, detail) => sum + (detail?.modality === modality ? number(detail.tokenCount) || 0 : 0), 0) : undefined;
@@ -69,7 +69,8 @@ export function receiptMetrics(provider: string, log: any, media = false) {
     audioSeconds: raw.type === 'duration' ? number(raw.seconds) : undefined,
     media, inputMeasured: m.inputMeasured, outputMeasured: m.outputMeasured, reasoningMeasured: m.reasoningMeasured,
     measured: m.totalMeasured, cacheMeasured: m.cacheMeasured || inputDetails?.cached_tokens != null,
-    reportedCacheInput: m.inputMeasured ? cached : number(inputDetails?.cached_tokens, raw.cached_tokens,
+    observedCacheInput: m.cacheMeasuredInputTokens,
+    reportedCacheInput: m.inputMeasured || m.cacheMeasured ? cached : number(inputDetails?.cached_tokens, raw.cached_tokens,
       raw.cachedInputTokens, raw.cachedTokens, raw.cachedContentTokenCount, raw.cache_read_input_tokens, raw.prompt_cache_hit_tokens),
     reportedCacheWrite: m.cacheWriteTokens,
     otherInput: number(raw.otherInputTokens, raw.other_input_tokens, raw.toolUsePromptTokens, raw.toolUsePromptTokenCount),

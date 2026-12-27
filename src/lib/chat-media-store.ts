@@ -24,6 +24,7 @@ export type ChatMediaAttachment = {
   createdAt: number;
   originalPath?: string;
   origin?: 'attachment' | 'output';
+  retired?: boolean;
 };
 
 const CHAT_MEDIA_ROOT = path.join(getEterxDataDir(), 'chat-media');
@@ -77,6 +78,7 @@ async function readManifest(chatId: string): Promise<ChatMediaAttachment[]> {
         size: Number.isFinite(Number(item.size)) ? Math.max(0, Number(item.size)) : 0,
         createdAt: Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : 0,
         originalPath: typeof item.originalPath === 'string' ? item.originalPath : undefined,
+        ...(item.retired === true ? { retired: true } : {}),
         origin: item.origin === 'output' ? 'output' as const : 'attachment' as const,
       }))
       .filter(item => isInside(getChatMediaDir(chatId), item.path) && fs.existsSync(item.path));
@@ -114,8 +116,12 @@ async function registerAttachments(
     const existingSourceEntry = sourcePath
       ? [...byId.values()].find(item => normalizePathForComparison(item.originalPath || item.path) === normalizePathForComparison(sourcePath))
       : undefined;
-    if (existingSourceEntry && fs.existsSync(existingSourceEntry.path)) continue;
+    if (existingSourceEntry && fs.existsSync(existingSourceEntry.path)) {
+      if (existingSourceEntry.retired) byId.set(existingSourceEntry.id, { ...existingSourceEntry, retired: false });
+      continue;
+    }
     if (existingEntry && fs.existsSync(existingEntry.path)) {
+      if (existingEntry.retired) existingEntry.retired = false;
       if (!existingEntry.originalPath && sourcePath && sourcePath !== existingEntry.path) {
         byId.set(id, { ...existingEntry, originalPath: sourcePath });
       }
@@ -160,8 +166,23 @@ async function registerAttachments(
 
 // Serialize read/merge/write for a chat: simultaneous uploads must never
 // replace one another's manifest. Different chats remain independent.
-const mediaGlobals = globalThis as typeof globalThis & { __eterxMediaWrites?: Map<string, Promise<unknown>> };
+const mediaGlobals = globalThis as typeof globalThis & {
+  __eterxMediaWrites?: Map<string, Promise<unknown>>;
+  __eterxMediaReconciledRevs?: Map<string, number>;
+};
 const mediaWrites = mediaGlobals.__eterxMediaWrites ||= new Map<string, Promise<unknown>>();
+const reconciledChatRevisions = mediaGlobals.__eterxMediaReconciledRevs ||= new Map<string, number>();
+const MAX_RECONCILED_CHAT_CACHE = 200;
+
+function rememberReconciledChat(chatId: string, revision: number) {
+  if (revision <= 0) return;
+  reconciledChatRevisions.delete(chatId);
+  reconciledChatRevisions.set(chatId, revision);
+  if (reconciledChatRevisions.size > MAX_RECONCILED_CHAT_CACHE) {
+    const oldest = reconciledChatRevisions.keys().next().value;
+    if (oldest !== undefined) reconciledChatRevisions.delete(oldest);
+  }
+}
 export async function registerChatMediaAttachments(chatId: string, attachments: any[] = []) {
   const previous = mediaWrites.get(chatId) || Promise.resolve();
   const pending = previous.catch(() => {}).then(() => registerAttachments(chatId, attachments));
@@ -173,6 +194,22 @@ export async function registerChatMediaAttachments(chatId: string, attachments: 
 export const chatMediaHref = (chatId: string, id: string) =>
   `/api/chat/media?chatId=${encodeURIComponent(chatId)}&id=${encodeURIComponent(id)}`;
 
+// Keep the vault bytes addressable by the recalled draft, but exclude
+// discarded inputs and outputs from future provider catalogues.
+export async function retireChatMedia(chatId: string, ids: Set<string>) {
+  if (!ids.size) return;
+  const previous = mediaWrites.get(chatId) || Promise.resolve();
+  const pending = previous.catch(() => {}).then(async () => {
+    const entries = await readManifest(chatId);
+    if (entries.some(entry => ids.has(entry.id))) {
+      await writeManifest(chatId, entries.map(entry => ids.has(entry.id) ? { ...entry, retired: true } : entry));
+    }
+  });
+  mediaWrites.set(chatId, pending);
+  try { await pending; }
+  finally { if (mediaWrites.get(chatId) === pending) mediaWrites.delete(chatId); }
+}
+
 /** Copy bytes into a separate vault; deleting either chat cannot break the other. */
 export async function copyChatMedia(sourceId: string, targetId: string, logs: any[]) {
   const attachments = logs.flatMap(log => Array.isArray(log?.attachments) ? log.attachments : []);
@@ -181,6 +218,7 @@ export async function copyChatMedia(sourceId: string, targetId: string, logs: an
   const copies: ChatMediaAttachment[] = [];
   await fs.ensureDir(getChatMediaDir(targetId));
   for (const entry of entries) {
+    if (entry.retired) continue;
     const target = path.join(getChatMediaDir(targetId), path.basename(entry.path));
     await fs.copyFile(entry.path, target);
     copies.push({ ...entry, path: target, originalPath: target });
@@ -217,23 +255,39 @@ async function getChatMediaAttachmentBySource(chatId: string, normalizedSource: 
   if (!normalizedSource) return undefined;
   await mediaWrites.get(chatId)?.catch(() => {});
   return (await readManifest(chatId)).find(entry =>
-    normalizePathForComparison(entry.originalPath) === normalizedSource
-    || normalizePathForComparison(entry.path) === normalizedSource,
+    !entry.retired && (normalizePathForComparison(entry.originalPath) === normalizedSource
+    || normalizePathForComparison(entry.path) === normalizedSource),
   );
 }
 
-export async function listChatMedia(chatId: string): Promise<ChatMediaAttachment[]> {
+export async function listChatMedia(
+  chatId: string,
+  preloadedEntries?: ChatMediaAttachment[],
+): Promise<ChatMediaAttachment[]> {
   await mediaWrites.get(chatId)?.catch(() => {});
-  const entries = await readManifest(chatId);
+  const entries = (preloadedEntries ?? await readManifest(chatId)).filter(entry => !entry.retired);
+  // Skip re-scanning the whole chat snapshot when no chat-store write has
+  // landed since the last reconciliation for this chat.
+  const { getCachedChatStoreRevision, loadChatById } = await import('./chat-store');
+  const cachedRevision = getCachedChatStoreRevision();
+  if (cachedRevision > 0 && reconciledChatRevisions.get(chatId) === cachedRevision) {
+    return entries;
+  }
   // Recover only paths recorded in this chat, never scan unrelated folders.
-  const { loadChatById } = await import('./chat-store');
   const chat = await loadChatById(chatId) as { traceLogs?: any[] } | null;
+  const afterRevision = getCachedChatStoreRevision();
   const knownIds = new Set(entries.map(entry => entry.id));
   const knownPaths = new Set(entries.flatMap(entry => [entry.path, entry.originalPath].filter(Boolean).map(value => normalizePathForComparison(value))));
   const missing = (chat?.traceLogs || []).flatMap(log => Array.isArray(log.attachments) ? log.attachments : [])
     .filter(item => !knownIds.has(String(item?.id || '')) && !knownPaths.has(normalizePathForComparison(item?.localPath || item?.path)))
     .filter(item => item?.localPath || item?.path || item?.inlineData);
-  return missing.length ? registerChatMediaAttachments(chatId, missing) : entries;
+  if (missing.length) {
+    const registered = await registerChatMediaAttachments(chatId, missing);
+    rememberReconciledChat(chatId, afterRevision);
+    return registered.filter(entry => !entry.retired);
+  }
+  rememberReconciledChat(chatId, afterRevision);
+  return entries;
 }
 
 export async function buildChatMediaContext(chatId?: string): Promise<string> {
@@ -260,8 +314,10 @@ export async function resolveChatMediaForRequest(
   prompt: string,
   currentAttachments: any[] = [],
 ): Promise<ChatMediaAttachment[]> {
-  await registerChatMediaAttachments(chatId, currentAttachments);
-  const manifest = await listChatMedia(chatId);
+  const registered = currentAttachments.length > 0
+    ? await registerChatMediaAttachments(chatId, currentAttachments)
+    : undefined;
+  const manifest = await listChatMedia(chatId, registered);
   if (manifest.length === 0) {
     if (currentAttachments.length) throw new Error('ATTACHMENT_PREPARATION_FAILED: The attachments could not be saved to this chat. Please retry the upload.');
     return [];
@@ -329,6 +385,7 @@ export async function resolveChatMediaForRequest(
 export async function removeChatMedia(chatIds: string[]): Promise<void> {
   const uniqueIds = Array.from(new Set(chatIds.map(id => String(id || '').trim()).filter(Boolean)));
   await Promise.all(uniqueIds.map(async chatId => {
+    reconciledChatRevisions.delete(chatId);
     const directory = getChatMediaDir(chatId);
     if (!isInside(CHAT_MEDIA_ROOT, directory) || path.resolve(directory) === path.resolve(CHAT_MEDIA_ROOT)) return;
     await fs.remove(directory).catch(error => {

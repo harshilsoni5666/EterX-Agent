@@ -188,7 +188,7 @@ const looksLikePlaceholder = (value: string): boolean => {
     lower === 'none';
 };
 
-const isValidProviderKey = (provider: RuntimeApiKeyProvider, key: string): boolean => {
+export const isValidProviderKey = (provider: RuntimeApiKeyProvider, key: string): boolean => {
   if (!key || looksLikePlaceholder(key)) return false;
 
   switch (provider) {

@@ -10,6 +10,9 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
   const subscriptions = new Map();
   const observedOwners = new WeakSet();
   const applications = createWorkspaceAppFinder(app);
+  // Pre-warm discovery after startup so the first Work Panel open is instant.
+  const warmTimer = setTimeout(() => applications.warm(), 400);
+  warmTimer.unref?.();
   const send = payload => {
     const owner = subscriptions.get(payload.id)?.owner;
     if (owner && !owner.isDestroyed()) owner.send('workspace-files-event', payload);
@@ -28,6 +31,7 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
   ipcMain.handle('workspace-files-watch', (event, id, directory) => {
     const owner = authorize(event).webContents;
     if (typeof id !== 'string' || typeof directory !== 'string' || !path.isAbsolute(directory)) return false;
+    directory = path.normalize(directory);
     const existing = subscriptions.get(id);
     if (existing && existing.owner !== owner) return false;
     unwatch(id, owner);
@@ -38,8 +42,13 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
         record.watcher = fs.watch(directory, { persistent: false }, (_type, filename) => {
           const name = String(filename || '');
           if (['node_modules', '.git', '.next', '__pycache__'].includes(name)) return;
-          clearTimeout(record.timer);
-          record.timer = setTimeout(() => { for (const watchId of record.ids) send({ id: watchId, directory }); }, 350);
+          // Sustained writes should deliver a bounded stream of refreshes.
+          // Re-arming on every event could starve the UI indefinitely.
+          if (record.timer) return;
+          record.timer = setTimeout(() => {
+            record.timer = null;
+            for (const watchId of record.ids) send({ id: watchId, directory });
+          }, 350);
         });
         record.watcher.on('error', () => { for (const watchId of [...record.ids]) { send({ id: watchId, directory, unavailable: true }); unwatch(watchId); } });
         watches.set(directory, record);
@@ -52,7 +61,10 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
       const release = () => cleanup(owner);
       owner.once('destroyed', release);
       owner.on('render-process-gone', release);
-      owner.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => { if (mainFrame && !inPlace) release(); });
+      owner.on('did-start-navigation', (details, url, inPlace, mainFrame) => {
+        const navigation = typeof url === 'object' && url ? url : details;
+        if ((navigation?.isMainFrame ?? mainFrame) && !(navigation?.isSameDocument ?? inPlace)) release();
+      });
     }
     return true;
   });
@@ -61,7 +73,7 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
 
   ipcMain.handle('workspace-open-apps', async (event, refresh = false) => {
     authorize(event);
-    return (await applications.find(refresh === true)).map(({ id, name, icon, folders }) => ({ id, name, icon, folders }));
+    return (await applications.find(refresh === true)).map(({ id, name, folders }) => ({ id, name, folders }));
   });
   ipcMain.handle('workspace-open-file', async (event, filePath, application = 'default') => {
     const window = authorize(event);
@@ -84,12 +96,23 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
       return;
     }
     if (application === 'default') { const error = await shell.openPath(filePath); if (error) throw new Error(error); return; }
+    if (application === 'file-manager') {
+      if (!targetStat.isDirectory()) { shell.showItemInFolder(filePath); return; }
+      const entry = (await applications.find()).find(item => item.id === 'file-manager');
+      if (entry?.wslExplorer) {
+        await launchWorkspaceApp(entry, filePath, { isDirectory: true });
+        return;
+      }
+      const error = await shell.openPath(filePath);
+      if (error) throw new Error(error);
+      return;
+    }
     let selected = (await applications.find()).find(item => item.id === application);
     // An app may have moved, updated, or been uninstalled since the menu opened.
     if (!selected || !await fsp.access(selected.executable).then(() => true, () => false)) selected = (await applications.find(true)).find(item => item.id === application);
-    if (!selected) throw new Error('This application is no longer available on this device. Open the menu to refresh the application list.');
+    if (!selected) throw new Error('This application is no longer available on this device. Refresh the editor list to update it.');
     if (targetStat.isDirectory() && !selected.folders) throw new Error(`${selected.name} opens files. Choose a file first.`);
-    try { await launchWorkspaceApp(selected, filePath); }
+    try { await launchWorkspaceApp(selected, filePath, { isDirectory: targetStat.isDirectory() }); }
     catch (error) { applications.invalidate(); throw error; }
   });
 
@@ -133,7 +156,8 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
     const { content, notice } = await readAddedFile(repository, file);
     return content ? addedFileLines(content.toString('utf8')) : { diffLines: [], notice };
   };
-  const resolveReviewTarget = async (root, scope, comparisonRef = '') => {
+  const COMMIT_SHA_PATTERN = /^[a-f0-9]{40,64}$/;
+  const resolveReviewTarget = async (root, scope, comparisonRef = '', commitSha = '') => {
     if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('Choose a project folder to review.');
     const repository = String(await git(root, ['rev-parse', '--show-toplevel'])).trim();
     const branch = String(await git(repository, ['symbolic-ref', '--short', 'HEAD']).catch(() => 'Detached HEAD')).trim();
@@ -143,25 +167,82 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
     if (typeof baseRef !== 'string' || baseRef.length > 1024 || /[\x00-\x1f]/.test(baseRef)) throw new Error('Choose a valid comparison branch.');
     const hasHead = await git(repository, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false);
     const gitDirectory = String(await git(repository, ['rev-parse', '--absolute-git-dir'])).trim();
+    if (scope === 'commit') {
+      const normalizedSha = typeof commitSha === 'string' ? commitSha.trim().toLowerCase() : '';
+      if (!COMMIT_SHA_PATTERN.test(normalizedSha)) throw new Error('Choose a valid commit.');
+      const resolvedCommit = String(await git(repository, ['rev-parse', '--verify', '--end-of-options', `${normalizedSha}^{commit}`])).trim();
+      const parentCommit = await git(repository, ['rev-parse', '--verify', '--end-of-options', `${resolvedCommit}^1`]).then(out => String(out).trim(), () => '');
+      return {
+        repository, branch, upstream, gitDirectory, hasHead, references, baseRef,
+        commitSha: resolvedCommit, parentCommit,
+        base: parentCommit ? [parentCommit, resolvedCommit] : [],
+      };
+    }
     // Resolve the selected ref to an object ID before constructing a revision
     // range. Ref text is never treated as command options or shell input.
     const baseCommit = scope === 'branch' ? String(await git(repository, ['rev-parse', '--verify', '--end-of-options', baseRef + '^{commit}'])).trim() : '';
-    return { repository, branch, upstream, gitDirectory, hasHead, references, baseRef, base: scope === 'branch' ? [`${baseCommit}...HEAD`] : hasHead ? ['HEAD'] : [] };
+    return { repository, branch, upstream, gitDirectory, hasHead, references, baseRef, commitSha: '', parentCommit: '', base: scope === 'branch' ? [`${baseCommit}...HEAD`] : hasHead ? ['HEAD'] : [] };
   };
-  const reviewTarget = (root, scope, baseRef = '', refresh = false) => {
-    const key = JSON.stringify([root, scope, baseRef]);
+  const reviewTarget = (root, scope, baseRef = '', commitSha = '', refresh = false) => {
+    const key = JSON.stringify([root, scope, baseRef, commitSha]);
     const cached = reviewTargets.get(key);
     if (!refresh && cached && Date.now() - cached.at < 2000) return cached.promise;
-    const promise = resolveReviewTarget(root, scope, baseRef).catch(error => { reviewTargets.delete(key); throw error; });
+    const promise = resolveReviewTarget(root, scope, baseRef, commitSha).catch(error => { reviewTargets.delete(key); throw error; });
     reviewTargets.set(key, { at: Date.now(), promise });
     if (reviewTargets.size > 24) reviewTargets.delete(reviewTargets.keys().next().value);
     return promise;
   };
-  ipcMain.handle('workspace-review-list', async (event, root, scope = 'working', baseRef = '') => {
+  const parseUnifiedDiffLines = (patch) => {
+    let oldLine = 0, newLine = 0;
+    const diffLines = [];
+    for (const line of patch.split(/\r?\n/)) {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); diffLines.push({ type: 'context', content: line }); }
+      else if (oldLine || newLine) {
+        if (line.startsWith('+')) diffLines.push({ type: 'added', content: line.slice(1), newLine: newLine++ });
+        else if (line.startsWith('-')) diffLines.push({ type: 'removed', content: line.slice(1), oldLine: oldLine++ });
+        else if (line.startsWith(' ')) diffLines.push({ type: 'unchanged', content: line.slice(1), oldLine: oldLine++, newLine: newLine++ });
+      }
+      if (diffLines.length >= 10000) break;
+    }
+    return diffLines;
+  };
+  ipcMain.handle('workspace-review-commits', async (event, root) => {
     authorize(event);
-    const target = await reviewTarget(root, scope, baseRef, true);
+    if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('Choose a project folder to review.');
+    const repository = String(await git(root, ['rev-parse', '--show-toplevel'])).trim();
+    const hasHead = await git(repository, ['rev-parse', '--verify', 'HEAD']).then(() => true, () => false);
+    if (!hasHead) return { root: repository, commits: [] };
+    const output = String(await git(repository, ['log', '-n', '100', '--format=%H%x00%h%x00%an%x00%aI%x00%s%x00%D%x00']));
+    const fields = output.split('\0');
+    const commits = [];
+    for (let i = 0; i + 5 < fields.length; i += 6) {
+      const hash = fields[i].replace(/^\r?\n/, '').trim();
+      if (!COMMIT_SHA_PATTERN.test(hash)) continue;
+      commits.push({
+        hash,
+        shortHash: fields[i + 1],
+        author: fields[i + 2],
+        date: fields[i + 3],
+        subject: fields[i + 4],
+        refs: fields[i + 5],
+      });
+    }
+    return { root: repository, commits };
+  });
+  ipcMain.handle('workspace-review-list', async (event, root, scope = 'working', baseRef = '', commitSha = '') => {
+    authorize(event);
+    const target = await reviewTarget(root, scope, baseRef, commitSha, true);
     let files = [];
-    if (scope === 'branch') {
+    if (scope === 'commit') {
+      const args = target.parentCommit
+        ? ['diff', '--name-status', '-z', '--no-renames', target.parentCommit, target.commitSha, '--']
+        : ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-z', '--no-renames', target.commitSha, '--'];
+      const entries = String(await git(target.repository, args)).split('\0');
+      for (let i = 0; i + 1 < entries.length; i += 2) {
+        if (entries[i]) files.push({ status: entries[i], relativePath: entries[i + 1] });
+      }
+    } else if (scope === 'branch') {
       const entries = String(await git(target.repository, ['diff', '--name-status', '-z', '--no-renames', ...target.base, '--'])).split('\0');
       for (let i = 0; i + 1 < entries.length; i += 2) files.push({ status: entries[i], relativePath: entries[i + 1] });
     } else {
@@ -179,7 +260,12 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
       return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
     });
     const stats = new Map();
-    const numstat = target.hasHead ? await git(target.repository, ['diff', '--numstat', '-z', '--no-renames', ...target.base, '--']).catch(() => '') : '';
+    const numstatArgs = scope === 'commit'
+      ? (target.parentCommit
+        ? ['diff', '--numstat', '-z', '--no-renames', target.parentCommit, target.commitSha, '--']
+        : ['diff-tree', '--root', '--no-commit-id', '--numstat', '-r', '-z', '--no-renames', target.commitSha, '--'])
+      : (target.hasHead ? ['diff', '--numstat', '-z', '--no-renames', ...target.base, '--'] : null);
+    const numstat = numstatArgs ? await git(target.repository, numstatArgs).catch(() => '') : '';
     for (const entry of numstat.split('\0')) {
       const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(entry);
       if (match && match[1] !== '-') stats.set(match[3], { linesAdded: Number(match[1]), linesRemoved: Number(match[2]) });
@@ -197,35 +283,54 @@ exports.registerWorkspaceFiles = ({ ipcMain, app, authorize }) => {
         stats.set(file.relativePath, { linesAdded: count, linesRemoved: 0 });
       }
     }));
-    return { root: target.repository, branch: target.branch, upstream: target.upstream, baseRef: target.baseRef, references: target.references, gitDirectory: target.gitDirectory, files: visibleFiles.map(file => ({ ...file, ...stats.get(file.relativePath), filepath: path.join(target.repository, file.relativePath), filename: path.basename(file.relativePath), directory: file.relativePath.endsWith('/'), isEdit: true })), truncated: files.length > visibleFiles.length };
+    return { root: target.repository, branch: target.branch, upstream: target.upstream, baseRef: target.baseRef, commitSha: target.commitSha, references: target.references, gitDirectory: target.gitDirectory, files: visibleFiles.map(file => ({ ...file, ...stats.get(file.relativePath), filepath: path.join(target.repository, file.relativePath), filename: path.basename(file.relativePath), directory: file.relativePath.endsWith('/'), isEdit: true })), truncated: files.length > visibleFiles.length };
   });
-  ipcMain.handle('workspace-review-diff', async (event, root, relativePath, scope = 'working', expanded = false, baseRef = '') => {
+  ipcMain.handle('workspace-review-diff', async (event, root, relativePath, scope = 'working', expanded = false, baseRef = '', commitSha = '') => {
     authorize(event);
     if (typeof relativePath !== 'string' || !relativePath || path.isAbsolute(relativePath)) throw new Error('Invalid review path.');
-    const target = await reviewTarget(root, scope, baseRef);
+    const target = await reviewTarget(root, scope, baseRef, commitSha);
     const absolute = path.resolve(target.repository, relativePath);
     const relative = path.relative(target.repository, absolute);
     if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('Invalid review path.');
     // Git pathspecs use forward slashes, including in Windows repositories.
     const gitPath = relative.split(path.sep).join('/');
-    if (!target.hasHead && scope === 'working') return addedFileDiff(target.repository, relative);
-    const patch = await git(target.repository, ['diff', '--no-ext-diff', '--no-color', '--no-renames', expanded ? '--unified=10000' : '--unified=6', ...target.base, '--', gitPath]);
+    if (!target.hasHead && scope === 'working') {
+      const { content, notice } = await readAddedFile(target.repository, relative);
+      if (!content) return { diffLines: [], patch: '', notice };
+      const text = content.toString('utf8');
+      const lines = text ? text.split(/\r?\n/) : [];
+      if (lines.length && lines[lines.length - 1] === '') lines.pop();
+      const added = lines.slice(0, 10000);
+      const header = added.length ? `@@ -0,0 +1,${added.length} @@\n` : '';
+      const syntheticPatch = `diff --git a/${gitPath} b/${gitPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${gitPath}\n${header}${added.map(line => '+' + line).join('\n')}${added.length ? '\n' : ''}`;
+      return { ...addedFileLines(text), patch: syntheticPatch, notice: '' };
+    }
+    const diffArgs = scope === 'commit' && !target.parentCommit
+      ? ['show', '--no-ext-diff', '--no-color', '--no-renames', '--format=', '--root', expanded ? '--unified=10000' : '--unified=6', target.commitSha, '--', gitPath]
+      : ['diff', '--no-ext-diff', '--no-color', '--no-renames', expanded ? '--unified=10000' : '--unified=6', ...target.base, '--', gitPath];
+    const patch = await git(target.repository, diffArgs);
     if (!patch && scope === 'working') {
       const untracked = await git(target.repository, ['ls-files', '--others', '--exclude-standard', '-z', '--', gitPath]);
-      if (untracked.split('\0').includes(gitPath)) return addedFileDiff(target.repository, relative);
-    }
-    let oldLine = 0, newLine = 0;
-    const diffLines = [];
-    for (const line of patch.split(/\r?\n/)) {
-      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-      if (hunk) { oldLine = Number(hunk[1]); newLine = Number(hunk[2]); diffLines.push({ type: 'context', content: line }); }
-      else if (oldLine || newLine) {
-        if (line.startsWith('+')) diffLines.push({ type: 'added', content: line.slice(1), newLine: newLine++ });
-        else if (line.startsWith('-')) diffLines.push({ type: 'removed', content: line.slice(1), oldLine: oldLine++ });
-        else if (line.startsWith(' ')) diffLines.push({ type: 'unchanged', content: line.slice(1), oldLine: oldLine++, newLine: newLine++ });
+      if (untracked.split('\0').includes(gitPath)) {
+        const { content, notice } = await readAddedFile(target.repository, relative);
+        if (!content) return { diffLines: [], patch: '', notice };
+        const text = content.toString('utf8');
+        const lines = text ? text.split(/\r?\n/) : [];
+        if (lines.length && lines[lines.length - 1] === '') lines.pop();
+        const added = lines.slice(0, 10000);
+        const header = added.length ? `@@ -0,0 +1,${added.length} @@\n` : '';
+        const syntheticPatch = `diff --git a/${gitPath} b/${gitPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${gitPath}\n${header}${added.map(line => '+' + line).join('\n')}${added.length ? '\n' : ''}`;
+        return { ...addedFileLines(text), patch: syntheticPatch, notice: '' };
       }
-      if (diffLines.length >= 10000) break;
     }
-    return { diffLines, truncated: diffLines.length >= 10000, notice: /^Binary files .* differ$/m.test(patch) ? 'Binary file changed.' : '' };
+    const diffLines = parseUnifiedDiffLines(patch);
+    const maxPatchChars = 4 * 1024 * 1024;
+    const patchTruncated = patch.length > maxPatchChars;
+    return {
+      diffLines,
+      patch: patchTruncated ? '' : patch,
+      truncated: diffLines.length >= 10000 || patchTruncated,
+      notice: /^Binary files .* differ$/m.test(patch) ? 'Binary file changed.' : patchTruncated ? 'Diff is too large for inline rendering. Open Files to inspect this file.' : '',
+    };
   });
 };

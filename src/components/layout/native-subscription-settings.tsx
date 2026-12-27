@@ -1,11 +1,21 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, CircleCheck, Download, LoaderCircle, LogOut, RefreshCw, UserPlus } from 'lucide-react';
-import { desktopNativeProvider, requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUpRight, Download, LoaderCircle, LogOut, RefreshCw, Trash2, UserPlus } from 'lucide-react';
+import { desktopNativeProvider, refreshClaudeAccountUsage, requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
 import { NATIVE_PROVIDER_INFO, type NativeProvider, type NativeProviderRequest } from '../../lib/native-provider-contract';
+import { formatSubscriptionAccountLabel, isGenericSubscriptionLabel } from '../../lib/subscription-account-label';
+import { IdentityAvatar } from '../ui/identity-avatar';
 import { ProviderIconAsset } from '../ui/provider-icon';
 import { SubscriptionCliSetup } from './subscription-cli-setup';
+import {
+  SubscriptionAccountControls,
+  SubscriptionUsageLimitsCard,
+  nativeAccountToLimitsSnapshot,
+  summarizeAccountHeadroom,
+  useSubscriptionAccountView,
+  useSubscriptionLimitsData,
+} from './subscription-shared-ui';
 import styles from './subscription-providers.module.css';
 
 const button = styles.button;
@@ -13,7 +23,8 @@ const field = styles.field;
 const muted = styles.bodyText;
 
 export function NativeSubscriptionSettings({ provider }: { provider: NativeProvider }) {
-  const state = useNativeProviders()?.providers[provider];
+  const native = useNativeProviders();
+  const state = native?.providers[provider];
   const meta = NATIVE_PROVIDER_INFO[provider];
   const cli = provider !== 'cursor';
   const claudeCode = provider === 'claude-code';
@@ -27,9 +38,22 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
   const watching = useRef(false);
   const startedSignIn = useRef(false);
   const opened = useRef('');
-  const connected = state?.accounts.filter(account => account.connected) ?? [];
+
+  const connected = useMemo(
+    () => state?.accounts.filter(account => account.connected) ?? [],
+    [state?.accounts],
+  );
+  const disconnected = useMemo(
+    () => state?.accounts.filter(account => !account.connected) ?? [],
+    [state?.accounts],
+  );
+  const { active: activeAccount, viewed, view } = useSubscriptionAccountView(connected, state?.activeAccountId);
   const busy = sending || Boolean(state?.activity);
-  const inUse = state?.accounts.some(account => account.runningTurns > 0);
+  const runningTurns = state?.accounts.reduce((sum, account) => sum + account.runningTurns, 0) ?? 0;
+  const inUse = runningTurns > 0;
+
+  const { remote, loading: limitsLoading, now } =
+    useSubscriptionLimitsData(claudeCode && connected.length > 0 ? 'claude-code' : null);
 
   useEffect(() => {
     if (!cli || !state || state.activity || state.version || inUse || watching.current) return;
@@ -65,6 +89,47 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
     setMethod('browser');
   }
 
+  const accountOptions = useMemo(
+    () => connected.map(account => {
+      const isCurrent = activeAccount?.id === account.id;
+      const customLabel = !isGenericSubscriptionLabel(account.label, account.email) ? account.label.trim() : '';
+      const descParts = [
+        isCurrent ? 'Active account' : account.method === 'api-key' ? 'API key connected' : 'Connected',
+        account.runningTurns > 0 ? `${account.runningTurns} ${account.runningTurns === 1 ? 'turn' : 'turns'} running` : null,
+        customLabel || null,
+      ].filter(Boolean);
+      const localSnapshot = nativeAccountToLimitsSnapshot(account);
+      const remoteAccount = claudeCode
+        ? remote?.native?.['claude-code']?.accounts?.find(item => item.connected && item.id === account.id &&
+          (!item.email || !account.email || item.email === account.email))
+        : undefined;
+      const remoteSnapshot = nativeAccountToLimitsSnapshot(remoteAccount);
+      const snapshot = remoteSnapshot && (!localSnapshot || remoteSnapshot.checkedAt > localSnapshot.checkedAt)
+        ? remoteSnapshot
+        : localSnapshot ?? remoteSnapshot ?? null;
+      return {
+        id: account.id,
+        label: account.email?.trim() || account.label.trim() || `${meta.name} account`,
+        avatarName: account.email || account.label || meta.name,
+        plan: account.planLabel ?? null,
+        description: descParts.join(' · '),
+        headroom: summarizeAccountHeadroom(snapshot, now, account.limit),
+        snapshot,
+      };
+    }),
+    [activeAccount?.id, claudeCode, connected, meta.name, now, remote?.native],
+  );
+
+  const activeDisplayName = activeAccount
+    ? formatSubscriptionAccountLabel({
+      email: activeAccount.email,
+      planLabel: activeAccount.planLabel,
+      fallback: activeAccount.label,
+    })
+    : '';
+
+  const viewedOption = accountOptions.find(option => option.id === viewed?.id);
+
   const signinCopy = claudeCode ? 'Sign in through Claude Code' : 'Sign in with ' + meta.auth;
   const runtimeAvailable = Boolean(state?.version);
   const installing = state?.activity === 'installing';
@@ -81,6 +146,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
       : needsInstall
         ? <a href={meta.setupUrl} target="_blank" rel="noreferrer" className={button}>Installation guide<ArrowUpRight size={13} aria-hidden="true" /></a>
         : undefined;
+
   return <div className={styles.sections}>
     <section tabIndex={-1} data-settings-search-target={provider + '-connection'} className={styles.section}>
       <header className={`${styles.sectionHeader} ${styles.withIcon}`}>
@@ -103,6 +169,22 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
       {!desktopNativeProvider() ? <p className={`${styles.sectionBody} ${muted}`}>Open EterX desktop to connect this provider.</p>
         : !state ? <p role="status" className={`${styles.sectionBody} ${muted}`}>Loading provider settings…</p>
         : <>
+          {viewed && (
+            <SubscriptionAccountControls
+              providerName={meta.name}
+              activeId={activeAccount?.id}
+              viewedId={viewed.id}
+              options={accountOptions}
+              disabled={busy}
+              runningTurns={runningTurns}
+              onView={view}
+              onActivate={() => void perform({ action: 'switch', accountId: viewed.id })}
+              viewedInUse={viewed.runningTurns > 0}
+              signOutLabel={viewed.linkedCli ? 'Disconnect' : 'Sign out'}
+              onSignOut={() => void perform({ action: 'sign-out', accountId: viewed.id })}
+            />
+          )}
+
           {cli ? <SubscriptionCliSetup name={meta.name} version={state.version} updateVersion={updateVersion} executable={state.binaryPath}
             checked={cliChecked} checking={state.activity === 'checking-cli'} installing={installing}
             disabled={busy || Boolean(inUse)}
@@ -110,10 +192,12 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
             onUsePath={binaryPath => void perform({ action: 'binary', binaryPath })}
             installAction={installAction}
           /> : <p className={`${styles.sectionBody} ${muted}`}>The Cursor runtime is included with EterX.</p>}
+
           {connecting && <form className={`${styles.sectionBody} space-y-3`} onSubmit={event => {
             event.preventDefault();
             void perform({ action: 'sign-in', accountId, label: label.trim(), apiKey: method === 'api-key' ? apiKey.trim() : undefined });
           }}>
+            {activeAccount && <p className={muted}>Your current account stays active until you switch.</p>}
             {!accountId && <label className={'flex flex-col gap-1.5 ' + muted}>
               Account label (optional)
               <input className={field} value={label} maxLength={80} autoComplete="off" placeholder="Personal or work" onChange={event => setLabel(event.target.value)} />
@@ -135,11 +219,16 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
               <button className={button} type="button" onClick={() => { setConnecting(false); setApiKey(''); setLabel(''); }} disabled={sending}>Cancel</button>
             </div>
           </form>}
+
           {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && <div className={`${styles.sectionBody} space-y-2`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className={'flex items-center gap-2 ' + muted} role="status">
                 <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
-                {state.activity === 'sign-in' ? 'Waiting for ' + meta.auth + ' sign-in…' : state.activity === 'refresh' ? 'Refreshing provider…' : 'Signing out…'}
+                {state.activity === 'sign-in' ? 'Waiting for ' + meta.auth + ' sign-in…'
+                  : state.activity === 'refresh' ? 'Refreshing provider…'
+                  : state.activity === 'remove' ? 'Removing account…'
+                  : state.activity === 'clear' ? 'Clearing accounts…'
+                  : 'Signing out…'}
               </p>
               {state.activity === 'sign-in' && <button type="button" className={button} disabled={sending}
                 onClick={() => void perform({ action: 'cancel' })}>Cancel</button>}
@@ -151,51 +240,92 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
               {state.deviceCode && <p className={muted}>Enter code <code className="select-all rounded bg-[var(--muted)] px-2 py-1 font-semibold text-[var(--foreground)]">{state.deviceCode}</code></p>}
             </div>}
           </div>}
-          {state.accounts.length > 0 && <ul className={styles.list} aria-label={meta.name + ' accounts'}>
-            {state.accounts.map(account => {
-              const active = claudeCode && account.connected && account.id === state.activeAccountId;
-              return <li className={styles.accountRow} key={account.id}>
-                <div className="min-w-0">
-                  <p className={`flex items-center gap-1.5 ${styles.rowTitle}`}>
-                    {account.connected && <CircleCheck size={13} className="text-emerald-500" aria-hidden="true" />}{account.label}
-                  </p>
-                  <p className={'mt-0.5 ' + muted}>{active ? 'Active account' : account.connected ? (account.method === 'api-key' ? 'API key connected' : 'Connected') : 'Sign-in required'}
-                    {account.runningTurns > 0 && ' · ' + account.runningTurns + (account.runningTurns === 1 ? ' turn running' : ' turns running')}</p>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {!account.connected && <button className={button} type="button" disabled={busy || !runtimeAvailable}
-                    onClick={() => {
-                      if (account.linkedCli) void perform({ action: 'link-cli', accountId: account.id });
-                      else add(account.id);
-                    }}>Reconnect</button>}
-                  {claudeCode && account.connected && !active && <button className={button} type="button" disabled={busy}
-                    onClick={() => void perform({ action: 'switch', accountId: account.id })}>Use account</button>}
-                  {account.connected && <button className={button} type="button" disabled={busy || !runtimeAvailable}
-                    onClick={() => void perform({ action: 'refresh', accountId: account.id })}><RefreshCw size={13} aria-hidden="true" />Refresh models</button>}
-                  {(account.connected || account.linkedCli) && <button className={button} type="button" disabled={busy || account.runningTurns > 0}
-                    onClick={() => void perform({ action: 'sign-out', accountId: account.id })}><LogOut size={13} aria-hidden="true" />
-                    {account.linkedCli ? 'Disconnect' : 'Sign out'}</button>}
-                </div>
-              </li>;
-            })}
-          </ul>}
+
+          {disconnected.length > 0 && <div>
+            {viewed && <div className={styles.secondaryAccountHeader}>Needs attention</div>}
+            <ul className={styles.list} aria-label={`${meta.name} accounts needing attention`}>
+              {disconnected.map(account => {
+                const displayName = formatSubscriptionAccountLabel({
+                  email: account.email,
+                  planLabel: account.planLabel,
+                  fallback: account.label,
+                });
+                const customLabel = !isGenericSubscriptionLabel(account.label, account.email) ? account.label.trim() : '';
+                return <li className={styles.accountRow} key={account.id}>
+                  <div className="flex min-w-0 flex-1 basis-40 items-center gap-2.5">
+                    <IdentityAvatar identity={account.id} name={account.email || account.label} size={30} />
+                    <div className="min-w-0">
+                      <p className={styles.rowTitle} title={displayName}>{displayName}</p>
+                      <p className={'mt-0.5 ' + muted}>
+                        {customLabel && `${customLabel} · `}Sign-in required
+                        {account.runningTurns > 0 && ' · ' + account.runningTurns + (account.runningTurns === 1 ? ' turn running' : ' turns running')}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button className={button} type="button" disabled={busy || !runtimeAvailable}
+                      onClick={() => {
+                        if (account.linkedCli) void perform({ action: 'link-cli', accountId: account.id });
+                        else add(account.id);
+                      }}>Reconnect</button>
+                    {account.linkedCli ? <button className={`${button} ${styles.quietButton}`} type="button" disabled={busy || account.runningTurns > 0}
+                      onClick={() => void perform({ action: 'sign-out', accountId: account.id })}><LogOut size={13} aria-hidden="true" />Disconnect</button>
+                      : <button className={`${button} ${styles.quietButton}`} type="button" disabled={busy || account.runningTurns > 0}
+                        onClick={() => void perform({ action: 'remove', accountId: account.id })}><Trash2 size={13} aria-hidden="true" />Remove</button>}
+                  </div>
+                </li>;
+              })}
+            </ul>
+          </div>}
         </>}
-      {(error || state?.error) && <p role="alert" className={`${styles.sectionBody} text-xs text-[var(--destructive)]`}>{error || state?.error}</p>}
+      {(error || state?.error) && <p role="alert" className={`${styles.sectionBody} text-xs text-[var(--settings-danger)]`}>{error || state?.error}</p>}
     </section>
+
+    {viewed && (
+      <SubscriptionUsageLimitsCard
+        key={viewed.id}
+        provider={provider}
+        accountLabel={viewedOption?.label}
+        planLabel={viewed.planLabel}
+        snapshot={viewedOption?.snapshot}
+        loading={claudeCode && limitsLoading && !viewedOption?.snapshot}
+        now={now}
+        limitObservation={viewed.limit}
+        lastTurnSummary={viewed.lastTurn}
+        usageUrl={meta.usageUrl}
+        usageLinkLabel={provider === 'grok-build' ? 'Open Grok' : 'Open usage'}
+        emptyMessage={claudeCode
+          ? 'Run a turn or click Refresh to populate Claude Code plan limits.'
+          : 'Detailed quota windows are managed in your provider dashboard.'}
+        onRefresh={claudeCode ? () => refreshClaudeAccountUsage(viewed.id) : undefined}
+      />
+    )}
+
     {connected.length > 0 && <section tabIndex={-1} data-settings-search-target={provider + '-models'} className={styles.section}>
       <header className={styles.sectionHeader}>
-        <div>
+        <div className={styles.sectionCopy}>
           <h4 className={styles.sectionTitle}>Available models</h4>
           <p className={styles.sectionDescription}>{claudeCode
-            ? state?.activeAccountId ? `${state.models.length} for the active account` : 'Choose an active account'
+            ? state?.activeAccountId && activeAccount
+              ? `${state.models.length} for ${activeDisplayName}`
+              : 'Choose an active account'
             : `${state?.models.length ?? 0} across connected accounts`}</p>
         </div>
+        {activeAccount && <button type="button" className={button}
+          disabled={busy || !runtimeAvailable || activeAccount.runningTurns > 0}
+          onClick={() => void perform({ action: 'refresh', accountId: activeAccount.id })}>
+          <RefreshCw size={13} aria-hidden="true" className={state?.activity === 'refresh' ? 'animate-spin' : undefined} />
+          Refresh models
+        </button>}
       </header>
-      {state?.models.length ? <ul className={`eterx-scrollbar ${styles.list} ${styles.modelList}`}>
-        {state.models.map(model => <li key={model.id} className={`${styles.row} ${styles.modelRow}`}>
-          <ProviderIconAsset provider={provider} className="size-4" /><span className={styles.rowTitle}>{model.label}</span>
+      {state?.models.length ? <ul className={`eterx-scrollbar ${styles.modelGrid}`}>
+        {state.models.map(model => <li key={model.id} className={styles.modelGridItem}>
+          <ProviderIconAsset provider={provider} className="size-4 shrink-0" />
+          <div className={styles.modelGridCopy}>
+            <span className={styles.rowTitle}>{model.label}</span>
+          </div>
         </li>)}
-      </ul> : state?.activeAccountId && <p className={`${styles.sectionBody} ${muted}`}>No models are available for this account.</p>}
+      </ul> : state?.activeAccountId && <p className={`${styles.sectionBody} ${muted}`}>{state.catalogPending ? 'Loading models…' : 'No models are available for this account.'}</p>}
     </section>}
   </div>;
 }

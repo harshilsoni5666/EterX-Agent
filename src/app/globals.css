@@ -2401,6 +2401,18 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   z-index: 2;
 }
 
+.eterx-user-message-action-button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+@media (hover: none) {
+  .eterx-user-message-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .eterx-user-message-action-button {
   background: transparent;
   transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
@@ -3475,6 +3487,15 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   --eterx-mermaid-label-bg: #151515;
   --eterx-mermaid-note-fill: #2A251B;
   --eterx-mermaid-note-stroke: #6E5A33;
+  --pele-bg: #151515;
+  --pele-fg: #F0EDE8;
+  --pele-muted: #C8C1B8;
+  --pele-line: #B0AAA1;
+  --pele-surface: #242321;
+  --pele-surface-alt: #1B1A18;
+  --pele-border: #555047;
+  --pele-accent: #E2765A;
+  --pele-critical: #F26D6D;
 }
 
 :root[data-theme="light"] {
@@ -3503,6 +3524,15 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
   --eterx-mermaid-label-bg: #FFFFFF;
   --eterx-mermaid-note-fill: #FFF7E8;
   --eterx-mermaid-note-stroke: #DEC99D;
+  --pele-bg: #FFFFFF;
+  --pele-fg: #1F1F1D;
+  --pele-muted: #55514A;
+  --pele-line: #74706A;
+  --pele-surface: #F6F4EF;
+  --pele-surface-alt: #FAF9F6;
+  --pele-border: #C8C1B5;
+  --pele-accent: #516B8A;
+  --pele-critical: #C42B49;
 }
 
 .eterx-professional-thought,
@@ -7639,21 +7669,6 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 .eterx-topbar-btn:is(:hover, :focus-visible, [data-state="open"], [data-active="true"]) {
   background: var(--eterx-topbar-hover-bg) !important;
   color: var(--eterx-topbar-hover-text) !important;
-}
-
-.eterx-topbar-btn[data-update-available="true"] {
-  height: 24px !important;
-  margin-inline: 5px;
-  padding-inline: 14px !important;
-  border-radius: 999px !important;
-  background: #168eea !important;
-  color: #fff !important;
-  font-weight: 650 !important;
-}
-
-.eterx-topbar-btn[data-update-available="true"]:is(:hover, :focus-visible, [data-active="true"]) {
-  background: #087cd4 !important;
-  color: #fff !important;
 }
 
 .eterx-topbar-btn:focus-visible {
@@ -12158,7 +12173,7 @@ body.eterx-gateway-view section.mt-8 > main {
 }
 
 @media (max-width: 440px) {
-  .eterx-topbar-actions > .eterx-topbar-updates {
+  .eterx-topbar-actions > .eterx-topbar-usage {
     display: none !important;
   }
 }

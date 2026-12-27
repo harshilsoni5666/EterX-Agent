@@ -5,6 +5,7 @@
 
 import { NextRequest } from 'next/server';
 import { monitorEmitter } from '../../../../lib/agent/monitor/emitter';
+import { monitorEventStream } from '../../../../lib/agent/monitor/event-stream';
 import { rejectCrossOrigin } from '../../agent/_shared';
 
 export const runtime = 'nodejs';
@@ -16,42 +17,9 @@ export async function GET(req: NextRequest) {
 
   const url = new URL(req.url);
   const chatId = url.searchParams.get('chatId') || undefined;
-  const encoder = new TextEncoder();
-
-  const stream = new ReadableStream({
-    start(controller) {
-      let closed = false;
-
-      const send = (data: string) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-        } catch {
-          closed = true;
-          unsub();
-        }
-      };
-
-      send(JSON.stringify({ type: 'connected', ts: Date.now(), version: '2.0' }));
-
-      const onEvent = (event: any) => {
-        if (closed) return;
-        try {
-          send(JSON.stringify(event));
-        } catch {
-          closed = true;
-        }
-      };
-      const unsub = chatId
-        ? monitorEmitter.subscribeForChat(chatId, onEvent, { includeGlobal: true })
-        : monitorEmitter.subscribe(onEvent);
-
-      req.signal.addEventListener('abort', () => {
-        closed = true;
-        unsub();
-        try { controller.close(); } catch { }
-      });
-    },
+  const stream = monitorEventStream(req.signal, chatId, {
+    connected: { type: 'connected', ts: Date.now(), version: '2.0' },
+    includeGlobal: true,
   });
 
   return new Response(stream, {

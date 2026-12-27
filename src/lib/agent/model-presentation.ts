@@ -65,7 +65,19 @@ export function groupModelsByProvider<T extends { provider: string }>(models: re
   return Array.from(groups, ([provider, models]) => ({ provider: models[0].provider as T['provider'], models }));
 }
 
-const modelSearchText = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s:/_-]+/g, ' ').trim();
+const SEARCH_TEXT_CACHE_LIMIT = 1500;
+const searchTextCache = new Map<string, string>();
+const modelSearchText = (value: string) => {
+  const cached = searchTextCache.get(value);
+  if (cached !== undefined) return cached;
+  const normalized = value.normalize('NFKC').toLowerCase().replace(/[\s:/_-]+/g, ' ').trim();
+  if (searchTextCache.size >= SEARCH_TEXT_CACHE_LIMIT) {
+    const oldest = searchTextCache.keys().next().value;
+    if (oldest !== undefined) searchTextCache.delete(oldest);
+  }
+  searchTextCache.set(value, normalized);
+  return normalized;
+};
 
 /** Match every search term across the model name, raw ID, and serving provider. */
 export function filterModelGroups<Provider extends string, Model extends { label: string; modelName: string }>(

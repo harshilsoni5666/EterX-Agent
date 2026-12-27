@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { rejectCrossOrigin } from '../agent/_shared';
-import { applyImport, configureImports, discardImportPreview, getImportJob, getImportStatus, scanImport, syncImports, toggleImportedSetup } from '../../../lib/imports/service';
+import { applyImport, configureImports, discardImportPreview, getImportJob, getImportStatus, monitorImports, scanImport, syncImports, toggleImportedSetup } from '../../../lib/imports/service';
 import { isImportProvider, normalizeImportSelection, type ImportSourceFile } from '../../../lib/imports/types';
 
 export const runtime = 'nodejs';
@@ -21,6 +21,12 @@ export async function GET(request: NextRequest) {
   try {
     const id = request.nextUrl.searchParams.get('job');
     if (id) { const job = getImportJob(id); return job ? reply({ job }) : reply({ error: 'This operation expired or the server restarted. Scan again to continue.' }, 404); }
+    const since = request.nextUrl.searchParams.get('watch');
+    if (since !== null) {
+      const timestamp = Number(since);
+      if (!Number.isSafeInteger(timestamp) || timestamp < 0) return reply({ error: 'Invalid import timestamp.' }, 400);
+      return reply(await monitorImports(timestamp));
+    }
     return reply(await getImportStatus());
   } catch (error) { return reply({ error: error instanceof Error ? error.message : 'Could not read import settings.' }, 500); }
 }

@@ -1,4 +1,4 @@
-:is(.eterx-work-panel, .eterx-work-panel-options, .eterx-work-panel-toggle, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu) {
+:is(.eterx-work-panel, .eterx-work-panel-options, .eterx-work-panel-toggle, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-editor-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu) {
   --work-panel-surface: var(--light-surface, color-mix(in srgb, var(--background) 93%, var(--foreground)));
   --work-panel-line: color-mix(in srgb, var(--foreground) 11%, transparent);
   --work-panel-tint: color-mix(in srgb, var(--foreground) 5%, transparent);
@@ -82,10 +82,10 @@
 
 .eterx-work-panel-sources-list { padding: 6px; }
 /* Override the shared composer menu rules so only the internal list scrolls. */
-:root .eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
+:root .eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-editor-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   overflow: clip !important;
 }
-:root[data-theme] .eterx-composer-shell.eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
+:root[data-theme] .eterx-composer-shell.eterx-composer-menu-portal > :is(.eterx-work-panel-sources-menu, .eterx-work-panel-editor-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   background: var(--background) linear-gradient(var(--composer-menu-surface), var(--composer-menu-surface)) !important;
   border: 1px solid var(--work-panel-line) !important;
   color: var(--foreground) !important;
@@ -96,12 +96,12 @@
 .eterx-work-panel-sources-menu[data-adaptive-menu="true"] > .eterx-work-panel-body {
   flex-shrink: 1 !important;
 }
-:is(.eterx-work-panel-sources-menu .eterx-work-panel-scroll, .eterx-work-panel-agent-scroll, .eterx-work-panel-branch-list):focus-visible {
+:is(.eterx-work-panel-sources-menu .eterx-work-panel-scroll, .eterx-work-panel-agent-scroll, .eterx-work-panel-editor-list, .eterx-work-panel-branch-list):focus-visible {
   outline: 1px solid var(--sidebar-focus-ring, currentColor);
   outline-offset: -1px;
 }
 
-:is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
+:is(.eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-editor-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu)[data-adaptive-menu="true"] {
   animation: eterx-work-panel-menu-appear 220ms var(--work-panel-ease);
 }
 
@@ -239,6 +239,9 @@
 
 .eterx-work-panel-options {
   z-index: 12010;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
   inline-size: 222px;
   max-inline-size: var(--radix-dropdown-menu-content-available-width);
   max-block-size: var(--radix-dropdown-menu-content-available-height);
@@ -247,24 +250,39 @@
   scrollbar-width: thin;
   padding: 5px;
   border: 1px solid var(--work-panel-line);
-  border-radius: 10px;
+  border-radius: 12px;
   color: var(--foreground);
   background: var(--work-panel-surface);
-  box-shadow: var(--light-menu-shadow, 0 8px 28px rgb(0 0 0 / 28%));
+  box-shadow: var(--light-menu-shadow, 0 16px 40px -12px rgb(0 0 0 / 56%), 0 2px 8px rgb(0 0 0 / 26%), inset 0 1px 0 color-mix(in srgb, var(--foreground) 5%, transparent));
   font-size: 13px;
+  user-select: none;
   -webkit-app-region: no-drag;
   animation: eterx-work-panel-menu-appear 160ms var(--work-panel-ease);
 }
-.eterx-work-panel-options > :first-child { padding: 5px 8px; color: var(--work-panel-secondary); font-size: 12px; }
+:root[data-theme="light"] .eterx-work-panel-options {
+  --work-panel-hover: rgb(0 0 0 / 4.5%);
+}
+.eterx-work-panel-options > :first-child {
+  padding: 6px 8px 5px;
+  color: var(--work-panel-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
 .eterx-work-panel-options [role^="menuitem"] {
   display: flex;
   align-items: center;
   gap: 8px;
   min-block-size: 28px;
   padding: 4px 8px;
-  border-radius: 5px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--foreground);
+  font-weight: 450;
+  line-height: 1.35;
   cursor: pointer;
   outline: none;
+  transition: background-color 120ms var(--work-panel-ease), color 120ms var(--work-panel-ease);
 }
 .eterx-work-panel-options [role^="menuitem"] > span:first-child:has(> svg),
 .eterx-work-panel-options [role="menuitemcheckbox"] > span {
@@ -274,13 +292,28 @@
   flex: 0 0 auto;
   inline-size: 14px;
   color: var(--work-panel-secondary);
+  transition: color 120ms var(--work-panel-ease);
 }
 .eterx-work-panel-options [role^="menuitem"] > svg {
   flex: 0 0 auto;
   color: var(--work-panel-secondary);
+  transition: color 120ms var(--work-panel-ease);
 }
-.eterx-work-panel-options [data-highlighted] { background: var(--work-panel-hover); }
-.eterx-work-panel-options [role="separator"] { margin: 4px 7px; border-top: 1px solid var(--work-panel-line); }
+.eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) {
+  background: var(--work-panel-hover);
+}
+.eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) > span:first-child,
+.eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) > svg {
+  color: var(--foreground);
+}
+.eterx-work-panel-options [role^="menuitem"]:focus-visible {
+  outline: 1.5px solid var(--sidebar-focus-ring, color-mix(in srgb, var(--foreground) 32%, transparent));
+  outline-offset: -1.5px;
+}
+.eterx-work-panel-options [role="separator"] {
+  margin: 4px 7px;
+  border-top: 1px solid var(--work-panel-line);
+}
 .eterx-work-panel-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -520,13 +553,16 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
 .eterx-proxy-chat-window[data-work-panel-obscured="true"] { visibility: hidden; pointer-events: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(.eterx-work-panel-options, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu) { animation: none; }
+  :is(.eterx-work-panel-options, .eterx-work-panel-sources-menu, .eterx-work-panel-agent-menu, .eterx-work-panel-editor-menu, .eterx-work-panel-branch-menu, .eterx-work-panel-action-menu) { animation: none; }
   .eterx-work-panel-toggle,
   .eterx-work-panel-scroll,
   .eterx-work-panel-resize > svg,
   button.eterx-work-panel-row,
   .eterx-work-panel-icon-button,
   .eterx-work-panel-row svg[data-open],
+  .eterx-work-panel-options [role^="menuitem"],
+  .eterx-work-panel-options [role^="menuitem"] > span:first-child,
+  .eterx-work-panel-options [role^="menuitem"] > svg,
   .eterx-work-panel-agent-title-text { transition: none; }
   .eterx-work-panel-agent:is(:hover, :focus-visible) .eterx-work-panel-agent-title[data-clipped="true"] { mask-image: none; }
   .eterx-work-panel-agent:is(:hover, :focus-visible) .eterx-work-panel-agent-title[data-clipped="true"] > .eterx-work-panel-agent-title-text { position: absolute; opacity: 0; transform: none; transition: none; }
@@ -816,6 +852,91 @@ button.eterx-work-panel-row:disabled { cursor: default; opacity: .65; }
   gap: 2px;
   padding: 5px;
   border-radius: 13px;
+}
+.eterx-work-panel-editor-menu {
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border-radius: 13px;
+  transform-origin: top center;
+}
+.eterx-work-panel-editor-menu[data-side="top"] {
+  transform-origin: bottom center;
+}
+.eterx-work-panel-editor-header {
+  flex: 0 0 auto;
+  padding: 5px 9px 4px;
+  color: var(--work-panel-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+.eterx-work-panel-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-block-size: 236px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.eterx-work-panel-editor-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 32px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.eterx-work-panel-editor-option > .eterx-work-panel-label {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+.eterx-work-panel-editor-option > svg:not(.eterx-editor-brand-icon) {
+  flex: 0 0 auto;
+  color: var(--work-panel-secondary);
+}
+.eterx-work-panel-editor-option[data-active="true"] {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+.eterx-work-panel-editor-option:not(:disabled):is(:hover, :focus-visible, [data-highlighted="true"]) {
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+}
+.eterx-work-panel-editor-option:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.eterx-work-panel-editor-check {
+  margin-inline-start: auto;
+  color: var(--foreground) !important;
+  opacity: .85;
+}
+.eterx-work-panel-editor-divider {
+  flex: 0 0 auto;
+  margin: 4px 6px;
+  border-block-start: 1px solid var(--work-panel-line);
+}
+.eterx-work-panel-editor-refresh {
+  color: var(--work-panel-secondary);
+  font-weight: 450;
+}
+.eterx-work-panel-editor-refresh:not(:disabled):is(:hover, :focus-visible, [data-highlighted="true"]) {
+  color: var(--foreground);
+}
+.eterx-editor-brand-icon {
+  display: block;
+  flex: 0 0 auto;
 }
 .eterx-work-panel-action-disabled-wrap {
   display: block;

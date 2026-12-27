@@ -1,5 +1,6 @@
 import { WorkspaceManager } from './workspace/manager';
 import { initializeChatWorkspace } from './workspace/runtime-context';
+import { beginTurnSnapshot } from './workspace/turn-snapshots';
 import { managedWorkspaces } from './workspace/managed';
 import { globalMemoryManager } from './memory/store';
 import { memoryV2 } from './memory/v2';
@@ -401,9 +402,13 @@ export class AgentOrchestrator {
       const workspace = await initializeChatWorkspace(projectId, userId, pinnedContext);
       const release = managedWorkspaces.acquireWorkspaceLease(workspace.workspacePath);
       try {
-        return await this.executePipelineInWorkspace(userId, projectId, userRequest, history, onTrace, mode,
-          { ...pinnedContext, workspacePath: workspace.workspacePath, runLocation: workspace.runLocation },
-          mediaFiles, imageBackupParts, userName, leasedApiKey, runtimeSettings);
+        const finish = pinnedContext?.runId && pinnedContext.ownerChatId === projectId
+          ? await beginTurnSnapshot(projectId, pinnedContext.runId, workspace.workspacePath) : undefined;
+        try {
+          return await this.executePipelineInWorkspace(userId, projectId, userRequest, history, onTrace, mode,
+            { ...pinnedContext, workspacePath: workspace.workspacePath, runLocation: workspace.runLocation },
+            mediaFiles, imageBackupParts, userName, leasedApiKey, runtimeSettings);
+        } finally { await finish?.(); }
       } finally { release(); }
     };
     const provider = pinnedContext?.selectedModelProvider || mode;
@@ -425,6 +430,9 @@ export class AgentOrchestrator {
     runtimeSettings?: ScopedRuntimeSettings | null
   ): Promise<AgentResponse> {
     const shouldHydrateMemory = !pinnedContext?.disableMemoryHydration;
+    const scope = typeof pinnedContext?.conversationScopeId === 'string' &&
+      pinnedContext.conversationScopeId.startsWith(projectId + '::rewind::')
+      ? String(pinnedContext.conversationScopeId) : projectId;
     const shouldPersistLongTermMemory = !pinnedContext?.disableLongTermMemory;
     const selfImprovementEnabled = shouldPersistLongTermMemory
       && resolveSelfImprovementEnabled(pinnedContext?.selfImprovementEnabled);
@@ -453,16 +461,16 @@ export class AgentOrchestrator {
 
     // PARALLEL INIT — all disk I/O runs concurrently instead of sequentially
     const shouldUseSynapseGraph = shouldHydrateMemory && shouldPersistLongTermMemory && pinnedContext?.synapseGraphEnabled === true;
-    const synapseGraph = shouldUseSynapseGraph ? getSynapseGraphForChat(projectId) : null;
+    const synapseGraph = shouldUseSynapseGraph ? getSynapseGraphForChat(scope) : null;
     await Promise.all([
       shouldInitializeMemory ? globalMemoryManager.initialize() : Promise.resolve(),
       shouldInitializeMemory ? memoryV2.initialize().catch(error => {
         persistenceWarnings.push('Durable memory was unavailable at the start of this turn.');
         console.warn('[Orchestrator] Durable memory initialization unavailable:', formatUnknownError(error));
       }) : Promise.resolve(),
-      shouldPersistSession ? globalSessionManager.loadForProject(projectId) : Promise.resolve(),
+      shouldPersistSession ? globalSessionManager.loadForProject(scope) : Promise.resolve(),
       shouldInitializeWorkspace ? workspace.initialize() : Promise.resolve(),
-      synapseGraph ? synapseGraph.initialize(projectId, projectId) : Promise.resolve(),
+      synapseGraph ? synapseGraph.initialize(scope, scope) : Promise.resolve(),
     ]);
 
     if (shouldPersistLongTermMemory) {
@@ -471,22 +479,22 @@ export class AgentOrchestrator {
       await Promise.all([
       memoryV2.recordRawEvent({
         userId,
-        projectId,
-        chatId: projectId,
+        projectId: scope,
+        chatId: scope,
         eventType: 'user_message',
         text: userRequest,
         metadata: { source: pinnedContext?.source || 'desktop' },
       }).catch(error => console.warn('[Orchestrator] Could not record user memory:', formatUnknownError(error))),
       memoryV2.learnFromUserMessage({
         userId,
-        projectId,
-        chatId: projectId,
+        projectId: scope,
+        chatId: scope,
         message: userRequest,
       }).catch(error => console.warn('[Orchestrator] Could not learn user preferences:', formatUnknownError(error))),
       ]);
     }
     const context: RuntimeProjectContext = shouldHydrateMemory && shouldPersistLongTermMemory
-      ? globalMemoryManager.getProjectContext(projectId)
+      ? globalMemoryManager.getProjectContext(scope)
       : {
         projectId,
         conversationSummary: 'Current request only.',
@@ -498,7 +506,9 @@ export class AgentOrchestrator {
     // Keep the operational project/chat id and the conversation identity
     // explicit. Child agents replace only memoryScopeId; main-agent routing
     // still uses projectId for cancellation and live steering.
-    context.conversationScopeId = projectId;
+    context.projectId = projectId;
+    context.conversationScopeId = scope;
+    if (scope !== projectId) context.memoryScopeId = scope;
     context.workingContextRequest = {
       visibleText: typeof pinnedContext?.visibleUserRequest === 'string' ? pinnedContext.visibleUserRequest : userRequest,
       runtimeText: effectiveRequest,
@@ -640,7 +650,7 @@ export class AgentOrchestrator {
     }
 
     if (shouldHydrateMemory && shouldPersistLongTermMemory) {
-      await this.hydrateContext(context, projectId, userId);
+      await this.hydrateContext(context, scope, userId);
     }
 
     const startTime = Date.now();
@@ -1145,7 +1155,7 @@ export class AgentOrchestrator {
     });
 
     if (shouldPersistSession) {
-      await globalSessionManager.saveForChat(projectId).catch(error => {
+      await globalSessionManager.saveForChat(scope).catch(error => {
         persistenceWarnings.push('The response is available, but session state could not be saved.');
         console.warn('[Orchestrator] Could not persist session after response:', formatUnknownError(error));
       });
@@ -1153,7 +1163,7 @@ export class AgentOrchestrator {
 
     // Flush Synapse graph state to disk
     if (synapseGraph) {
-      flushSynapseGraph(projectId).catch(() => {});
+      flushSynapseGraph(scope).catch(() => {});
     }
 
     const artifactsGenerated: string[] = [];
@@ -1171,7 +1181,7 @@ export class AgentOrchestrator {
     const executionTime = Date.now() - startTime;
     if (shouldPersistLongTermMemory) {
       globalMemoryManager.saveEpisodicMemory(
-        projectId,
+        scope,
         `User request: ${ userRequest }\nAgent response (${success ? 'returned, completion unverified' : 'failed or stopped'}): ${finalAnswer.substring(0, 600)}`,
         'task_result',
         success ? 7 : 5,
@@ -1180,8 +1190,8 @@ export class AgentOrchestrator {
 
       await memoryV2.saveSessionSnapshot({
         userId,
-        projectId,
-        chatId: projectId,
+        projectId: scope,
+        chatId: scope,
         userMessage: userRequest,
         agentOutput: finalAnswer,
         success,
@@ -1198,7 +1208,7 @@ export class AgentOrchestrator {
           console.warn('[Orchestrator] Memory flush failed:', formatUnknownError(result.reason));
         }
       }
-      this._hydrateCache.delete(JSON.stringify([userId, projectId]));
+      this._hydrateCache.delete(JSON.stringify([userId, scope]));
     }
 
     if (selfImprovementEnabled && finalAnswer !== 'Stopped by user.') {

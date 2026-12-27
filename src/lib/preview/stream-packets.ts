@@ -15,6 +15,7 @@ export async function readPreviewStream(
 ): Promise<void> {
   const reader = stream.getReader();
   const header = new Uint8Array(HEADER_SIZE);
+  const headerView = new DataView(header.buffer);
   let headerUsed = 0;
   let payload: Uint8Array<ArrayBuffer> | undefined;
   let used = 0;
@@ -30,8 +31,16 @@ export async function readPreviewStream(
           position += count;
           headerUsed += count;
           if (headerUsed !== HEADER_SIZE) continue;
-          const length = new DataView(header.buffer).getUint32(1);
+          const length = headerView.getUint32(1);
           if (length === 0 || length > MAX_PACKET_SIZE || header[0] > 1) throw new Error('Invalid preview packet.');
+          if (length <= value.length - position && value.buffer instanceof ArrayBuffer) {
+            // Fetch already delivered this packet contiguously. The decoder
+            // can use its bytes directly without another allocation and copy.
+            handle(header[0] === 1 ? 'frame' : 'json', new Uint8Array(value.buffer, value.byteOffset + position, length));
+            position += length;
+            headerUsed = 0;
+            continue;
+          }
           payload = new Uint8Array(length);
           used = 0;
         }

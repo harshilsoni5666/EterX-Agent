@@ -50,7 +50,7 @@ async function createPlan(chatId: string, input: PlanInput, context: any) {
   emitLifecycle('generating');
   try {
     const options = { maxSubtasks: input.maxSubtasks ?? (input.steps ? input.steps.length : 8),
-      provider: context?.selectedModelProvider, modelName: context?.selectedModelName };
+      provider: context?.selectedModelProvider, modelName: context?.selectedModelName, chatId };
     const notes = input.context || '';
     const plan = input.steps
       ? globalTaskPlanner.fromSteps(input.steps, input.complexTask, notes, options)

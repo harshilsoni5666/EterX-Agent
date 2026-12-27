@@ -33,10 +33,10 @@ assert.doesNotMatch(pageTsx, /Hide side workspace/);
 assert.doesNotMatch(pageTsx, /aria-label="Side workspace"/);
 
 // 3. Opening from the header opener moves focus to the side workspace close button, and closing restores it.
-assert.match(pageTsx, /const focusSideWorkspaceCloseOnOpenRef = useRef\(false\);/);
+assert.match(pageTsx, /const request = workspaceFocusRequest\.current;/);
 assert.match(
   pageTsx,
-  /useLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?if\s*\(!sideWorkspaceOpen\)\s*\{[\s\S]*?focusSideWorkspaceCloseOnOpenRef\.current\s*=\s*false;[\s\S]*?\}[\s\S]*?document\.getElementById\('eterx-side-workspace'\)\s*\?\.querySelector<HTMLButtonElement>\('\[aria-label="Hide workspace"\]'\)\s*\?\.focus\(\{\s*preventScroll:\s*true\s*\}\);/,
+  /if \(sideWorkspaceOpen && request\.target === 'close'\) \{\s*document\.getElementById\('eterx-side-workspace'\)\s*\?\.querySelector<HTMLButtonElement>\('\[aria-label="Hide workspace"\]'\)\s*\?\.focus\(\{ preventScroll: true \}\);\s*\} else if \(!sideWorkspaceOpen && request\.target === 'open'\) \{\s*workspaceTriggerRef\.current\?\.focus\(\{ preventScroll: true \}\);/,
 );
 assert.match(
   sideWorkspaceTsx,
@@ -44,7 +44,7 @@ assert.match(
 );
 assert.match(
   sideWorkspaceTsx,
-  /if \(restoreFocus\.current\) \{\s*restoreFocus\.current = false;\s*restoreTriggerFocus\(\);\s*\}/,
+  /if \(panel\.current\?\.contains\(document\.activeElement\)\) restoreTriggerFocus\(\);/,
 );
 
 // 4. Obsolete expanded-state styling on the header toggle is removed from side-workspace.css.

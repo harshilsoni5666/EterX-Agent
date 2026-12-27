@@ -1,4 +1,4 @@
-import { isCancelled } from './roles/sub_agent';
+import { isCancelled, onProjectCancelled } from './roles/sub_agent';
 
 export class ToolCancelledError extends Error {
   constructor(chatId?: string) {
@@ -15,6 +15,70 @@ export function isToolCancellationError(error: any): boolean {
     /tool execution cancelled|aborted/i.test(String(error?.message || ''));
 }
 
+/** Listen for both direct aborts and project-wide Stop, including emergency Stop. */
+export function observeRunCancellation(context: any, onCancel: () => void): () => void {
+  const projectId = String(context?.projectId || context?.chatId || '');
+  const signal = context?.abortSignal as AbortSignal | undefined;
+  let disposed = false;
+  let unsubscribe = () => {};
+  const dispose = () => {
+    disposed = true;
+    signal?.removeEventListener('abort', cancel);
+    unsubscribe();
+  };
+  const cancel = () => {
+    if (disposed) return;
+    dispose();
+    onCancel();
+  };
+  if (signal?.aborted) cancel();
+  else {
+    signal?.addEventListener('abort', cancel, { once: true });
+    unsubscribe = onProjectCancelled(projectId, cancel);
+  }
+  return dispose;
+}
+
+/**
+ * A provider attempt has one connection and then one outstanding iterator
+ * read at a time. Keep a single stop listener for that whole lifetime, even
+ * if the provider takes time to acknowledge the abort.
+ */
+export function createRunWaiter(context: any) {
+  const controller = new AbortController();
+  let rejectPending: ((reason: Error) => void) | undefined;
+  const dispose = observeRunCancellation(context, () => {
+    const error = new Error('CANCELLED_BY_USER');
+    rejectPending?.(error);
+    controller.abort(error);
+  });
+  async function wait<T>(start: () => Promise<T>): Promise<T> {
+    if (controller.signal.aborted) throw new Error('CANCELLED_BY_USER');
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        rejectPending = reject;
+        start().then(resolve, reject);
+      });
+    } finally {
+      rejectPending = undefined;
+    }
+  }
+  return { controller, wait, dispose };
+}
+
+export function waitForRunDelay(context: any, delayMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      dispose();
+      resolve();
+    }, delayMs);
+    const dispose = observeRunCancellation(context, () => {
+      clearTimeout(timer);
+      reject(new Error('CANCELLED_BY_USER'));
+    });
+  });
+}
+
 export function createToolExecutionContext(baseContext: any = {}, onTrace?: (trace: any) => void): {
   context: any;
   signal: AbortSignal;
@@ -23,7 +87,6 @@ export function createToolExecutionContext(baseContext: any = {}, onTrace?: (tra
 } {
   const chatId = String(baseContext?.projectId || baseContext?.chatId || '');
   const controller = new AbortController();
-  const upstream = baseContext?.abortSignal as AbortSignal | undefined;
 
   const abort = () => {
     if (!controller.signal.aborted) {
@@ -38,15 +101,7 @@ export function createToolExecutionContext(baseContext: any = {}, onTrace?: (tra
     }
   };
 
-  if (upstream?.aborted || isCancelled(chatId)) abort();
-
-  const onUpstreamAbort = () => abort();
-  upstream?.addEventListener('abort', onUpstreamAbort, { once: true });
-
-  const pollTimer = setInterval(() => {
-    if (isCancelled(chatId)) abort();
-  }, 250);
-  pollTimer.unref?.();
+  const dispose = observeRunCancellation(baseContext, abort);
 
   return {
     context: {
@@ -60,9 +115,6 @@ export function createToolExecutionContext(baseContext: any = {}, onTrace?: (tra
     },
     signal: controller.signal,
     throwIfCancelled,
-    dispose: () => {
-      clearInterval(pollTimer);
-      upstream?.removeEventListener('abort', onUpstreamAbort);
-    },
+    dispose,
   };
 }

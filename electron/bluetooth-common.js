@@ -1,6 +1,7 @@
 'use strict';
 
-const { execFile, spawn } = require('node:child_process');
+const { execFile } = require('node:child_process');
+const { launchLinuxSettings } = require('./audio-settings');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
@@ -278,25 +279,7 @@ async function openBluetoothSettings(shell, platform = process.platform) {
   const gnome = ['gnome-control-center', 'bluetooth'];
   const launchers = /kde|plasma/i.test(process.env.XDG_CURRENT_DESKTOP || '') ? [...kde, gnome] : [gnome, ...kde];
   launchers.push(['blueman-manager']);
-  for (const [command, ...args] of launchers) {
-    const launched = await new Promise(resolve => {
-      const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
-      const timer = setTimeout(() => {
-        child.unref();
-        resolve(true);
-      }, 400);
-      child.once('error', () => {
-        clearTimeout(timer);
-        resolve(false);
-      });
-      child.once('exit', code => {
-        clearTimeout(timer);
-        resolve(code === 0);
-      });
-    });
-    if (launched) return true;
-  }
-  return false;
+  return launchLinuxSettings(launchers);
 }
 
 module.exports = {

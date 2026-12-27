@@ -1,7 +1,7 @@
 'use strict';
 
-// Shared by the packager and desktop process so downloads and bundled models
-// always use the same filenames, sizes and upstream LFS SHA-256 digests.
+// Shared by the desktop process so on-demand Whisper downloads always use
+// the same filenames, sizes, and upstream LFS SHA-256 digests.
 const MODELS = require('./whisper-models.json');
 const LANGUAGES = require('./whisper-languages.json');
 const DEFAULT_MODEL = 'large-v3-q5_0';

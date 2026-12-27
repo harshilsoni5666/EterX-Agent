@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -54,8 +55,12 @@ interface CachedCliProbe {
   value: CodexCliUsageSnapshot;
 }
 
-let cachedProbe: CachedCliProbe | null = null;
-let inFlightProbe: Promise<CodexCliUsageSnapshot> | null = null;
+const probeGlobals = globalThis as typeof globalThis & {
+  __eterxCodexLimitsCache?: Map<string, CachedCliProbe>;
+  __eterxCodexLimitsInFlight?: Map<string, Promise<CodexCliUsageSnapshot>>;
+};
+const getCodexLimitsCache = () => probeGlobals.__eterxCodexLimitsCache ??= new Map();
+const getCodexLimitsInFlight = () => probeGlobals.__eterxCodexLimitsInFlight ??= new Map();
 
 export function formatChatGptPlanLabel(planType: string | null | undefined): string | undefined {
   if (!planType || typeof planType !== 'string') return undefined;
@@ -69,15 +74,28 @@ export function formatChatGptPlanLabel(planType: string | null | undefined): str
     case 'plus':
       return 'Plus';
     case 'pro':
-      return 'Pro';
+      return 'Pro 200';
+    case 'prolite':
+      return 'Pro 100';
+    case 'promax':
+      return 'Pro 500';
     case 'team':
       return 'Team';
     case 'business':
+    case 'self_serve_business_usage_based':
       return 'Business';
     case 'enterprise':
+    case 'ent26':
+    case 'enterprise_cbp_usage_based':
       return 'Enterprise';
     case 'edu':
       return 'Edu';
+    case 'edu_plus':
+      return 'Edu Plus';
+    case 'edu_pro':
+      return 'Edu Pro';
+    case 'unknown':
+      return 'ChatGPT Subscription';
     default:
       return clean.charAt(0).toUpperCase() + clean.slice(1);
   }
@@ -178,10 +196,11 @@ export function normalizeResetCredits(
       return expA - expB;
     });
 
-  const rawCount =
-    typeof rawCredits?.availableCount === 'number' && Number.isFinite(rawCredits.availableCount)
+  const rawCount = list.length > 0
+    ? available.length
+    : (typeof rawCredits?.availableCount === 'number' && Number.isFinite(rawCredits.availableCount)
       ? rawCredits.availableCount
-      : available.length;
+      : 0);
   if (rawCount <= 0 && available.length === 0) return { availableCount: 0 };
   const next = available[0];
   const nextExpiresAt = next ? normalizeEpochMs(next.expires_at ?? next.expiresAt) : undefined;
@@ -293,12 +312,13 @@ async function probeWhamUsage(auth: CodexAuthFileData, signal?: AbortSignal): Pr
     ...(auth.accountId ? { 'Chatgpt-Account-Id': auth.accountId } : {}),
   };
 
-  const usageResponse = await fetch(`${WHAM_BASE_URL}/usage`, {
-    method: 'GET',
-    headers,
-    signal: combined,
-    cache: 'no-store',
-  });
+  // Probe usage and reset credits in parallel to cut wall-clock latency in half.
+  const [usageRes, creditsOutcome] = await Promise.allSettled([
+    fetch(`${WHAM_BASE_URL}/usage`, { method: 'GET', headers, signal: combined, cache: 'no-store' }),
+    fetch(`${WHAM_BASE_URL}/rate-limit-reset-credits`, { method: 'GET', headers, signal: combined, cache: 'no-store' }),
+  ]);
+  if (usageRes.status !== 'fulfilled') throw usageRes.reason;
+  const usageResponse = usageRes.value;
   if (!usageResponse.ok) {
     if (usageResponse.status === 401 || usageResponse.status === 403) return null;
     throw new Error(`ChatGPT usage endpoint returned HTTP ${usageResponse.status}`);
@@ -306,18 +326,10 @@ async function probeWhamUsage(auth: CodexAuthFileData, signal?: AbortSignal): Pr
 
   const usageJson = (await usageResponse.json()) as Record<string, any>;
   let creditsRaw = usageJson.rate_limit_reset_credits;
-  if (!creditsRaw) {
-    try {
-      const creditsRes = await fetch(`${WHAM_BASE_URL}/rate-limit-reset-credits`, {
-        method: 'GET',
-        headers,
-        signal: combined,
-        cache: 'no-store',
-      });
-      if (creditsRes.ok) creditsRaw = await creditsRes.json();
-    } catch {
-      // Reset credits lookup is optional enrichment.
-    }
+  if (!creditsRaw && creditsOutcome.status === 'fulfilled' && creditsOutcome.value.ok) {
+    creditsRaw = await creditsOutcome.value.json().catch(() => undefined);
+  } else if (creditsOutcome.status === 'fulfilled') {
+    await creditsOutcome.value.body?.cancel().catch(() => undefined);
   }
 
   const nowMs = Date.now();
@@ -352,9 +364,21 @@ async function probeWhamUsage(auth: CodexAuthFileData, signal?: AbortSignal): Pr
   };
 }
 
+function killCodexChildTree(child: ReturnType<typeof spawn> | null) {
+  if (!child) return;
+  if (process.platform === 'win32' && child.pid) {
+    const root = process.env.SystemRoot || process.env.windir;
+    const taskkill = root ? path.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe';
+    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3_000 }, error => {
+      if (error) { try { child.kill(); } catch { /* ignore */ } }
+    });
+    return;
+  }
+  try { child.kill(); } catch { /* ignore */ }
+}
+
 function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | null): Promise<CodexCliUsageSnapshot | null> {
   return new Promise(resolve => {
-    const command = process.platform === 'win32' ? 'codex.cmd' : 'codex';
     let settled = false;
     let buffer = '';
     let child: ReturnType<typeof spawn> | null = null;
@@ -364,11 +388,7 @@ function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | nu
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      try {
-        child?.kill();
-      } catch {
-        // Ignore teardown failures.
-      }
+      killCodexChildTree(child);
       resolve(value);
     };
 
@@ -376,9 +396,15 @@ function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | nu
     signal?.addEventListener('abort', onAbort, { once: true });
     const timer = setTimeout(() => finish(null), APP_SERVER_TIMEOUT_MS);
 
+    const probeEnv: NodeJS.ProcessEnv = { ...process.env, MISE_OFFLINE: '1' };
+    delete probeEnv.OPENAI_API_KEY;
+    delete probeEnv.OPENAI_BASE_URL;
+    delete probeEnv.ACCESS_TOKEN;
+
     try {
-      child = spawn(process.platform === 'win32' ? 'codex' : command, ['app-server'], {
-        stdio: ['pipe', 'pipe', 'pipe'],
+      child = spawn('codex', ['app-server'], {
+        env: probeEnv,
+        stdio: ['pipe', 'pipe', 'ignore'],
         shell: process.platform === 'win32',
         windowsHide: true,
       });
@@ -387,6 +413,7 @@ function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | nu
       return;
     }
 
+    child.stdin?.on('error', () => finish(null));
     child.on('error', () => finish(null));
     child.on('exit', () => finish(null));
     child.stdout?.on('data', chunk => {
@@ -408,11 +435,11 @@ function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | nu
             JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: null }) + '\n',
           );
         } else if (msg.id === 2) {
-          if (msg.error || !msg.result?.rateLimits) {
+          const rateLimits = msg.result?.rateLimitsByLimitId?.codex ?? msg.result?.rateLimits;
+          if (msg.error || !rateLimits || (rateLimits.limitId && rateLimits.limitId !== 'codex')) {
             finish(null);
             return;
           }
-          const rateLimits = msg.result.rateLimits;
           const nowMs = Date.now();
           const resetCredits = normalizeResetCredits(msg.result.rateLimitResetCredits, nowMs);
           const limits = buildCodexLimitsSnapshot({
@@ -447,13 +474,42 @@ function readViaCodexAppServer(signal?: AbortSignal, fallbackEmail?: string | nu
       }
     });
 
-    child.stdin?.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'initialize',
-        params: { clientInfo: { name: 'eterx-usage-probe', version: '1.0' }, capabilities: null },
-      }) + '\n',
+    try {
+      child.stdin?.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { clientInfo: { name: 'eterx-usage-probe', version: '1.0' }, capabilities: null },
+        }) + '\n',
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function codexCacheKey(authPath: string, auth: CodexAuthFileData | null): string {
+  const identity = auth
+    ? createHash('sha256').update(`${auth.accountId ?? ''}\0${auth.email ?? ''}\0${auth.accessToken}`).digest('hex').slice(0, 16)
+    : 'none';
+  return `${process.platform === 'win32' ? authPath.toLowerCase() : authPath}:${identity}`;
+}
+
+function isJwtExpired(token: string, nowMs: number): boolean {
+  const payload = parseJwtPayload(token);
+  return typeof payload?.exp === 'number' && Number.isFinite(payload.exp) && payload.exp * 1000 <= nowMs;
+}
+
+function waitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error('Aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      error => { signal.removeEventListener('abort', onAbort); reject(error); },
     );
   });
 }
@@ -462,19 +518,28 @@ export async function readLocalCodexUsageLimits(options?: {
   force?: boolean;
   signal?: AbortSignal;
 }): Promise<CodexCliUsageSnapshot> {
+  const authPath = resolveCodexAuthPath();
+  const auth = await readLocalCodexAuth();
+  const key = codexCacheKey(authPath, auth);
+  const cache = getCodexLimitsCache();
+  const inFlight = getCodexLimitsInFlight();
   const now = Date.now();
-  if (!options?.force && cachedProbe && cachedProbe.expiresAt > now) {
-    return cachedProbe.value;
+  const cached = cache.get(key);
+  if (!options?.force && cached && cached.expiresAt > now) {
+    return cached.value;
   }
-  if (inFlightProbe) return inFlightProbe;
+  const existing = inFlight.get(key);
+  if (existing && !options?.force) {
+    return waitWithSignal(existing, options?.signal);
+  }
 
-  const task = (async (): Promise<CodexCliUsageSnapshot> => {
-    const auth = await readLocalCodexAuth();
-    if (auth) {
+  let task: Promise<CodexCliUsageSnapshot> | undefined;
+  task = (async (): Promise<CodexCliUsageSnapshot> => {
+    if (auth && !isJwtExpired(auth.accessToken, Date.now())) {
       try {
-        const direct = await probeWhamUsage(auth, options?.signal);
+        const direct = await probeWhamUsage(auth);
         if (direct) {
-          cachedProbe = { expiresAt: Date.now() + CACHE_TTL_MS, value: direct };
+          if (inFlight.get(key) === task) cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value: direct });
           return direct;
         }
       } catch {
@@ -482,9 +547,9 @@ export async function readLocalCodexUsageLimits(options?: {
       }
     }
 
-    const fromAppServer = await readViaCodexAppServer(options?.signal, auth?.email);
+    const fromAppServer = await readViaCodexAppServer(undefined, auth?.email);
     if (fromAppServer) {
-      cachedProbe = { expiresAt: Date.now() + CACHE_TTL_MS, value: fromAppServer };
+      if (inFlight.get(key) === task) cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value: fromAppServer });
       return fromAppServer;
     }
 
@@ -507,14 +572,14 @@ export async function readLocalCodexUsageLimits(options?: {
         },
       },
     };
-    cachedProbe = { expiresAt: Date.now() + 5_000, value: empty };
+    if (inFlight.get(key) === task) cache.set(key, { expiresAt: Date.now() + 5_000, value: empty });
     return empty;
   })().finally(() => {
-    if (inFlightProbe === task) inFlightProbe = null;
+    if (inFlight.get(key) === task) inFlight.delete(key);
   });
 
-  inFlightProbe = task;
-  return task;
+  inFlight.set(key, task);
+  return waitWithSignal(task, options?.signal);
 }
 
 export function matchesCodexAccount(

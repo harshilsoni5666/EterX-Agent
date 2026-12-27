@@ -99,6 +99,8 @@ export default function RootLayout({
       data-theme={initialTheme}
       data-ui-contrast={appearance.uiContrast}
       data-diff-palette={appearance.diffPalette}
+      data-send-button-color={appearance.sendButtonColor}
+      data-stop-button-color={appearance.stopButtonColor}
       suppressHydrationWarning
     >
       <head>

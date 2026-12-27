@@ -275,6 +275,21 @@ async function main() {
         matchesCodexAccount({ id: 'user1:acct_other', email: 'alice@example.com' }, { accountId: 'acct_abc', email: 'alice@example.com' }, 2),
         false,
       );
+
+      const { codexUsageAccountId, codexAccountLimits } = await import('../src/lib/usage/codex-account');
+      const first = { id: 'one', label: 'One', email: 'Alice@example.com', status: 'connected' as const };
+      const second = { ...first, id: 'two', label: 'Two', email: 'bob@example.com', usage: null };
+      const cli = { accountId: 'workspace', email: 'alice@example.com' };
+      assert.equal(codexUsageAccountId([first, second], cli), 'one');
+      assert.equal(codexUsageAccountId([first, { ...second, email: cli.email }], cli), undefined);
+      assert.equal(codexUsageAccountId([{ ...first, id: 'one:other' }], cli), undefined);
+      assert.equal(codexUsageAccountId([first, { ...second, id: 'two:workspace' }], cli), 'two:workspace');
+      assert.equal(codexUsageAccountId([{ ...first, email: null }], { accountId: 'other' }), undefined);
+      const observed = { status: 'completed' as const, observedAt: now + 1, windows: snap.windows };
+      assert.equal(codexAccountLimits(first, 'one', observed, { limits: snap }).snapshot?.checkedAt, now + 1);
+      assert.equal(codexAccountLimits(second, 'one', observed, null).snapshot, null);
+      assert.equal(codexAccountLimits(second, 'two', observed, null).snapshot, null);
+      assert.equal(codexAccountLimits(second, 'one', observed, { limits: snap }).snapshot, snap);
     }
 
     // 5. Claude rate windows normalization.

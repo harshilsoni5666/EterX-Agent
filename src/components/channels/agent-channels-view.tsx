@@ -10,7 +10,7 @@ import { PremiumAgent } from '../ui/premium-icons';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { appStorage } from '../../lib/client-storage';
 import { createLazyPanel } from '../ui/lazy-panel';
-import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { requestJson } from '../../lib/request-json';
 
 const ConnectAsBot = createLazyPanel('Connect as bot', () => import('./connect-as-bot').then(mod => mod.ConnectAsBot));
@@ -469,15 +469,13 @@ const LegacyAgentChannelsView = React.memo(() => {
       } finally { refreshing = false; }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 5000);
     const onRefresh = () => void refresh();
-    const unsubscribeVisibility = subscribeAppVisibility(onRefresh);
+    const unsubscribeVisibility = subscribeVisibleInterval(onRefresh, 5000);
     window.addEventListener('eterx_connector_status_refresh', onRefresh);
     return () => {
       active = false;
       controller.abort();
       unsubscribeVisibility();
-      window.clearInterval(timer);
       window.removeEventListener('eterx_connector_status_refresh', onRefresh);
     };
   }, [api, screen]);

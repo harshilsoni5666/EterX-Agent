@@ -16,10 +16,17 @@ import { buildFilePreviewUrl, isAbsolutePathLike, normalizePathForComparison } f
 import { isOfficeFile } from '../../lib/document-preview-types';
 import { getPrimaryModifierLabel } from '../../lib/platform';
 import { decodeLocalFileHref, openLocalFilePath } from './local-file-link';
-import { isAppVisible } from '../../lib/app-visibility';
+import { useAppVisibility } from '../../lib/app-visibility';
 import { createMonacoCodeTheme } from '../../lib/code-theme';
 import { DEFAULT_APPEARANCE, DIFF_PALETTE_OPTIONS, normalizeDiffPalette, type DiffPalette } from '../../lib/appearance-preferences';
 import { diffLineCounts, diffLineNumber, numberDiffLines } from '../../lib/diff-line-numbers';
+import {
+  getCachedEditors,
+  getDesktopEditorAPI,
+  openPathWithEditor,
+  readPreferredFolderEditor,
+  resolveSelectedFolderEditor,
+} from '../../lib/editor-open';
 import { WorkspaceDocumentPreview } from './workspace-document-preview';
 
 const MonacoEditor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
@@ -160,10 +167,21 @@ function buildPreviewUrl(filepath: string) {
 }
 
 const openEditorForPath = async (filePath: string) => {
-  const normalized = String(filePath || '').replace(/\\/g, '/');
-  if (!normalized) return;
+  const target = String(filePath || '').trim();
+  if (!target) return;
+  const desktopApi = getDesktopEditorAPI();
+  if (desktopApi?.workspaceOpenFile) {
+    try {
+      const preferred = resolveSelectedFolderEditor(getCachedEditors(), readPreferredFolderEditor());
+      const editorId = preferred?.id && preferred.id !== 'file-manager' ? preferred.id : readPreferredFolderEditor() || 'code';
+      await openPathWithEditor(target, editorId);
+      return;
+    } catch {
+      // Fall through to the URL protocol handler.
+    }
+  }
+  const normalized = target.replace(/\\/g, '/');
   const vscodeUrl = 'vscode://file/' + encodeURI(normalized);
-  const desktopApi = typeof window !== 'undefined' ? (window as any).electronAPI : null;
   try {
     if (typeof desktopApi?.openExternal === 'function') {
       await desktopApi.openExternal(vscodeUrl);
@@ -556,8 +574,8 @@ export const FilePanelModal = ({ filename, filepath, content: initialContent, di
         <button
           type="button"
           onClick={() => { void openEditorForPath(normalizedPath); }}
-          title="Open in VS Code"
-          aria-label="Open in VS Code"
+          title="Open in editor"
+          aria-label="Open in editor"
           className="p-1.5 rounded-md text-[#555350] hover:text-[#E8E6E3] hover:bg-white/[0.04] transition-all ml-0.5"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="10 9 15 4 20 9"></polyline><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"></path><path d="M8 12v6"></path><path d="M12 12v6"></path><path d="M16 12v6"></path></svg>
@@ -704,7 +722,7 @@ export const FilePanelModal = ({ filename, filepath, content: initialContent, di
 /* --- IDE Multi-Tab Panel --- */
 import { useGlobalFilePanel } from '../../contexts/FilePanelContext';
 import { LayoutList } from 'lucide-react';
-import WorkspaceReviewEditor from './workspace-review-editor';
+import { WorkspaceReview } from './workspace-review';
 import { LiveBrowserPanel } from './live-browser-panel';
 
 type IdeTabMode = 'preview' | 'code' | 'review' | 'browser';
@@ -792,14 +810,16 @@ const FileTreeNode = ({ node, depth, openFilePaths, activeFilePath, onFileClick 
 
 export const IdePanel = () => {
   const workspaceVisible = useWorkspacePaneVisible();
+  const appVisible = useAppVisibility();
   const { openFiles, reviewFiles, reviewSubagents, activeIndex, activeChatId, closePanel, setActiveIndex, openPanel } = useGlobalFilePanel();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [contextMenu, setContextMenu] = useState<{ x: number, y: number, index: number } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activeTabMode, setActiveTabMode] = useState<IdeTabMode>('code');
-  const [fileTree, setFileTree] = useState<FileEntry[]>([]);
-  const [workspaceRoot, setWorkspaceRoot] = useState<string>('');
-  const [workspaceName, setWorkspaceName] = useState<string>('');
+  const workspaceRoot = getDirname(openFiles[0]?.filepath);
+  const workspaceName = workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || 'Workspace';
+  const [tree, setTree] = useState<{ root: string; entries: FileEntry[] }>();
+  const fileTree = useMemo(() => tree?.root === workspaceRoot ? tree.entries : [], [tree, workspaceRoot]);
    const [terminalOpen, setTerminalOpen] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [isTreeLoading, setIsTreeLoading] = useState(false);
@@ -812,8 +832,8 @@ export const IdePanel = () => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const panelShellRef = useRef<HTMLDivElement>(null);
   const fileContainerRef = useRef<HTMLDivElement>(null);
-  const treeSignatureRef = useRef('');
-  const treeFetchInFlightRef = useRef(false);
+  const treeSignatureRef = useRef({ root: '', signature: '' });
+  const treeRequest = useRef<AbortController | null>(null);
   const fileReadAbortRef = useRef<AbortController | null>(null);
   const fileReadPathRef = useRef('');
   const autoFileReadAbortRef = useRef<AbortController | null>(null);
@@ -886,52 +906,50 @@ export const IdePanel = () => {
     };
   }, [activeTabMode, isFullscreen, openFiles.length, sidebarOpen]);
 
-  // Derive workspace root — go 1 level up (direct parent = project folder)
-  useEffect(() => {
-    if (openFiles.length === 0) return;
-    const firstPath = openFiles[0].filepath;
-    if (!firstPath) return;
-    // Use the immediate parent directory of the file as the workspace root.
-    // Keep drive roots and UNC shares intact on Windows.
-    const root = getDirname(firstPath);
-    setWorkspaceRoot(root);
-    setWorkspaceName(root.split(/[\\/]/).filter(Boolean).pop() || 'Workspace');
-  }, [openFiles[0]?.filepath]);
-
-  // Fetch real file tree from workspace root
-  const fetchFileTree = useCallback(async (root: string, silent = false) => {
+  const fetchFileTree = useCallback(async (root: string, silent = false, force = false) => {
     if (!root) return;
-    if (treeFetchInFlightRef.current) return;
-    treeFetchInFlightRef.current = true;
+    if (treeRequest.current && !force) return;
+    treeRequest.current?.abort();
+    const controller = new AbortController();
+    treeRequest.current = controller;
     if (!silent) setIsTreeLoading(true);
     try {
-      const res = await fetch(`/api/code/files?path=${encodeURIComponent(root)}&depth=${FILE_TREE_DEPTH}`);
+      const params = new URLSearchParams({ path: root, depth: String(FILE_TREE_DEPTH) });
+      const previous = treeSignatureRef.current;
+      if (previous.root === root) params.set('signature', previous.signature);
+      if (force) params.set('refresh', '1');
+      const res = await fetch('/api/code/files?' + params, { signal: controller.signal, cache: 'no-store' });
       if (!res.ok) return;
       const data = await res.json();
-      if (data.tree) {
+      if (!controller.signal.aborted && Array.isArray(data.tree)) {
         const nextSignature = data.signature || `${data.root || root}:${data.totalEntries || data.tree.length}`;
-        if (nextSignature !== treeSignatureRef.current) {
-          treeSignatureRef.current = nextSignature;
-          setFileTree(data.tree);
+        if (root !== previous.root || nextSignature !== previous.signature) {
+          treeSignatureRef.current = { root, signature: nextSignature };
+          setTree({ root, entries: data.tree });
         }
       }
     } catch {} finally {
-      treeFetchInFlightRef.current = false;
-      if (!silent) setIsTreeLoading(false);
+      if (treeRequest.current === controller) {
+        treeRequest.current = null;
+        setIsTreeLoading(false);
+      }
     }
   }, []);
 
-  // Initial fetch + live polling every 3s (silent — only updates if content changed)
+  // The preview also needs the initial tree to resolve connected HTML files.
+  // Only a visible code sidebar needs the periodic reconciliation.
   useEffect(() => {
-    if (!workspaceRoot) return;
-    fetchFileTree(workspaceRoot, false);
-    if (!sidebarOpen || activeTabMode !== 'code') return;
-    const interval = setInterval(() => {
-      if (!isAppVisible()) return;
-      fetchFileTree(workspaceRoot, true);
-    }, FILE_TREE_POLL_MS);
-    return () => clearInterval(interval);
-  }, [workspaceRoot, fetchFileTree, sidebarOpen, activeTabMode]);
+    if (!workspaceRoot || !appVisible || !workspaceVisible) return;
+    const watching = sidebarOpen && activeTabMode === 'code';
+    const known = treeSignatureRef.current.root === workspaceRoot;
+    if (!known || watching) void fetchFileTree(workspaceRoot, known);
+    const interval = watching ? window.setInterval(() => void fetchFileTree(workspaceRoot, true), FILE_TREE_POLL_MS) : undefined;
+    return () => {
+      window.clearInterval(interval);
+      treeRequest.current?.abort();
+      treeRequest.current = null;
+    };
+  }, [workspaceRoot, fetchFileTree, sidebarOpen, activeTabMode, appVisible, workspaceVisible]);
 
   // Capture real console logs from preview iframe via postMessage (silent — never auto-opens console)
   useEffect(() => {
@@ -1605,7 +1623,7 @@ export const IdePanel = () => {
               </div>
               <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
                  <button title="Search" onClick={() => setPaletteOpen(true)} className="p-1 rounded-[6px] text-[#888] hover:text-white hover:bg-white/[0.07] transition-all"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg></button>
-                 <button title="Refresh" onClick={() => fetchFileTree(workspaceRoot)} className="p-1 rounded-[6px] text-[#888] hover:text-white hover:bg-white/[0.07] transition-all"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg></button>
+                 <button title="Refresh" onClick={() => fetchFileTree(workspaceRoot, false, true)} className="p-1 rounded-[6px] text-[#888] hover:text-white hover:bg-white/[0.07] transition-all"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg></button>
                  <button onClick={() => setSidebarOpen(false)} className="p-1 rounded-[6px] text-[#888] hover:text-white hover:bg-white/[0.07] transition-all"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
               </div>
             </div>
@@ -1653,22 +1671,19 @@ export const IdePanel = () => {
           <div className="flex-1 flex flex-col min-w-0">
             <div className={`eterx-ide-editor-shell ${isFullscreen ? '' : 'rounded-b-[24px]'} flex-1 relative overflow-hidden`} style={{ background: editorBackground }}>
               {activeTabMode === 'review' ? (
-                <WorkspaceReviewEditor
+                <WorkspaceReview
+                  owner={activeChatId && activeChatId !== '__new__' ? activeChatId : 'terminal-draft-initial'}
+                  tab={{ id: 'file-panel-review', kind: 'review', title: 'Review' }}
+                  isActive
                   files={reviewSourceFiles}
-                  subagents={reviewSubagents}
-                  activeFileId={activeFile?.filepath}
-                  initialMode="review"
-                  title={workspaceName || 'Workspace'}
-                  className="border-l-0"
-                  onSelectFile={(file) => {
-                    const openIndex = openFiles.findIndex(openFile => openFile.filepath === file.filepath);
+                  roots={[]}
+                  rootsLoading={false}
+                  rootError=""
+                  onAddFolder={() => {}}
+                  onOpenFile={(filepath) => {
+                    const openIndex = openFiles.findIndex(openFile => openFile.filepath === filepath);
                     if (openIndex >= 0) setActiveIndex(openIndex);
                   }}
-                  onOpenDiff={(file) => {
-                    const openIndex = openFiles.findIndex(openFile => openFile.filepath === file.filepath);
-                    if (openIndex >= 0) setActiveIndex(openIndex);
-                  }}
-                  onClose={handleCloseAll}
                 />
               ) : activeTabMode === 'code' ? (
                 activeFile ? (

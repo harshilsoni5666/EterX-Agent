@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { PreviewOwnershipError } from './contracts';
 import { getPreviewManager } from './manager';
-import { getServerBrowserService } from './server-browser';
+import { getServerBrowserService, type PreviewStreamSink } from './server-browser';
 
 const coord = z.number().min(0).max(2560);
 const point = z.object({ x: coord, y: coord });
@@ -22,18 +22,19 @@ const input = z.discriminatedUnion('type', [
 ]);
 
 export const previewInputSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('frames'), viewerId: z.uuid(), enabled: z.boolean(), revision: z.number().int().positive() }),
   z.object({ action: z.literal('take'), viewerId: z.uuid() }),
   z.object({ action: z.literal('release'), viewerId: z.uuid() }),
   z.object({ action: z.literal('input'), viewerId: z.uuid(), events: z.array(input).min(1).max(32) }),
 ]);
 
-type Viewer = { owner: string; previewId: string };
+type Viewer = { owner: string; previewId: string; sink?: PreviewStreamSink; frameRevision: number };
 const state = globalThis as typeof globalThis & { __eterxPreviewViewers?: Map<string, Viewer> };
 const viewers = state.__eterxPreviewViewers ??= new Map();
 
-export function addPreviewViewer(owner: string, previewId: string): string {
+export function addPreviewViewer(owner: string, previewId: string, sink?: PreviewStreamSink): string {
   const id = randomUUID();
-  viewers.set(id, { owner, previewId });
+  viewers.set(id, { owner, previewId, sink, frameRevision: 0 });
   return id;
 }
 
@@ -67,6 +68,14 @@ export async function sendPreviewInput(previewId: string, owner: string, body: z
   const browser = getServerBrowserService();
   const { viewerId } = body;
   requirePreviewViewer(viewerId, owner, previewId);
+  if (body.action === 'frames') {
+    const viewer = viewers.get(viewerId)!;
+    if (viewer.sink && body.revision > viewer.frameRevision) {
+      viewer.frameRevision = body.revision;
+      await browser.setSinkFrames(previewId, viewer.sink, body.enabled);
+    }
+    return {};
+  }
   if (body.action === 'take') {
     const previous = manager.control.get(previewId);
     const next = manager.control.takeHumanControl(previewId, viewerId);

@@ -84,7 +84,12 @@ export function UsageBreakdown({ models, providers, days, totals, group, prefere
       <td>{metricMeasured(row, metric) ? percent(row[metric], totals[metric]) : '—'}</td>
       {metric === 'cost' ? tokens : cost}
       {hasTokenColumns && <>
-        <td title={row.inputReports ? exactCount(row.input) : undefined}>{row.inputReports ? compactCount(row.input) : '—'}</td>
+        <td title={row.observedCacheInput > 0
+          ? `${exactCount(row.cached)} cached out of ${exactCount(row.observedCacheInput)} measured input tokens. Total input ${exactCount(row.input)}.`
+          : row.inputReports ? `${exactCount(row.input)} input tokens. Cache usage unreported.` : undefined}>
+          {row.inputReports ? compactCount(row.input) : '—'}
+          {row.observedCacheInput > 0 && <small className="block text-[10px] font-normal opacity-70">{percent(row.cached, row.observedCacheInput)} cached</small>}
+        </td>
         <td title={row.outputReports ? exactCount(row.output) : undefined}>{row.outputReports ? compactCount(row.output) : '—'}</td>
       </>}
       <td>{exactCount(row.calls)}</td>

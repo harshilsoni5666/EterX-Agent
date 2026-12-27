@@ -22,6 +22,15 @@ export function getPendingAskUser() {
   return runtime.__pendingAskUser ??= Object.create(null) as Record<string, PendingAskUser>;
 }
 
+/** A live correction can unblock a waiting tool, but never answers the
+ * question. Only the caller holding this run's exact response key may wake it. */
+export function interruptWaitingQuestion(responseKey: string, chatId: string) {
+  const record = getPendingAskUser()[responseKey];
+  if (!record || record.chatId !== chatId || record.status !== 'pending' || record.behavior !== 'wait') return;
+  record.status = 'interrupted';
+  record.notify?.();
+}
+
 const questionFields = {
   options: z.array(z.object({
     label: z.string().trim().min(1).describe('Label displayed to the user.'),

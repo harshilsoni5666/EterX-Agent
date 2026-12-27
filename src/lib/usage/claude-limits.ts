@@ -15,9 +15,31 @@ const CLAUDE_WINDOW_META: Record<
   seven_day_opus: { label: 'Weekly Opus', kind: 'weekly', windowDurationMins: 7 * 24 * 60 },
   seven_day_sonnet: { label: 'Weekly Sonnet', kind: 'weekly', windowDurationMins: 7 * 24 * 60 },
   seven_day_oauth_apps: { label: 'Weekly connected apps', kind: 'weekly', windowDurationMins: 7 * 24 * 60 },
-  seven_day_overage_included: { label: 'Included overage', kind: 'monthly', windowDurationMins: null },
+  seven_day_overage_included: { label: 'Included overage', kind: 'weekly', windowDurationMins: 7 * 24 * 60 },
   overage: { label: 'Extra usage', kind: 'monthly', windowDurationMins: null },
 };
+
+const oauthBackoffGlobals = globalThis as typeof globalThis & {
+  __eterxClaudeUsageBackoff?: Map<string, { until: number; failures: number }>;
+};
+const oauthBackoff = () => oauthBackoffGlobals.__eterxClaudeUsageBackoff ??= new Map();
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Math.min(30 * 60_000, Math.max(1_000, Number(trimmed) * 1_000));
+  const date = Date.parse(trimmed);
+  if (Number.isFinite(date) && date > Date.now()) return Math.min(30 * 60_000, date - Date.now());
+  return null;
+}
+
+function recordOAuthBackoff(key: string, delayMs?: number | null) {
+  const store = oauthBackoff();
+  const prev = store.get(key);
+  const failures = Math.min(6, (prev?.failures ?? 0) + 1);
+  const delay = delayMs && delayMs > 0 ? delayMs : Math.min(15 * 60_000, 30_000 * 2 ** (failures - 1));
+  store.set(key, { until: Date.now() + delay, failures });
+}
 
 function parseResetMs(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
@@ -65,7 +87,7 @@ export function normalizeClaudeRateWindows(rateLimits: Record<string, any>): Nat
   return windows;
 }
 
-async function readClaudeOAuthToken(configDir: string | null | undefined): Promise<string | null> {
+async function readClaudeOAuthToken(configDir: string | null | undefined): Promise<{ token: string; expired: boolean } | null> {
   const baseDir = configDir ? path.resolve(configDir) : path.join(homedir(), '.claude');
   const candidates = [
     path.join(baseDir, '.credentials.json'),
@@ -78,7 +100,11 @@ async function readClaudeOAuthToken(configDir: string | null | undefined): Promi
         (typeof data?.claudeAiOauth?.accessToken === 'string' && data.claudeAiOauth.accessToken.trim()) ||
         (typeof data?.access_token === 'string' && data.access_token.trim()) ||
         null;
-      if (token) return token;
+      if (token) {
+        const expiresAt = Number(data?.claudeAiOauth?.expiresAt ?? data?.expiresAt ?? 0);
+        const expired = Number.isFinite(expiresAt) && expiresAt > 0 && expiresAt <= Date.now();
+        return { token, expired };
+      }
     } catch {
       // Try next location.
     }
@@ -90,26 +116,39 @@ export async function probeClaudeOAuthUsageLimits(
   configDir: string | null | undefined,
   signal?: AbortSignal,
 ): Promise<NativeUsageWindow[] | undefined> {
-  const token = await readClaudeOAuthToken(configDir);
-  if (!token) return undefined;
+  const backoffKey = configDir ? path.resolve(configDir) : path.join(homedir(), '.claude');
+  const state = oauthBackoff().get(backoffKey);
+  if (state && state.until > Date.now()) return undefined;
+  const auth = await readClaudeOAuthToken(configDir);
+  if (!auth || auth.expired) return undefined;
   const timeout = AbortSignal.timeout(6_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     const response = await fetch(CLAUDE_USAGE_URL, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${auth.token}`,
         'anthropic-beta': 'oauth-2025-04-20',
-        'User-Agent': 'claude-code/2.1.273',
       },
       signal: combined,
       cache: 'no-store',
     });
-    if (!response.ok) return undefined;
+    if (!response.ok) {
+      if (response.status === 429) {
+        recordOAuthBackoff(backoffKey, parseRetryAfterMs(response.headers.get('retry-after')));
+      } else if (response.status === 401 || response.status === 403) {
+        recordOAuthBackoff(backoffKey, 15 * 60_000);
+      } else {
+        recordOAuthBackoff(backoffKey);
+      }
+      return undefined;
+    }
+    oauthBackoff().delete(backoffKey);
     const payload = (await response.json()) as Record<string, any>;
     const windows = normalizeClaudeRateWindows(payload);
     return windows.length > 0 ? windows : undefined;
   } catch {
+    if (!signal?.aborted) recordOAuthBackoff(backoffKey);
     return undefined;
   }
 }

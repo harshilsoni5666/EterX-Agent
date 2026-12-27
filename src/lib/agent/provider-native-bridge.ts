@@ -29,7 +29,7 @@ function anthropicContent(content: any): any[] {
   });
 }
 
-export async function* streamMessagesBridge(client: OpenAI, params: Record<string, any>, signal?: AbortSignal, conversationScope?: string): AsyncGenerator<any> {
+export async function* streamMessagesBridge(client: OpenAI, params: Record<string, any>, signal?: AbortSignal, conversationScope?: string, cacheScope?: any[]): AsyncGenerator<any> {
   const native = new Anthropic({ apiKey: client.apiKey, baseURL: client.baseURL.replace(/\/v1\/?$/, ''), timeout: MODEL_REQUEST_TIMEOUT_MS, maxRetries: 0 });
   const messages: any[] = [];
   const system: string[] = [];
@@ -86,7 +86,7 @@ export async function* streamMessagesBridge(client: OpenAI, params: Record<strin
   else if (body.tools) body.tool_choice = { type: 'auto' };
   // Claude models reached through a compatible gateway need native cache
   // breakpoints too. Other Messages implementations keep their own defaults.
-  if (/(?:^|\/)claude-/i.test(params.model)) applyAnthropicPromptCachePolicy(body, undefined, params.messages);
+  if (/(?:^|\/)claude-/i.test(params.model)) applyAnthropicPromptCachePolicy(body, undefined, cacheScope ?? params.messages);
   const cacheObservation = beginPromptCacheDiagnostics({
     provider: 'anthropic', model: params.model, scope: conversationScope,
     endpoint: native.baseURL, apiKey: client.apiKey ?? '', request: body,
@@ -94,16 +94,21 @@ export async function* streamMessagesBridge(client: OpenAI, params: Record<strin
   const stream = native.messages.stream(body, signal ? { signal } : undefined);
   const readContent = createAnthropicContentStreamReader();
   let message: any;
+  let streamedUsage: any;
   try {
     for await (const event of stream) {
       const usage = event.type === 'message_start' ? event.message?.usage : event.type === 'message_delta' ? event.usage : undefined;
-      if (usage) yield { choices: [], usage };
+      if (usage) {
+        streamedUsage = mergeProviderUsageSnapshots(streamedUsage, usage);
+        yield { choices: [], usage };
+      }
       const content = readContent(event);
       if (content.reasoning) yield { choices: [{ delta: { reasoning: content.reasoning } }] };
       if (content.reasoningBoundary) yield { choices: [{ delta: { reasoning_boundary: true } }] };
       if (content.text) yield { choices: [{ delta: { content: content.text } }] };
     }
     message = await stream.finalMessage();
+    message = { ...message, usage: mergeProviderUsageSnapshots(streamedUsage, message.usage) };
   } catch (error) {
     throw attachLimitDetailsToError(error, 'anthropic');
   }

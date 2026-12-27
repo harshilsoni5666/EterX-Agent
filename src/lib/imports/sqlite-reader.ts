@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 type Row = Record<string, any>;
 export interface ReadonlyDatabase {
   prepare(sql: string): { all(...values: string[]): Row[]; get(...values: string[]): Row | undefined; iterate(...values: string[]): IterableIterator<Row> };
+  exec?(sql: string): void;
   close(): void;
 }
 

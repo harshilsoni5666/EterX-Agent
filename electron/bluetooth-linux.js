@@ -109,6 +109,7 @@ class LinuxBluetoothBackend extends EventEmitter {
     super();
     this.child = null;
     this.startPromise = null;
+    this.generation = 0;
     this.buffer = '';
     this.adapter = normalizeAdapter({ available: false, powered: false, canTogglePower: false, scanning: false });
     this.deviceMap = new Map();
@@ -130,9 +131,11 @@ class LinuxBluetoothBackend extends EventEmitter {
     if (this.child && !this.child.killed) return;
     if (this.startPromise) return this.startPromise;
 
-    this.startPromise = (async () => {
+    const generation = this.generation;
+    const start = (async () => {
       try {
         const showOut = await readCommand('bluetoothctl', ['show'], 4000);
+        if (generation !== this.generation) return true;
         const parsedCtrl = parseBluezController(showOut);
         if (!parsedCtrl) {
           this.adapter = normalizeAdapter({ available: false, powered: false, canTogglePower: false, reason: 'unavailable' });
@@ -140,22 +143,24 @@ class LinuxBluetoothBackend extends EventEmitter {
           this.adapter = normalizeAdapter(parsedCtrl);
         }
       } catch {
-        this.adapter = normalizeAdapter({ available: false, powered: false, canTogglePower: false, reason: 'unavailable' });
-        return;
+        if (generation === this.generation) this.adapter = normalizeAdapter({ available: false, powered: false, canTogglePower: false, reason: 'unavailable' });
+        return true;
       }
 
-      await this._loadInitialDevices();
-      this._spawnInteractive();
+      await this._loadInitialDevices(generation);
+      if (generation === this.generation) this._spawnInteractive();
+      return true;
     })().finally(() => {
-      this.startPromise = null;
+      if (this.startPromise === start) this.startPromise = null;
     });
-
-    return this.startPromise;
+    this.startPromise = start;
+    return start;
   }
 
-  async _loadInitialDevices() {
+  async _loadInitialDevices(generation = this.generation) {
     try {
       const listOut = await readCommand('bluetoothctl', ['devices'], 4000);
+      if (generation !== this.generation) return;
       const matches = [...listOut.matchAll(/^Device\s+([\da-f:]{17})\s+(.+)$/gim)]
         .filter(([, addr]) => MAC_ADDRESS_PATTERN.test(addr))
         .slice(0, 40);
@@ -166,6 +171,7 @@ class LinuxBluetoothBackend extends EventEmitter {
             return parseBluezDeviceInfo(address, info, name);
           }),
         );
+        if (generation !== this.generation) return;
         for (const item of batch) {
           if (item.status === 'fulfilled' && item.value) {
             this.deviceMap.set(item.value.id, item.value);
@@ -187,20 +193,25 @@ class LinuxBluetoothBackend extends EventEmitter {
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', chunk => {
+      if (this.child !== child) return;
       this.buffer += stripAnsi(chunk);
       this._processBuffer();
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => {
+      if (this.child !== child) return;
       const text = stripAnsi(chunk);
       if (/No default controller available/i.test(text)) {
         this.adapter = normalizeAdapter({ available: false, powered: false, canTogglePower: false, reason: 'unavailable' });
         this.emit('change');
       }
     });
-    child.once('exit', () => {
+    const detach = () => {
       if (this.child === child) this.child = null;
-    });
+    };
+    child.once('error', detach);
+    child.once('exit', detach);
+    child.stdin.on('error', () => { /* BlueZ can exit before accepting a command. */ });
 
     this._write('agent on');
     this._write('default-agent');
@@ -211,22 +222,33 @@ class LinuxBluetoothBackend extends EventEmitter {
     if (!addr) return;
     this.infoQueue.add(addr);
     if (this.infoTimer) return;
+    const generation = this.generation;
     this.infoTimer = setTimeout(async () => {
-      this.infoTimer = null;
-      const targets = [...this.infoQueue];
-      this.infoQueue.clear();
-      let changed = false;
-      for (const addrItem of targets) {
-        try {
-          const info = await readCommand('bluetoothctl', ['info', addrItem], 3000);
-          const parsed = parseBluezDeviceInfo(addrItem, info, this.deviceMap.get(addrItem)?.name);
-          if (parsed) {
-            this.deviceMap.set(parsed.id, parsed);
+      try {
+        // Keep one drain active even when discovery keeps sending changes.
+        while (generation === this.generation && this.infoQueue.size) {
+          const targets = [];
+          for (const address of this.infoQueue) {
+            targets.push(address);
+            this.infoQueue.delete(address);
+            if (targets.length === 4) break;
+          }
+          const updates = await Promise.allSettled(targets.map(async address => {
+            const info = await readCommand('bluetoothctl', ['info', address], 3000);
+            return parseBluezDeviceInfo(address, info, this.deviceMap.get(address)?.name);
+          }));
+          if (generation !== this.generation) return;
+          let changed = false;
+          for (const item of updates) {
+            if (item.status !== 'fulfilled' || !item.value) continue;
+            this.deviceMap.set(item.value.id, item.value);
             changed = true;
           }
-        } catch {}
+          if (changed) this.emit('change');
+        }
+      } finally {
+        if (generation === this.generation) this.infoTimer = null;
       }
-      if (changed) this.emit('change');
     }, 150);
   }
 
@@ -363,10 +385,12 @@ class LinuxBluetoothBackend extends EventEmitter {
   }
 
   async refresh() {
-    await this.ensureStarted();
-    if (!this.adapter.available) return this.getSnapshot();
+    const generation = this.generation;
+    const loaded = await this.ensureStarted();
+    if (loaded || generation !== this.generation || !this.adapter.available) return this.getSnapshot();
     try {
       const showOut = await readCommand('bluetoothctl', ['show'], 4000);
+      if (generation !== this.generation) return this.getSnapshot();
       const ctrl = parseBluezController(showOut);
       if (ctrl) this.adapter = normalizeAdapter({ ...ctrl, scanning: this.adapter.scanning || ctrl.scanning });
       await this._loadInitialDevices();
@@ -506,6 +530,12 @@ class LinuxBluetoothBackend extends EventEmitter {
   }
 
   stop() {
+    this.generation++;
+    this.startPromise = null;
+    this.infoQueue.clear();
+    this.pairingRequest = null;
+    this.activePairingAddress = null;
+    this.buffer = '';
     clearTimeout(this.scanTimer);
     clearTimeout(this.infoTimer);
     this.scanTimer = null;

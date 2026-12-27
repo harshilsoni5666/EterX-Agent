@@ -99,8 +99,10 @@ export interface TerminalBackgroundTask {
   checkTimer?: NodeJS.Timeout;
   statusTimer?: NodeJS.Timeout;
   pendingFileOutput: string;
+  outputWaiters?: Set<() => void>;
   outputWrite?: Promise<void>;
   persistedOutputChars?: number;
+  persistedOutputBytes?: number;
   outputPersistenceError?: string;
   statusWrite?: Promise<void>;
   statusPersistenceError?: string;
@@ -143,8 +145,9 @@ async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
     // Renaming replaces the record atomically. move(overwrite) unlinks it
     // first, allowing concurrent readers to observe a missing status file.
     await fs.rename(tmpPath, filePath);
-  } finally {
+  } catch (error) {
     await fs.remove(tmpPath).catch(() => undefined);
+    throw error;
   }
 }
 
@@ -254,6 +257,7 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
     streamId,
     traceContext,
     pendingFileOutput: '',
+    outputWaiters: new Set(),
     persistedOutputChars: 0,
   };
 
@@ -274,8 +278,9 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
     flushTaskOutput(task, true, 127);
     await waitForTaskOutputWrites(task);
     await persistTaskStatus(task);
+    const result = buildTerminalResult(task);
     retainFinishedTask(task);
-    return buildTerminalResult(task);
+    return result;
   }
 
   let child: ChildProcess;
@@ -307,8 +312,9 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
     flushTaskOutput(task, true, 127);
     await waitForTaskOutputWrites(task);
     await persistTaskStatus(task);
+    const result = buildTerminalResult(task);
     retainFinishedTask(task);
-    return buildTerminalResult(task);
+    return result;
   }
 
   task.process = child;
@@ -389,7 +395,7 @@ export async function runTerminalCommandWithCheckIn(options: TerminalCommandRunO
           iconCategory: 'terminal'
         });
       })().finally(() => {
-        resolveOnce(buildTerminalResult(task));
+        if (!resultResolved) resolveOnce(buildTerminalResult(task));
         retainFinishedTask(task);
       });
       return task.finalization;
@@ -553,13 +559,13 @@ export async function getTerminalBackgroundTaskStatus(
   if (inMemory) {
     if (requestedOwner && inMemory.ownerChatId !== requestedOwner) return null;
     const limit = terminalOutputPageChars(maxOutputChars ?? inMemory.maxOutputChars);
-    if (resolveTerminalOutputKind(inMemory.command, inMemory.outputKind) === 'read') {
-      const snapshot = { ...inMemory, output: inMemory.output.slice(-limit) };
+    const snapshot = buildStatusResult(inMemory, sinceOffset, limit);
+    if (snapshot.outputKind === 'read') {
       await waitForTaskOutputWrites(inMemory, snapshot.totalOutputChars);
-      return withReadOutputPage(buildStatusResult(snapshot, sinceOffset), inMemory.outputFile,
+      return withReadOutputPage(snapshot, inMemory.outputFile,
         sinceOffset, limit, inMemory.outputPersistenceError);
     }
-    return buildStatusResult({ ...inMemory, output: inMemory.output.slice(-limit) }, sinceOffset);
+    return snapshot;
   }
 
   const statusFile = resolveUnder(TASKS_DIR, `${taskId}_status.json`);
@@ -628,14 +634,40 @@ export async function getTerminalBackgroundTaskStatus(
 // Share history across route bundles and hot reloads. A menu refresh never waits
 // for a scan of every chat's saved tasks.
 const historyGlobal = globalThis as typeof globalThis & {
-  __eterxTerminalHistory?: { tasks: Map<string, any>; pending?: Promise<void>; refreshedAt: number };
+  __eterxTerminalHistory?: { tasks: Map<string, any>; owners?: Map<string, Set<string>>; pending?: Promise<void>; refreshedAt: number };
 };
 const terminalHistory: NonNullable<typeof historyGlobal.__eterxTerminalHistory> = historyGlobal.__eterxTerminalHistory ||= { tasks: new Map(), refreshedAt: 0 };
+const historyByOwner = terminalHistory.owners ??= new Map<string, Set<string>>();
+
+function rememberTerminal(id: string, record: any) {
+  const previous = terminalHistory.tasks.get(id);
+  if (previous && previous.ownerChatId !== record.ownerChatId) forgetTerminal(id);
+  terminalHistory.tasks.set(id, record);
+  if (!record.ownerChatId) return;
+  let ids = historyByOwner.get(record.ownerChatId);
+  if (!ids) historyByOwner.set(record.ownerChatId, ids = new Set());
+  ids.add(id);
+}
+
+function forgetTerminal(id: string) {
+  const owner = terminalHistory.tasks.get(id)?.ownerChatId;
+  const ids = historyByOwner.get(owner);
+  if (ids?.delete(id) && !ids.size) historyByOwner.delete(owner);
+  terminalHistory.tasks.delete(id);
+}
+
+if (!historyByOwner.size) {
+  for (const [id, record] of terminalHistory.tasks) rememberTerminal(id, record);
+}
 
 function refreshTerminalHistory(): void {
   if (terminalHistory.pending || Date.now() - terminalHistory.refreshedAt < 30_000) return;
   terminalHistory.pending = (async () => {
     const files = (await fs.readdir(TASKS_DIR)).filter(file => file.endsWith('_status.json'));
+    const present = new Set(files.map(file => file.slice(0, -'_status.json'.length)));
+    for (const id of terminalHistory.tasks.keys()) {
+      if (!present.has(id) && !terminalTasks.has(id)) forgetTerminal(id);
+    }
     let cursor = 0;
     // Bounded concurrency avoids a serial filesystem crawl without flooding disk I/O.
     await Promise.all(Array.from({ length: 4 }, async () => {
@@ -647,8 +679,8 @@ function refreshTerminalHistory(): void {
         if (cached && cached.status !== 'running') continue;
         try {
           const status = await fs.readJson(resolveUnder(TASKS_DIR, file));
-          if (status?.terminalTask === false || !status?.ownerChatId) continue;
-          terminalHistory.tasks.set(id, {
+          if (status?.terminalTask === false || !status?.ownerChatId || terminalTasks.has(id)) continue;
+          rememberTerminal(id, {
             id, terminalTask: true, ownerChatId: status.ownerChatId,
             status: status.status, description: status.description || status.command,
             command: status.command, program: status.program, args: status.args, pid: status.pid, cwd: status.cwd,
@@ -672,8 +704,10 @@ export async function listTerminalBackgroundTasks(ownerChatId?: string, backgrou
   // list. Otherwise a resumed agent can launch work that is already running.
   if (terminalHistory.refreshedAt === 0 && terminalHistory.pending) await terminalHistory.pending;
   const tasks = new Map<string, any>();
-  for (const [id, saved] of terminalHistory.tasks) {
-    if (requestedOwner && saved.ownerChatId !== requestedOwner) continue;
+  const savedIds = requestedOwner ? historyByOwner.get(requestedOwner) ?? [] : terminalHistory.tasks.keys();
+  for (const id of savedIds) {
+    const saved = terminalHistory.tasks.get(id);
+    if (!saved || (requestedOwner && saved.ownerChatId !== requestedOwner)) continue;
     if (backgroundOnly && saved.background !== true) continue;
     if (terminalTasks.has(id)) continue;
     const status = saved.status === 'running' ? 'unknown' : saved.status;
@@ -724,6 +758,38 @@ export interface TerminalTaskReadRequest {
   sinceOffset?: number;
 }
 
+function wakeTerminalReaders(task: TerminalBackgroundTask) {
+  if (!task.outputWaiters?.size) return;
+  for (const wake of task.outputWaiters) wake();
+}
+
+/** Only live handles can have a running snapshot. Subscribe after comparing
+ * the snapshot with each handle to cover output received during disk reads. */
+function waitForTerminalChange(snapshots: any[], deadline: number, signal?: AbortSignal): Promise<void> {
+  const sources = new Set<Set<() => void>>();
+  let timeout = Math.max(0, deadline - Date.now());
+  for (const snapshot of snapshots) {
+    const task = terminalTasks.get(snapshot.taskId);
+    if (!task || task.status !== 'running' || task.totalOutputChars !== snapshot.totalOutputChars ||
+        task.outputPersistenceError !== snapshot.outputPersistenceError) return Promise.resolve();
+    if (task.outputWaiters) sources.add(task.outputWaiters);
+    // Handles created by an older, still running development bundle do not emit events.
+    else timeout = Math.min(timeout, 500);
+  }
+  if (!timeout || signal?.aborted) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      for (const listeners of sources) listeners.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, timeout);
+    for (const listeners of sources) listeners.add(done);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 /**
  * One shared deadline for a group: return all snapshots as soon as any task has
  * output, settles, disappears, or cannot be read. A quiet server must not hold
@@ -747,12 +813,8 @@ export async function readTerminalTasks(
   let results = await snapshot();
   while (results.length > 0 && results.every(result => result?.running && !result.hasNewOutput && !result.outputReadError)
     && !options.signal?.aborted && Date.now() < deadline) {
-    await new Promise<void>(resolve => {
-      const done = () => { clearTimeout(timer); options.signal?.removeEventListener('abort', done); resolve(); };
-      const timer = setTimeout(done, Math.min(500, Math.max(0, deadline - Date.now())));
-      options.signal?.addEventListener('abort', done, { once: true });
-      if (options.signal?.aborted) done();
-    });
+    await waitForTerminalChange(results, deadline, options.signal);
+    if (options.signal?.aborted) break;
     results = await snapshot();
   }
   return results;
@@ -762,12 +824,8 @@ export async function waitTerminalTask(taskId: string, ownerChatId: string, time
   const deadline = Date.now() + Math.max(1000, Math.min(120_000, timeoutMs));
   let result = await getTerminalBackgroundTaskStatus(taskId, ownerChatId, sinceOffset, maxOutputChars);
   while (result?.running && !result.hasNewOutput && !result.outputReadError && !signal?.aborted && Date.now() < deadline) {
-    await new Promise<void>(resolve => {
-      const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
-      const timer = setTimeout(done, Math.min(500, Math.max(0, deadline - Date.now())));
-      signal?.addEventListener('abort', done, { once: true });
-      if (signal?.aborted) done();
-    });
+    await waitForTerminalChange([result], deadline, signal);
+    if (signal?.aborted) break;
     result = await getTerminalBackgroundTaskStatus(taskId, ownerChatId, sinceOffset, maxOutputChars);
   }
   return result;
@@ -833,6 +891,13 @@ function retainFinishedTask(task: TerminalBackgroundTask) {
   // process handles or callbacks that still reference the launching agent.
   task.process = undefined;
   task.stop = undefined;
+  wakeTerminalReaders(task);
+  task.outputWaiters = undefined;
+  // The foreground result owns its channel strings now. Status reads use the
+  // combined tail and exact archive for the remaining retention period.
+  task.stdout = '';
+  task.stderr = '';
+  task.pendingTraceOutput = '';
   if (task.traceContext) task.traceContext._onTrace = undefined;
   const timer = setTimeout(() => {
     if (terminalTasks.get(task.id) === task && task.status !== 'running') terminalTasks.delete(task.id);
@@ -844,15 +909,14 @@ function appendTaskOutput(task: TerminalBackgroundTask, stream: 'stdout' | 'stde
   if (!text) return;
   task.lastActivityAt = Date.now();
   task.totalOutputChars += text.length;
-  task.pendingTraceOutput = (task.pendingTraceOutput + text).slice(-MAX_LIVE_TRACE_CHARS);
+  task.pendingTraceOutput = appendOutputTail(task.pendingTraceOutput, text, MAX_LIVE_TRACE_CHARS);
   // Disk is the exact archive. Neither a read nor an explicit retention hint
   // grants an unbounded heap buffer, trace payload, or provider response.
-  const outputLimit = terminalOutputPageChars(task.maxOutputChars);
-  task[stream] = trimOutput(task[stream] + text, outputLimit).text;
-
-  const combined = trimOutput(task.output + text, outputLimit);
-  task.output = combined.text;
-  task.droppedOutputChars += combined.dropped;
+  const outputLimit = task.maxOutputChars;
+  task[stream] = appendOutputTail(task[stream], text, outputLimit);
+  task.output = appendOutputTail(task.output, text, outputLimit);
+  task.droppedOutputChars = task.totalOutputChars - task.output.length;
+  wakeTerminalReaders(task);
 
   if (task.outputPersistenceError) return;
   task.pendingFileOutput += text;
@@ -900,17 +964,32 @@ function scheduleTaskOutputWrite(task: TerminalBackgroundTask) {
   const batch = task.pendingFileOutput;
   task.pendingFileOutput = '';
   task.outputWrite = (async () => {
-    await fs.ensureDir(TASKS_DIR);
-    await fs.appendFile(task.outputFile, batch);
+    // The launch path already created the directory. Recreate it only if it
+    // went away while this process was running.
+    try {
+      await fs.appendFile(task.outputFile, batch);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+      await fs.ensureDir(TASKS_DIR);
+      await fs.appendFile(task.outputFile, batch);
+    }
     task.persistedOutputChars = (task.persistedOutputChars || 0) + batch.length;
 
+    if (resolveTerminalOutputKind(task.command, task.outputKind) === 'read') return;
+    if (task.persistedOutputBytes !== undefined) {
+      task.persistedOutputBytes += Buffer.byteLength(batch);
+      if (task.persistedOutputBytes <= MAX_PERSISTED_OUTPUT_BYTES) return;
+    }
     const stats = await fs.stat(task.outputFile).catch(() => null);
-    if (resolveTerminalOutputKind(task.command, task.outputKind) !== 'read' && stats && stats.size > MAX_PERSISTED_OUTPUT_BYTES) {
+    task.persistedOutputBytes = stats?.size;
+    if (stats && stats.size > MAX_PERSISTED_OUTPUT_BYTES) {
       await retainTaskOutputTail(task.outputFile, stats.size, stats.mode);
+      task.persistedOutputBytes = undefined;
     }
   })()
     .catch(error => {
       task.outputPersistenceError = String(error?.message || error);
+      wakeTerminalReaders(task);
       // Once the archive has a gap its offsets are no longer exact. Keep the
       // live tail, report the error, and avoid an endless failing write loop.
       task.pendingFileOutput = '';
@@ -934,10 +1013,10 @@ async function waitForTaskOutputWrites(task: TerminalBackgroundTask, throughOffs
   }
 }
 
-function trimOutput(text: string, maxChars: number): { text: string; dropped: number } {
-  if (text.length <= maxChars) return { text, dropped: 0 };
-  const dropped = text.length - maxChars;
-  return { text: text.slice(dropped), dropped };
+function appendOutputTail(previous: string, text: string, limit: number): string {
+  if (text.length >= limit) return text.slice(-limit);
+  const kept = limit - text.length;
+  return (previous.length > kept ? previous.slice(-kept) : previous) + text;
 }
 
 function scheduleTaskFlush(task: TerminalBackgroundTask, throttleMs: number) {
@@ -959,6 +1038,7 @@ function scheduleTaskStatusPersist(task: TerminalBackgroundTask) {
 }
 
 function flushTaskOutput(task: TerminalBackgroundTask, final = false, exitCode?: number | null, force = false) {
+  if (final) wakeTerminalReaders(task);
   const outputChunk = task.pendingTraceOutput;
   const outputStart = Math.max(task.traceOutputOffset, task.totalOutputChars - outputChunk.length);
   const outputEnd = task.totalOutputChars;
@@ -1084,8 +1164,8 @@ function buildTerminalResult(task: TerminalBackgroundTask): any {
   };
 }
 
-function buildStatusResult(task: TerminalBackgroundTask, sinceOffset?: number): any {
-  const outputWindow = buildOutputWindow(task.output, task.totalOutputChars, sinceOffset);
+function buildStatusResult(task: TerminalBackgroundTask, sinceOffset?: number, limit = task.maxOutputChars): any {
+  const outputWindow = buildOutputWindow(task.output.slice(-limit), task.totalOutputChars, sinceOffset);
   return {
     success: task.status === 'completed',
     terminalTask: true,
@@ -1161,6 +1241,10 @@ function visibleOutput(task: TerminalBackgroundTask): string {
 }
 
 /** Read character ranges without loading a multi-megabyte transcript into memory. */
+// Exact read archives are append-only and have unique task filenames. Keep
+// the next seek position without retaining any page contents or open handles.
+const outputCursors = new Map<string, { chars: number; bytes: number }>();
+
 async function withReadOutputPage(
   result: any,
   outputFile: string,
@@ -1177,18 +1261,34 @@ async function withReadOutputPage(
     if (end > start) {
       // setEncoding preserves UTF-8 code points across disk chunks. Offsets
       // are JS string characters, matching the existing terminal protocol.
-      const stream = fs.createReadStream(outputFile, { encoding: 'utf8', highWaterMark: 64 * 1024 });
-      let cursor = 0;
+      const saved = outputCursors.get(outputFile);
+      const resume = saved && saved.chars <= start ? saved : { chars: 0, bytes: 0 };
+      let cursor = resume.chars;
+      let bytes = resume.bytes;
+      const stream = fs.createReadStream(outputFile, { start: bytes, encoding: 'utf8', highWaterMark: 64 * 1024 });
       try {
         for await (const chunk of stream) {
           const value = String(chunk);
           const next = cursor + value.length;
           if (next > start) text += value.slice(Math.max(0, start - cursor), Math.max(0, end - cursor));
+          if (next >= end) {
+            // A JS character offset can fall between the halves of a surrogate
+            // pair. Seek from the whole code point and slice in JS on resume.
+            let consumed = end - cursor;
+            const last = value.charCodeAt(consumed - 1);
+            if (last >= 0xd800 && last <= 0xdbff) consumed--;
+            bytes += Buffer.byteLength(value.slice(0, consumed));
+            cursor += consumed;
+            break;
+          }
+          bytes += Buffer.byteLength(value);
           cursor = next;
-          if (cursor >= end) break;
         }
       } finally { stream.destroy(); }
       if (text.length !== end - start) throw new Error('The saved terminal output is incomplete.');
+      outputCursors.delete(outputFile);
+      outputCursors.set(outputFile, { chars: cursor, bytes });
+      if (outputCursors.size > 128) outputCursors.delete(outputCursors.keys().next().value!);
     }
     const hasMoreOutput = end < total;
     return {
@@ -1262,11 +1362,10 @@ function clearTaskTimers(task: TerminalBackgroundTask) {
 }
 
 async function persistTaskStatus(task: TerminalBackgroundTask) {
-  terminalHistory.tasks.set(task.id, { ...compactTask(task), ownerChatId: task.ownerChatId });
+  rememberTerminal(task.id, { ...compactTask(task), ownerChatId: task.ownerChatId });
   task.statusWrite = (task.statusWrite || Promise.resolve())
     .catch(() => undefined)
     .then(async () => {
-      await fs.ensureDir(TASKS_DIR);
       await writeJsonAtomic(task.statusFile, serializeTask(task));
       task.statusPersistenceError = undefined;
     }).catch(error => {

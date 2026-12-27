@@ -11,7 +11,7 @@ import { Transform } from 'node:stream';
 
 const require = createRequire(import.meta.url);
 const AdmZip = require('adm-zip');
-const { DEFAULT_MODEL, RUNTIME_REVISION, getModel } = require('../electron/whisper-config');
+const { RUNTIME_REVISION } = require('../electron/whisper-config');
 const { TRANSCRIBE_VERSION, transcribeLibraryName } = require('../electron/transcribe-config');
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const outputRoot = path.join(repositoryRoot, 'desktop-runtime', 'assets', 'native', 'whisper');
@@ -118,13 +118,6 @@ async function downloadVerified(url, sha256, destination, expectedBytes) {
       clearTimeout(timer);
     }
   }
-}
-
-async function fileMatches(filePath, model) {
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).size !== model.bytes) return false;
-  const hash = crypto.createHash('sha256');
-  await pipeline(fs.createReadStream(filePath), hash);
-  return hash.digest('hex') === model.sha256;
 }
 
 function run(command, args, label) {
@@ -334,15 +327,4 @@ const sourceTargets = missing.filter(target => runtimeKind(target) === 'source')
 if (sourceTargets.length) await prepareSourceRuntimes(sourceTargets);
 if (requestedTargets.includes('win32-arm64')) await prepareTranscribeWindowsArm64();
 
-// Bundle Whisper Large v3 for multilingual dictation and existing selections.
-const model = getModel(DEFAULT_MODEL);
-const bundledModelPath = path.join(outputRoot, 'models', model.file);
-if (!(await fileMatches(bundledModelPath, model))) {
-  fs.mkdirSync(path.dirname(bundledModelPath), { recursive: true });
-  const temporary = `${bundledModelPath}.download`;
-  await downloadVerified(model.url, model.sha256, temporary, model.bytes);
-  fs.rmSync(bundledModelPath, { force: true });
-  fs.renameSync(temporary, bundledModelPath);
-}
-
-console.log(`Prepared whisper.cpp ${releaseTag} with ${model.name} for ${requestedTargets.join(', ')}.`);
+console.log(`Prepared whisper.cpp ${releaseTag} for ${requestedTargets.join(', ')}.`);

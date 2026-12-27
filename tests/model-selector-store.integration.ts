@@ -3,11 +3,10 @@ import { filterModelGroups, formatModelName, groupModelsByProvider } from '../sr
 import {
   AUTO_MODEL_SELECTION,
   composeApiKeysForSelection,
-  ensureModelSelectorEntry,
   isConcreteModelId,
   modelEntryKey,
   normalizeModelSelectorEntries,
-  removeModelSelectorEntry,
+  type ModelSelectorEntry,
 } from '../src/lib/agent/model-selector-store';
 import {
   getGeminiThinkingConfig,
@@ -63,17 +62,10 @@ assert.deepEqual(filterModelGroups(searchableGroups, 'direct vendor another', pr
 assert.deepEqual(filterModelGroups(searchableGroups, ' / ', providerLabels), []);
 assert.equal(filterModelGroups(searchableGroups, '  ', providerLabels), searchableGroups);
 
-const first = ensureModelSelectorEntry([], 'openrouter', 'openai/gpt-test-a');
-const multiple = ensureModelSelectorEntry(first, 'openrouter', 'anthropic/claude-test-b');
-assert.deepEqual(multiple, [
+const multiple: ModelSelectorEntry[] = [
   { provider: 'openrouter', modelId: 'openai/gpt-test-a' },
   { provider: 'openrouter', modelId: 'anthropic/claude-test-b' },
-]);
-
-assert.deepEqual(
-  removeModelSelectorEntry(multiple, 'openrouter', 'openai/gpt-test-a'),
-  [{ provider: 'openrouter', modelId: 'anthropic/claude-test-b' }],
-);
+];
 
 assert.equal(isConcreteModelId('auto'), false);
 assert.equal(isConcreteModelId('openrouter/auto'), false);

@@ -5,11 +5,13 @@ import { Camera, CameraOff, Monitor, X } from 'lucide-react';
 import { PremiumMic, PremiumMicOff, PremiumVolume2, PremiumVolumeX } from '../ui/premium-icons';
 import AbstractBall from '../ui/AbstractBall';
 import { useLiveOrbTheme } from '../ui/live-orb-theme';
+import { type LiveVolumeStore, useLiveVolumes } from '../../lib/live/volume-store';
 
 export interface FloatingLiveWidgetProps {
   liveState: string;
-  liveMicVolume: number;
-  liveModelVolume: number | number[];
+  liveVolumeStore?: LiveVolumeStore;
+  liveMicVolume?: number;
+  liveModelVolume?: number | number[];
   isMicMuted: boolean;
   isSpeakerMuted: boolean;
   isCameraEnabled: boolean;
@@ -29,8 +31,9 @@ const LIVE_ORB_CONTROL_TOP = 107;
 
 export const FloatingLiveWidget: React.FC<FloatingLiveWidgetProps> = ({
   liveState,
-  liveMicVolume,
-  liveModelVolume,
+  liveVolumeStore,
+  liveMicVolume: mic = 0,
+  liveModelVolume: model = 0,
   isMicMuted,
   isSpeakerMuted,
   isCameraEnabled,
@@ -48,6 +51,10 @@ export const FloatingLiveWidget: React.FC<FloatingLiveWidgetProps> = ({
   const [isHovered, setIsHovered] = useState(false);
   const [nativeOverlayFailed, setNativeOverlayFailed] = useState(false);
   const isLiveActive = liveState !== 'idle' && liveState !== 'error';
+  // The desktop orb can remain visible while the main app is minimized.
+  const levels = useLiveVolumes(isLiveActive ? liveVolumeStore : undefined);
+  const liveMicVolume = liveVolumeStore ? levels.liveMicVolume : mic;
+  const liveModelVolume = liveVolumeStore ? levels.liveModelVolume : model;
   const orbTheme = useLiveOrbTheme(isLiveActive);
   const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const hoverSurfaceRef = useRef<HTMLDivElement | null>(null);

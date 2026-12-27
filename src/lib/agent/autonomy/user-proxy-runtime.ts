@@ -1348,7 +1348,9 @@ export class UserProxyRuntime {
         onAbort = () => reject(new Error('Proxy review interrupted.'));
         controller.signal.addEventListener('abort', onAbort, { once: true });
       });
-      this.reviewPromise = Promise.race([this.runReview(scheduledTrigger, controller.signal), cancelled])
+      const reviewWork = this.runReview(scheduledTrigger, controller.signal);
+      void reviewWork.catch(() => undefined);
+      this.reviewPromise = Promise.race([reviewWork, cancelled])
         .then(decision => {
           if (reviewEpoch !== this.reviewEpoch || this.stopped || this.paused || this.state.status === 'complete') {
             return { action: 'observe' as const, reason: 'Review became stale at the completion boundary.' };

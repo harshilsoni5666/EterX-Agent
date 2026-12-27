@@ -81,6 +81,10 @@ export function upsertQueuedSteering(logs: any[], incoming: any): void {
 
 /** Derive both surfaces from the saved ledger, including reconnect snapshots. */
 export function projectSteeringDelivery(logs: any[]): { timeline: any[]; pending: any[] } {
+  if (!logs.some(log => log?.type === 'steering_queued' || log?.type === 'steering_cancelled' ||
+    (log?.type === 'user_action' && log._queuedFollowUp === true))) {
+    return { timeline: logs, pending: [] };
+  }
   logs = reconcileQueuedTurnDelivery(logs);
   if (!logs.some(log => log?.type === 'steering_queued')) {
     return {
@@ -134,6 +138,11 @@ export function projectSteeringDelivery(logs: any[]): { timeline: any[]; pending
   };
 }
 
+const turnWorkTypes = new Set(['answer', 'thought_stream', 'thought', 'work_note', 'command',
+  'tool_call', 'file_edit', 'exploration', 'browser', 'done', 'error', 'agent_status', 'run_status']);
+const isTurnWork = (log: any) => log && turnWorkTypes.has(log.type) &&
+  log._connection !== true && log._queuedFollowUp !== true;
+
 /** A saved queue flag cannot overrule work that already ran for that turn. */
 export function reconcileQueuedTurnDelivery(logs: any[]): any[] {
   if (!logs.some(log => log?.type === 'user_action' && log._queuedFollowUp === true)) return logs;
@@ -144,10 +153,8 @@ export function reconcileQueuedTurnDelivery(logs: any[]): any[] {
     String(log.ownerChatId || log.chatId || defaultChat),
     String(log.subAgentChatId || log.subAgentId || log.subAgent || 'main'), id,
   ]);
-  const workTypes = new Set(['answer', 'thought_stream', 'thought', 'work_note', 'command',
-    'tool_call', 'file_edit', 'exploration', 'browser', 'done', 'error', 'agent_status', 'run_status']);
   for (const log of logs) {
-    if (!log || !workTypes.has(log.type) || log._connection === true || log._queuedFollowUp === true) continue;
+    if (!isTurnWork(log)) continue;
     const turn = String(log.turnId || log.runId || '').trim();
     if (turn) activity.add(scope(log, turn));
   }
@@ -160,23 +167,26 @@ export function reconcileQueuedTurnDelivery(logs: any[]): any[] {
 }
 
 const settledQueueAdmissionsCache = new WeakMap<any[], Set<string>>();
+const admissionTurn = (log: any) => JSON.stringify([
+  log.subAgentChatId || log.subAgentId || log.subAgent || 'main', log.turnId || log.runId || '',
+]);
 export function settledQueueAdmissionIds(logs: any[]): ReadonlySet<string> {
   const cached = settledQueueAdmissionsCache.get(logs);
   if (cached) return cached;
   const ids = new Set<string>();
-  const confirmedTurns = new Set(logs.filter(log => log &&
-    ['answer', 'thought_stream', 'thought', 'work_note', 'command', 'tool_call', 'file_edit',
-      'exploration', 'browser', 'done', 'error', 'agent_status', 'run_status'].includes(log.type) &&
-    log._connection !== true && log._queuedFollowUp !== true)
-    .map(log => JSON.stringify([log.subAgentChatId || log.subAgentId || log.subAgent || 'main', log.turnId || log.runId || ''])));
+  let confirmedTurns: Set<string> | undefined;
   for (const log of reconcileQueuedTurnDelivery(logs)) {
     if (!['user_action', 'steering_received', 'steering_applied', 'steering_cancelled'].includes(log?.type) || log._queuedFollowUp === true) continue;
     if (log.type === 'user_action') {
       // Reserving an optimistic user bubble is not proof of server delivery.
       // Otherwise the first attempt to enqueue that same draft is discarded.
-      if (log._traceIdx == null && !confirmedTurns.has(JSON.stringify([
-        log.subAgentChatId || log.subAgentId || log.subAgent || 'main', log.turnId || log.runId || '',
-      ]))) continue;
+      if (log._traceIdx == null) {
+        if (!confirmedTurns) {
+          confirmedTurns = new Set<string>();
+          for (const row of logs) if (isTurnWork(row)) confirmedTurns.add(admissionTurn(row));
+        }
+        if (!confirmedTurns.has(admissionTurn(log))) continue;
+      }
       const admission = immutableUserAdmission(log);
       if (admission) ids.add(admission);
       if (log.runId && log.turnId === log.runId) ids.add(String(log.runId));

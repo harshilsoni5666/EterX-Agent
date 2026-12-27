@@ -4,9 +4,10 @@ import { numberDiffLines } from './diff-line-numbers';
 type ReviewChange = FilePanelProps & { status?: string };
 type Line = NonNullable<FilePanelProps['diffLines']>[number];
 
-export type WorkspaceReviewScope = 'chat' | 'working' | 'branch';
-export type RepositoryReviewFile = FilePanelProps & { relativePath?: string; status?: string; directory?: boolean; repositoryRoot?: string; baseRef?: string };
-type ReviewProject = { root: string; branch: string; upstream: string; baseRef: string; references: string[]; gitDirectory: string };
+export type WorkspaceReviewScope = 'chat' | 'working' | 'branch' | 'commit';
+export type RepositoryReviewCommit = { hash: string; shortHash: string; author: string; date: string; subject: string; refs: string };
+export type RepositoryReviewFile = FilePanelProps & { relativePath?: string; status?: string; directory?: boolean; repositoryRoot?: string; baseRef?: string; commitSha?: string };
+type ReviewProject = { root: string; branch: string; upstream: string; baseRef: string; commitSha?: string; references: string[]; gitDirectory: string };
 export type RepositoryReview = ReviewProject & {
   projects?: Array<ReviewProject & { scopeRoot: string }>;
   warnings?: string[];
@@ -14,8 +15,33 @@ export type RepositoryReview = ReviewProject & {
   truncated?: boolean;
 };
 
+export async function readWorkspaceReviewCommits(
+  roots: string[], signal: AbortSignal,
+): Promise<Array<RepositoryReviewCommit & { scopeRoot: string; repositoryRoot: string }>> {
+  const api = (window as any).electronAPI;
+  if (!api?.workspaceReviewCommits) throw new Error('Open the EterX desktop app to review commits.');
+  const commits: Array<RepositoryReviewCommit & { scopeRoot: string; repositoryRoot: string }> = [];
+  const seen = new Set<string>();
+  for (const directory of roots) {
+    signal.throwIfAborted();
+    try {
+      const result: { root: string; commits: RepositoryReviewCommit[] } = await api.workspaceReviewCommits(directory);
+      for (const commit of result.commits || []) {
+        const key = `${result.root}:${commit.hash}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        commits.push({ ...commit, scopeRoot: directory, repositoryRoot: result.root });
+      }
+    } catch {
+      // Skip non-git folders when aggregating multi-root commit lists.
+    }
+  }
+  signal.throwIfAborted();
+  return commits.sort((a, b) => Date.parse(b.date || '') - Date.parse(a.date || '')).slice(0, 100);
+}
+
 export async function readWorkspaceRepositoryReview(
-  roots: string[], scope: Exclude<WorkspaceReviewScope, 'chat'>, baseRefs: Record<string, string>, signal: AbortSignal,
+  roots: string[], scope: Exclude<WorkspaceReviewScope, 'chat'>, baseRefs: Record<string, string>, signal: AbortSignal, commitSha = '',
 ): Promise<RepositoryReview> {
   const api = (window as any).electronAPI;
   if (!api?.workspaceReviewList) throw new Error('Open the EterX desktop app to review project changes.');
@@ -26,13 +52,13 @@ export async function readWorkspaceRepositoryReview(
   for (const directory of roots) {
     signal.throwIfAborted();
     try {
-      const result: RepositoryReview = await api.workspaceReviewList(directory, scope, baseRefs[directory] || '');
+      const result: RepositoryReview = await api.workspaceReviewList(directory, scope, baseRefs[directory] || '', scope === 'commit' ? commitSha : '');
       const { root, branch, upstream, baseRef, references, gitDirectory } = result;
-      projects.push({ root, branch, upstream, baseRef, references, gitDirectory, scopeRoot: directory });
+      projects.push({ root, branch, upstream, baseRef, commitSha: result.commitSha, references, gitDirectory, scopeRoot: directory });
       truncated ||= Boolean(result.truncated);
       for (const file of result.files) {
         if (isWithinWorkspace(file.filepath, directory)) {
-          files.set(workspacePathKey(file.filepath), { ...file, repositoryRoot: root, baseRef });
+          files.set(workspacePathKey(file.filepath), { ...file, repositoryRoot: root, baseRef, commitSha: result.commitSha });
         }
       }
     } catch (error) {

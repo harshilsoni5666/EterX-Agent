@@ -3,22 +3,21 @@
  *
  * Optionally caches the static portion of the EterX system prompt (base
  * identity + rules + all tool declarations) on the Gemini server as reusable,
- * content-addressed variants. Explicit caching is attempted by default and can
- * be disabled independently; stable prefixes also allow provider-managed caching.
+ * content-addressed variants. Prefer provider-managed reuse when it is working.
  *
  * Savings depend on the active prompt/tool surface and provider cache tier.
  *
  * Key behaviours:
  *  - Singleton via globalThis — survives Next.js hot reloads.
  *  - Keyed by credential fingerprint, model and exact system/tool content.
- *  - TTL = 1 hour; heartbeat every 14 min extends it automatically.
+ *  - Short storage leases renewed only by active traffic.
  *  - Self-heals on NOT_FOUND: clears stale entry, recreates immediately.
- *  - Opt out with ETERX_ENABLE_EXPLICIT_GEMINI_CACHE=0.
- *  - Fully opt out with ETERX_DISABLE_CONTEXT_CACHE=1.
+ *  - ETERX_ENABLE_EXPLICIT_GEMINI_CACHE=1 requests immediate creation, 0 disables it.
+ *  - ETERX_DISABLE_CONTEXT_CACHE=1 suppresses all EterX cache controls.
  */
 
 import * as crypto from 'crypto';
-import { canonicalizeToolDeclarations } from './provider-prompt-cache';
+import { canonicalizeToolDeclarations, normalizeProviderCacheUsage } from './provider-prompt-cache';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -27,8 +26,6 @@ import { canonicalizeToolDeclarations } from './provider-prompt-cache';
 interface CacheEntry {
   /** e.g. "cachedContents/abc123" */
   name: string;
-  /** Last 8 chars used only for non-sensitive diagnostics. */
-  apiKeyTail: string;
   /** Non-reversible key fingerprint used for local ownership checks. */
   apiKeyId: string;
   modelName: string;
@@ -37,18 +34,23 @@ interface CacheEntry {
   /** Unix ms when the cache should be considered expired on our side */
   expiresAt: number;
   lastUsedAt: number;
-  heartbeatTimer: ReturnType<typeof setInterval> | null;
+  renewAfter: number;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
 
-const CACHE_TTL_S = 3600;                        // 1 hour
-const CACHE_SAFETY_BUFFER_MS = 2 * 60 * 1000;   // expire 2 min early on our side
-const HEARTBEAT_INTERVAL_MS = 14 * 60 * 1000;   // extend TTL every 14 min
+const CACHE_SAFETY_BUFFER_MS = 30_000;
+const RENEW_BEFORE_MS = 2 * 60_000;
 const MAX_CACHE_VARIANTS_PER_MODEL = 32;
 const CACHE_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
+
+function geminiExpiry(started: number, ttlSeconds: number, cache?: { expireTime?: string }) {
+  const requested = started + ttlSeconds * 1000;
+  const reported = cache?.expireTime ? Date.parse(cache.expireTime) : NaN;
+  return (Number.isFinite(reported) ? Math.min(requested, reported) : requested) - CACHE_SAFETY_BUFFER_MS;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Global singleton cache store
@@ -59,6 +61,7 @@ const globalForAgentCache = globalThis as typeof globalThis & {
   __eterxAgentContextCacheInflight?: Map<string, Promise<string | null>>;
   /** Temporary per-key/per-model backoff after a cache quota/permission error. */
   __eterxAgentCacheDisabledUntil?: Map<string, number>;
+  __eterxGeminiPrefixUse?: Map<string, { at: number; consecutiveCold: number }>;
 };
 
 function getCacheStore(): Map<string, CacheEntry> {
@@ -86,12 +89,11 @@ function getInflightStore(): Map<string, Promise<string | null>> {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function isCacheSupported(modelName: string): boolean {
+export function isGeminiExplicitCacheSupported(modelName: string): boolean {
   const lower = (modelName || '').toLowerCase();
-  // Let the API decide support so newly released Gemini families benefit
-  // immediately. Exclude only clearly non-generative/non-chat model classes.
-  return /^(?:models\/)?gemini[-_]/.test(lower)
-    && !/(?:embedding|image|imagen|tts|speech|robotics)/.test(lower);
+  // Gemini 4 only has implicit caching. Don't probe it with a billable create.
+  return /^(?:models\/)?gemini[-_](?:2\.5|3)(?:[._-]|$)/.test(lower)
+    && !/embedding|image|imagen|tts|speech|robotics|live|audio/.test(lower);
 }
 
 function cacheOwnerKey(apiKey: string, modelName: string): string {
@@ -105,7 +107,7 @@ function stableSerialize(value: unknown): string {
   }
   if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
   return `{${Object.entries(value as Record<string, unknown>)
-    .sort(([left], [right]) => left.localeCompare(right))
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
     .map(([key, item]) => `${JSON.stringify(key)}:${stableSerialize(item)}`)
     .join(',')}}`;
 }
@@ -134,6 +136,60 @@ export function isExplicitGeminiCacheEnabled(): boolean {
     && process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1';
 }
 
+export type GeminiPromptCache = {
+  name: string | null;
+  complete: (usage: unknown) => void;
+  reject: () => void;
+};
+
+/**
+ * Only a completed inference counts as a use. The first call can be cold,
+ * so give implicit caching a second call before paying to store a prefix.
+ * A positive implicit read can include the transcript as well as the system
+ * block. Keep that route warm instead of replacing it with a shorter prefix.
+ * Only fingerprints and counters survive the request.
+ */
+export async function prepareGeminiPromptCache(
+  ai: any, apiKey: string, model: string, system: string, tools: any[],
+): Promise<GeminiPromptCache | undefined> {
+  if (!isExplicitGeminiCacheEnabled() || !isGeminiExplicitCacheSupported(model) || !apiKey) return;
+  const declarations = normalizeGeminiCacheToolDeclarations(tools);
+  const key = storeKey(apiKey, model, buildContentHash(system, declarations));
+  const uses = globalForAgentCache.__eterxGeminiPrefixUse ??= new Map<string, { at: number; consecutiveCold: number }>();
+  const recent = () => {
+    const last = uses.get(key);
+    return last && Date.now() - last.at < CACHE_RETRY_COOLDOWN_MS ? last.consecutiveCold : 0;
+  };
+  const active = getCacheStore().get(key);
+  const shouldCreate = process.env.ETERX_ENABLE_EXPLICIT_GEMINI_CACHE === '1' || recent() >= 2;
+  if (active && active.expiresAt <= Date.now()) getCacheStore().delete(key);
+  const name = (active && active.expiresAt > Date.now()) || shouldCreate || getInflightStore().has(key)
+    ? await acquireGeminiCache(ai, apiKey, model, system, declarations, key)
+    : null;
+  return {
+    name,
+    complete(usage) {
+      if (name) {
+        uses.delete(key);
+        return;
+      }
+      const measured = normalizeProviderCacheUsage('gemini', usage);
+      // Absent counters don't establish a miss in usage reporting. Repeated
+      // work without a confirmed read can still benefit from a named cache.
+      const consecutiveCold = measured.cachedTokens > 0 ? 0 : Math.min(2, recent() + 1);
+      uses.delete(key);
+      uses.set(key, { at: Date.now(), consecutiveCold });
+      while (uses.size > 256) uses.delete(uses.keys().next().value!);
+    },
+    reject() {
+      if (!name || getCacheStore().get(key)?.name !== name) return;
+      getCacheStore().delete(key);
+      getInflightStore().delete(key);
+      getCacheBackoffStore().set(`${key}:content`, Date.now() + CACHE_RETRY_COOLDOWN_MS);
+    },
+  };
+}
+
 function buildContentHash(staticSystemInstruction: string, toolDeclarations: any[]): string {
   return crypto
     .createHash('sha256')
@@ -157,59 +213,6 @@ function storeKey(apiKey: string, modelName: string, contentHash: string): strin
   return `${storeKeyPrefix(apiKey, modelName)}:${contentHash}`;
 }
 
-function clearEntry(entry: CacheEntry): void {
-  if (entry.heartbeatTimer) {
-    clearInterval(entry.heartbeatTimer);
-    entry.heartbeatTimer = null;
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Heartbeat
-// ─────────────────────────────────────────────────────────────────────────────
-
-function startHeartbeat(ai: any, entry: CacheEntry, entryStoreKey: string): void {
-  if (entry.heartbeatTimer) return; // already running
-
-  const timer = setInterval(async () => {
-    if (getCacheStore().get(entryStoreKey) !== entry) {
-      clearEntry(entry);
-      return;
-    }
-    // Do not keep charging for a cache indefinitely after its agent/chat goes
-    // idle. The existing remote TTL remains bounded; reuse can restart renewal.
-    if (Date.now() - entry.lastUsedAt >= HEARTBEAT_INTERVAL_MS) {
-      clearEntry(entry);
-      return;
-    }
-    try {
-      await ai.caches.update({
-        name: entry.name,
-        config: { ttl: `${CACHE_TTL_S}s` },
-      });
-      entry.expiresAt = Date.now() + CACHE_TTL_S * 1000 - CACHE_SAFETY_BUFFER_MS;
-      console.log(`[AgentCache] 💓 Heartbeat extended TTL for ${entry.name}`);
-    } catch (err: any) {
-      const msg = String(err?.message || err).toLowerCase();
-      console.warn(`[AgentCache] ⚠️ Heartbeat failed for ${entry.name}: ${String(err?.message || '').slice(0, 80)}`);
-      if (msg.includes('not_found') || msg.includes('not found') || msg.includes('404')) {
-        // Cache vanished on Google's side — clear so next request rebuilds
-        clearEntry(entry);
-        if (getCacheStore().get(entryStoreKey) === entry) getCacheStore().delete(entryStoreKey);
-        console.log(`[AgentCache] 🗑️ Stale cache cleared (NOT_FOUND on heartbeat): ${entry.name}`);
-      }
-    }
-  }, HEARTBEAT_INTERVAL_MS);
-
-  // Don't block process exit
-  if (typeof timer.unref === 'function') timer.unref();
-  entry.heartbeatTimer = timer;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Public API
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * Returns the name of a valid Gemini cached-content object for this
  * (apiKey × modelName) pair, creating it on first call.
@@ -225,10 +228,14 @@ async function getOrCreateAgentCacheUnlocked(
   apiKey: string,
   modelName: string,
   staticSystemInstruction: string,
-  toolDeclarations: any[]
+  toolDeclarations: any[],
+  ownsLookup: () => boolean,
 ): Promise<string | null> {
-  if (!isExplicitGeminiCacheEnabled()) return null;
-  if (!isCacheSupported(modelName)) return null;
+  if (!ownsLookup() || !isExplicitGeminiCacheEnabled()) return null;
+  if (!isGeminiExplicitCacheSupported(modelName)) return null;
+  // The desktop settings can change while this process is still running.
+  // Use a single lifetime for the remote operation and its local expiry.
+  const CACHE_TTL_S = process.env.ETERX_ENABLE_EXPLICIT_GEMINI_CACHE === '1' ? 3600 : 600;
 
   // Quota/permission failures are often temporary (tier upgrade, model change,
   // or provider-side recovery). Back off per model instead of disabling the
@@ -243,9 +250,20 @@ async function getOrCreateAgentCacheUnlocked(
   const existing = store.get(key);
   if (existing && Date.now() < existing.expiresAt) {
     existing.lastUsedAt = Date.now();
-    startHeartbeat(ai, existing, key);
-    console.log(`[AgentCache] ♻️ Reusing cache: ${existing.name}`);
-    return existing.name;
+    // This lookup is single-flight. No timers retain a client or pay for
+    // idle storage. An unsuccessful refresh can still use an unexpired name.
+    if (Date.now() < existing.renewAfter || !ai.caches?.update) return existing.name;
+    const started = Date.now();
+    try {
+      const updated = await ai.caches.update({ name: existing.name, config: { ttl: `${CACHE_TTL_S}s` } });
+      existing.expiresAt = geminiExpiry(started, CACHE_TTL_S, updated);
+      existing.renewAfter = existing.expiresAt - RENEW_BEFORE_MS;
+    } catch (error: any) {
+      if (/not[_ ]?found|404/i.test(String(error?.message || error))) existing.expiresAt = 0;
+      else existing.renewAfter = Date.now() + 60_000;
+    }
+    if (!ownsLookup() || store.get(key) !== existing || !isExplicitGeminiCacheEnabled()) return null;
+    if (Date.now() < existing.expiresAt) return existing.name;
   }
 
   // Failure to create one variant must not disable an already usable cache.
@@ -264,16 +282,31 @@ async function getOrCreateAgentCacheUnlocked(
 
   // ── Invalidate stale entry ──
   if (existing) {
-    clearEntry(existing);
     store.delete(key);
     console.log(`[AgentCache] 🔄 Stale/changed cache invalidated for model ${modelName}`);
     // Local expiry includes a safety buffer. Another in-flight request can
     // still hold this name, so stop renewal and let its remote TTL expire.
   }
 
+  // Automatic storage is bounded by active leases. Evicting a live name
+  // locally cannot end its remote storage charge, and can cause paid churn.
+  if (process.env.ETERX_ENABLE_EXPLICIT_GEMINI_CACHE !== '1') {
+    const prefix = ownerKey + ':';
+    let active = 0;
+    for (const [id, entry] of store) {
+      if (entry.expiresAt <= Date.now()) store.delete(id);
+      else if (id.startsWith(prefix)) active++;
+    }
+    for (const id of getInflightStore().keys()) {
+      if (id !== key && id.startsWith(prefix) && !store.has(id)) active++;
+    }
+    if (active >= MAX_CACHE_VARIANTS_PER_MODEL) return null;
+  }
+
   // ── Create new cache ──
   try {
     console.log(`[AgentCache] 🔨 Creating context cache for model ${modelName} ...`);
+    const started = Date.now();
     const cache = await ai.caches.create({
       model: modelName,
       config: {
@@ -291,28 +324,31 @@ async function getOrCreateAgentCacheUnlocked(
       throw new Error('Cache create() returned an object with no name/cachedContentId');
     }
 
+    if (!ownsLookup() || !isExplicitGeminiCacheEnabled()) return null;
+    const expiresAt = geminiExpiry(started, CACHE_TTL_S, cache);
+    if (expiresAt <= Date.now()) return null;
     const entry: CacheEntry = {
       name: cacheName,
-      apiKeyTail: apiKey.slice(-8),
       apiKeyId: keyId,
       modelName,
       contentHash: hash,
-      expiresAt: Date.now() + CACHE_TTL_S * 1000 - CACHE_SAFETY_BUFFER_MS,
+      expiresAt,
+      renewAfter: expiresAt - RENEW_BEFORE_MS,
       lastUsedAt: Date.now(),
-      heartbeatTimer: null,
     };
 
+    for (const [id, variant] of store) {
+      if (variant.expiresAt <= Date.now()) store.delete(id);
+    }
     store.set(key, entry);
-    startHeartbeat(ai, entry, key);
 
     const prefix = `${storeKeyPrefix(apiKey, modelName)}:`;
     const variants = [...store.entries()]
       .filter(([entryKey]) => entryKey.startsWith(prefix))
       .sort(([, left], [, right]) => (left.lastUsedAt || 0) - (right.lastUsedAt || 0));
     while (variants.length > MAX_CACHE_VARIANTS_PER_MODEL) {
-      const [oldestKey, oldest] = variants.shift()!;
+      const [oldestKey] = variants.shift()!;
       if (oldestKey === key) continue;
-      clearEntry(oldest);
       store.delete(oldestKey);
       // Another chat may already be using this remote name. Retire local
       // ownership/renewal but let the bounded remote TTL expire naturally.
@@ -336,7 +372,8 @@ async function getOrCreateAgentCacheUnlocked(
     const msg = String(err?.message || err);
     // Detect free-tier / permission quota and temporarily back off so repeated
     // turns do not burn a cache-create request while the route is unavailable.
-    const isQuotaOrPermError =
+    const isQuotaOrPermError = [403, 429].includes(Number(err?.status ?? err?.code))
+      || /RESOURCE_EXHAUSTED|quota exceeded|rate limit/i.test(msg) ||
       msg.includes('TotalCachedContentStorage') ||
       msg.includes('FreeTier') ||
       msg.includes('PERMISSION_DENIED') ||
@@ -350,7 +387,7 @@ async function getOrCreateAgentCacheUnlocked(
     } else {
       const contentIneligible = /too (?:small|short)|minimum|min[_ ]?total[_ ]?token|not (?:supported|support)|unsupported/i.test(msg);
       getCacheBackoffStore().set(contentBackoffKey, Date.now() + (contentIneligible ? CACHE_RETRY_COOLDOWN_MS : 30_000));
-      console.warn(`[AgentCache] ⚠️ Cache creation failed (falling back to uncached): ${msg.slice(0, 120)}`);
+      console.warn('[AgentCache] Cache creation failed. Continuing with implicit caching.');
     }
     return null;
   }
@@ -363,24 +400,32 @@ export async function getOrCreateAgentCache(
   staticSystemInstruction: string,
   toolDeclarations: any[]
 ): Promise<string | null> {
-  if (!isExplicitGeminiCacheEnabled()) return null;
+  if (!isExplicitGeminiCacheEnabled() || !isGeminiExplicitCacheSupported(modelName)) return null;
   const cacheToolDeclarations = normalizeGeminiCacheToolDeclarations(toolDeclarations);
   const inflightKey = storeKey(
     apiKey,
     modelName,
     buildContentHash(staticSystemInstruction, cacheToolDeclarations),
   );
+  return acquireGeminiCache(ai, apiKey, modelName, staticSystemInstruction, cacheToolDeclarations, inflightKey);
+}
+
+async function acquireGeminiCache(
+  ai: any, apiKey: string, modelName: string, staticSystemInstruction: string,
+  cacheToolDeclarations: any[], inflightKey: string,
+): Promise<string | null> {
   const inflight = getInflightStore();
   const pending = inflight.get(inflightKey);
   if (pending) return pending;
 
-  const creation = getOrCreateAgentCacheUnlocked(
+  const creation: Promise<string | null> = Promise.resolve().then(() => getOrCreateAgentCacheUnlocked(
     ai,
     apiKey,
     modelName,
     staticSystemInstruction,
     cacheToolDeclarations,
-  );
+    () => inflight.get(inflightKey) === creation,
+  ));
   inflight.set(inflightKey, creation);
   try {
     return await creation;
@@ -412,7 +457,6 @@ export async function handleAgentCacheNotFound(
   );
   const existing = store.get(key);
   if (existing?.name === rejectedCacheName) {
-    clearEntry(existing);
     store.delete(key);
     // A concurrent lookup may still be resolving with this removed name.
     getInflightStore().delete(key);
@@ -428,15 +472,18 @@ export async function handleAgentCacheNotFound(
 export function invalidateAgentCacheForKey(apiKey: string): void {
   const store = getCacheStore();
   const keyId = apiKeyId(apiKey);
-  const tail = keyId.slice(-8);
+  for (const key of getInflightStore().keys()) {
+    if (key.startsWith(`${keyId}:`)) getInflightStore().delete(key);
+  }
   for (const [k, entry] of store.entries()) {
     if (entry.apiKeyId === keyId) {
-      clearEntry(entry);
       store.delete(k);
-      console.log(`[AgentCache] 🗑️ Cache invalidated after key rotation (tail: ...${tail})`);
     }
   }
   for (const key of getCacheBackoffStore().keys()) {
     if (key.startsWith(`${keyId}:`)) getCacheBackoffStore().delete(key);
+  }
+  for (const key of globalForAgentCache.__eterxGeminiPrefixUse?.keys() ?? []) {
+    if (key.startsWith(`${keyId}:`)) globalForAgentCache.__eterxGeminiPrefixUse?.delete(key);
   }
 }

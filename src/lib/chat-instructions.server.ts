@@ -1,5 +1,5 @@
 import { buildChatInstructionPrompt, chatInstructionRevision, sameChatInstructions, type ChatInstructionMetadata } from './chat-instructions';
-import { loadChatById, readCommittedChatInstructions } from './chat-store';
+import { loadChatMetadataById, readCommittedChatInstructions } from './chat-store';
 import { estimateContextValueTokens } from './context-usage-breakdown';
 
 type Selection = NonNullable<ChatInstructionMetadata['chatInstructions']>;
@@ -51,7 +51,7 @@ export async function openPinnedChatInstructions(
   if (!readStored) return () => empty;
   let hasStoredChat: boolean;
   try {
-    hasStoredChat = Boolean(await loadChatById(chatId));
+    hasStoredChat = Boolean(await loadChatMetadataById(chatId));
   } catch {
     return () => empty;
   }

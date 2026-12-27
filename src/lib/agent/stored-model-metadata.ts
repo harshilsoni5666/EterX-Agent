@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getEterxDataDir } from './storage-paths';
 import { normalizeModelThinkingCapabilities, type MainAgentProvider, type ModelThinkingCapabilities } from './model-routing';
-import { MODEL_CATALOG_STORAGE_KEY, MODEL_SELECTOR_STORAGE_KEY, MODEL_THINKING_CAPABILITIES_STORAGE_KEY,
-  MODEL_WIRE_CAPABILITIES_STORAGE_KEY, modelEntryKey, normalizeModelSelectorEntries } from './model-selector-store';
+import { MODEL_THINKING_CAPABILITIES_STORAGE_KEY, MODEL_WIRE_CAPABILITIES_STORAGE_KEY, modelEntryKey } from './model-selector-store';
+import { discoveredModelEntries } from './discovered-models';
 
 let revision = '';
 let preferences: Record<string, string> = {};
@@ -22,7 +22,7 @@ function readPreferences() {
 export function readStoredModelEntries() {
   try {
     const values = readPreferences();
-    return normalizeModelSelectorEntries(JSON.parse(values[MODEL_SELECTOR_STORAGE_KEY] || 'null'), JSON.parse(values[MODEL_CATALOG_STORAGE_KEY] || '{}'));
+    return discoveredModelEntries(key => values[key]);
   } catch { return []; }
 }
 

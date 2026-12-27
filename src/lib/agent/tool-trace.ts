@@ -123,6 +123,7 @@ const TOOL_DISPLAY_LABELS: Record<string, string> = {
   map_website: 'Mapping website',
   web_run: 'Searching the web',
   browser_control: 'Using browser',
+  device: 'Using mobile device',
   preview_status: 'Checking browser previews',
   preview_open: 'Opening browser preview',
   preview_navigate: 'Navigating preview',

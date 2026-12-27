@@ -9,6 +9,7 @@ import {
 import { isModelProvider } from '../agent/model-selector-store';
 import type { AntigravityAccount, AntigravityState } from '../antigravity-contract';
 import type { ChatGptAccount, ChatGptObservedUsage } from '../chatgpt-subscription-client';
+import { codexObservedUsage } from './codex-account';
 import { formatResetClock, formatResetsIn, remainingPercent } from './provider-limits';
 
 export const DEFAULT_LIMIT_RESUME_PROMPT = 'Continue where you left off.';
@@ -385,7 +386,8 @@ export function resolveProviderResetAt(
   if (provider === 'codex') {
     const targetId = accountId || sources.chatgpt?.activeAccountId;
     const acct = targetId ? sources.chatgpt?.accounts?.find(item => item.id === targetId) : undefined;
-    const usage = acct?.usage ?? (targetId === sources.chatgpt?.activeAccountId ? sources.chatgpt?.usage : null);
+    const usage = acct ? codexObservedUsage(acct, sources.chatgpt?.activeAccountId, sources.chatgpt?.usage)
+      : targetId === sources.chatgpt?.activeAccountId ? sources.chatgpt?.usage : null;
     if (!usage) return null;
     const exhaustedWindowResets = (usage.windows ?? [])
       .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs)
@@ -415,9 +417,10 @@ export function resolveProviderResetAt(
     const acct = targetId ? status?.accounts.find(item => item.id === targetId) : undefined;
     if (!acct) return null;
     if (acct.limit?.retryAt && acct.limit.retryAt > nowMs) return acct.limit.retryAt;
-    const exhausted = (acct.limits ?? [])
-      .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs)
-      .map(w => w.resetsAt!);
+    const exhaustedAll = (acct.limits ?? [])
+      .filter(w => remainingPercent(w.usedPercent) <= 0 && w.resetsAt && w.resetsAt > nowMs);
+    const exhaustedGlobal = exhaustedAll.filter(w => !w.id?.startsWith('scoped:'));
+    const exhausted = (exhaustedGlobal.length ? exhaustedGlobal : exhaustedAll).map(w => w.resetsAt!);
     if (exhausted.length > 0) return Math.min(...exhausted);
     return null;
   }
@@ -440,7 +443,7 @@ export function isSubscriptionAccountHealthy(
     if (!acct || acct.status !== 'connected') {
       return { healthy: false, reason: 'Account is not connected' };
     }
-    const usage = acct.usage ?? (acct.id === sources.chatgpt?.activeAccountId ? sources.chatgpt?.usage : null);
+    const usage = codexObservedUsage(acct, sources.chatgpt?.activeAccountId, sources.chatgpt?.usage);
     if (usage?.retryAt && usage.retryAt > nowMs) {
       return { healthy: false, retryAt: usage.retryAt, reason: 'Account is temporarily limited' };
     }
@@ -481,6 +484,18 @@ export function isSubscriptionAccountHealthy(
     }
     if (acct.limit?.retryAt && acct.limit.retryAt > nowMs) {
       return { healthy: false, retryAt: acct.limit.retryAt, reason: 'Account cooldown active' };
+    }
+    if (acct.limit && acct.limit.kind === 'plan' && !acct.limit.retryAt && nowMs - acct.limit.observedAt < 5 * 60_000) {
+      return { healthy: false, reason: 'Account reported a plan limit' };
+    }
+    if (acct.limits?.length) {
+      const globalWindows = acct.limits.filter(w => !w.id?.startsWith('scoped:'));
+      const checkWindows = globalWindows.length ? globalWindows : acct.limits;
+      const exhausted = checkWindows.filter(w => remainingPercent(w.usedPercent) <= 0 && (!w.resetsAt || w.resetsAt > nowMs));
+      if (exhausted.length > 0) {
+        const resets = exhausted.filter(w => w.resetsAt && w.resetsAt > nowMs).map(w => w.resetsAt!);
+        return { healthy: false, retryAt: resets.length ? Math.min(...resets) : null, reason: 'Quota window is full' };
+      }
     }
     return { healthy: true };
   }

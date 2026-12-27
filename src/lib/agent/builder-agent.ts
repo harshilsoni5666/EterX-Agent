@@ -132,7 +132,7 @@ export function getCustomAgentAllowedToolNames(profile: Partial<AgentBuilderProf
   return names;
 }
 
-function buildAttachedToolReference(toolName: string, existing?: AgentBuilderDirectTool): AgentBuilderDirectTool {
+export function buildAttachedToolReference(toolName: string, existing?: AgentBuilderDirectTool): AgentBuilderDirectTool {
   if (existing) return existing;
   if (toolName === 'workspace_edit_file') {
     return {

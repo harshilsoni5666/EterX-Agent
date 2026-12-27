@@ -2,10 +2,10 @@
 
 import { useEffect, useId, useRef, useState } from 'react';
 import * as Select from '@radix-ui/react-select';
-import { Check, ChevronRight, Cloud, ExternalLink, Globe, LoaderCircle, Network, QrCode, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ChevronUp, Cloud, ExternalLink, Globe, LoaderCircle, Network, QrCode, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import styles from './remote-settings.module.css';
-import panel from './settings-panel.module.css';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 
 type Zone = { id: string; name: string };
 type State = {
@@ -23,40 +23,69 @@ type Bridge = {
 const desktop = () => (window as unknown as { electronAPI?: Bridge }).electronAPI;
 const explain = (e: unknown) => e instanceof Error ? e.message.replace(/^Error invoking remote method .*?Error: /, '') : 'Could not reach the desktop.';
 
-function RemoteSelect({ label, value, options, disabled, placeholder, onChange }: {
+function RemoteSelect({ label, value, options, disabled, placeholder, align = 'start', className, onChange }: {
   label: string;
   value: string;
   options: { value: string; name: string; address?: string }[];
   disabled: boolean;
   placeholder?: string;
+  align?: 'start' | 'center' | 'end';
+  className?: string;
   onChange: (value: string) => void;
 }) {
   const id = useId();
-  return <div className={styles.field}>
-    <label htmlFor={id} className={label === 'Domain' ? 'sr-only' : undefined}>{label}</label>
-    <Select.Root value={value} onValueChange={onChange} disabled={disabled || !options.length}>
-      <Select.Trigger id={id} className={`${panel.selectTrigger} ${styles.trigger}`}>
-        <Select.Value placeholder={placeholder} />
-        <Select.Icon asChild><ChevronRight className={panel.selectChevron} /></Select.Icon>
+  const selected = options.find(option => option.value === value);
+  const SelectedIcon = selected ? (!selected.address ? Globe : /wi-?fi|wlan/i.test(selected.name) ? Wifi : Network) : null;
+  const isDisabled = disabled || !options.length;
+  return <div className={className ? `${styles.field} ${className}` : styles.field}>
+    <label htmlFor={id} className={label === 'Domain' ? 'sr-only' : styles.fieldLabel}>{label}</label>
+    <Select.Root value={value} onValueChange={onChange} disabled={isDisabled}>
+      <Select.Trigger id={id} className={styles.trigger}>
+        {selected && SelectedIcon ? (
+          <Select.Value>
+            <span className={styles.value}>
+              <SelectedIcon size={15} className={styles.valueIcon} aria-hidden="true" />
+              <span className={styles.valueName}>{selected.name}</span>
+              {selected.address && <span className={styles.address}>{selected.address}</span>}
+            </span>
+          </Select.Value>
+        ) : (
+          <Select.Value placeholder={placeholder} />
+        )}
+        <Select.Icon asChild><ChevronDown size={15} className={styles.chevron} aria-hidden="true" /></Select.Icon>
       </Select.Trigger>
-      <Select.Content position="popper" sideOffset={6} collisionPadding={12} className={`${panel.menuSurface} ${styles.menu}`}>
-        <Select.Viewport className={styles.viewport}>
-          {options.map(option => {
-            const Icon = !option.address ? Globe : /wi-?fi|wlan/i.test(option.name) ? Wifi : Network;
-            return <Select.Item key={option.value} value={option.value} data-active={option.value === value}
-              className={`${panel.selectOption} ${styles.option}`}>
-              <Select.ItemText>
-                <span className={styles.value}>
-                  <Icon size={16} aria-hidden="true" />
-                  <span>{option.name}</span>
-                  {option.address && <span className={styles.address}>{option.address}</span>}
+      <Select.Portal>
+        <Select.Content position="popper" align={align} sideOffset={6} collisionPadding={12} className={styles.menu}>
+          <Select.ScrollUpButton className={styles.scrollButton}>
+            <ChevronUp size={14} aria-hidden="true" />
+          </Select.ScrollUpButton>
+          <Select.Viewport className={styles.viewport}>
+            {options.map(option => {
+              const Icon = !option.address ? Globe : /wi-?fi|wlan/i.test(option.name) ? Wifi : Network;
+              const active = option.value === value;
+              return <Select.Item
+                key={option.value}
+                value={option.value}
+                textValue={option.address ? `${option.name} ${option.address}` : option.name}
+                data-active={active}
+                className={styles.option}
+              >
+                <Icon size={15} className={styles.optionIcon} aria-hidden="true" />
+                <span className={styles.optionCopy}>
+                  <Select.ItemText>{option.name}</Select.ItemText>
+                  {option.address && <span className={styles.optionAddress}>{option.address}</span>}
                 </span>
-              </Select.ItemText>
-              <Select.ItemIndicator asChild><Check className={panel.selectCheck} /></Select.ItemIndicator>
-            </Select.Item>;
-          })}
-        </Select.Viewport>
-      </Select.Content>
+                <Select.ItemIndicator asChild>
+                  <Check size={14} className={styles.check} aria-hidden="true" />
+                </Select.ItemIndicator>
+              </Select.Item>;
+            })}
+          </Select.Viewport>
+          <Select.ScrollDownButton className={styles.scrollButton}>
+            <ChevronDown size={14} aria-hidden="true" />
+          </Select.ScrollDownButton>
+        </Select.Content>
+      </Select.Portal>
     </Select.Root>
   </div>;
 }
@@ -90,9 +119,12 @@ function PairPhone({ pairing, onAction }: {
       <p>In EterX Remote, tap Add computer, then Tap to scan. Check that the address matches before you pair.</p>
       <small>Single use · expires in {Math.floor(seconds / 60)}m {seconds % 60}s</small>
       {copyButton('pairing link', pairing.uri)}
-      <details>
-        <summary>Enter the address and code manually</summary>
-        <div className={styles.stack}>
+      <details className={styles.details}>
+        <summary className={styles.summary}>
+          <ChevronRight size={14} className={styles.disclosureIcon} aria-hidden="true" />
+          <span>Enter the address and code manually</span>
+        </summary>
+        <div className={`${styles.stack} ${styles.detailsBody}`}>
           <div>Address<code>{address}</code></div>
           <div>One-time code<code>{code}</code></div>
           <div className={styles.row}>{copyButton('address', address)}{copyButton('code', code)}</div>
@@ -116,20 +148,25 @@ export function RemoteSettings() {
   const [failure, setFailure] = useState('');
   const [confirm, setConfirm] = useState('');
   const pending = useRef(0);
+  const hostnameInputId = useId();
   useEffect(() => {
     let active = true;
+    let loading = false;
     const refresh = async () => {
+      if (!active || loading || !isAppVisible()) return;
       const call = desktop()?.remoteAccess;
       const version = pending.current;
       if (!call) return setFailure('Open Settings in the EterX desktop app to manage remote access.');
+      loading = true;
       try {
         const next = await call({ action: 'status' });
         if (active && pending.current === version) setState(next);
-      } catch (e) { if (active) setFailure(explain(e)); }
+      } catch (e) { if (active && pending.current === version) setFailure(explain(e)); }
+      finally { loading = false; }
     };
     void refresh();
-    const interval = setInterval(refresh, busy || state?.pairing || state?.stage ? 800 : 5000);
-    return () => { active = false; clearInterval(interval); };
+    const stopPolling = subscribeVisibleInterval(refresh, busy || state?.pairing || state?.stage ? 800 : 5000);
+    return () => { active = false; stopPolling(); };
   }, [busy, !!state?.pairing, !!state?.stage]);
 
   async function act(action: string, fields: Record<string, string> = {}) {
@@ -204,13 +241,15 @@ export function RemoteSettings() {
           options={state.interfaces.map(n => ({ ...n, value: n.address }))} />
         <p>Local mode uses HTTP. Choose an encrypted VPN for privacy on shared networks.</p>
       </> : !zones.length ? tokenInput : <>
-        <label>Hostname</label>
-        <div className={styles.row}>
-          <input aria-label="Subdomain" value={prefix} maxLength={63} onChange={e => setPrefix(e.target.value)}/>
-          <span>.</span>
-          <RemoteSelect label="Domain" value={zone} onChange={setZone} disabled={locked}
-            options={zones.map(z => ({ name: z.name, value: z.id }))} />
-          <button onClick={() => void act('cancel')}>Change account</button>
+        <div className={styles.field}>
+          <label htmlFor={hostnameInputId} className={styles.fieldLabel}>Hostname</label>
+          <div className={styles.hostnameRow}>
+            <input id={hostnameInputId} className={styles.hostnameInput} aria-label="Subdomain" value={prefix} maxLength={63} onChange={e => setPrefix(e.target.value)}/>
+            <span className={styles.hostnameDot} aria-hidden="true">.</span>
+            <RemoteSelect label="Domain" value={zone} onChange={setZone} disabled={locked} align="end" className={styles.domainField}
+              options={zones.map(z => ({ name: z.name, value: z.id }))} />
+            <button onClick={() => void act('cancel')}>Change account</button>
+          </div>
         </div>
         <p>EterX will install cloudflared on this computer and create a tunnel and DNS record in your account.</p>
       </>}
@@ -239,10 +278,20 @@ export function RemoteSettings() {
           {state.online && !state.pairing && <button onClick={() => void act('pair')}><QrCode size={15}/>Pair phone</button>}
         </div>
       </div>
-      {!state.online && <div className={styles.row}>
-        {state.method === 'cloudflare' && <details><summary>Replace Cloudflare token</summary>{tokenInput}</details>}
-        {state.method === 'eterx-connect' && <button onClick={() => void act('reauth')}>Sign in again</button>}
-        <button onClick={() => void act('retry', { token })}>{state.disabling ? 'Retry cleanup' : 'Reconnect'}</button>
+      {!state.online && <div className={styles.stack}>
+        {state.method === 'cloudflare' && (
+          <details className={styles.details}>
+            <summary className={styles.summary}>
+              <ChevronRight size={14} className={styles.disclosureIcon} aria-hidden="true" />
+              <span>Replace Cloudflare token</span>
+            </summary>
+            <div className={styles.detailsBody}>{tokenInput}</div>
+          </details>
+        )}
+        <div className={styles.row}>
+          {state.method === 'eterx-connect' && <button onClick={() => void act('reauth')}>Sign in again</button>}
+          <button onClick={() => void act('retry', { token })}>{state.disabling ? 'Retry cleanup' : 'Reconnect'}</button>
+        </div>
       </div>}
       {state.pairing && <PairPhone key={state.pairing.expires} pairing={state.pairing} onAction={action => void act(action)}/>}
       <h3>Paired phones</h3>

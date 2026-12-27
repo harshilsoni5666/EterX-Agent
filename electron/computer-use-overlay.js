@@ -7,7 +7,9 @@ const overlayHtml = require('./computer-use-overlay-ui');
 
 // A private loopback bridge lets the Node agent runtime own an activity lease
 // without depending on the main app renderer being visible or responsive.
-exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoot, log = () => {}) {
+exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoot, log = () => {}, options = {}) {
+  const isBarOpen = typeof options.isBarOpen === 'function' ? options.isBarOpen : () => false;
+  const onRestack = typeof options.onRestack === 'function' ? options.onRestack : () => {};
   const descriptorPath = path.join(dataRoot, '.temp', 'desktop-control-bridge.json');
   const token = crypto.randomBytes(32).toString('hex');
   const overlays = new Map();
@@ -16,11 +18,37 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   const stopped = new Map();
   let showing = null;
   let hideTimer = null;
+  let watchdog = null;
+  let lastRestackAt = 0;
   let keyRegistered = false;
   let disposed = false;
   let visibilityGeneration = 0;
   const leaseTimeoutMs = 15_000;
-  const startupTimeoutMs = 30_000;
+  const startupTimeoutMs = 95_000;
+
+  function pruneStopped(now = Date.now()) {
+    for (const [key, record] of stopped) {
+      if (now - record.at > 24 * 60 * 60_000) stopped.delete(key);
+    }
+    while (stopped.size > 1024) {
+      const oldest = stopped.keys().next().value;
+      if (oldest === undefined) break;
+      stopped.delete(oldest);
+    }
+  }
+
+  function retire(lease) {
+    lease.ended = true;
+    lease.controller.abort();
+    lease.task?.finish();
+    lease.task = null;
+  }
+
+  function rememberUserStop(lease, error) {
+    if (!lease.ended && error?.code === 'ETERX_USER_STOPPED') {
+      stopped.set(lease.runKey, { at: Date.now(), reason: 'user_declined', message: error.message });
+    }
+  }
 
   function stopResult(record) {
     return { stopped: true, reason: record?.reason || 'lease_missing',
@@ -29,6 +57,10 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   }
 
   function hide(immediate = false) {
+    if (!leases.size) {
+      clearInterval(watchdog);
+      watchdog = null;
+    }
     visibilityGeneration += 1;
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = null;
@@ -47,7 +79,10 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
 
   function stop(reason = 'overlay_unavailable', message = 'Desktop stop controls became unavailable.') {
     const now = Date.now();
-    for (const lease of leases.values()) stopped.set(lease.runKey, { at: now, reason, message });
+    for (const lease of leases.values()) {
+      if (!lease.ended) stopped.set(lease.runKey, { at: now, reason, message });
+      retire(lease);
+    }
     if (leases.size) log(`[computer-use] Stopped desktop control: ${reason}.`);
     leases.clear();
     hide();
@@ -56,17 +91,69 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   const onSuspend = () => stop('suspended', 'Computer use stopped because the device suspended.');
   const onLock = () => stop('screen_locked', 'Computer use stopped because the screen was locked.');
 
-  function placeOnDisplay(window, display) {
+  let approvingShortcut = false;
+
+  function syncPrimaryBanner() {
+    const primaryId = screen.getPrimaryDisplay().id;
+    const hideBanner = Boolean(isBarOpen() && !approvingShortcut);
+    for (const [id, window] of overlays) {
+      if (window.isDestroyed()) continue;
+      const shouldHide = id === primaryId && hideBanner;
+      void window.webContents.executeJavaScript(
+        `document.body.classList.toggle('bar-active', ${shouldHide ? 'true' : 'false'})`,
+      ).catch(() => {});
+    }
+  }
+
+  // A modal confirmation would dismiss Start, Spotlight, menus and other
+  // transient targets. Only fixed, local shortcut labels enter this renderer.
+  async function approveShortcut(key, signal) {
+    const overlay = overlays.get(screen.getPrimaryDisplay().id);
+    if (!overlay || overlay.isDestroyed() || !overlay.isVisible()) throw Error('Approval indicator unavailable.');
+    approvingShortcut = true;
+    syncPrimaryBanner();
+    const shortcut = 'CommandOrControl+Shift+Enter';
+    const label = process.platform === 'darwin' ? '⌘ Shift Enter' : 'Ctrl Shift Enter';
+    const action = key === 'save' ? 'Save' : 'Enter';
+    const show = value => overlay.webContents.executeJavaScript(
+      'document.querySelector(".activity").textContent = ' + JSON.stringify(value));
+    await show('Allow ' + action + '?  Press ' + label);
+    let registered = false;
+    try {
+      await new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const finish = error => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', aborted);
+          if (error) reject(error);
+          else resolve();
+        };
+        const aborted = () => finish(Error('Desktop approval cancelled.'));
+        const timer = setTimeout(() => finish(Error('Desktop approval timed out. No key was pressed.')), 50_000);
+        signal.addEventListener('abort', aborted, { once: true });
+        registered = globalShortcut.register(shortcut, () => finish());
+        if (!registered) finish(Error('The confirmation shortcut is reserved by another app. No key was pressed.'));
+      });
+    } finally {
+      approvingShortcut = false;
+      if (registered) globalShortcut.unregister(shortcut);
+      if (!overlay.isDestroyed()) await show('Computer use').catch(() => {});
+      syncPrimaryBanner();
+    }
+  }
+
+  function placeOnDisplay(window, display, forceRestack = true) {
     if (window.isDestroyed()) return;
     const current = window.getBounds();
     const full = display.bounds;
     // Electron uses logical display coordinates on every platform. Keep the
     // frame on the whole monitor, including the taskbar/Dock, at any DPI.
-    if (current.x !== full.x || current.y !== full.y || current.width !== full.width || current.height !== full.height) {
-      window.setBounds(full, false);
+    const moved = current.x !== full.x || current.y !== full.y || current.width !== full.width || current.height !== full.height;
+    if (moved) window.setBounds(full, false);
+    if (forceRestack || moved) {
+      window.setAlwaysOnTop(true, 'screen-saver', process.platform === 'darwin' ? 1 : 0);
+      window.moveTop();
     }
-    window.setAlwaysOnTop(true, 'screen-saver', process.platform === 'darwin' ? 1 : 0);
-    window.moveTop();
   }
 
   async function showDisplays() {
@@ -76,21 +163,30 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
     hideTimer = null;
     if (!keyRegistered) {
       keyRegistered = globalShortcut.register('Escape', onEscape);
-      if (!keyRegistered) throw new Error('The operating system could not register Escape to stop computer use. Close any app reserving that shortcut and try again.');
+      if (!keyRegistered) {
+        const hint = process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || process.env.WAYLAND_DISPLAY)
+          ? ' On Wayland, allow global shortcuts or run EterX under XWayland/X11.'
+          : ' Close any app reserving that shortcut and try again.';
+        throw new Error('The operating system could not register Escape to stop computer use.' + hint);
+      }
     }
     const displays = screen.getAllDisplays();
     if (!displays.length) throw new Error('No interactive desktop display is available.');
     for (const [id, window] of overlays) {
       if (!displays.some(display => display.id === id)) { window.destroy(); overlays.delete(id); }
     }
+    const primaryId = screen.getPrimaryDisplay().id;
     await Promise.all(displays.map(async display => {
       const existing = overlays.get(display.id);
+      const hideBanner = display.id === primaryId && isBarOpen() && !approvingShortcut;
       // Only the banner observes the menu-bar/notch inset; the perimeter uses
       // full display bounds even when the taskbar or Dock occupies an edge.
       const top = Math.max(14, display.workArea.y - display.bounds.y + 10);
       if (existing && !existing.isDestroyed()) {
         placeOnDisplay(existing, display);
-        await existing.webContents.executeJavaScript(`document.documentElement.style.setProperty('--banner-top', '${Math.round(top)}px')`);
+        await existing.webContents.executeJavaScript(
+          `document.documentElement.style.setProperty('--banner-top', '${Math.round(top)}px'); document.body.classList.toggle('bar-active', ${hideBanner ? 'true' : 'false'});`,
+        );
         return;
       }
       const window = new BrowserWindow({
@@ -106,8 +202,16 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
       overlays.set(display.id, window);
       window.setIgnoreMouseEvents(true);
       window.setAlwaysOnTop(true, 'screen-saver', process.platform === 'darwin' ? 1 : 0);
-      if (process.platform !== 'win32') window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
-      window.setContentProtection(true);
+      if (process.platform === 'darwin') {
+        window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      } else if (process.platform === 'linux') {
+        window.setVisibleOnAllWorkspaces(true);
+      }
+      if (process.platform !== 'linux') {
+        window.setContentProtection(true);
+      } else {
+        try { window.setContentProtection(true); } catch { /* Optional on Linux WMs. */ }
+      }
       window.setMenu(null);
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       window.webContents.on('will-navigate', event => event.preventDefault());
@@ -117,7 +221,7 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         }
       });
       try {
-        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(top))}`);
+        await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(overlayHtml(top, hideBanner))}`);
       } catch (error) {
         if (generation === visibilityGeneration && !disposed) throw error;
         return;
@@ -127,6 +231,7 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         // Window managers can constrain the initial rectangle to the work
         // area. Restore the full monitor after showing, without taking focus.
         placeOnDisplay(window, display);
+        onRestack();
       }
     }));
   }
@@ -166,12 +271,14 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
       let body = '';
       for await (const chunk of request) {
         body += chunk;
-        if (body.length > 8192) { reply(413, { error: 'Request too large.' }); return; }
+        if (body.length > 16384) { reply(413, { error: 'Request too large.' }); return; }
       }
       const input = JSON.parse(body || '{}');
       if (!/^[a-f0-9]{32,64}$/.test(String(input.runKey || '')) || !/^[a-f0-9-]{36}$/.test(String(input.leaseId || ''))) {
         reply(400, { error: 'Invalid activity lease.' }); return;
       }
+      const priorStop = stopped.get(input.runKey);
+      if (priorStop && Date.now() - priorStop.at > 24 * 60 * 60_000) stopped.delete(input.runKey);
       const stopRecord = stopped.get(input.runKey);
       const wasStopped = Boolean(stopRecord);
       if (request.url === '/begin') {
@@ -179,8 +286,34 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
         for (const [id, lease] of leases) if (lease.ended && Date.now() - lease.updatedAt > 1400) leases.delete(id);
         if (leases.size >= 64) { reply(429, { error: 'Too many desktop activity leases.' }); return; }
-        const startedLease = { runKey: input.runKey, updatedAt: Date.now(), ended: false, starting: true };
+        if (leases.has(input.leaseId) || [...leases.values()].some(lease => !lease.ended && (input.task || lease.exclusive))) {
+          reply(409, { error: 'The desktop is already in use. Finish that session first.' }); return;
+        }
+        const startedLease = { runKey: input.runKey, updatedAt: Date.now(), ended: false, starting: true,
+          exclusive: Boolean(input.task), controller: new AbortController() };
         leases.set(input.leaseId, startedLease);
+        // Keep the existing one-second watchdog for the entire activity,
+        // including startup. An idle bridge has no display or heartbeat work.
+        if (!watchdog) {
+          watchdog = setInterval(watchActivity, 1000);
+          watchdog.unref();
+        }
+        if (input.task) {
+          const active = () => !disposed && !startedLease.ended && leases.get(input.leaseId) === startedLease;
+          const disconnect = () => { if (!response.writableEnded && active()) { retire(startedLease); scheduleHide(); } };
+          response.once('close', disconnect);
+          try {
+            const task = await require('./computer-task').startTask(input.task, active, startedLease.controller.signal, approveShortcut, { isBarOpen });
+            if (!active()) { task.finish(); throw Error('Desktop task ended.'); }
+            startedLease.task = task;
+          } catch (error) {
+            rememberUserStop(startedLease, error);
+            retire(startedLease);
+            leases.delete(input.leaseId);
+            scheduleHide();
+            throw error;
+          }
+        }
         try { await ensureVisible(); }
         catch (error) { stop('overlay_unavailable', String(error.message || error)); throw error; }
         if (stopped.has(input.runKey) || disposed || startedLease.ended || leases.get(input.leaseId) !== startedLease) {
@@ -188,10 +321,28 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         }
         startedLease.starting = false;
         startedLease.updatedAt = Date.now();
-        reply(200, { active: true, leaseTimeoutMs }); return;
+        reply(200, { active: true, leaseTimeoutMs, supportsFrames: Boolean(startedLease.task) }); return;
       }
       const lease = leases.get(input.leaseId);
       if (lease && lease.runKey !== input.runKey) { reply(403, { error: 'Lease owner mismatch.' }); return; }
+      if (request.url === '/frame' || request.url === '/input') {
+        if (wasStopped || !lease?.task || lease.ended || lease.starting || disposed) { reply(409, stopResult(stopRecord)); return; }
+        if (lease.busy) { reply(409, { error: 'Wait for the current desktop action.' }); return; }
+        lease.busy = true;
+        const disconnect = () => { if (!response.writableEnded && !lease.ended) { retire(lease); scheduleHide(); } };
+        response.once('close', disconnect);
+        try {
+          const frame = await (request.url === '/frame' ? lease.task.capture() : lease.task.input(input.step));
+          if (lease.ended) { reply(409, stopResult(stopped.get(input.runKey))); return; }
+          reply(200, frame);
+        } catch (error) {
+          rememberUserStop(lease, error);
+          retire(lease);
+          scheduleHide();
+          throw error;
+        } finally { lease.busy = false; }
+        return;
+      }
       if (request.url === '/open_target') {
         if (wasStopped || !lease || lease.ended || disposed) { reply(409, stopResult(stopRecord)); return; }
         const target = String(input.target || '').trim();
@@ -215,7 +366,7 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         reply(200, { active: true, stopped: false, leaseTimeoutMs }); return;
       }
       if (request.url === '/end') {
-        if (lease) { lease.ended = true; lease.updatedAt = Date.now(); }
+        if (lease) { retire(lease); lease.updatedAt = Date.now(); }
         scheduleHide();
         reply(200, { ended: true }); return;
       }
@@ -237,26 +388,32 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, reconcile);
   powerMonitor.on('suspend', onSuspend);
   powerMonitor.on('lock-screen', onLock);
-  const watchdog = setInterval(() => {
+  function watchActivity() {
     const now = Date.now();
-    for (const [key, record] of stopped) if (now - record.at > 24 * 60 * 60_000) stopped.delete(key);
+    pruneStopped(now);
     for (const [id, lease] of leases) {
       if (lease.ended && now - lease.updatedAt > 1400) { leases.delete(id); continue; }
       if (!lease.ended && now - lease.updatedAt > (lease.starting ? startupTimeoutMs : leaseTimeoutMs)) {
+        retire(lease);
         stopped.set(lease.runKey, { at: now, reason: 'heartbeat_expired', message: 'The desktop activity connection expired. Start a new task to reconnect.' });
         leases.delete(id);
         log('[computer-use] Desktop activity connection expired.');
       }
     }
-    if (!leases.size && overlays.size) hide();
+    if (!leases.size) {
+      hide();
+      return;
+    }
     if (leases.size) {
-      // Shell/taskbar stacking can change as applications open. Keep the
-      // transparent perimeter above it without activating an overlay window.
+      // Only check bounds every tick and restack periodically to avoid
+      // compositor churn across Windows, macOS, and Linux desktops.
+      const shouldRestack = now - lastRestackAt >= 4000;
+      if (shouldRestack) lastRestackAt = now;
       for (const display of screen.getAllDisplays()) {
         const window = overlays.get(display.id);
         if (!window || window.isDestroyed() || !window.isVisible()) continue;
         try {
-          placeOnDisplay(window, display);
+          placeOnDisplay(window, display, shouldRestack);
           positioningWarnings.delete(window);
         } catch (error) {
           if (!positioningWarnings.has(window)) {
@@ -265,11 +422,14 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
           }
         }
       }
+      if (shouldRestack) onRestack();
     }
-  }, 1000);
-  watchdog.unref();
+  }
 
   return {
+    syncBarVisibility() {
+      syncPrimaryBanner();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

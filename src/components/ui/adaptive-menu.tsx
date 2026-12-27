@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { motion, useIsPresent, useReducedMotion, type TargetAndTransition } from 'framer-motion';
 import { updateVerticalScrollFades } from './scroll-fades';
 import { useWorkspacePaneVisible } from './workspace-pane-visibility';
+import { useAppVisibility } from '../../lib/app-visibility';
 
 type AdaptiveMenuProps = Omit<React.HTMLAttributes<HTMLDivElement>, 'onDrag' | 'onDragStart' | 'onDragEnd' | 'onAnimationStart'> & {
   preferredSide?: 'top' | 'bottom';
@@ -29,6 +30,7 @@ export function AdaptiveMenu({
   minPreferredSpace = MIN_PREFERRED_SPACE, portalAnchorRef, menuRef, fade = false, animateFromAnchor = false, ...props
 }: AdaptiveMenuProps) {
   const workspaceVisible = useWorkspacePaneVisible();
+  const appVisible = useAppVisibility();
   const isPresent = useIsPresent();
   const reduceMotion = useReducedMotion();
   const anchoredMotion = animateFromAnchor && !!portalAnchorRef;
@@ -41,7 +43,7 @@ export function AdaptiveMenu({
   }, [menuRef]);
 
   useLayoutEffect(() => {
-    if (!trackAnchor || (portalAnchorRef && !workspaceVisible)) return;
+    if (!appVisible || !trackAnchor || (portalAnchorRef && !workspaceVisible)) return;
     const menu = ref.current;
     const anchor = portalAnchorRef ? portalAnchorRef.current : menu?.parentElement;
     if (!menu || !anchor) return;
@@ -55,6 +57,7 @@ export function AdaptiveMenu({
       }
     };
     const update = () => {
+      frame = 0;
       const viewport = window.visualViewport;
       const pixelRatio = (window.devicePixelRatio || 1) * (viewport?.scale || 1);
       const snapToPixel = (value: number) => Math.round(value * pixelRatio) / pixelRatio;
@@ -145,8 +148,7 @@ export function AdaptiveMenu({
       menu.querySelectorAll<HTMLElement>(MENU_SCROLL_REGION).forEach(updateVerticalScrollFades);
     };
     const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(update);
+      if (!frame) frame = requestAnimationFrame(update);
     };
     const handleScroll = (event: Event) => {
       // Scrolling choices does not move the anchor. Leave their scroll offset
@@ -165,6 +167,7 @@ export function AdaptiveMenu({
       if (!lastAnchorRect || rect.left !== lastAnchorRect.left || rect.top !== lastAnchorRect.top
         || rect.width !== lastAnchorRect.width || rect.height !== lastAnchorRect.height
         || window.getComputedStyle(anchor).visibility !== lastAnchorVisibility) {
+        if (frame) cancelAnimationFrame(frame);
         update();
       }
       anchorFrame = requestAnimationFrame(followAnchor);
@@ -192,7 +195,7 @@ export function AdaptiveMenu({
       window.visualViewport?.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('scroll', schedule);
     };
-  }, [allowFlip, anchoredMotion, heightLimit, matchAnchorWidth, minPreferredSpace, portalAlign, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);
+  }, [allowFlip, anchoredMotion, appVisible, heightLimit, matchAnchorWidth, minPreferredSpace, portalAlign, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);
 
   useLayoutEffect(() => {
     if (!portalAnchorRef || !workspaceVisible || !isPresent) return;

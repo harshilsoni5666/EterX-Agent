@@ -66,6 +66,10 @@
   padding-inline-end: 20px;
 }
 
+.intro[data-multi-emblem='true'] {
+  grid-template-columns: 60px minmax(0, 1fr);
+}
+
 .emblem {
   display: grid;
   width: 42px;
@@ -75,6 +79,26 @@
   border-radius: 12px;
   background: var(--prompt-emblem);
   color: var(--prompt-accent);
+}
+
+.emblemGroup {
+  display: flex;
+  width: 60px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.emblemTile {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 1px solid var(--prompt-emblem-border);
+  border-radius: 9px;
+  background: var(--prompt-emblem);
+  color: var(--prompt-text);
 }
 
 .intro h2 {

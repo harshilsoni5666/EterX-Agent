@@ -1,0 +1,206 @@
+/* Adapted from opensky-desktop/opensky, revision 9e1479525d61d6fc1b81cd9f379a148a3efa35464b1458b24f37e9fd789cdf1e.
+MIT License
+
+Copyright (c) 2026 Saad Kamal and Opensky contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+import { desktopDeclaration, desktopInstructions, type DesktopStep } from './desktop-step';
+import type { ComputerFrame } from './desktop-activity';
+
+export type DesktopRuntime = {
+  goal: string;
+  signal: AbortSignal;
+  capture: () => Promise<ComputerFrame>;
+  onImageSent?: (frame: ComputerFrame) => void;
+  step: (raw: unknown) => Promise<DesktopStep | ComputerFrame>;
+};
+
+function connect(key: string): WebSocket {
+  // Node's ws client accepts headers. Keep the key out of URLs, logs and the renderer.
+  const Socket = require('ws') as new (url: string, options: object) => WebSocket;
+  return new Socket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent', {
+    headers: { 'x-goog-api-key': key }, handshakeTimeout: 15_000, maxPayload: 8 * 1024 * 1024,
+  });
+}
+
+const image = (frame: ComputerFrame) => ({ inlineData: { mimeType: 'image/jpeg', data: frame.data } });
+
+/**
+ * EterX adaptation of OpenSky's Gemini wire protocol. The ordered first turn
+ * ties a typed request to its frame. Background video never races a desktop
+ * step. A tool response carries its own post-action image, even on a still UI.
+ */
+export function driveLiveDesktop(
+  runtime: DesktopRuntime, model: string, key: string, usage: (value: object) => void,
+  open: (key: string) => WebSocket = connect,
+): Promise<DesktopStep> {
+  const { signal } = runtime;
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const socket = open(key);
+    let ready = false;
+    let sentGoal = false;
+    let closed = false;
+    let pending = false;
+    let promptedForResult = false;
+    let previous = '';
+    let background: Promise<void> | undefined;
+    let unsentFrame: ComputerFrame | undefined;
+    let skipped = 0;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let deadline: ReturnType<typeof setTimeout>;
+    const calls = new Set<string>();
+    const close = () => {
+      closed = true;
+      clearInterval(timer);
+      clearTimeout(deadline);
+      signal.removeEventListener('abort', abort);
+      try {
+        const ws = socket as WebSocket & { terminate?: () => void };
+        if (ws.readyState === 0 && typeof ws.terminate === 'function') ws.terminate();
+        else if (ws.readyState < 2) ws.close();
+      } catch { /* Socket may already be closing. */ }
+    };
+    const fail = (error: unknown) => {
+      if (closed) return;
+      close();
+      reject(error);
+    };
+    const abort = () => fail(signal.reason || Error('Desktop use cancelled.'));
+    const timeout = (ms: number) => {
+      clearTimeout(deadline);
+      deadline = setTimeout(() => fail(Error('The live model stopped responding. Check the last step before trying again.')), ms);
+    };
+    const send = (payload: object) => {
+      signal.throwIfAborted();
+      if (closed || socket.readyState !== 1) throw Error('The live connection closed.');
+      socket.send(JSON.stringify(payload));
+    };
+    async function sendVideo() {
+      const frame = await runtime.capture();
+      if (closed) return;
+      if (frame.data === previous) { unsentFrame = undefined; return; }
+      // A call may have arrived while desktopCapturer was reading the screen.
+      // Don't apply a decision to a newer frame that Gemini hasn't seen.
+      if (pending || socket.bufferedAmount > 256_000) {
+        unsentFrame = frame;
+        return;
+      }
+      send({ realtimeInput: { video: image(frame).inlineData } });
+      unsentFrame = undefined;
+      runtime.onImageSent?.(frame);
+      previous = frame.data;
+    }
+    async function receive(event: MessageEvent) {
+      if (closed) return;
+      let message;
+      try { message = JSON.parse(String(event.data)); }
+      catch { throw Error('Gemini Live returned an unreadable event. Input stopped.'); }
+      if (message.error) throw Error('Gemini Live refused this session. Check the selected model, key, and quota in Live settings.');
+      if (message.usageMetadata) usage(message.usageMetadata);
+      if (message.goAway || message.toolCallCancellation || message.serverContent?.interrupted) {
+        throw Error('Gemini interrupted desktop control. Inspect the current screen before resuming.');
+      }
+      if (message.setupComplete && !ready) {
+        ready = true;
+        const frame = await runtime.capture();
+        if (closed) return;
+        previous = frame.data;
+        send({ clientContent: { turns: [{ role: 'user', parts: [image(frame), { text: runtime.goal }] }], turnComplete: true } });
+        runtime.onImageSent?.(frame);
+        sentGoal = true;
+        timeout(35_000);
+        timer = setInterval(() => {
+          if (pending || background || closed || socket.bufferedAmount > 256_000) return;
+          background = sendVideo().catch(fail).finally(() => { background = undefined; });
+        }, 1000);
+        return;
+      }
+      const actions = message.toolCall?.functionCalls;
+      if (!actions) {
+        if (sentGoal && !pending && message.serverContent?.turnComplete && message.serverContent.interactionStatus !== 'IN_PROGRESS') {
+          if (promptedForResult) throw Error('Gemini ended the turn without verifying the desktop result.');
+          promptedForResult = true;
+          send({ clientContent: { turns: [{ role: 'user', parts: [{
+            text: 'Report the current state using desktop with done or blocked. Do not repeat any previous input.',
+          }] }], turnComplete: true } });
+          timeout(20_000);
+        }
+        return;
+      }
+      if (!sentGoal || pending || !Array.isArray(actions) || actions.length !== 1 || actions[0].name !== 'desktop') {
+        throw Error('Expected a single desktop step after the task started. No additional input was sent.');
+      }
+      const call = actions[0];
+      if (promptedForResult && !['done', 'blocked'].includes(call.args?.action)) {
+        throw Error('Gemini did not report a final result. No further input was sent.');
+      }
+      if (call.id && calls.has(call.id)) throw Error('Duplicate desktop call stopped.');
+      if (call.id) calls.add(call.id);
+      pending = true;
+      timeout(75_000);
+      await background;
+      if (closed) return;
+      const changed = call.args?.action === 'blocked' ? undefined : unsentFrame;
+      unsentFrame = undefined;
+      if (changed) {
+        if (++skipped > 4) {
+          throw Error('The screen kept changing while the model was deciding. No further input was sent.');
+        }
+      } else {
+        skipped = 0;
+      }
+      const result = changed || await runtime.step(call.args);
+      if (closed) return;
+      if ('action' in result) {
+        close();
+        resolve(result);
+        return;
+      }
+      previous = result.data;
+      send({ toolResponse: { functionResponses: [{
+        id: call.id, name: 'desktop', response: { output: changed
+          ? 'The screen changed. No action was taken. Inspect this image and decide again.'
+          : 'Inspect this new screen before taking the next step.' },
+        parts: [image(result)],
+      }] } });
+      runtime.onImageSent?.(result);
+      pending = false;
+      timeout(35_000);
+    }
+    signal.addEventListener('abort', abort, { once: true });
+    timeout(20_000);
+    socket.addEventListener('open', () => {
+      if (closed) return;
+      try {
+        send({ setup: {
+          model: 'models/' + model,
+          generationConfig: { responseModalities: ['AUDIO'] },
+          systemInstruction: { parts: [{ text: desktopInstructions + ' Respond only with the desktop function, including for done or blocked.' }] },
+          tools: [{ functionDeclarations: [{ ...desktopDeclaration, behavior: 'BLOCKING' }] }],
+          contextWindowCompression: { slidingWindow: {} },
+        } });
+      } catch (error) { fail(error); }
+    });
+    socket.addEventListener('message', event => { void receive(event).catch(fail); });
+    socket.addEventListener('error', () => fail(Error('Could not connect to Gemini Live. Check the Live key and network.')));
+    socket.addEventListener('close', event => fail(Error('Gemini Live disconnected (' + event.code + '). No steps were retried.')));
+  });
+}

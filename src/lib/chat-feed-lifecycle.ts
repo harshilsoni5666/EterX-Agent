@@ -4,6 +4,7 @@ import { sameUserAdmission, userAdmissionKey, reconcileQueuedTurnDelivery } from
 import { mergeUserAttachments, visibleUserRequest } from './chat-user-payload';
 import { normalizeImportedTraces } from './imports/presentation';
 import { getAskUserResponseKey, getAskUserStatus, isAskUserPrompt } from './ask-user';
+import { isAnswerTextSnapshot } from './streaming-lifecycle';
 
 const TERMINAL_WORK_STATUSES = new Set([
   'completed',
@@ -1084,9 +1085,9 @@ const mergeTimelineTrace = (previous: any, incoming: any): any => {
     _originTraceIdx: previous?._originTraceIdx ?? previous?._traceIdx ?? incoming?._originTraceIdx ?? incoming?._traceIdx,
     _traceIdx: previous?._traceIdx ?? incoming?._traceIdx,
     _pollIdx: incoming?._pollIdx ?? incoming?._traceIdx ?? previous?._pollIdx ?? previous?._traceIdx,
-    // Once text has reached the feed, a compact final provider snapshot must
-    // not make the already-visible narration shrink or disappear.
-    text: incomingText.length >= previousText.length ? incoming.text : previous.text,
+    text: preserveSettledLifecycle && previous.type === 'answer' ? previous.text
+      : (!incomingIsOlder && isAnswerTextSnapshot(incoming)) || incomingText.length >= previousText.length
+        ? incoming.text : previous.text,
     ...(previousOutput || incomingOutput
       ? { output: incomingOutput.length >= previousOutput.length ? incoming.output : previous.output }
       : {}),
@@ -1582,6 +1583,18 @@ export const recoverMissingUserTurnBoundaries = (
       if (right.timestamp !== null) return 1;
       return left.index - right.index;
     });
+  const requestsByText = new Map<string, typeof requests>();
+  const requestsByRun = new Map<string, typeof requests>();
+  for (const request of requests) {
+    const key = request.text.toLowerCase();
+    const sameText = requestsByText.get(key);
+    if (sameText) sameText.push(request);
+    else requestsByText.set(key, [request]);
+    if (!request.runId) continue;
+    const sameRun = requestsByRun.get(request.runId);
+    if (sameRun) sameRun.push(request);
+    else requestsByRun.set(request.runId, [request]);
+  }
   const usedRequestIndexes = new Set<number>();
   const requestDistance = (request: typeof requests[number], log: any): number => {
     const logAt = timelineTimestamp(log);
@@ -1593,7 +1606,10 @@ export const recoverMissingUserTurnBoundaries = (
     const logRunId = String(log?.runId || log?.turnId || '').trim();
     let best: typeof requests[number] | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
-    for (const request of requests) {
+    // Genuine boundaries only claim exact text. Reuse encounter order in
+    // each bucket so repeated prompts keep the same timestamp tie-breaks.
+    const candidates = exactOnly ? requestsByText.get(normalizedPreferredText) ?? [] : requests;
+    for (const request of candidates) {
       if (usedRequestIndexes.has(request.index)) continue;
       // Two explicit run owners are immutable. Text equality and clock
       // proximity are never permission to move a user request across them.
@@ -1625,9 +1641,7 @@ export const recoverMissingUserTurnBoundaries = (
     if (logAt === null) return null;
     const logRunId = String(log?.runId || log?.turnId || '').trim();
     if (logRunId) {
-      const exact = requests.find(request =>
-        !usedRequestIndexes.has(request.index) && request.runId === logRunId
-      );
+      const exact = requestsByRun.get(logRunId)?.find(request => !usedRequestIndexes.has(request.index));
       if (exact) {
         usedRequestIndexes.add(exact.index);
         return exact;

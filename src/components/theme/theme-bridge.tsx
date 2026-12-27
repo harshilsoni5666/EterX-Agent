@@ -37,12 +37,14 @@ function applyAppearanceToDocument(settings: unknown) {
   const appearance = normalizeAppearancePreferences(settings);
   const root = document.documentElement;
   const contrast = String(appearance.uiContrast);
-  if (root.dataset.uiContrast === contrast && root.dataset.diffPalette === appearance.diffPalette) return;
+  if (root.dataset.uiContrast === contrast && root.dataset.diffPalette === appearance.diffPalette && root.dataset.sendButtonColor === appearance.sendButtonColor && root.dataset.stopButtonColor === appearance.stopButtonColor) return;
   for (const [property, value] of Object.entries(appearanceVariables(appearance))) {
     root.style.setProperty(property, value);
   }
   root.dataset.uiContrast = contrast;
   root.dataset.diffPalette = appearance.diffPalette;
+  root.dataset.sendButtonColor = appearance.sendButtonColor;
+  root.dataset.stopButtonColor = appearance.stopButtonColor;
 }
 
 const resolveTheme = (theme: ThemePreference): ResolvedTheme => {
@@ -238,7 +240,7 @@ export const ThemeBridge = React.memo(() => {
         // BroadcastChannel echo so it cannot bypass an active circular reveal.
         if (event.data?.sourceId === SETTINGS_SOURCE_ID) return;
         const settings = event.data?.settings;
-        if (settings && typeof settings === 'object' && 'uiContrast' in settings && 'diffPalette' in settings) {
+        if (settings && typeof settings === 'object' && ('uiContrast' in settings || 'diffPalette' in settings || 'sendButtonColor' in settings || 'stopButtonColor' in settings)) {
           applyAppearanceToDocument(settings);
         }
         if (storageLoaded) applyEterxTheme();

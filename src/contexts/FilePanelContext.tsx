@@ -1,7 +1,25 @@
 'use client';
 import React, { createContext, useContext, useState, ReactNode, useCallback, useMemo } from 'react';
 import type { FilePanelProps } from '../components/chat/file-panel';
-import type { WorkspaceReviewSubagent } from '../components/chat/workspace-review-editor';
+export type WorkspaceReviewSubagent = {
+  id?: string;
+  name: string;
+  status?: 'idle' | 'running' | 'complete' | 'failed';
+  role?: string;
+  task?: string;
+  progress?: string;
+  result?: string;
+  durationMs?: number;
+  startedAt?: number;
+  completedAt?: number;
+  updatedAt?: number;
+  events?: Array<{
+    type?: string;
+    text: string;
+    secondary?: string;
+    timestamp?: number;
+  }>;
+};
 
 interface FilePanelStateContextType {
   openFiles: FilePanelProps[];

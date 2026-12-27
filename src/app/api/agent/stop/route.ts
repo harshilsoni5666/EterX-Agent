@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
       if (body.runId !== undefined && !expectedRunId) {
         return attachAgentApiSessionCookie(jsonError('runId must be a valid string when provided.', 400), session);
       }
-      const beforeStop = agentRegistry.getTraces(chatId, -1);
+      const beforeStop = agentRegistry.getRunSummary(chatId);
       if (expectedRunId && beforeStop.runId && beforeStop.runId !== expectedRunId) {
         return attachAgentApiSessionCookie(jsonError(
           'The active run changed before the stop request was applied.',
@@ -72,13 +72,15 @@ export async function POST(req: NextRequest) {
           }
         }
       }
-      // Per-chat stop
+      // Per-chat stop (supports optional holdQueue to pause instead of wiping queued follow-ups).
+      const holdQueue = body.holdQueue === true;
       const stopped = agentRegistry.stopAgent(
         chatId,
         'Stopped by user.',
         undefined,
         expectedRunId,
         requestedAt,
+        { holdQueue },
       );
       if (stopped && beforeStop.status === 'running') cancelAgent(chatId);
       const afterStop = agentRegistry.getTraces(chatId, -1);
@@ -134,6 +136,7 @@ export async function POST(req: NextRequest) {
       // Complete authoritative task persistence before Electron terminates
       // the server. A renderer ACK alone cannot flush server-side traces.
       await taskStore.flushPendingWrites(chatIds);
+      await agentRegistry.flushQueuePersistence();
       return attachAgentApiSessionCookie(NextResponse.json({ success: true, chatIds }), session);
     }
 
@@ -142,6 +145,7 @@ export async function POST(req: NextRequest) {
     cancelAllSubAgents();
     await stopAllTerminalTasks();
     await taskStore.flushPendingWrites();
+    await agentRegistry.flushQueuePersistence();
     console.log('[API] 🛑 EMERGENCY STOP — all agents cancelled');
     return attachAgentApiSessionCookie(NextResponse.json({ success: true, message: 'All agents stopping' }), session);
   } catch (error: any) {

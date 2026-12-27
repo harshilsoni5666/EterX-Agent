@@ -82,7 +82,8 @@ class SpeechModelStore {
     const fingerprint = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${model.sha256}`;
     if (this.verified.get(file) === fingerprint) return true;
     const hash = crypto.createHash('sha256');
-    await pipeline(fs.createReadStream(file), hash, { signal });
+    // Large local models otherwise need tens of thousands of read callbacks.
+    await pipeline(fs.createReadStream(file, { highWaterMark: 1024 * 1024 }), hash, { signal });
     const valid = hash.digest('hex') === model.sha256;
     if (valid) this.verified.set(file, fingerprint);
     return valid;

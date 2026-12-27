@@ -31,6 +31,12 @@ async function handle(req: NextRequest, stop: boolean) {
       ? await killTerminalBackgroundTask(taskId, chatId)
       : await getTerminalBackgroundTaskStatus(taskId, chatId, offset, outputLimit);
     if (!task) return respond(jsonError('Terminal task not found in this chat.', 404));
+    // The dock consumes the combined output stream. The agent-facing shape
+    // also includes stdout, stderr and instructions that can repeat a page.
+    if (input.view === 'dock') {
+      const { stdout: _out, stderr: _err, message: _message, nextActionNote: _note, ...display } = task;
+      return respond(NextResponse.json({ task: display }, { headers: { 'Cache-Control': 'no-store' } }));
+    }
     return respond(NextResponse.json({ task }, { headers: { 'Cache-Control': 'no-store' } }));
   } catch (error) {
     return respond(jsonError(error instanceof Error ? error.message : 'Terminal request failed.', 500));

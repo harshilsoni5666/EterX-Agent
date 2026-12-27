@@ -3,7 +3,7 @@ import { requestModelCatalog } from './model-discovery-request';
 import type { RuntimeApiKeyProvider } from './agent/runtime-api-keys';
 import type { MainAgentProvider, ModelThinkingCapabilities } from './agent/model-routing';
 import { readModelThinkingCapabilities, readModelWireCapabilities } from './agent/model-thinking-catalog';
-import { isModelProvider, MODEL_PROVIDER_ORDER } from './agent/model-selector-store';
+import { isConcreteModelId, isModelProvider, MODEL_PROVIDER_ORDER, parseModelEntryKey, splitStoredKeyPool } from './agent/model-selector-store';
 import { getProviderBaseURL as savedProviderBaseURL, isLocalModelProvider, normalizeProviderBaseURL } from './agent/provider-runtime';
 
 // Discovery and per-key connection checks are read-only. Their credentials
@@ -14,7 +14,7 @@ const discoveryScope = new AsyncLocalStorage<{
   baseURLs: Partial<Record<MainAgentProvider, string>>;
   restrictOutbound: boolean;
 }>();
-const requestMetadata = async (input: string, init: RequestInit = {}, timeoutMs = 12_000) => {
+const requestMetadata = async (input: string, init: RequestInit = {}, timeoutMs = 12_000, detailVersion?: string) => {
   const remaining = (discoveryScope.getStore()?.deadlineAt ?? Date.now() + 35_000) - Date.now();
   if (remaining <= 0) throw new Error('Model discovery timed out. Please retry.');
   if (discoveryScope.getStore()?.restrictOutbound) {
@@ -25,7 +25,7 @@ const requestMetadata = async (input: string, init: RequestInit = {}, timeoutMs 
     }
     init = { ...init, redirect: 'error' };
   }
-  return requestModelCatalog(input, init, Math.min(timeoutMs, remaining));
+  return requestModelCatalog(input, init, Math.min(timeoutMs, remaining), detailVersion);
 };
 const requestJson = async (input: string, init: RequestInit = {}, timeoutMs = 12_000) => {
   const response = await requestMetadata(input, init, timeoutMs);
@@ -62,6 +62,8 @@ export type ProviderModelResult = {
   connected: boolean;
   source: 'live' | 'unavailable';
   models: ProviderModel[];
+  scoped?: string[];
+  unavailableScopes?: string[];
   excludedCount?: number;
   error?: string;
 };
@@ -69,7 +71,6 @@ export type ProviderModelResult = {
 const MODEL_FETCH_TIMEOUT_MS = 12_000;
 
 const NON_AGENT_MODEL_ID = /(?:^|[/:._-])(?:audio|embed(?:ding)?s?|image|moderation|orpheus|realtime|speech|transcri(?:be|ption)|translate|tts|whisper|guard|rerank|search|video)(?:$|[/:._-])/i;
-const NON_CONCRETE_MODEL_ID = /^(?:auto|default|latest|recommended)(?:[\s_-]|$)/i;
 
 const isExpired = (value: unknown) => {
   if (!value) return false;
@@ -87,7 +88,7 @@ const readModelAvailability = (model: any) => ({
 
 const isAgentCompatibleModel = (model: ProviderModel) => {
   const id = String(model.id || '').trim();
-  if (!id || id.toLowerCase() === 'openrouter/auto' || id.toLowerCase().startsWith('kilo-auto/') || NON_CONCRETE_MODEL_ID.test(id) || NON_AGENT_MODEL_ID.test(id) || isExpired(model.deprecationDate)) return false;
+  if (!isConcreteModelId(id) || NON_AGENT_MODEL_ID.test(id) || isExpired(model.deprecationDate)) return false;
   if (model.capabilities?.some(capability => capability === 'tool-calling:false' || capability === 'chat:false')) return false;
   const lifecycle = String(model.lifecycle || '').toLowerCase();
   return !['deprecated', 'retired', 'disabled', 'expired', 'unavailable'].some(status => lifecycle.includes(status));
@@ -169,7 +170,6 @@ async function fetchGeminiModels(): Promise<ProviderModelResult> {
         description: model.description,
         baseModelId: model.baseModelId,
         version: model.version,
-        ...readModelAvailability(model),
         inputTokenLimit: model.inputTokenLimit,
         outputTokenLimit: model.outputTokenLimit,
         capabilities: [
@@ -192,6 +192,8 @@ async function fetchOpenAIModels(): Promise<ProviderModelResult> {
 
   try {
     const baseUrl = getProviderBaseURL('openai');
+    // An OpenAI-compatible gateway can serve entirely different model families.
+    if (new URL(baseUrl).hostname !== 'api.openai.com') return fetchCompatibleModels('openai');
     const res = await requestJson(`${baseUrl}/models`, {
       cache: 'no-store',
       headers: { Authorization: `Bearer ${ apiKey }` },
@@ -199,12 +201,15 @@ async function fetchOpenAIModels(): Promise<ProviderModelResult> {
     if (!res.ok) throw new Error(`OpenAI models request failed (${ res.status })`);
     const data = await res.json();
     const mappedModels = (data.data || [])
-      .filter((model: any) => /^(?:ft:)?(?:gpt-|o[1-9](?:-|$)|chatgpt-)/i.test(String(model.id || '')))
+      .filter((model: any) => typeof model?.id === 'string' && (
+        /^(?:ft:)?(?:gpt-|o[1-9](?:-|$)|chatgpt-)/i.test(model.id)
+        || readModelWireCapabilities(model).some(capability => capability === 'api:chat' || capability === 'api:responses')
+      ))
       .map((model: any) => ({
         ...readModelAvailability(model),
-      capabilities: readModelWireCapabilities(model),
-        id: String(model.id || ''),
-        name: String(model.id || ''),
+        capabilities: readModelWireCapabilities(model),
+        id: model.id,
+        name: model.display_name || model.id,
         description: model.owned_by ? `Owned by ${ model.owned_by }` : undefined,
         createdAt: Number(model.created) || undefined,
         thinking: readModelThinkingCapabilities(model, 'openai'),
@@ -477,8 +482,8 @@ async function fetchTogetherModels(): Promise<ProviderModelResult> {
       ...readModelAvailability(model),
       capabilities: readModelWireCapabilities(model),
       thinking: readModelThinkingCapabilities(model, 'together'),
-      id: String(model.id || model.name || ''),
-      name: model.display_name || model.id || model.name,
+      id: model.id || model.model_id || '',
+      name: model.display_name || model.name || model.id || model.model_id,
       description: model.description || 'Together AI Model',
       contextLength: model.context_length,
     })));
@@ -501,7 +506,7 @@ async function fetchElevenLabsVoices(): Promise<ProviderModelResult> {
     const data = await res.json();
     const raw = data.voices || [];
     const models = trimModels(raw.map((voice: any) => ({
-      id: String(voice.voice_id || voice.name || ''),
+      id: voice.voice_id || voice.id || '',
       name: `${voice.name} (${voice.category || 'voice'})`,
       description: voice.description || `ElevenLabs ${voice.category || 'voice'}`,
     })));
@@ -524,22 +529,27 @@ async function fetchOllamaModels(provider: 'ollama' | 'ollamacloud' = 'ollama'):
     }, 30_000);
     if (!res.ok) throw new Error(`${provider} models request failed (${res.status})`);
     const data = await res.json();
-    const rawModels = Array.isArray(data?.data) ? data.data : (data?.models || []);
+    // The tags response can be shared by several windows. Enrich a private
+    // array so a partial metadata read cannot change the cached directory.
+    const rawModels = [...(Array.isArray(data?.data) ? data.data : (data?.models || []))];
     // /v1/models omits thinking controls. /api/show reads installed template
     // capabilities without loading or generating with the model.
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, rawModels.length) }, async () => {
       while (next < rawModels.length) {
+        if (Date.now() >= (discoveryScope.getStore()?.deadlineAt ?? Infinity)) break;
         const index = next++;
         const model = rawModels[index];
+        const id = model?.id || model?.model || model?.name;
+        if (!isConcreteModelId(id)) continue;
         try {
           const detail = await requestMetadata(`${host}/api/show`, {
             method: 'POST', cache: 'no-store', headers: { ...headers, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model: model.id || model.name || model.model }),
-          });
+            body: JSON.stringify({ model: id }),
+          }, MODEL_FETCH_TIMEOUT_MS, String(model.digest || model.modified_at || ''));
           if (!detail.ok) continue;
           const metadata = await detail.json();
-          rawModels[index] = { ...model, ...metadata, id: model.id || model.name || model.model,
+          rawModels[index] = { ...model, ...metadata, id,
             ...(Array.isArray(metadata.capabilities) ? { supports_tools: metadata.capabilities.includes('tools') } : {}) };
         } catch {
           // The catalog entry is real, but unavailable details grant no controls.
@@ -550,7 +560,7 @@ async function fetchOllamaModels(provider: 'ollama' | 'ollamacloud' = 'ollama'):
       ...readModelAvailability(model),
       capabilities: readModelWireCapabilities(model),
       thinking: readModelThinkingCapabilities(model, provider),
-      id: String(model.id || model.name || model.model || ''),
+      id: String(model.id || model.model || model.name || ''),
       name: String(model.name || model.model || model.id || ''),
       description: model.details?.parameter_size ? `Local (${model.details.parameter_size})` : 'Local Ollama Model',
       contextLength: Number(model.context_length || model.details?.context_length || 0) || undefined,
@@ -622,7 +632,9 @@ async function fetchCompatibleModels(provider: MainAgentProvider): Promise<Provi
     const raw: any[] = [];
     let nextURL = catalogURL;
     const visited = new Set<string>();
+    const MAX_COMPATIBLE_PAGES = 50;
     while (nextURL) {
+    if (visited.size >= MAX_COMPATIBLE_PAGES) throw new Error(`${provider} model catalog exceeded maximum page count`);
     if (visited.has(nextURL)) throw new Error(`${provider} returned a repeated model catalog page`);
     visited.add(nextURL);
     const res = await requestJson(nextURL, {
@@ -652,12 +664,14 @@ async function fetchCompatibleModels(provider: MainAgentProvider): Promise<Provi
       let next = 0;
       await Promise.all(Array.from({ length: Math.min(4, raw.length) }, async () => {
         while (next < raw.length) {
+          if (Date.now() >= (discoveryScope.getStore()?.deadlineAt ?? Infinity)) break;
           const index = next++;
           const model = raw[index];
           // Workers AI's catalog id is a UUID; inference uses its namespaced name.
           raw[index] = { ...model, id: model.name || model.id };
           try {
-            const response = await requestMetadata(`${nativeBase}/models/schema?model=${encodeURIComponent(raw[index].id)}`, { headers, cache: 'no-store' });
+            const response = await requestMetadata(`${nativeBase}/models/schema?model=${encodeURIComponent(raw[index].id)}`,
+              { headers, cache: 'no-store' }, MODEL_FETCH_TIMEOUT_MS, String(model.modified_at || model.version || model.id || ''));
             if (!response.ok) continue;
             const details = await response.json();
             if (details?.success === true && details?.result?.input) raw[index].input_schema = details.result.input;
@@ -667,18 +681,21 @@ async function fetchCompatibleModels(provider: MainAgentProvider): Promise<Provi
         }
       }));
     }
-    return resultWithExcluded(runtimeProvider, raw.map((model: any) => {
+    return resultWithExcluded(runtimeProvider, raw.map((item: any) => {
+      // Some gateways return a string array. For objects a display name
+      // alone is insufficient to address the model in a chat request.
+      const rawId = typeof item === 'string' ? item : item?.id || item?.model_id || item?.model;
+      const id = typeof rawId === 'string' ? rawId.trim() : '';
+      const model = typeof item === 'object' && item ? { ...item, id } : { id };
       return {
-      ...readModelAvailability(model),
-      id: String(model?.id || model?.name || model?.model || ''),
-      name: String(model?.display_name || model?.name || model?.id || model?.model || ''),
-      description: model?.description || model?.owned_by || undefined,
-      contextLength: Number(model?.context_length || model?.max_context_length || model?.max_model_len || 0) || undefined,
-      createdAt: Number(model?.created || model?.created_at || 0) || undefined,
-      capabilities: readModelWireCapabilities(model),
-      // Generic catalogs are not allowed to invent reasoning_effort support.
-      // Only provider-returned capability metadata is promoted into the UI.
-      thinking: readModelThinkingCapabilities(model, provider),
+        ...readModelAvailability(model),
+        id,
+        name: String(model.display_name || model.name || id),
+        description: model.description || model.owned_by || undefined,
+        contextLength: Number(model.context_length || model.max_context_length || model.max_model_len || 0) || undefined,
+        createdAt: Number(model.created || model.created_at || 0) || undefined,
+        capabilities: readModelWireCapabilities(model),
+        thinking: readModelThinkingCapabilities(model, provider),
       };
     }));
   } catch (error) {
@@ -696,6 +713,7 @@ const providerLoaders: Partial<Record<MainAgentProvider, () => Promise<ProviderM
 
 type DiscoveryInput = {
   keys: Record<string, string[]>;
+  modelKeys?: Record<string, string>;
   baseURLs: Partial<Record<MainAgentProvider, string>>;
   providers?: readonly string[];
   verifySavedEndpoint?: boolean;
@@ -714,16 +732,59 @@ export function discoverProviderModels(input: DiscoveryInput) {
         return providerError(provider, 'Provider endpoint settings changed. Refresh the model catalog.');
       }
       const load = providerLoaders[provider] ?? (() => fetchCompatibleModels(provider));
-      const pool = Array.from(new Set(scope.keys[provider] || []));
-      let result = await load();
       const retryable = input.verifySavedEndpoint ? /\b(?:401|403|429)\b/ : /\b(?:401|403)\b/;
-      for (const key of pool.slice(1, input.verifySavedEndpoint ? undefined : 3)) {
-        if (result.connected || Date.now() >= scope.deadlineAt || !retryable.test(result.error || '')) break;
-        result = await discoveryScope.run({ ...scope, keys: { ...scope.keys, [provider]: [key] } }, load);
+      const loadPool = async (pool: string[]) => {
+        const withKey = (key?: string) => discoveryScope.run({
+          ...scope, keys: { ...scope.keys, [provider]: key ? [key] : [] },
+        }, load);
+        let result = await withKey(pool[0]);
+        for (const key of pool.slice(1, input.verifySavedEndpoint ? undefined : 3)) {
+          if (result.connected || Date.now() >= scope.deadlineAt || !retryable.test(result.error || '')) break;
+          result = await withKey(key);
+        }
+        return result;
+      };
+      const pool = Array.from(new Set(scope.keys[provider] || []));
+      const result = await loadPool(pool);
+      if (!input.modelKeys || (!result.connected && (pool.length || isLocalModelProvider(provider)))) return result;
+
+      // A key assigned to a single model can verify that exact ID, never
+      // grant access to the rest of the listing. Share lookups for equal pools.
+      const listed = new Set(result.models.map(model => model.id));
+      const groups = new Map<string, { keys: string[]; ids: Set<string> }>();
+      for (const [key, raw] of Object.entries(input.modelKeys)) {
+        const entry = parseModelEntryKey(key);
+        if (entry?.provider !== provider || listed.has(entry.modelId)) continue;
+        const keys = [...new Set(splitStoredKeyPool(raw))];
+        if (!keys.length) continue;
+        const signature = JSON.stringify(keys);
+        const group = groups.get(signature) ?? { keys, ids: new Set<string>() };
+        group.ids.add(entry.modelId);
+        groups.set(signature, group);
       }
-      return result;
+      if (!groups.size) return result;
+      const models = [...result.models];
+      const scoped: string[] = [];
+      const unavailableScopes: string[] = [];
+      let connected = result.connected;
+      for (const group of groups.values()) {
+        const verified = Date.now() < scope.deadlineAt ? await loadPool(group.keys) : null;
+        if (!verified?.connected) {
+          unavailableScopes.push(...group.ids);
+          continue;
+        }
+        connected = true;
+        for (const model of verified.models) {
+          if (!group.ids.has(model.id) || listed.has(model.id)) continue;
+          listed.add(model.id);
+          scoped.push(model.id);
+          models.push(model);
+        }
+      }
+      if (!connected) return result;
+      return { provider, connected: true, source: 'live' as const, models, scoped, unavailableScopes };
     });
-    if (!requested || requested.has('elevenlabs')) jobs.push(fetchElevenLabsVoices());
+    if ((!requested && Boolean(scope.keys.elevenlabs?.length)) || requested?.has('elevenlabs')) jobs.push(fetchElevenLabsVoices());
     const results = await Promise.all(jobs);
     return Object.fromEntries(results.map(result => [result.provider, result]));
   });

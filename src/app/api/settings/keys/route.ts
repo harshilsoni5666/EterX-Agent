@@ -9,8 +9,8 @@ import {
 } from '../../../../lib/agent/runtime-api-keys';
 import { rejectCrossOrigin } from '../../agent/_shared';
 import { applyRuntimeProviderBaseURLs, getRuntimeProviderBaseURLs } from '../../../../lib/agent/provider-runtime';
-import { hydrateServerRuntimeSettings } from '../../../../lib/agent/server-runtime-hydration';
-import { updateStoredRuntimeSettings } from '../../../../lib/agent/runtime-settings-store';
+import { hydrateServerRuntimeSettings, refreshStoredModelOverrides } from '../../../../lib/agent/server-runtime-hydration';
+import { getStoredRuntimeSettingsRevision, updateStoredRuntimeSettings } from '../../../../lib/agent/runtime-settings-store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -35,8 +35,11 @@ export async function POST(req: NextRequest) {
     if (hasModelOverrides) persistedPatch.modelOverrides = body.modelOverrides;
     if (hasBaseURLs) persistedPatch.baseURLs = body.baseURLs;
     const shouldPersist = body.persist !== false && Object.keys(persistedPatch).length > 0;
+    const onlyModelOverrides = shouldPersist && hasModelOverrides && !hasExplicitApiKeys && !hasBaseURLs;
+    const previousRevision = onlyModelOverrides ? getStoredRuntimeSettingsRevision() : '';
     if (shouldPersist) await updateStoredRuntimeSettings(persistedPatch as any);
-    const persistedResult = shouldPersist ? hydrateServerRuntimeSettings(true) : undefined;
+    const syncedOverridesOnly = onlyModelOverrides && refreshStoredModelOverrides(previousRevision);
+    const persistedResult = shouldPersist && !syncedOverridesOnly ? hydrateServerRuntimeSettings(true) : undefined;
 
     const currentProviderStatus = getRuntimeApiKeyStatus();
     const result = hasExplicitApiKeys && !shouldPersist

@@ -1,14 +1,14 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
-import type { DiscoveredLocalServer, PreviewEvent, PreviewSessionSnapshot } from '../../lib/preview/contracts';
+import { memo, useEffect, useLayoutEffect, useRef } from 'react';
+import { previewMiniPlayerStore, useLocalServerDiscovery, usePreviewSelector } from '../../lib/preview-mini-player-store';
+import type { PreviewEvent, PreviewSessionSnapshot } from '../../lib/preview/contracts';
 import {
   ensureAgentPreviewWorkspaceTab, forgetPreviewWorkspaceTab, resolveWorkspaceOwner, setWorkspaceOpenState, useSideWorkspace,
 } from '../../lib/side-workspace-store';
 import { PreviewMiniPlayer } from './preview-mini-player';
 
-export function PreviewMiniPlayerHost({
+export const PreviewMiniPlayerHost = memo(function PreviewMiniPlayerHost({
   chatId, workspaceOwner, workPanelOpen,
 }: {
   chatId: string;
@@ -16,7 +16,7 @@ export function PreviewMiniPlayerHost({
   workPanelOpen: boolean;
 }) {
   const workspace = useSideWorkspace(workspaceOwner);
-  const { chatId: activeChat } = usePreviewState();
+  const activeChat = usePreviewSelector(state => state.chatId);
   const current = useRef(workspace);
   current.current = workspace;
   const activeTab = workspace.tabs.find(tab => tab.id === workspace.activeId);
@@ -32,7 +32,7 @@ export function PreviewMiniPlayerHost({
     // Keep the floating tab available alongside files, terminals and other workspace tools.
     previewMiniPlayerStore.setSidePanelOpen(showingBrowser, lastOpenTab.current);
     lastOpenTab.current = showingBrowser ? activeTab.previewId : undefined;
-  }, [workspace.open, activeTab]);
+  }, [chatId, workspace.open, activeTab]);
 
   useEffect(() => {
     const source = new EventSource('/api/preview/events?' + new URLSearchParams({ chatId }));
@@ -79,17 +79,7 @@ export function PreviewMiniPlayerHost({
     return () => source.close();
   }, [chatId, workspaceOwner]);
 
-  useEffect(() => {
-    if (!workspace.open && !workPanelOpen) return;
-    const source = new EventSource('/api/preview/ports?' + new URLSearchParams({ chatId, stream: '1' }));
-    source.onmessage = message => {
-      try {
-        const payload = JSON.parse(message.data) as { servers: DiscoveredLocalServer[] };
-        if (Array.isArray(payload.servers)) previewMiniPlayerStore.setServers(chatId, payload.servers);
-      } catch {}
-    };
-    return () => source.close();
-  }, [chatId, workspace.open, workPanelOpen]);
+  useLocalServerDiscovery(chatId, workPanelOpen);
 
   useEffect(() => {
     const bridge = (window as any).electronAPI;
@@ -109,4 +99,4 @@ export function PreviewMiniPlayerHost({
     previewMiniPlayerStore.closeMiniPlayer(false);
     setWorkspaceOpenState(workspaceOwner, true);
   }} />;
-}
+});

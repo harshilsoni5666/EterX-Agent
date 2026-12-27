@@ -146,7 +146,8 @@ function testProviderPromptCachePolicy(): void {
 
   assert.equal(resolveProviderPromptCacheMode('gemini', true, true), 'explicit-remote');
   assert.equal(resolveProviderPromptCacheMode('anthropic', true), 'explicit-ephemeral');
-  assert.equal(resolveProviderPromptCacheMode('mistral', true), 'implicit-prefix');
+  assert.equal(resolveProviderPromptCacheMode('mistral', true), 'implicit-keyed');
+  assert.equal(resolveProviderPromptCacheMode('groq', true), 'implicit-prefix');
   assert.deepEqual(
     normalizeProviderCacheUsage('openai', {
       prompt_tokens: 1200,

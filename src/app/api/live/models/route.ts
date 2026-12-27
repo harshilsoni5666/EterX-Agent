@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { rejectCrossOrigin } from '../../agent/_shared';
 import { createLiveCatalogRequest, isAvailableCatalogItem } from '../../../../lib/live/catalog-request';
 import { readModelThinkingCapabilities } from '../../../../lib/agent/model-thinking-catalog';
+import { listGeminiLiveModels, listOpenAIRealtimeModels } from '../../../../lib/live/realtime-catalog';
 import type { ModelThinkingCapabilities } from '../../../../lib/agent/model-routing';
 import {
-  getLiveModelOptions, isDeepgramLiveModel, isGeminiLiveModel,
-  isOpenAIRealtimeModel, normalizeLiveProvider,
+  isDeepgramLiveModel,
+  normalizeLiveProvider,
 } from '../../../../lib/live/live-provider';
 
 export const dynamic = 'force-dynamic';
@@ -31,44 +32,17 @@ export async function POST(req: NextRequest) {
     let models: CatalogModel[] = [];
     let source = 'live';
     if (provider.provider === 'gemini') {
-      const tokens = new Set<string>();
-      let token = '';
-      for (let page = 0; page < 100; page++) {
-        const payload = await client.request('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000'
-          + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
-        if (!Array.isArray(payload?.models)) throw new Error('Gemini returned an invalid model catalog.');
-        models.push(...payload.models.filter((model: any) => isAvailableCatalogItem(model)
-          && Array.isArray(model.supportedGenerationMethods)
-          && model.supportedGenerationMethods.includes('bidiGenerateContent'))
-          .map((model: any) => ({
-            id: String(model.name || model.baseModelId || '').replace(/^models\//, ''),
-            name: String(model.displayName || model.name || '').replace(/^models\//, ''),
-            description: model.description,
-            thinking: readModelThinkingCapabilities(model, 'gemini'),
-          })));
-        token = String(payload.nextPageToken || '');
-        if (!token) break;
-        if (tokens.has(token) || page === 99) throw new Error('Gemini returned an incomplete model catalog. Please retry.');
-        tokens.add(token);
-      }
-      models.sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
-    } else if (provider.provider === 'openai' || provider.provider === 'grok') {
-      const payload = await client.request(provider.provider === 'openai'
-        ? 'https://api.openai.com/v1/models' : 'https://api.x.ai/v1/models');
+      models = await listGeminiLiveModels(client);
+    } else if (provider.provider === 'openai') {
+      models = await listOpenAIRealtimeModels(client);
+    } else if (provider.provider === 'grok') {
+      const payload = await client.request('https://api.x.ai/v1/models');
       if (!Array.isArray(payload?.data)) throw new Error(`${provider.label} returned an invalid model catalog.`);
       models = payload.data.filter((model: any) => isAvailableCatalogItem(model)
-        && (provider.provider === 'openai' ? isOpenAIRealtimeModel(model.id) : /^grok-voice(?:-|$)/i.test(String(model.id))))
+        && /^grok-voice(?:-|$)/i.test(String(model.id)))
         .map((model: any) => ({ id: String(model.id).trim(), name: String(model.display_name || model.name || model.id), created: Number(model.created) || 0,
-          thinking: readModelThinkingCapabilities(model, provider.provider === 'openai' ? 'openai' : 'grok') }));
+          thinking: readModelThinkingCapabilities(model, 'grok') }));
       models.sort((a, b) => (b.created || 0) - (a.created || 0) || b.id.localeCompare(a.id, undefined, { numeric: true }));
-      // xAI's general model directory can omit its separately served voice API.
-      // Label the documented transport catalog honestly instead of claiming discovery.
-      if (provider.provider === 'grok' && !models.length) {
-        await client.request('https://api.x.ai/v1/tts/voices');
-        source = 'documented-catalog';
-        models = getLiveModelOptions(provider.value).filter(model => model.value !== 'auto')
-          .map(model => ({ id: model.value, name: model.label, description: model.description }));
-      }
     } else if (provider.provider === 'deepgram') {
       const payload = await client.request('https://api.deepgram.com/v1/models');
       if (!Array.isArray(payload?.stt)) throw new Error('Deepgram returned an invalid listening model catalog.');

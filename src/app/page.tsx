@@ -14,6 +14,7 @@ import { withFastRequestTags } from '../lib/agent/model-fast-mode';
 import { selectChannelProfile, canDispatchChannel } from '../lib/agent/gateways/routing.cjs';
 import { readChatPlanMode, writeChatPlanMode, readChatSwarmMode, writeChatSwarmMode, summarizeChatUsage } from '../lib/chat-command-state';
 import { isRequestTimeout, isRequestUnavailable, requestJson } from '../lib/request-json';
+import { chatJsonBlocks, readChatBody } from '../lib/chat-json';
 import { useImportSync, IMPORT_UPDATED_EVENT } from '../lib/imports/client';
 import type { ImportOrigin } from '../lib/imports/types';
 import {
@@ -25,12 +26,12 @@ import {
 } from '../lib/imports/composer-defaults';
 import { mergeChatWorkspaceSelection } from '../lib/imports/workspace';
 import { buildChatInstructionPrompt, mergeChatInstructions, normalizeChatInstructions, type ChatInstruction, type ChatInstructionMetadata } from '../lib/chat-instructions';
-import { useLocalDictation } from '../lib/use-local-dictation';
+import { useDictationSubmit, useLocalDictation } from '../lib/use-local-dictation';
 import { useDesktopUpdates } from '../lib/desktop-updates';
 import { SubscriptionLimitAlert } from '../components/layout/subscription-limit-alerts';
 import { ChatLimitRecoveryBannerSlot, ChatLimitRecoveryMonitor } from '../components/chat/chat-limit-recovery-controller';
 import type { ChatLimitCandidate } from '../lib/usage/use-chat-limit-recovery';
-import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../lib/app-visibility';
+import { isAppVisible, subscribeAppVisibility, subscribeVisibleInterval, useAppVisibility } from '../lib/app-visibility';
 import Loading from './loading';
 import { reloadApp } from '../lib/reload-app';
 import { normalizeImportedTraces } from '../lib/imports/presentation';
@@ -53,6 +54,8 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { transitionEterxTheme, broadcastEterxSettingsUpdate } from '../components/theme/theme-bridge';
 import { ChatInput } from '../components/layout/chat-input';
 import { ChatFeed, type ChatFeedHandle, type FocusedQuestion } from '../components/chat/chat-feed';
+import { RewindDialog, type PendingRewind } from '../components/chat/rewind-dialog';
+import { rewindMessageKey } from '../lib/chat-rewind';
 import { ChatHistoryNotice, type ChatHistoryStatus } from '../components/chat/chat-history-notice';
 import { resolveConversationSurfaceState } from '../lib/chat-loading-state';
 import { NewChatRipple } from '../components/chat/new-chat-ripple';
@@ -72,7 +75,9 @@ import { SideWorkspace } from '../components/chat/side-workspace';
 import { PreviewMiniPlayerHost } from '../components/chat/preview-mini-player-host';
 import { ChatDevelopmentLinks } from '../components/chat/chat-development-links';
 import type { SideChatActions, SideChatSettings } from '../components/chat/workspace-side-chat';
-import { addWorkspaceTab, disposeWorkspace, openWorkspaceDevelopment, resolveWorkspaceOwner, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { addWorkspaceTab, disposeWorkspace, openWorkspaceDevelopment, resolveWorkspaceOwner, revealAgentDevice, transferWorkspace, updateWorkspace, useSideWorkspaceControls, workspaceTabOwner } from '../lib/side-workspace-store';
+import { clearReviewComments, composePromptWithReviewComments, getReviewComments, restoreReviewComments } from '../lib/review-comments-store';
+import { clearCitations, composePromptWithCitations, getCitations, restoreCitations } from '../lib/citations-store';
 import type { BrowserCapture } from '../components/chat/workspace-browser';
 import { disposeChatTerminals, showTerminal, toggleTerminalPlacement, transferChatTerminals, useChatTerminalControls } from '../lib/chat-terminal-store';
 import { FloatingLiveWidget } from '../components/chat/FloatingLiveWidget';
@@ -95,9 +100,11 @@ import { ActivityShimmer } from '../components/ui/shimmer';
 import { motion, AnimatePresence } from 'framer-motion';
 import { InteractiveGrid } from '../components/ui/interactive-grid';
 import { LiveSessionState, type LiveSession } from '../lib/live/agent-live';
+import { LiveVolumeStore } from '../lib/live/volume-store';
 import { createLiveSession } from '../lib/live/provider-live';
+import { liveAnswerId, upsertLiveNarration } from '../lib/live/tool-narration';
 import { formatLiveSpeech } from '../lib/live/spoken-answer';
-import { DEFAULT_GEMINI_LIVE_MODEL, getDefaultLiveVoice, getLiveModelOptions, isLiveModelForProvider, normalizeLiveProvider } from '../lib/live/live-provider';
+import { getDefaultLiveVoice, isLiveModelForProvider, normalizeLiveProvider } from '../lib/live/live-provider';
 import {
   MAIN_AGENT_MODEL_OPTIONS,
   MAIN_AGENT_THINKING_LEVEL_STORAGE_KEY,
@@ -158,7 +165,7 @@ import {
   hasOwnedComposerState,
   publishOwnedComposerState,
 } from '../lib/chat-composer-ownership';
-import { buildTemporaryTitle, mergeChatTitleMetadata, type ChatTitleMetadata } from '../lib/chat/title-generation';
+import { buildTemporaryTitle, mergeChatTitleMetadata, TITLE_MAX_MESSAGE_CHARS, type ChatTitleMetadata } from '../lib/chat/title-generation';
 import { getCodingMode } from '../lib/code/coding-modes';
 import { ProxyChatActions } from '../components/chat/proxy-chat-actions';
 import { ProxyAgentControls } from '../components/chat/proxy-agent-controls';
@@ -168,7 +175,7 @@ import {
   shouldQueueForAgentSwitch,
   type ChatAgentSelection,
 } from '../lib/chat-agent-selection';
-import { mergeStreamingText, mergeVisibleNarrativeText } from '../lib/streaming-lifecycle';
+import { isAnswerTextSnapshot, mergeAnswerText, mergeStreamingText, mergeVisibleNarrativeText } from '../lib/streaming-lifecycle';
 import { FilePanelProvider, useGlobalFilePanel } from '../contexts/FilePanelContext';
 import { isProjectFile } from '../lib/utils/file-icon-utils';
 import { appStorage, appStorageReady, flushAppStorage, flushDurableState, isAppStorageLoaded, registerDurableFlush, subscribeAppStorageKeys, FOLDER_STORAGE_READY_EVENT } from '../lib/client-storage';
@@ -576,6 +583,7 @@ const reconcileCancelledAnswerTrace = (logs: any[], cancelTrace: any): void => {
     logs[index] = {
       ...stableAnswer,
       type: 'work_note',
+      text: replacementText || stableAnswer.text,
       noteId: replacementNoteId,
       _answerTransitionPending: true,
       _streamingCancelled: true,
@@ -677,6 +685,10 @@ const buildAgentHistory = (logs: any[]) => {
 
 interface ChatSession extends ChatTitleMetadata, ChatFocusDisposition, ChatInstructionMetadata {
   id: string;
+  rewindVersion?: number;
+  forkedFromChatId?: string;
+  forkedFromTitle?: string;
+  forkedAt?: number;
   title: string;
   updatedAt: number;
   traceLogs: any[];
@@ -691,6 +703,17 @@ interface ChatSession extends ChatTitleMetadata, ChatFocusDisposition, ChatInstr
   importPresentationVersion?: number;
   runLocation?: 'local' | 'sandbox' | 'worktree';
   summaryOnly?: boolean;
+}
+const CLEAN_CHAT_CACHE_LIMIT = 8;
+
+// Discovery keeps finished runs visible for five minutes. A queue-only
+// change, late trace, or replacement run must still trigger recovery.
+function settledPollKey(chatId: string, state: {
+  runId?: string; status?: string; completedAt?: number; traceRevision?: number; settling?: boolean;
+}) {
+  if (!state.runId || !state.completedAt || state.settling || !Number.isFinite(state.traceRevision) ||
+    !['completed', 'failed', 'stopped'].includes(state.status || '')) return undefined;
+  return JSON.stringify([chatId, state.runId, state.status, state.completedAt, state.traceRevision]);
 }
 
 type ComposerAttachment = {
@@ -719,6 +742,9 @@ type QueuedFollowUp = {
   attachmentCount?: number;
   serverBacked?: boolean;
   rendererOwned?: boolean;
+  lane?: 'steering_handoff' | 'automatic' | 'message';
+  queuePosition?: number;
+  steerWhenReadyRunId?: string;
   deliveryState?: 'pending' | 'uncertain' | 'rejected';
   runOptions?: QueuedRunOptions;
 };
@@ -883,7 +909,7 @@ const resolveProxyModelSelection = (settings: ProxyControlSettings, chatSelectio
   return model ? modelEntryKey(model.provider, model.modelId) : 'auto';
 };
 const isGeneratedEmptyChat = (chat: ChatSession | null | undefined) => {
-  if (!chat || (chat.traceLogs || []).length > 0) return false;
+  if (!chat || chat.rewindVersion || (chat.traceLogs || []).length > 0) return false;
   const title = String(chat.title || '').trim().toLowerCase();
   return title === 'live conversation' || title === DEFAULT_CHAT_TITLE.toLowerCase();
 };
@@ -1115,6 +1141,14 @@ const isDefaultChatTitle = (title?: string | null) => {
     /^[*#\-\s]*(?:input\s*:\s*)?current\s+title$/i.test(normalized);
 };
 
+const initialChatPreview = (prompt: string, attachmentName?: string) => {
+  const text = prompt.trim();
+  if (!text) return attachmentName?.trim().slice(0, 72) || DEFAULT_CHAT_TITLE;
+  // Short greetings can consist entirely of words the preview normally skips.
+  return buildTemporaryTitle(text) || text.replace(/https?:\/\/\S+/gi, '')
+    .trim().split(/\s+/, 4).join(' ').slice(0, 72) || DEFAULT_CHAT_TITLE;
+};
+
 const formatProxyManagerMarkdown = (value: string) => {
   return normalizeMarkdownForRendering(String(value || '')).trim();
 };
@@ -1175,6 +1209,73 @@ type ProxyChatMessage = {
 
 const emptyProxyChatMessages: ProxyChatMessage[] = [];
 
+const proxyOperationLabels: Record<string, string> = {
+  brief_proxy: 'Supervisor briefed',
+  guide_adaptively: 'Guidance staged',
+  watch_condition: 'Condition watched',
+  before_completion: 'Completion gate added',
+  queue_after_current: 'Task queued',
+  start_main: 'Main awakened',
+  schedule_workflow: 'Workflow scheduled',
+  replace_queued_task: 'Queue updated',
+  interrupt_main: 'Main redirected',
+  stop_main: 'Stop requested',
+};
+
+const ProxyChatMessageRow = React.memo(function ProxyChatMessageRow({ msg }: { msg: ProxyChatMessage }) {
+  return (
+    <div
+      className={`flex min-w-0 max-w-[92%] flex-col ${ msg.sender === 'user' ? 'self-end items-end' : 'self-start items-start' }`}
+    >
+      <div
+        className={`eterx-proxy-message-bubble min-w-0 max-w-full [overflow-wrap:anywhere] text-[11.5px] leading-relaxed ${ msg.sender === 'user'
+            ? 'rounded-xl border border-white/[0.08] bg-[#242424] px-3 py-2 text-white/90 shadow-none whitespace-pre-wrap'
+            : 'rounded-none border-0 bg-transparent px-0 py-0 text-white/78'
+          }`}
+      >
+        {msg.sender === 'proxy' ? (
+          <div className="min-w-0 max-w-full">
+            {Array.isArray(msg.work) && msg.work.length > 0 && (
+              <div className="mb-3 flex flex-col gap-1.5">
+                {msg.work.map((item, workIndex) => {
+                  const WorkIcon = item.tool.includes('search')
+                    ? Search
+                    : item.tool.includes('workspace') || item.tool.includes('parse_')
+                      ? FileText
+                      : Sparkles;
+                  return (
+                    <div key={`${item.tool}-${workIndex}`} className="flex min-w-0 items-center gap-2 text-[10.5px] text-white/38">
+                      <WorkIcon className="h-3.5 w-3.5 shrink-0 text-white/28" />
+                      <span className="truncate">{item.text}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {msg.operation && msg.operation !== 'none' && (
+              <div className="mb-2 flex items-center gap-2 text-[10.5px] text-white/42">
+                <Check className="h-3.5 w-3.5 text-white/34" />
+                <span className="font-medium text-white/52">{proxyOperationLabels[msg.operation] || msg.operation.replace(/_/g, ' ')}</span>
+                {msg.delivery && msg.delivery !== 'none' && (
+                  <span className="text-white/45">{msg.delivery === 'active' ? 'accepted' : msg.delivery}</span>
+                )}
+              </div>
+            )}
+            <div className="proxy-manager-markdown max-w-full min-w-0 break-words">
+              <ReactMarkdown urlTransform={localAwareUrlTransform} remarkPlugins={replyRemarkPlugins} rehypePlugins={rehypePlugins} components={proxyManagerMarkdownComponents}>
+                {formatProxyManagerMarkdown(msg.text)}
+              </ReactMarkdown>
+            </div>
+          </div>
+        ) : msg.text}
+      </div>
+      <span className="mt-1 px-1 text-[8.5px] text-white/20">
+        {msg.time}
+      </span>
+    </div>
+  );
+});
+
 type ProxyChatHistory = { chatId: string; messages: ProxyChatMessage[]; context: any };
 
 const normalizeProxyHistoryMessages = (items: any[]): ProxyChatMessage[] =>
@@ -1202,7 +1303,7 @@ const reconcileProxyChatMessages = (
     if (message.id && canonicalIds.has(message.id)) return false;
     // An older GET can finish after the current streamed reply. Retain messages
     // absent from that snapshot instead of erasing newer canonical messages.
-    if (!message.optimistic || message.id) return true;
+    if (!message.optimistic) return true;
     return !canonical.some(serverMessage =>
       serverMessage.sender === message.sender &&
       serverMessage.text === message.text &&
@@ -1335,6 +1436,7 @@ const enforceChatTraceOwnership = (chat: ChatSession): ChatSession => {
   // provider traces sometimes carried a runtime alias in chatId/ownerChatId;
   // filtering on that stale metadata permanently deleted otherwise valid
   // transcript rows during restore. Repair the owner instead.
+  if (chat.traceLogs?.every(log => !log || typeof log !== 'object' || log.ownerChatId === chat.id)) return chat;
   const traceLogs = (chat.traceLogs || []).map(log =>
     log && typeof log === 'object' && log.ownerChatId !== chat.id
       ? { ...log, ownerChatId: chat.id }
@@ -1366,6 +1468,9 @@ const mergeCachedChatIntoDurable = (durable: ChatSession, cached: ChatSession): 
 };
 
 const mergeConcurrentChatRevisions = (durable: ChatSession, current: ChatSession): ChatSession => {
+  if (durable.rewindVersion !== current.rewindVersion) {
+    return (durable.rewindVersion || 0) > (current.rewindVersion || 0) ? durable : current;
+  }
   const mergedHistory = mergeCachedChatIntoDurable(durable, current);
   const durableUpdatedAt = Number(durable.updatedAt || 0);
   const currentUpdatedAt = Number(current.updatedAt || 0);
@@ -1500,12 +1605,15 @@ export default function DeepWorkUIWrapper() {
       if (req?.provider && req?.action) {
         const { provider, action, accountId, label, apiKey, code } = req;
         if (provider === 'codex' && codexApi) {
-          if (action === 'sign-in') await codexApi.signIn(accountId);
+          if (action === 'sign-in') await codexApi.signIn(accountId ?? undefined);
           else if (action === 'switch' && accountId) await codexApi.switchAccount(accountId, 'resume');
           else if (action === 'sign-out' && accountId) await codexApi.disconnect(accountId);
           else if (action === 'remove' && accountId) await codexApi.removeAccount(accountId);
           else if (action === 'refresh') await codexApi.refreshModels();
-          else if (action === 'cancel') await codexApi.cancel();
+          else if (nativeAvailable && (action === 'detect' || action === 'install' ||
+            (action === 'cancel' && readNativeProviders()?.codexCli?.activity === 'installing'))) {
+            await requestNativeProvider({ provider: 'codex', action });
+          } else if (action === 'cancel') await codexApi.cancel();
         } else if (provider === 'antigravity' && antigravityAvailable) {
           const next = await requestAntigravity(
             action as Parameters<typeof requestAntigravity>[0],
@@ -1529,16 +1637,27 @@ export default function DeepWorkUIWrapper() {
           }
         }
       }
-      const codexState = codexApi ? await codexApi.getState().catch(() => null) : null;
-      const antiState = antigravityAvailable ? (readAntigravityState() ?? await requestAntigravity('detect').catch(() => null)) : null;
-      const nativeSnap = nativeAvailable ? (readNativeProviders() ?? await requestNativeProvider({ action: 'detect' }).catch(() => null)) : null;
+      const [codexState, antiState, nativeSnap] = await Promise.all([
+        codexApi ? codexApi.getState().catch(() => null) : null,
+        antigravityAvailable ? (readAntigravityState() ?? requestAntigravity('detect').catch(() => null)) : null,
+        nativeAvailable ? (readNativeProviders() ?? requestNativeProvider({ action: 'watch' }).catch(() => null)) : null,
+      ]);
+
+      const codexUsageWindows = (account: { usage?: { windows?: Array<{ label?: string; usedPercent?: number; resetsAt?: number | null }> } | null } | null | undefined) =>
+        Array.isArray(account?.usage?.windows)
+          ? account!.usage!.windows!.slice(0, 3).map(w => ({
+              label: String(w.label || 'Usage'),
+              usedPercent: Number(w.usedPercent || 0),
+              resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt : null,
+            }))
+          : undefined;
 
       const providers = [
         {
           id: 'codex',
           name: 'Codex',
           installed: Boolean(codexState?.available),
-          version: null,
+          version: nativeSnap?.codexCli?.version ?? null,
           status: !codexState?.available
             ? 'unavailable'
             : codexState.authorizing
@@ -1546,19 +1665,25 @@ export default function DeepWorkUIWrapper() {
               : codexState.status === 'connected'
                 ? 'connected'
                 : 'disconnected',
-          activity: codexState?.authorizing ? 'signing-in' : codexState?.accountAction ?? (codexState?.refreshing ? 'refreshing' : null),
+          activity: codexState?.authorizing ? 'signing-in' : codexState?.accountAction ?? nativeSnap?.codexCli?.activity ?? (codexState?.refreshing ? 'refreshing' : null),
           authorizationUrl: null,
-          error: codexState?.error ?? codexState?.catalogError ?? null,
+          deviceCode: null,
+          error: codexState?.error ?? codexState?.catalogError ?? nativeSnap?.codexCli?.error ?? null,
           activeAccountId: codexState?.activeAccountId ?? null,
           modelCount: codexState?.models?.length ?? 0,
           canLinkCli: false,
           canApiKey: false,
+          canInstallCli: Boolean(nativeSnap?.codexCli?.canInstallCli),
+          cliUpdateVersion: nativeSnap?.codexCli?.cliUpdateVersion ?? null,
           accounts: (codexState?.accounts ?? []).map(a => ({
             id: a.id,
             label: a.email || a.label || 'ChatGPT account',
             email: a.email ?? null,
+            planLabel: a.planLabel ?? null,
             connected: a.status === 'connected',
             status: a.status,
+            method: 'browser' as const,
+            limits: codexUsageWindows(a),
           })),
         },
         {
@@ -1577,17 +1702,29 @@ export default function DeepWorkUIWrapper() {
                   : 'disconnected',
           activity: antiState?.activity ?? null,
           authorizationUrl: antiState?.authorizationUrl ?? null,
+          deviceCode: null,
           error: antiState?.error ?? null,
           activeAccountId: antiState?.activeAccountId ?? null,
           modelCount: antiState?.models?.length ?? 0,
           canLinkCli: false,
           canApiKey: false,
+          canInstallCli: Boolean(antiState?.supported && !antiState?.version),
+          cliUpdateVersion: antiState?.cliUpdateVersion ?? null,
           accounts: (antiState?.accounts ?? []).map(a => ({
             id: a.id,
-            label: a.label,
-            email: null,
+            label: a.email || a.label || 'Google account',
+            email: a.email ?? null,
+            planLabel: a.planLabel ?? null,
             connected: a.connected,
+            method: 'browser' as const,
             runningTurns: a.runningTurns,
+            limits: Array.isArray(a.limits?.windows)
+              ? a.limits!.windows.slice(0, 3).map(w => ({
+                  label: String(w.label || 'Usage'),
+                  usedPercent: Number(w.usedPercent || 0),
+                  resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt : null,
+                }))
+              : undefined,
           })),
         },
         ...NATIVE_PROVIDERS.map(id => {
@@ -1611,19 +1748,30 @@ export default function DeepWorkUIWrapper() {
                     : 'disconnected',
             activity: item?.activity ?? null,
             authorizationUrl: item?.authorizationUrl ?? null,
+            deviceCode: item?.deviceCode ?? null,
             error: item?.error ?? null,
             activeAccountId: item?.activeAccountId ?? null,
             modelCount: item?.models?.length ?? 0,
             canLinkCli: Boolean(id === 'claude-code' && !item?.accounts?.some(a => a.linkedCli)),
             canApiKey: Boolean(meta.apiKey),
+            canInstallCli: Boolean(item?.canInstallCli),
+            cliUpdateVersion: item?.cliUpdateVersion ?? null,
             accounts: (item?.accounts ?? []).map(a => ({
               id: a.id,
-              label: a.label,
-              email: null,
+              label: a.email || a.label || `${meta.name} account`,
+              email: a.email ?? null,
+              planLabel: a.planLabel ?? null,
               connected: a.connected,
               method: a.method,
               runningTurns: a.runningTurns,
               linkedCli: a.linkedCli,
+              limits: Array.isArray(a.limits)
+                ? a.limits.slice(0, 3).map(w => ({
+                    label: String(w.label || 'Usage'),
+                    usedPercent: Number(w.usedPercent || 0),
+                    resetsAt: typeof w.resetsAt === 'number' ? w.resetsAt : null,
+                  }))
+                : undefined,
             })),
           };
         }),
@@ -1647,15 +1795,11 @@ function DeepWorkUI() {
   const documentVisible = useAppVisibility();
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const conversationPaneRef = useRef<HTMLDivElement>(null);
-  const workspaceMainPanelRef = useRef<HTMLDivElement>(null);
   const workspaceTriggerRef = useRef<HTMLButtonElement>(null);
-  const focusSideWorkspaceCloseOnOpenRef = useRef(false);
-  const restoreWorkspaceTriggerFocus = useCallback(() => {
-    workspaceTriggerRef.current?.focus({ preventScroll: true });
-  }, []);
+  const workspaceFocusRequest = useRef<{ owner: string; target: 'open' | 'close' } | null>(null);
   const latestChatPanelWidthRef = useRef<number | null>(null);
   const preferredChatPanelRatioRef = useRef<number | null>(null);
-  const chatScrollPositionsRef = useRef(new Map<string, number>());
+  const chatScrollPositionsRef = useRef(new Map<string, number | 'bottom'>());
   const [chatPanelWidth, setChatPanelWidth] = useState<number | null>(null);
   const [isResizingPanels, setIsResizingPanels] = useState(false);
   const [inputValue, setInputValue] = useState("");
@@ -1771,6 +1915,39 @@ function DeepWorkUI() {
   const locallyEditedComposerOwnersRef = useRef<Set<string>>(new Set());
   const activeComposerSurfaceRef = useRef('main');
   const composerPayloadEpochsRef = useRef<Record<string, number>>({});
+  const composerPersistTimerRef = useRef<number | null>(null);
+  const composerPersistDirtyRef = useRef(false);
+  const flushComposerStatesPersist = useCallback(() => {
+    if (composerPersistTimerRef.current !== null) {
+      window.clearTimeout(composerPersistTimerRef.current);
+      composerPersistTimerRef.current = null;
+    }
+    if (inputDraftPersistenceIdleRef.current !== null) {
+      const idleWindow = window as typeof window & { cancelIdleCallback?: (handle: number) => void };
+      if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(inputDraftPersistenceIdleRef.current);
+      else clearTimeout(inputDraftPersistenceIdleRef.current);
+      inputDraftPersistenceIdleRef.current = null;
+    }
+    if (!composerPersistDirtyRef.current) return;
+    composerPersistDirtyRef.current = false;
+    try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(composerStatesRef.current)); } catch { }
+  }, []);
+  const scheduleComposerStatesPersist = useCallback(() => {
+    composerPersistDirtyRef.current = true;
+    if (composerPersistTimerRef.current !== null) return;
+    composerPersistTimerRef.current = window.setTimeout(() => {
+      composerPersistTimerRef.current = null;
+      if (inputDraftPersistenceIdleRef.current !== null) {
+        const idleWindow = window as typeof window & { cancelIdleCallback?: (handle: number) => void };
+        if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(inputDraftPersistenceIdleRef.current);
+        else clearTimeout(inputDraftPersistenceIdleRef.current);
+        inputDraftPersistenceIdleRef.current = null;
+      }
+      if (!composerPersistDirtyRef.current) return;
+      composerPersistDirtyRef.current = false;
+      try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(composerStatesRef.current)); } catch { }
+    }, 120);
+  }, []);
   const composerStateKey = chatComposerStateKey;
 
   const updateComposerStateAtKey = useCallback((
@@ -1791,15 +1968,16 @@ function DeepWorkUI() {
       };
       const currentState = prevStates[key] || defaultState;
       const nextState = updater(currentState);
+      if (nextState === currentState && prevStates[key] === currentState) return prevStates;
       const nextStates = { ...prevStates, [key]: nextState };
       // Navigation can happen before React commits this update. Keep the
       // imperative snapshot current so the next chat load never reads an old
       // draft or writes this update into the newly selected chat.
       composerStatesRef.current = nextStates;
-      try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(nextStates)); } catch { }
+      scheduleComposerStatesPersist();
       return nextStates;
     });
-  }, []);
+  }, [scheduleComposerStatesPersist]);
 
   const updateComposerState = useCallback((updater: (prev: ChatComposerState) => ChatComposerState) => {
     const chatKey = activeChatIdRef.current || 'new_chat';
@@ -1848,10 +2026,10 @@ function DeepWorkUI() {
         attachments: [],
       };
       composerStatesRef.current = nextStates;
-      try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(nextStates)); } catch { }
+      scheduleComposerStatesPersist();
       return nextStates;
     });
-  }, []);
+  }, [scheduleComposerStatesPersist]);
 
   const applyComposerState = useCallback((state?: ChatComposerState): ChatComposerState => {
     const defaultState: ChatComposerState = {
@@ -1982,7 +2160,7 @@ function DeepWorkUI() {
   // serializing every chat on every character was the main renderer stall.
   // Coalesce those expensive operations after a short typing pause while Send
   // and navigation keep reading the exact latest value from refs.
-  const updateInputValueDraft = useCallback((value: string) => {
+  const updateInputValueDraft = useCallback((value: string, fromDictation = false) => {
     const chatKey = activeChatIdRef.current || 'new_chat';
     const ownerKey = composerStateKey(chatKey, activeComposerSurfaceRef.current);
     const currentState = composerStatesRef.current[ownerKey] || {
@@ -2002,17 +2180,30 @@ function DeepWorkUI() {
       ...composerStatesRef.current,
       [ownerKey]: { ...currentState, inputValue: value },
     };
+    // Native typing already changed the field. Speech must also publish the
+    // new value now, but can share typing's deferred storage write.
     pendingInputDraftCommitRef.current = { ownerKey, value };
+    if (fromDictation) {
+      setInputValue(value);
+      setInputValueRevision(revision => revision + 1);
+      setComposerStatesState(composerStatesRef.current);
+    }
 
     if (inputDraftCommitTimerRef.current) clearTimeout(inputDraftCommitTimerRef.current);
     inputDraftCommitTimerRef.current = setTimeout(() => {
       inputDraftCommitTimerRef.current = null;
       const pending = pendingInputDraftCommitRef.current;
       pendingInputDraftCommitRef.current = null;
-      const snapshot = composerStatesRef.current;
-      setComposerStatesState(snapshot);
+      if (pending) setComposerStatesState(composerStatesRef.current);
+      composerPersistDirtyRef.current = true;
       const persistLatestDrafts = () => {
         inputDraftPersistenceIdleRef.current = null;
+        if (!composerPersistDirtyRef.current) return;
+        composerPersistDirtyRef.current = false;
+        if (composerPersistTimerRef.current !== null) {
+          window.clearTimeout(composerPersistTimerRef.current);
+          composerPersistTimerRef.current = null;
+        }
         try {
           appStorage.setItem('eterx_chat_composer_states', JSON.stringify(composerStatesRef.current));
         } catch { }
@@ -2042,15 +2233,24 @@ function DeepWorkUI() {
 
   useEffect(() => () => {
     const hasUnflushedDraft = Boolean(
-      pendingInputDraftCommitRef.current || inputDraftPersistenceIdleRef.current !== null,
+      pendingInputDraftCommitRef.current
+      || inputDraftPersistenceIdleRef.current !== null
+      || composerPersistDirtyRef.current
+      || composerPersistTimerRef.current !== null,
     );
     if (inputDraftCommitTimerRef.current) clearTimeout(inputDraftCommitTimerRef.current);
+    if (composerPersistTimerRef.current !== null) {
+      window.clearTimeout(composerPersistTimerRef.current);
+      composerPersistTimerRef.current = null;
+    }
     if (inputDraftPersistenceIdleRef.current !== null) {
       const idleWindow = window as typeof window & { cancelIdleCallback?: (handle: number) => void };
       if (idleWindow.cancelIdleCallback) idleWindow.cancelIdleCallback(inputDraftPersistenceIdleRef.current);
       else clearTimeout(inputDraftPersistenceIdleRef.current);
+      inputDraftPersistenceIdleRef.current = null;
     }
     if (!hasUnflushedDraft) return;
+    composerPersistDirtyRef.current = false;
     try {
       appStorage.setItem('eterx_chat_composer_states', JSON.stringify(composerStatesRef.current));
     } catch { }
@@ -2142,10 +2342,13 @@ function DeepWorkUI() {
   const queuedFollowUpRemovalsRef = useRef<Map<string, QueuedFollowUpRemoval>>(new Map());
   const queuedFollowUpRemovalRequestsRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const queueRemovalsHydratedRef = useRef(false);
+  const [hasPendingQueueRemovals, setHasPendingQueueRemovals] = useState(false);
   const persistQueuedFollowUpRemovals = useCallback(() => {
     if (!queueRemovalsHydratedRef.current) return;
+    const removals = [...queuedFollowUpRemovalsRef.current.values()];
+    setHasPendingQueueRemovals(removals.some(item => item.pending));
     try {
-      appStorage.setItem(QUEUE_REMOVALS_STORAGE_KEY, JSON.stringify([...queuedFollowUpRemovalsRef.current.values()]));
+      appStorage.setItem(QUEUE_REMOVALS_STORAGE_KEY, JSON.stringify(removals));
     } catch { /* Keep the in-memory cancellation until storage becomes available. */ }
   }, []);
   const retiredQueuedFollowUpsRef = useRef<Set<string>>(new Set());
@@ -2196,12 +2399,69 @@ function DeepWorkUI() {
   const runStartReadinessRef = useRef<Map<string, Promise<void>>>(new Map());
   const stopRequestsRef = useRef<Map<string, Promise<boolean>>>(new Map());
   const steeringAdmissionsRef = useRef<Set<string>>(new Set());
+  const [queueHeldByChat, setQueueHeldByChat] = useState<Map<string, { held: boolean; reason?: string }>>(() => new Map());
+  const [executionPhaseByChat, setExecutionPhaseByChat] = useState<Map<string, {
+    phase: string;
+    waitingReason?: string;
+    pendingSteerCount?: number;
+    activeBackgroundCount?: number;
+  }>>(() => new Map());
+  const updateExecutionPhase = useCallback((chatId: string, payload: any) => {
+    if (!chatId) return;
+    const status = typeof payload?.status === 'string' ? payload.status : '';
+    const phase = typeof payload?.phase === 'string' ? payload.phase : '';
+    const waitingReason = typeof payload?.waitingReason === 'string' && payload.waitingReason.trim()
+      ? payload.waitingReason.trim()
+      : undefined;
+    const pendingSteerCount = Number.isFinite(Number(payload?.pendingSteerCount))
+      ? Math.max(0, Number(payload.pendingSteerCount))
+      : 0;
+    const activeBackgroundCount = Number.isFinite(Number(payload?.activeBackgroundCount))
+      ? Math.max(0, Number(payload.activeBackgroundCount))
+      : 0;
+    setExecutionPhaseByChat(previous => {
+      const prior = previous.get(chatId);
+      if (!phase || phase === 'idle' || status === 'idle' || status === 'completed' || status === 'failed' || status === 'stopped') {
+        if (!prior) return previous;
+        const next = new Map(previous);
+        next.delete(chatId);
+        return next;
+      }
+      if (
+        prior &&
+        prior.phase === phase &&
+        prior.waitingReason === waitingReason &&
+        (prior.pendingSteerCount || 0) === pendingSteerCount &&
+        (prior.activeBackgroundCount || 0) === activeBackgroundCount
+      ) {
+        return previous;
+      }
+      const next = new Map(previous);
+      next.set(chatId, {
+        phase,
+        ...(waitingReason ? { waitingReason } : {}),
+        ...(pendingSteerCount > 0 ? { pendingSteerCount } : {}),
+        ...(activeBackgroundCount > 0 ? { activeBackgroundCount } : {}),
+      });
+      return next;
+    });
+  }, []);
   const queuedFollowUpAdmissionsRef = useRef<Set<string>>(new Set());
-  const reconcileServerQueuedFollowUps = useCallback((chatId: string, items: unknown, revision?: number) => {
+  const reconcileServerQueuedFollowUps = useCallback((chatId: string, items: unknown, revision?: number, queueHeld?: boolean, queueHeldReason?: string) => {
     if (!chatId || !Array.isArray(items)) return;
     const lastRevision = queueSnapshotRevisionsRef.current.get(chatId) || 0;
     if (lastRevision && (!Number.isFinite(revision) || Number(revision) <= lastRevision)) return;
     if (Number.isFinite(revision)) queueSnapshotRevisionsRef.current.set(chatId, Number(revision));
+    if (typeof queueHeld === 'boolean') {
+      setQueueHeldByChat(previous => {
+        const prior = previous.get(chatId);
+        if (prior?.held === queueHeld && prior?.reason === queueHeldReason) return previous;
+        const next = new Map(previous);
+        if (queueHeld) next.set(chatId, { held: true, ...(queueHeldReason ? { reason: queueHeldReason } : {}) });
+        else next.delete(chatId);
+        return next;
+      });
+    }
     if (items.length === 0 && !queuedFollowUpsRef.current.some(item => item.chatId === chatId)) return;
     const settledAdmissions = settledQueueAdmissionIds(chatsRef.current.find(chat => chat.id === chatId)?.traceLogs || []);
     setQueuedFollowUps(previous => {
@@ -2231,6 +2491,9 @@ function DeepWorkUI() {
             runId: typeof item.runId === 'string' ? item.runId : existing?.runId,
             attachmentCount: Number(item.attachmentCount || existing?.attachmentCount || existing?.attachments?.length || 0),
             serverBacked: true,
+            lane: item.lane === 'steering_handoff' || item.lane === 'automatic' || item.lane === 'message' ? item.lane : existing?.lane,
+            queuePosition: Number.isFinite(item.queuePosition) ? Number(item.queuePosition) : existing?.queuePosition,
+            steerWhenReadyRunId: typeof item.steerWhenReadyRunId === 'string' ? item.steerWhenReadyRunId : undefined,
             runOptions: existing?.runOptions,
           };
           return existing && Object.keys(next).every(key =>
@@ -2276,6 +2539,7 @@ function DeepWorkUI() {
   const handledTerminalAnnouncementsRef = useRef<Map<string, Set<string>>>(new Map());
   const [traceLogs, setTraceLogsState] = useState<any[]>([]);
   const traceLogsRef = useRef<any[]>([]);
+  const normalizedChatLogs = useRef(new WeakMap<any[], string>());
   // The selected transcript is a second view of the per-chat ledger. Resolve
   // every functional update synchronously just like `setChats`: hydration,
   // live voice, polling and navigation can otherwise commit on different
@@ -2493,7 +2757,13 @@ function DeepWorkUI() {
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   // Reset scroll-to-bottom button when switching chats or on empty/new chat
-  useEffect(() => { setShowScrollBottom(false); }, [activeChatId]);
+  useEffect(() => {
+    if (scrollButtonIdleRef.current) {
+      clearTimeout(scrollButtonIdleRef.current);
+      scrollButtonIdleRef.current = null;
+    }
+    setShowScrollBottom(false);
+  }, [activeChatId]);
   const [activeView, setActiveViewState] = useState<ActiveView>('chat');
   const [developmentView, setDevelopmentView] = useState<DevelopmentView | null>(null);
   const [developmentLink, setDevelopmentLink] = useState<DevelopmentLinkRequest>({ request: 0 });
@@ -2583,7 +2853,10 @@ function DeepWorkUI() {
   const proxyLiveTurnsRef = useRef<Map<string, ProxyLiveTurn>>(new Map());
   const proxySubmittedRequestIdsRef = useRef<Map<string, string>>(new Map());
   const [proxyLiveTurn, setProxyLiveTurn] = useState<ProxyLiveTurn | null>(null);
+  const proxyContextSignatureRef = useRef<{ chatId: string; signature: string | null }>({ chatId: '', signature: null });
   const [proxyChatWindow, setProxyChatWindow] = useState({ x: 0, y: 0, width: 340, height: 460 });
+  const proxyChatWindowStateRef = useRef(proxyChatWindow);
+  proxyChatWindowStateRef.current = proxyChatWindow;
   const [isProxyExpanded, setIsProxyExpanded] = useState(false);
 
   const toggleProxyExpanded = useCallback(() => {
@@ -2606,6 +2879,8 @@ function DeepWorkUI() {
     baseLeft0: number;
     baseTop0: number;
     startRect: { left: number; top: number; width: number; height: number };
+    pending?: { x: number; y: number; width: number; height: number };
+    frame?: number;
   } | null>(null);
   const [activeWorkspacePath, setActiveWorkspacePath] = useState<string | null>(null);
   const workspaceSelectionsRef = useRef(new Map<string, string | null>());
@@ -2708,9 +2983,8 @@ function DeepWorkUI() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isUsageOpen, setIsUsageOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<string>('general');
-  const { updateState: desktopUpdate, updateActionError, runUpdateAction, markUpdateViewed } = useDesktopUpdates();
+  const { updateState: desktopUpdate, updateActionError, updateActionPending, runUpdateAction, markUpdateViewed } = useDesktopUpdates();
   const handledUpdateSettingsRequest = useRef<number | null>(null);
-  const hasAvailableUpdate = Boolean(desktopUpdate.availableVersion);
   const [activeTopbarMenu, setActiveTopbarMenu] = useState<'theme' | 'help' | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const topbarThemeOpen = activeTopbarMenu === 'theme';
@@ -2755,16 +3029,17 @@ function DeepWorkUI() {
   const sideWorkspaceOpen = workspaceControls.open && (activeView === 'chat' || (activeView === 'agents' && Boolean(buildingAgentId)));
   const sideWorkspaceExpanded = sideWorkspaceOpen && workspaceControls.expanded;
   useLayoutEffect(() => {
-    if (!sideWorkspaceOpen) {
-      focusSideWorkspaceCloseOnOpenRef.current = false;
-      return;
+    const request = workspaceFocusRequest.current;
+    workspaceFocusRequest.current = null;
+    if (request?.owner !== terminalChatId) return;
+    if (sideWorkspaceOpen && request.target === 'close') {
+      document.getElementById('eterx-side-workspace')
+        ?.querySelector<HTMLButtonElement>('[aria-label="Hide workspace"]')
+        ?.focus({ preventScroll: true });
+    } else if (!sideWorkspaceOpen && request.target === 'open') {
+      workspaceTriggerRef.current?.focus({ preventScroll: true });
     }
-    if (!focusSideWorkspaceCloseOnOpenRef.current) return;
-    focusSideWorkspaceCloseOnOpenRef.current = false;
-    document.getElementById('eterx-side-workspace')
-      ?.querySelector<HTMLButtonElement>('[aria-label="Hide workspace"]')
-      ?.focus({ preventScroll: true });
-  }, [sideWorkspaceOpen]);
+  }, [sideWorkspaceOpen, terminalChatId]);
   const [firstTaskSessionStartedAt] = useState(Date.now);
   const showHeaderPrompts = startupReady && activeView === 'chat' && documentVisible && !workspaceControls.expanded
     && !isUsageOpen && !isSettingsOpen && !feedbackOpen;
@@ -2783,7 +3058,14 @@ function DeepWorkUI() {
   const chatMode = selectedAgentState.chatMode === true;
   const runningChatsRef = useRef<Set<string>>(new Set());
   // Tracks chats that were explicitly stopped — prevents reconcile from re-adding them during the cleanup window
-  const stoppingChatsRef = useRef<Set<string>>(new Set());
+  const stoppingChatsRef = useRef(new Map<string, number>());
+  useEffect(() => {
+    const timers = stoppingChatsRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
   const activeViewRef = useRef<ActiveView>('chat');
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
   const requestComposerFocus = useCallback(() => {
@@ -2902,16 +3184,13 @@ function DeepWorkUI() {
   const openChatSearch = useCallback(() => setCmdPaletteOpen(true), []);
   const closeChatSearch = useCallback(() => setCmdPaletteOpen(false), []);
 
-  const openAndStartUpdate = useCallback(() => {
-    openSettingsWindow('updates');
-    if (desktopUpdate.status === 'installing') return;
-    if (desktopUpdate.downloadReady) {
-      void runUpdateAction('installUpdate');
-    } else if (desktopUpdate.availableVersion &&
-      (desktopUpdate.status === 'available' || desktopUpdate.status === 'error')) {
-      void runUpdateAction('downloadUpdate');
-    }
-  }, [openSettingsWindow, desktopUpdate.availableVersion, desktopUpdate.downloadReady, desktopUpdate.status, runUpdateAction]);
+  const workspaceUpdate = useMemo(() => ({
+    state: desktopUpdate,
+    actionError: updateActionError,
+    actionPending: updateActionPending,
+    onRunAction: runUpdateAction,
+    onMarkViewed: markUpdateViewed,
+  }), [desktopUpdate, updateActionError, updateActionPending, runUpdateAction, markUpdateViewed]);
 
   useEffect(() => {
     const request = desktopUpdate.openSettingsRequest;
@@ -2997,7 +3276,6 @@ function DeepWorkUI() {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveOutputText, setLiveOutputText] = useState('');
   const [liveInputText, setLiveInputText] = useState('');
-  const [liveSpokenText, setLiveSpokenText] = useState('');
   const [liveCommands, setLiveCommands] = useState<any[]>([]);
   const liveInputTextRef = useRef('');
   const liveOutputTextRef = useRef('');
@@ -3005,6 +3283,7 @@ function DeepWorkUI() {
   const [liveRichResponse, setLiveRichResponse] = useState<string | null>(null);
   const liveRichResponseRef = useRef<string | null>(null);
   const liveTurnIdRef = useRef<string | null>(null);
+  const liveTurnStartedAtRef = useRef(0);
   // A live-frame snapshot is only valid for the turn that produced it. Clear it
   // synchronously whenever navigation or a regular send starts so a previous
   // answer/tool sequence can never be rendered beneath the next user message.
@@ -3019,8 +3298,8 @@ function DeepWorkUI() {
     commitKey: null,
     logs: [],
   });
-  const [liveMicVolume, setLiveMicVolume] = useState(0);
-  const [liveModelVolume, setLiveModelVolume] = useState<number | number[]>(0);
+  const [liveVolumeStore] = useState(() => new LiveVolumeStore());
+  const { setMic: setLiveMicVolume, setModel: setLiveModelVolume } = liveVolumeStore;
   const [liveActiveTool, setLiveActiveTool] = useState<string | null>(null);
   const [liveMicMuted, setLiveMicMuted] = useState(false);
   const [liveSpeakerMuted, setLiveSpeakerMuted] = useState(false);
@@ -3032,7 +3311,6 @@ function DeepWorkUI() {
   const [liveScreenShareEnabled, setLiveScreenShareEnabled] = useState(false);
   const [liveActivityLabel, setLiveActivityLabel] = useState<string | null>(null);
   const liveMissionRef = useRef<LiveMissionState | null>(null);
-  const liveActiveActivityIdRef = useRef<string | null>(null);
   const liveSessionRef = useRef<LiveSession | null>(null);
   const liveSessionTokenRef = useRef<string | null>(null);
   const liveBootstrapAbortRef = useRef<AbortController | null>(null);
@@ -3183,7 +3461,12 @@ function DeepWorkUI() {
   const pollRunIdRef = useRef<Map<string, string>>(new Map());
   // Invalidates in-flight poll callbacks when a poller is restarted or stopped.
   const pollGenerationRef = useRef<Map<string, number>>(new Map());
+  const recoveredTerminalLogs = useRef(new WeakMap<any[], string>());
+  const [pendingRewind, setPendingRewind] = useState<PendingRewind | null>(null);
+  const rewindOwnerRef = useRef<string | null>(null);
+  const rewindRequestRef = useRef<AbortController | null>(null);
   const canRecoverAgentPoll = (chatId: string, generation = pollGenerationRef.current.get(chatId) || 0) =>
+    rewindOwnerRef.current !== chatId &&
     !directChatRunsRef.current.has(chatId) &&
     !activePollersRef.current.has(chatId) &&
     (pollGenerationRef.current.get(chatId) || 0) === generation;
@@ -3199,20 +3482,21 @@ function DeepWorkUI() {
   const activeChatIdRef = useRef<string | null>(null);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const mainDictation = useLocalDictation({
-    getOwner: () => activeView === 'chat' && activeChatIdRef.current === activeChatId
+    getOwner: () => activeView === 'chat' && !isUsageOpen && !sideWorkspaceExpanded && activeChatIdRef.current === activeChatId
       ? composerStateKey(activeChatId, activeComposerSurfaceRef.current) : null,
     getText: () => inputValueRef.current,
-    onText: updateInputValue,
+    onText: value => updateInputValueDraft(value, true),
     onError: message => setDictationError(message || null),
   });
   const proxyDictation = useLocalDictation({
-    getOwner: () => showProxyChat && activeView === 'chat' && activeChatIdRef.current === activeChatId ? activeChatId : null,
+    inputRef: proxyTextareaRef,
+    getOwner: () => showProxyChat && !isUsageOpen && !isSettingsOpen && !sideWorkspaceExpanded && !cmdPaletteOpen && !proxyObscuredByWorkPanel && activeView === 'chat' && activeChatIdRef.current === activeChatId ? activeChatId : null,
     getText: () => proxyChatInputRef.current,
     onText: setProxyChatInput,
     onError: setProxyComposerError,
   });
   const { stop: stopMainDictation, reset: resetMainDictation, phase: mainDictationPhase } = mainDictation;
-  const { stop: stopProxyDictation, phase: proxyDictationPhase } = proxyDictation;
+  const { stop: stopProxyDictation, phase: proxyDictationPhase, presentDraft: presentProxyDraft } = proxyDictation;
   useEffect(() => {
     if (mainDictationPhase === 'listening') setDictationError(null);
   }, [mainDictationPhase]);
@@ -3229,6 +3513,7 @@ function DeepWorkUI() {
   const pendingDurableSnapshotWrite = useRef(false);
   const chatStoreRevisionRef = useRef(0);
   const persistedChatVersionsRef = useRef<Map<string, number>>(new Map());
+  const persistedTracesRef = useRef(new Map<string, WeakRef<any[]>>());
   const chatObjectVersionsRef = useRef<WeakMap<object, number>>(new WeakMap());
   const nextChatObjectVersionRef = useRef(0);
   const chatPersistenceVersion = (chat: ChatSession) => {
@@ -3238,6 +3523,11 @@ function DeepWorkUI() {
     chatObjectVersionsRef.current.set(chat, version);
     return version;
   };
+  const markChatPersisted = (chat: ChatSession) => {
+    persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
+    if (chat.summaryOnly) persistedTracesRef.current.delete(chat.id);
+    else persistedTracesRef.current.set(chat.id, new WeakRef(chat.traceLogs));
+  };
   const durableChatWriteChainRef = useRef<Promise<void>>(Promise.resolve());
   const chatSnapshotReadyRef = useRef(false);
   const pendingChatRestoreRevisionRef = useRef(0);
@@ -3246,9 +3536,12 @@ function DeepWorkUI() {
   const pendingChatDeletionIdsRef = useRef<Set<string>>(new Set());
   const storedChatIdsRef = useRef<Set<string>>(new Set());
   const hydratedChatIdsRef = useRef<Set<string>>(new Set());
+  // Only an unchanged, fully saved object may be evicted to its own preview.
+  const cleanChatPreviewsRef = useRef(new WeakMap<ChatSession, ChatSession>());
   const chatDetailRequestsRef = useRef(new Map<string, { promise: Promise<void>; controller: AbortController }>());
   const instructionWritesRef = useRef(new Map<string, Promise<boolean>>());
   const chatsRef = useRef<ChatSession[]>([]);
+  const wakeSteeringRecoveryRef = useRef<((chatId?: string) => void) | null>(null);
   const panelResizeCleanupRef = useRef<(() => void) | null>(null);
   // All chat mutations pass through this synchronous ledger. React may defer
   // or interrupt rendering, but pollers, navigation and persistence always
@@ -3263,6 +3556,7 @@ function DeepWorkUI() {
       : next;
     chatsRef.current = resolved;
     liveChatLedger.replace(resolved);
+    wakeSteeringRecoveryRef.current?.();
     publishChatMetadata(resolved);
   }, [liveChatLedger, publishChatMetadata]);
   // These refs are the imperative source read by concurrent pollers. Do not
@@ -3508,7 +3802,7 @@ function DeepWorkUI() {
       if ((activeChatIdRef.current || 'new_chat') === chatKey) { setProxyEnabled(previousEnabled); setProxyPaused(previousPaused); setProxyComposerError(saveError || 'Autonomous mode could not be updated. Please try again.'); }
       else throw new Error(saveError || 'Autonomous mode could not be updated. Please try again.');
     }
-  }, [activeChatId, proxyEnabled, proxyPaused, proxyIntervention, updateProxyControl]);
+  }, [updateProxyControl]);
 
   const handleProxyPauseToggle = useCallback(async (targetChatId: string | null = activeChatIdRef.current) => {
     const chatKey = targetChatId || 'new_chat';
@@ -3529,7 +3823,7 @@ function DeepWorkUI() {
       if ((activeChatIdRef.current || 'new_chat') === chatKey) { setProxyPaused(previous.paused); setProxyComposerError(saveError || 'Proxy supervision could not be updated. Please try again.'); }
       else throw new Error(saveError || 'Proxy supervision could not be updated. Please try again.');
     }
-  }, [activeChatId, proxyEnabled, proxyPaused, proxyIntervention, updateProxyControl]);
+  }, [updateProxyControl]);
 
   useEffect(() => {
     if (proxyEnabled && activeChatId) return;
@@ -3559,7 +3853,7 @@ function DeepWorkUI() {
       if ((activeChatIdRef.current || 'new_chat') === chatKey) { setProxyIntervention(previousLevel); setProxyComposerError(saveError || 'Proxy intervention could not be updated. Please try again.'); }
       else throw new Error(saveError || 'Proxy intervention could not be updated. Please try again.');
     }
-  }, [activeChatId, proxyEnabled, proxyPaused, proxyIntervention, updateProxyControl]);
+  }, [updateProxyControl]);
 
   const handleProxyModelSelectionChange = useCallback(async (selection: string, chatId: string | null = activeChatIdRef.current, chatSelection?: string) => {
     if (!chatId || !parseModelEntryKey(selection)) return;
@@ -3701,8 +3995,24 @@ function DeepWorkUI() {
           applyProxyControlSnapshot(targetChatId, data.control, revision);
         }
         const canonicalMessages = normalizeProxyHistoryMessages(data.messages);
+        let nextContextSignature = '';
+        let hasContextSignature = false;
+        if (data.context !== undefined) {
+          try {
+            nextContextSignature = JSON.stringify(data.context);
+            hasContextSignature = true;
+          } catch { }
+        }
+        const previousContextSignature = proxyContextSignatureRef.current.chatId === targetChatId
+          ? proxyContextSignatureRef.current.signature : null;
+        if (hasContextSignature) {
+          proxyContextSignatureRef.current = { chatId: targetChatId, signature: nextContextSignature };
+        }
         setProxyChatHistory(previous => {
           const owned = previous?.chatId === targetChatId ? previous : null;
+          if (owned && !canonicalMessages.length && (!hasContextSignature || nextContextSignature === previousContextSignature)) {
+            return previous;
+          }
           return {
             chatId: targetChatId,
             context: data.context ?? owned?.context ?? null,
@@ -3739,26 +4049,44 @@ function DeepWorkUI() {
       finally { refreshInFlight = false; }
     };
     void refreshProxyContext();
-    const interval = showProxyChat ? window.setInterval(refreshProxyContext, 4000) : undefined;
-    const stopVisibility = subscribeAppVisibility(refreshProxyContext);
+    const stopVisibility = showProxyChat
+      ? subscribeVisibleInterval(refreshProxyContext, 4000)
+      : subscribeAppVisibility(refreshProxyContext);
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
       stopVisibility();
     };
   }, [activeChatId, showProxyChat, loadProxySnapshot, applyProxyControlSnapshot]);
 
   const proxyAttachMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showProxyChat) {
+      setShowProxyAttachMenu(false);
+      return;
+    }
+    if (!showProxyAttachMenu) return;
+    const dismiss = (event: PointerEvent) => {
+      if (event.target instanceof Node && !proxyAttachMenuRef.current?.contains(event.target)) {
+        setShowProxyAttachMenu(false);
+      }
+    };
+    document.addEventListener('pointerdown', dismiss);
+    return () => document.removeEventListener('pointerdown', dismiss);
+  }, [showProxyChat, showProxyAttachMenu]);
   const [proxyAttachments, setProxyAttachments] = useState<ComposerAttachment[]>([]);
   const [customInputHeight, setCustomInputHeight] = useState<number | null>(null);
   const proxyInputResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => proxyInputResizeCleanupRef.current?.(), []);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!showProxyChat) return;
     const textarea = proxyTextareaRef.current;
-    if (!textarea || customInputHeight) return;
-    textarea.style.height = 'auto';
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
-  }, [proxyChatInput, customInputHeight, showProxyChat, activeChatId, proxyChatWindow.width]);
+    if (!textarea) return;
+    if (!customInputHeight) {
+      textarea.style.height = 'auto';
+      textarea.style.height = `${Math.min(textarea.scrollHeight, 240)}px`;
+    }
+    presentProxyDraft(textarea);
+  }, [proxyChatInput, customInputHeight, showProxyChat, activeChatId, proxyChatWindow.width, presentProxyDraft]);
 
   const startInputHeightResize = useCallback((downEvent: React.PointerEvent) => {
     if (downEvent.button !== 0) return;
@@ -3767,19 +4095,30 @@ function DeepWorkUI() {
     proxyInputResizeCleanupRef.current?.();
     const startY = downEvent.clientY;
     const startHeight = proxyTextareaRef.current?.getBoundingClientRect().height || 36;
+    let nextHeight: number | null = null;
+    let frame = 0;
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const dy = startY - moveEvent.clientY;
       const maxHeight = Math.min(240, (proxyChatWindowRef.current?.clientHeight || 460) * 0.3);
-      const newHeight = Math.max(32, Math.min(maxHeight, startHeight + dy));
-      setCustomInputHeight(newHeight);
+      nextHeight = Math.max(32, Math.min(maxHeight, startHeight + dy));
+      if (!frame) {
+        frame = window.requestAnimationFrame(() => {
+          frame = 0;
+          if (proxyTextareaRef.current && nextHeight !== null) {
+            proxyTextareaRef.current.style.height = `${nextHeight}px`;
+          }
+        });
+      }
     };
 
     const handlePointerUp = () => {
+      if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
       proxyInputResizeCleanupRef.current = null;
+      if (nextHeight !== null) setCustomInputHeight(nextHeight);
     };
 
     proxyInputResizeCleanupRef.current = handlePointerUp;
@@ -3796,6 +4135,11 @@ function DeepWorkUI() {
       proxyDraftOwnerRef.current = key;
       restoredProxySnapshotOwner.current = null;
       proxyHistoryCursorsRef.current.delete(key);
+      proxyContextSignatureRef.current = { chatId: '', signature: null };
+      setShowProxyChat(false);
+      setShowProxyAttachMenu(false);
+      setIsProxyExpanded(false);
+      setCustomInputHeight(null);
       setProxyChatHistory(previous => previous?.chatId === key ? previous : null);
       setProxyLiveTurn(proxyLiveTurnsRef.current.get(key) || null);
       setProxyChatLoading(proxyLoadingChatIdsRef.current.has(key));
@@ -3883,7 +4227,7 @@ function DeepWorkUI() {
     return () => window.cancelAnimationFrame(frame);
   }, [activeChatId, proxyChatLoading, visibleProxyChatMessages.length, proxyLiveTurn?.events.length, showProxyChat]);
 
-  const handleSendProxyMessage = useCallback(async () => {
+  const sendProxyDraft = useCallback(async () => {
     if (proxyDictationPhase === 'finishing') return;
     const rawText = proxyChatInputRef.current.trim();
     const hasAttachments = proxyAttachments.length > 0 || proxyPinnedItems.length > 0;
@@ -4026,6 +4370,7 @@ function DeepWorkUI() {
           id: data.message?.id || crypto.randomUUID(), sender: 'proxy', text: reply,
           time: new Date(createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), createdAt,
         } : null;
+        proxyContextSignatureRef.current = { chatId: '', signature: null };
         setProxyChatHistory(previous => {
           const owned = previous?.chatId === requestChatId ? previous : null;
           const existing = owned?.messages ?? emptyProxyChatMessages;
@@ -4064,6 +4409,7 @@ function DeepWorkUI() {
       }
     }
   }, [activeChatId, activeWorkspacePath, terminalDraftId, proxyAttachments, proxyChatLoading, proxyDictationPhase, proxyModelEntries, proxyPinnedItems, setProxyChatInput, stopProxyDictation]);
+  const handleSendProxyMessage = useDictationSubmit(proxyDictation, sendProxyDraft);
 
   const getProxyWindowBounds = useCallback(() => {
     const pane = conversationPaneRef.current;
@@ -4087,6 +4433,7 @@ function DeepWorkUI() {
     const dy = event.clientY - interaction.startY;
 
     const bounds = getProxyWindowBounds();
+    const current = proxyChatWindowStateRef.current;
 
     if (interaction.type === 'drag') {
       const { baseLeft0, baseTop0, startRect } = interaction;
@@ -4101,11 +4448,11 @@ function DeepWorkUI() {
       const clampedLeft = Math.max(boundaryMinLeft, Math.min(Math.max(boundaryMinLeft, boundaryMaxLeft), targetLeft));
       const clampedTop = Math.max(boundaryMinTop, Math.min(Math.max(boundaryMinTop, boundaryMaxTop), targetTop));
 
-      setProxyChatWindow(current => ({
+      interaction.pending = {
         ...current,
         x: clampedLeft - baseLeft0,
         y: clampedTop - baseTop0,
-      }));
+      };
     } else {
       const { baseLeft0, baseTop0, startRect } = interaction;
       const maxWidth = Math.max(1, Math.min(580, bounds.right - startRect.left));
@@ -4122,36 +4469,60 @@ function DeepWorkUI() {
       const clampedLeft = Math.max(boundaryMinLeft, Math.min(Math.max(boundaryMinLeft, boundaryMaxLeft), startRect.left));
       const clampedTop = Math.max(boundaryMinTop, Math.min(Math.max(boundaryMinTop, boundaryMaxTop), startRect.top));
 
-      setProxyChatWindow(current => ({
-        ...current,
+      interaction.pending = {
         width: nextWidth,
         height: nextHeight,
         // The fixed window is anchored to the bottom-right. Compensate for
         // its new size so the opposite corner stays still during resizing.
         x: clampedLeft - baseLeft0 + nextWidth - startRect.width,
         y: clampedTop - baseTop0 + nextHeight - startRect.height,
-      }));
+      };
+    }
+    if (!interaction.frame) {
+      interaction.frame = window.requestAnimationFrame(() => {
+        const active = proxyWindowInteractionRef.current;
+        if (!active) return;
+        active.frame = 0;
+        const node = proxyChatWindowRef.current;
+        const next = active.pending;
+        if (!node || !next) return;
+        node.style.width = `${next.width}px`;
+        node.style.height = `${next.height}px`;
+        node.style.transform = `translate(${next.x}px, ${next.y}px)`;
+      });
     }
   }, [getProxyWindowBounds]);
 
   const handleProxyWindowPointerUp = useCallback(() => {
+    const interaction = proxyWindowInteractionRef.current;
+    if (!interaction) return;
+    if (interaction.frame) window.cancelAnimationFrame(interaction.frame);
+    const pending = interaction.pending;
     proxyWindowInteractionRef.current = null;
+    if (pending) {
+      proxyChatWindowStateRef.current = pending;
+      setProxyChatWindow(pending);
+    }
   }, []);
 
   useLayoutEffect(() => {
     if (!showProxyChat) {
+      const interaction = proxyWindowInteractionRef.current;
+      if (interaction?.frame) window.cancelAnimationFrame(interaction.frame);
       proxyWindowInteractionRef.current = null;
       return;
     }
     const clampProxyWindowToBounds = () => {
+      if (proxyWindowInteractionRef.current) return;
       const rect = proxyChatWindowRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const baseLeft0 = rect.left - proxyChatWindow.x;
-      const baseTop0 = rect.top - proxyChatWindow.y;
+      const state = proxyChatWindowStateRef.current;
+      const baseLeft0 = rect.left - state.x;
+      const baseTop0 = rect.top - state.y;
 
       const bounds = getProxyWindowBounds();
-      const width = Math.min(proxyChatWindow.width, bounds.right - bounds.left);
-      const height = Math.min(proxyChatWindow.height, bounds.bottom - bounds.top);
+      const width = Math.min(state.width, bounds.right - bounds.left);
+      const height = Math.min(state.height, bounds.bottom - bounds.top);
       const boundaryMinLeft = bounds.left;
       const boundaryMaxLeft = bounds.right - width;
       const boundaryMinTop = bounds.top;
@@ -4163,15 +4534,11 @@ function DeepWorkUI() {
       const nextX = clampedLeft - baseLeft0 + width - rect.width;
       const nextY = clampedTop - baseTop0 + height - rect.height;
 
-      if (Math.abs(nextX - proxyChatWindow.x) > 0.5 || Math.abs(nextY - proxyChatWindow.y) > 0.5 ||
-        width !== proxyChatWindow.width || height !== proxyChatWindow.height) {
-        setProxyChatWindow(current => ({
-          ...current,
-          x: nextX,
-          y: nextY,
-          width,
-          height,
-        }));
+      if (Math.abs(nextX - state.x) > 0.5 || Math.abs(nextY - state.y) > 0.5 ||
+        width !== state.width || height !== state.height) {
+        const next = { x: nextX, y: nextY, width, height };
+        proxyChatWindowStateRef.current = next;
+        setProxyChatWindow(next);
       }
     };
 
@@ -4184,7 +4551,7 @@ function DeepWorkUI() {
       observer.disconnect();
       window.removeEventListener('resize', clampProxyWindowToBounds);
     };
-  }, [showProxyChat, proxyChatWindow, getProxyWindowBounds, activeView, activeChatId, proxyEnabled, buildingAgentId, activeSubAgentTab]);
+  }, [showProxyChat, isProxyExpanded, getProxyWindowBounds, activeView, activeChatId, proxyEnabled, buildingAgentId, activeSubAgentTab]);
 
   useEffect(() => {
     window.addEventListener('pointermove', handleProxyWindowPointerMove);
@@ -4203,16 +4570,18 @@ function DeepWorkUI() {
     event.stopPropagation();
     const rect = proxyChatWindowRef.current?.getBoundingClientRect();
     if (!rect) return;
+    const state = proxyChatWindowStateRef.current;
     try { event.currentTarget.setPointerCapture(event.pointerId); } catch { }
     proxyWindowInteractionRef.current = {
       type,
       startX: event.clientX,
       startY: event.clientY,
-      baseLeft0: rect.left - proxyChatWindow.x,
-      baseTop0: rect.top - proxyChatWindow.y,
+      baseLeft0: rect.left - state.x,
+      baseTop0: rect.top - state.y,
       startRect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      frame: 0,
     };
-  }, [proxyChatWindow]);
+  }, []);
 
   const resizeChatPanelBy = useCallback((delta: number) => {
     const container = splitContainerRef.current;
@@ -4423,12 +4792,10 @@ function DeepWorkUI() {
     setLiveError(null);
     setLiveOutputText('');
     setLiveInputText('');
-    setLiveSpokenText('');
     setLiveCommands([]);
     setLiveActiveTool(null);
     setLiveActivityLabel(null);
     liveMissionRef.current = null;
-    liveActiveActivityIdRef.current = null;
     setLiveCameraEnabled(false);
     setLiveScreenShareEnabled(false);
     setLiveMicVolume(0);
@@ -4522,8 +4889,7 @@ function DeepWorkUI() {
       const configuredLiveProviderId = configuredLiveProviderOption.value;
       const isModelVoice = configuredLiveProviderOption.transport === 'model-voice';
       liveUsesAgentFeedRef.current = isModelVoice;
-      const storedLiveModel = String(storedLiveSettings.liveConvoModel || 'auto').trim() || 'auto';
-      const configuredLiveModel = storedLiveModel;
+      const configuredLiveModel = String(storedLiveSettings.liveConvoModel || 'auto').trim() || 'auto';
       if (!isLiveModelForProvider(configuredLiveProviderId, configuredLiveModel)) {
         throw new Error('The saved Live model is incompatible with this provider. Choose a model in Live settings.');
       }
@@ -4538,7 +4904,7 @@ function DeepWorkUI() {
         entry.provider === selectedWorker.provider && entry.modelId === selectedWorker.modelId,
       );
       if (isModelVoice) {
-        if (!defaultLiveWorkerEntry) throw new Error('Select a model in the chat composer or choose an added model in Live settings.');
+        if (!defaultLiveWorkerEntry) throw new Error('Choose an available model in the chat composer or in Live settings.');
         const workerKey = modelEntryKey(defaultLiveWorkerEntry.provider, defaultLiveWorkerEntry.modelId);
         if (!isAccountModelProvider(defaultLiveWorkerEntry.provider) && !isLocalModelProvider(defaultLiveWorkerEntry.provider)
           && !readRuntimeBaseApiKeys()[defaultLiveWorkerEntry.provider]
@@ -4547,13 +4913,12 @@ function DeepWorkUI() {
         }
         resolvedLiveMediaModel = workerKey;
       }
-      // Automatic selection needs discovery. An explicit provider ID is sent
-      // unchanged; a key can have session access without model-list access.
-      if (!isModelVoice && configuredLiveModel === 'auto') {
+      // Validate saved selections against the same directory as the picker.
+      if (!isModelVoice) {
         const catalogResponse = await requestJson('/api/live/models', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           signal: bootstrapController.signal,
-          body: JSON.stringify({ provider: configuredLiveProviderId, agentId: storedLiveSettings.liveConvoAgentId || '' }),
+          body: JSON.stringify({ provider: configuredLiveProviderId, modelId: configuredLiveModel, agentId: storedLiveSettings.liveConvoAgentId || '' }),
         }, 40_000);
         const catalogPayload = await catalogResponse.json();
         if (!isCurrentSession()) return;
@@ -4678,11 +5043,21 @@ function DeepWorkUI() {
           text: l.text || ''
         }));
 
+      let speechStartedAt = 0;
+      const activeActivities = new Map<string, { label: string; tool: string | null }>();
       const ensureLiveTurnId = () => {
         if (!liveTurnIdRef.current) {
           liveTurnIdRef.current = `live_${ crypto.randomUUID() }`;
+          liveTurnStartedAtRef.current = Date.now();
         }
         return liveTurnIdRef.current;
+      };
+
+      // Provider callbacks can start and settle several calls before React
+      // paints. Commit and render the same ordered revision in both paths.
+      const publishLiveWork = (work: any[]) => {
+        liveCommandsRef.current = work;
+        setLiveCommands(work);
       };
 
       const liveDispatchRequests = new Map<string, Promise<any>>();
@@ -4703,7 +5078,7 @@ function DeepWorkUI() {
           && !lastLiveLogsSnapshotRef.current.commitKey) {
           lastLiveLogsSnapshotRef.current = { chatId: null, turnId: null, commitKey: null, logs: [] };
         }
-        setLiveCommands(previous => [...previous]);
+        publishLiveWork([...liveCommandsRef.current]);
       };
 
       const commitLiveTurn = (userText: string, modelText: string, commands: any[]) => {
@@ -4737,6 +5112,7 @@ function DeepWorkUI() {
         // transient thought and spoken pacing remain inside the Live orb.
         const delegatedOwner = liveDelegatedTurnsRef.current.get(liveTurnId);
         if (delegatedOwner) {
+          commands = commands.filter(command => command.type !== 'work_note');
           const ownerRunId = delegatedOwner.runId;
           const ownerTurnId = delegatedOwner.turnId;
           if (!ownerRunId) {
@@ -4781,6 +5157,8 @@ function DeepWorkUI() {
 
         const completedAt = Date.now();
         const turnId = liveTurnId;
+        const startedAt = liveTurnStartedAtRef.current || completedAt;
+        const answerId = liveAnswerId(turnId, commands);
         const newTraceLogs: any[] = [];
         if (cleanUserText) {
           newTraceLogs.push({
@@ -4795,13 +5173,17 @@ function DeepWorkUI() {
             runId: turnId,
             turnId,
             _liveCommitKey: commitKey,
-            startTime: completedAt,
-            endTime: completedAt,
-            timestamp: completedAt,
+            startTime: startedAt,
+            endTime: startedAt,
+            timestamp: startedAt,
           });
         }
         newTraceLogs.push(...commands.map(command => ({
           ...command,
+          ...(command.type === 'work_note' && command.isStreaming ? {
+            isStreaming: false, isLiveTyping: false, streamState: 'closed',
+            endTime: completedAt, status: 'completed',
+          } : {}),
           chatId: currentChatId,
           ownerChatId: currentChatId,
           runId: turnId,
@@ -4811,9 +5193,10 @@ function DeepWorkUI() {
         })));
         if (cleanModelText) {
           newTraceLogs.push({
-            id: `live-answer-${ turnId }`,
-            answerId: `live-answer-${ turnId }`,
+            id: answerId,
+            answerId,
             type: 'answer',
+            voiceTranscript: true,
             text: cleanModelText,
             chatId: currentChatId,
             ownerChatId: currentChatId,
@@ -4901,14 +5284,15 @@ function DeepWorkUI() {
           lastLiveLogsSnapshotRef.current = { chatId: null, turnId: null, commitKey: null, logs: [] };
         }
         liveInternalTurnRef.current = false;
+        speechStartedAt = 0;
+        activeActivities.clear();
+        setLiveActivityLabel(null);
         setLiveInputText('');
         setLiveOutputText('');
-        setLiveSpokenText('');
-        setLiveCommands([]);
+        publishLiveWork([]);
         setLiveActiveTool(null);
         liveInputTextRef.current = '';
         liveOutputTextRef.current = '';
-        liveCommandsRef.current = [];
         liveRichResponseRef.current = null;
         setLiveRichResponse(null);
         liveTurnIdRef.current = null;
@@ -4943,10 +5327,6 @@ function DeepWorkUI() {
             if (!isCurrentSession()) return;
             setLiveModelVolume(volume);
           },
-          onToolCallActive: (toolName) => {
-            if (!isCurrentSession()) return;
-            setLiveActiveTool(toolName);
-          },
           onCameraStateChange: (enabled) => {
             if (!isCurrentSession()) return;
             setLiveCameraEnabled(enabled);
@@ -4966,19 +5346,24 @@ function DeepWorkUI() {
             if (activityTurnId && !liveActivityTurnsRef.current.has(activity.id)) {
               liveActivityTurnsRef.current.set(activity.id, activityTurnId);
             }
-            if (isActive) {
-              liveActiveActivityIdRef.current = activity.id;
-              setLiveActivityLabel(
-                activity.kind === 'thinking'
-                  ? liveDetail || liveLabel
-                  : liveLabel
-              );
-            } else if (liveActiveActivityIdRef.current === activity.id) {
-              liveActiveActivityIdRef.current = null;
-              setLiveActivityLabel(null);
-            }
             if (!activityTurnId) return;
             const isThinkingActivity = activity.kind === 'thinking';
+            // A single "tool active" flag cannot represent concurrent calls.
+            // Keep showing the newest remaining call when another settles.
+            if (activityTurnId === liveTurnIdRef.current) {
+              if (isActive) {
+                activeActivities.set(activity.id, {
+                  label: isThinkingActivity ? liveDetail || liveLabel : liveLabel,
+                  tool: activity.kind === 'tool' || activity.kind === 'delegation' ? activity.toolName || null : null,
+                });
+              } else {
+                activeActivities.delete(activity.id);
+              }
+              const active = Array.from(activeActivities.values());
+              const current = active.findLast(item => item.tool) || active.at(-1);
+              setLiveActivityLabel(current?.label ?? null);
+              setLiveActiveTool(current?.tool ?? null);
+            }
             const trace = {
               id: `live-action-${activity.id}`,
               type: isThinkingActivity ? 'thought_stream' : 'command',
@@ -5025,20 +5410,23 @@ function DeepWorkUI() {
               updatedAt: activity.completedAt || Date.now(),
             });
 
-            if (isModelVoice || liveInternalTurnRef.current) return;
+            if (isModelVoice) return;
             if (activityTurnId !== liveTurnIdRef.current) {
               // A late tool result updates its existing action. It must not
               // create a new voice turn or reappear beneath a newer request.
               if (!isActive && committedLiveTurnIdsRef.current.has(`${currentChatId}:${activityTurnId}`)) {
                 setChatLogsById(currentChatId, logs => logs.map(log =>
-                  log.toolCallId === activity.id ? {
+                  log._liveCommitKey === `live_commit_${activityTurnId}` && log.toolCallId === activity.id ? {
                     ...log, ...trace, runId: log.runId, turnId: log.turnId,
+                    startTime: log.startTime ?? trace.startTime,
+                    timestamp: log.timestamp ?? trace.timestamp,
                     _liveCommitKey: log._liveCommitKey,
                   } : log,
                 ));
               }
               return;
             }
+            if (liveInternalTurnRef.current) return;
 
             const upsertActivity = (previous: any[]) => {
               const index = previous.findIndex(item =>
@@ -5053,13 +5441,10 @@ function DeepWorkUI() {
                   timestamp: previous[index].timestamp || trace.timestamp,
                 };
               }
-              // Keep enough of the current turn for the shared thought
-              // sequence; thinking updates reuse one id and do not grow this.
-              return next.slice(-12);
+              return next;
             };
 
-            liveCommandsRef.current = upsertActivity(liveCommandsRef.current);
-            setLiveCommands(previous => upsertActivity(previous));
+            publishLiveWork(upsertActivity(liveCommandsRef.current));
           },
           onInputTranscription: (text) => {
             if (!isCurrentSession()) return;
@@ -5089,14 +5474,23 @@ function DeepWorkUI() {
           onOutputTranscription: (text, metadata) => {
             if (!isCurrentSession()) return;
             liveInternalTurnRef.current = Boolean(metadata?.systemEvent || metadata?.internalEvent);
-            if (text.trim()) ensureLiveTurnId();
-            liveOutputTextRef.current = text;
-            setLiveOutputText(text);
-          },
-          onOutputPlaybackProgress: (spokenText) => {
-            if (!isCurrentSession()) return;
-            if (spokenText) ensureLiveTurnId();
-            setLiveSpokenText(spokenText);
+            if (text.trim()) {
+              ensureLiveTurnId();
+              speechStartedAt ||= Date.now();
+            }
+            const turnId = liveTurnIdRef.current;
+            if (metadata?.narration && turnId && !liveInternalTurnRef.current &&
+              !liveDelegatedTurnsRef.current.has(turnId) &&
+              (!liveRichResponseRef.current || liveCommandsRef.current.some(row => row.type === 'work_note' && row.isStreaming))) {
+              publishLiveWork(upsertLiveNarration(
+                liveCommandsRef.current, turnId, text, metadata.narration, speechStartedAt || Date.now(),
+              ));
+            }
+            if (!text || metadata?.narration === 'closed') speechStartedAt = 0;
+            // Audio playback can lag behind several completed tools. Only
+            // the current provider transcript owns the answer surface.
+            liveOutputTextRef.current = metadata?.narration ? '' : text;
+            setLiveOutputText(liveOutputTextRef.current);
           },
           onTurnComplete: (userText, modelText, metadata) => {
             if (!isCurrentSession()) return;
@@ -5105,7 +5499,13 @@ function DeepWorkUI() {
               return;
             }
             const richResponse = liveRichResponseRef.current;
-            commitLiveTurn(userText, richResponse || modelText, liveCommandsRef.current);
+            // Non-blocking tools may still be running when the provider
+            // explicitly finalizes the current utterance. Promote that one
+            // open note, retaining all previously completed speech.
+            const work = !richResponse && modelText.trim()
+              ? liveCommandsRef.current.filter(row => row.type !== 'work_note' || !row.isStreaming)
+              : liveCommandsRef.current;
+            commitLiveTurn(userText, richResponse || modelText, work);
             clearLiveTurn();
           },
           onAppControlAction: async (action, args, metadata) => {
@@ -5829,7 +6229,7 @@ function DeepWorkUI() {
               return {
                 success: true,
                 chatId: currentChatId,
-                answerId: `live-answer-${turnId}`,
+                answerId: liveAnswerId(turnId, liveCommandsRef.current),
                 format: 'markdown',
                 message: 'The written answer is displayed in the Live chat and will be saved with this turn. Speak a concise explanation; do not read the formatting aloud.',
               };
@@ -6144,7 +6544,6 @@ function DeepWorkUI() {
     setLiveState('idle');
     setLiveInputText('');
     setLiveOutputText('');
-    setLiveSpokenText('');
      setLiveActiveTool(null);
      liveMicMutedRef.current = false;
      liveSpeakerMutedRef.current = false;
@@ -6153,7 +6552,6 @@ function DeepWorkUI() {
      setLiveCameraEnabled(false);
     setLiveScreenShareEnabled(false);
     setLiveActivityLabel(null);
-    liveActiveActivityIdRef.current = null;
     setLiveCommands([]);
     setLiveMicVolume(0);
     setLiveModelVolume(0);
@@ -6310,11 +6708,14 @@ function DeepWorkUI() {
         isStreaming: true,
         runId: turnId,
         turnId,
+        startTime: liveTurnStartedAtRef.current,
+        timestamp: liveTurnStartedAtRef.current,
       });
     }
 
     if (liveCommands.length > 0) {
-      logs.push(...liveCommands.map(command => ({
+      const work = delegatedOwner ? liveCommands.filter(command => command.type !== 'work_note') : liveCommands;
+      logs.push(...work.map(command => ({
         ...command,
         chatId: liveChatId,
         ownerChatId: liveChatId,
@@ -6325,16 +6726,17 @@ function DeepWorkUI() {
     }
 
     const richResponse = liveRichResponse?.trim();
-    const visibleOutputText = richResponse || liveOutputText.trim() || liveSpokenText.trim();
+    const visibleOutputText = richResponse || liveOutputText.trim();
     if (visibleOutputText && !delegatedOwner) {
+      const answerId = liveAnswerId(turnId, liveCommands);
       logs.push({
-        id: `live-answer-${ turnId }`,
-        answerId: `live-answer-${ turnId }`,
+        id: answerId,
+        answerId,
         type: 'answer',
+        voiceTranscript: true,
         text: visibleOutputText,
         chatId: liveChatId,
         ownerChatId: liveChatId,
-        spokenText: richResponse ? '' : liveSpokenText,
         isLive: true,
         isLiveTyping: !richResponse,
         // The written content is ready, but the voice/tool turn still owns
@@ -6346,7 +6748,7 @@ function DeepWorkUI() {
     }
 
     return logs;
-  }, [activeChatId, liveChatId, liveState, liveInputText, liveOutputText, liveSpokenText, liveRichResponse, liveCommands]);
+  }, [activeChatId, liveChatId, liveState, liveInputText, liveOutputText, liveRichResponse, liveCommands]);
 
   useEffect(() => {
     setGreeting(getCatchyGreeting());
@@ -6386,10 +6788,10 @@ function DeepWorkUI() {
         const pendingRevision = pendingChatRestoreRevisionRef.current;
         let readConfirmed = false;
         try {
-          const endpoint = baseRevision > 0 ? `/api/chats?delta=1&knownRevision=${baseRevision}&summary=1` : '/api/chats?summary=1';
+          const endpoint = baseRevision > 0 ? `/api/chats?delta=1&knownRevision=${baseRevision}&summary=1&sidebar=1` : '/api/chats?summary=1&sidebar=1';
           const response = await requestJson(endpoint, {
             cache: 'no-store', signal: restoreController.signal,
-          }, 120_000);
+          }, 120_000, readChatBody);
           if (cancelled) return false;
           if (response.status === 204 && baseRevision > 0) {
             readConfirmed = true;
@@ -6428,25 +6830,39 @@ function DeepWorkUI() {
           }
           // A local write can finish after this read started. Its acknowledgement
           // owns the newer snapshot, including any chats it deleted.
-          if (baseRevision !== chatStoreRevisionRef.current && savedAt <= chatStoreRevisionRef.current) {
+          if (baseRevision !== chatStoreRevisionRef.current && (savedAt <= chatStoreRevisionRef.current || snapshot.chatIds !== undefined)) {
             restoreRetryAttempt = 0;
+            if (savedAt > chatStoreRevisionRef.current) {
+              pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, savedAt);
+            }
             return chatSnapshotReadyRef.current;
           }
 
           const localById = new Map(chatsRef.current.map(chat => [chat.id, chat]));
-          const staleHydratedIds = new Set<string>();
           const preparedStoredChats = normalizedChats.map(stored => {
-            if (!stored.summaryOnly || !hydratedChatIdsRef.current.has(stored.id)) return stored;
             const local = localById.get(stored.id);
-            if (!local || local.summaryOnly) return stored;
-            if (Number(stored.updatedAt || 0) > Number(local.updatedAt || 0)) {
-              staleHydratedIds.add(stored.id);
+            if (local && (local.rewindVersion || 0) > (stored.rewindVersion || 0)) return local;
+            if (local && local.rewindVersion !== stored.rewindVersion) {
+              backgroundChatUpdatesRef.current.delete(stored.id);
+              stopPolling(stored.id);
+              removeRunningChat(stored.id);
+              hydratedChatIdsRef.current.delete(stored.id);
+              if (lastLiveLogsSnapshotRef.current.chatId === stored.id) {
+                lastLiveLogsSnapshotRef.current = { chatId: null, turnId: null, commitKey: null, logs: [] };
+              }
             }
+            if (!stored.summaryOnly) return stored;
+            // A completed run can change the transcript without changing
+            // sidebar recency. An old detail response cannot satisfy this revision.
+            chatDetailRequestsRef.current.get(stored.id)?.controller.abort();
+            chatDetailRequestsRef.current.delete(stored.id);
+            const wasHydrated = hydratedChatIdsRef.current.delete(stored.id);
+            if (!wasHydrated || !local || local.summaryOnly ||
+                (activeChatIdRef.current !== stored.id && !visibleChatFeedsRef.current.has(stored.id))) return stored;
             const preserved = { ...stored, traceLogs: local.traceLogs };
             delete preserved.summaryOnly;
             return preserved;
           });
-          staleHydratedIds.forEach(id => hydratedChatIdsRef.current.delete(id));
 
           const firstRestore = !chatSnapshotReadyRef.current;
           const hasLocalChatsBeforeRestore = chatsRef.current.length > 0;
@@ -6461,6 +6877,7 @@ function DeepWorkUI() {
           });
           for (const id of removedIds) {
             persistedChatVersionsRef.current.delete(id);
+            persistedTracesRef.current.delete(id);
             chatDetailRequestsRef.current.get(id)?.controller.abort();
             chatDetailRequestsRef.current.delete(id);
             hydratedChatIdsRef.current.delete(id);
@@ -6468,9 +6885,7 @@ function DeepWorkUI() {
             stopPolling(id);
             removeRunningChat(id);
           }
-          for (const chat of restored) {
-            persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
-          }
+          for (const chat of restored) markChatPersisted(chat);
           storedChatIdsRef.current = storedIds;
           chatStoreRevisionRef.current = savedAt;
           chatSnapshotReadyRef.current = true;
@@ -6482,11 +6897,17 @@ function DeepWorkUI() {
           if (activeId && removedIds.has(activeId)) createNewChat();
           const restoredActive = restoredChats.find(chat => chat.id === activeChatIdRef.current);
           if (restoredActive) {
-            if (restoredActive !== previousActive && !restoredActive.summaryOnly) {
+            if (restoredActive.rewindVersion !== previousActive?.rewindVersion) {
+              setTraceLogs(restoredActive.summaryOnly ? [] : restoredActive.traceLogs);
+              setActiveSubAgentTab(null);
+            } else if (restoredActive !== previousActive && !restoredActive.summaryOnly) {
               setTraceLogs(mergeFeedTraceHistories(restoredActive.traceLogs, traceLogsRef.current, restoredActive.title));
             }
             reconcileActiveImportedChatRef.current?.();
             void hydrateChatHistory(restoredActive.id);
+          }
+          for (const id of visibleChatFeedsRef.current) {
+            if (id !== activeId && storedIds.has(id)) void hydrateChatHistory(id);
           }
           setChatHistoryStatus('ready');
           restoreRetryAttempt = 0;
@@ -6594,7 +7015,7 @@ function DeepWorkUI() {
       if (isAppVisible()) {
         liveChatLedger.replace(chatsRef.current);
         publishChatMetadata(chatsRef.current);
-        const visible = chatsRef.current.find(chat => chat.id === activeChatIdRef.current);
+        const visible = liveChatLedger.getChat(activeChatIdRef.current ?? '');
         if (visible) setTraceLogs(visible.traceLogs || []);
       }
       for (const catchUpPoll of catchUpPollersRef.current.values()) catchUpPoll();
@@ -6692,6 +7113,9 @@ function DeepWorkUI() {
     };
   });
   const canonicalizeClientTraceLogs = (logs: any[] = [], ownerChatId?: string) => {
+    // Only mark completed output arrays. Raw, filtered or edited arrays must
+    // run the full ownership and lifecycle reconciliation at least once.
+    if (ownerChatId && normalizedChatLogs.current.get(logs) === ownerChatId) return logs;
     const recoveredLogs = recoverMissingUserTurnBoundaries(
       normalizeBuilderUserActionLogs(normalizeSelfOwnedRuntimeLogs(
         stripAgentConnectionLogs(normalizeImportedTraces(logs).map(recoverRecordedEditTrace)),
@@ -6998,7 +7422,8 @@ function DeepWorkUI() {
         _feedBoundaryId: previous?._feedBoundaryId || log?._feedBoundaryId || undefined,
         _feedBoundaryOrder: previous?._feedBoundaryOrder ?? log?._feedBoundaryOrder,
         _feedEventOrder: previous?._feedEventOrder ?? log?._feedEventOrder,
-        text: text.length >= previousText.length ? log.text : previous.text,
+        text: previousSettled && incomingOpen ? previous.text
+          : isAnswerTextSnapshot(log) || text.length >= previousText.length ? log.text : previous.text,
         startTime: previous.startTime || previous.timestamp || log.startTime || log.timestamp,
         ...(previousOpen && !incomingOpen
           ? {
@@ -7025,7 +7450,9 @@ function DeepWorkUI() {
           : {}),
       };
     });
-    return orderFeedTimelineLogs(reconciledLogs);
+    const result = orderFeedTimelineLogs(reconciledLogs);
+    if (ownerChatId) normalizedChatLogs.current.set(result, ownerChatId);
+    return result;
   };
   const getConsoleOutputText = (log: any) => {
     const candidates = [log?.output, log?.content, log?.outputPreview];
@@ -7269,13 +7696,14 @@ function DeepWorkUI() {
     }
     return -1;
   };
-  const isDuplicateConsoleOutput = (logs: any[], trace: any) => {
+  const isDuplicateConsoleOutput = (logs: any[], trace: any, ownerTrace?: any) => {
     const traceText = getConsoleOutputText(trace);
     const traceStreamId = String(trace?.streamId || '');
     const traceTaskId = String(trace?.taskId || trace?.backgroundTaskId || '');
     const traceCommand = String(trace?.command || '').trim();
     return logs.some((log: any) =>
       log?.type === 'console_output' &&
+      (!ownerTrace || traceTurnOwnershipMatches(log, ownerTrace)) &&
       String(log.command || '').trim() === traceCommand &&
       (
         (traceStreamId && String(log.streamId || '') === traceStreamId) ||
@@ -7285,19 +7713,51 @@ function DeepWorkUI() {
       getConsoleOutputText(log) === traceText
     );
   };
-  const stripChatsForStorage = (chatList: ChatSession[]) =>
-    chatList.map(chat => (
-      chat.summaryOnly
-        ? { ...chat, traceLogs: [], summaryOnly: true }
-        : {
-            ...chat,
-            traceLogs: canonicalizeClientTraceLogs(
-              (chat.traceLogs || [])
-                .map(compactConsoleLogForStorage),
-              chat.id,
-            ),
-          }
-    ));
+  const stripChatForStorage = (chat: ChatSession, incremental = false) => {
+    const saved = storedChatIdsRef.current.has(chat.id) ? persistedTracesRef.current.get(chat.id)?.deref() : undefined;
+    if (chat.summaryOnly || (saved && saved === chat.traceLogs)) {
+      return { ...chat, traceLogs: [], summaryOnly: true };
+    }
+    const original = chat.traceLogs || [];
+    // The ledger is immutable. Only omit a prefix whose entries are the
+    // very same objects acknowledged for this chat. Include the whole first
+    // changed run so its tools and answers never arrive without their owner.
+    let start = 0;
+    if (incremental && saved && hydratedChatIdsRef.current.has(chat.id) &&
+        normalizedChatLogs.current.get(original) === chat.id) {
+      for (let index = 0; index < original.length; index++) {
+        const log = original[index];
+        if (log?.type === 'user_action' && log.runId && (!log.turnId || log.turnId === log.runId) &&
+            !log._queuedFollowUp && !log.importedFrom && !log.isLive && !log.subAgentId && !log.subAgentChatId &&
+            !log.isSubAgent && (!log.subAgent || log.subAgent === 'Main')) start = index;
+        if (log !== saved[index]) break;
+      }
+    }
+    let compacted: any[] | undefined;
+    for (let index = start; index < original.length; index++) {
+      if (original[index]?.type !== 'console_output') continue;
+      const entry = compactConsoleLogForStorage(original[index]);
+      if (entry === original[index]) continue;
+      compacted ??= original.slice(start);
+      compacted[index - start] = entry;
+    }
+    if (start) return { ...chat, traceLogs: compacted ?? original.slice(start) };
+    return { ...chat, traceLogs: canonicalizeClientTraceLogs(compacted ?? original, chat.id) };
+  };
+  // A Blob is replayable across retries and doesn't require one JS string
+  // containing all changed chats. Release serialized blocks as we go.
+  const chatRequestBody = async (payload: Record<string, unknown>, keepalive = false) => {
+    const parts: Blob[] = [];
+    let sliceStartedAt = performance.now();
+    for (const block of chatJsonBlocks(payload)) {
+      parts.push(new Blob([block]));
+      if (!keepalive && performance.now() - sliceStartedAt >= 6) {
+        await yieldToMainThread();
+        sliceStartedAt = performance.now();
+      }
+    }
+    return new Blob(parts, { type: 'application/json' });
+  };
   const persistChats = async (keepalive = false): Promise<boolean> => {
     if (!chatSnapshotReadyRef.current) {
       debouncedSaveToFolder();
@@ -7306,32 +7766,20 @@ function DeepWorkUI() {
     const writeChanges = async (): Promise<boolean | 'conflict'> => {
       const baseRevision = chatStoreRevisionRef.current;
       const chatList = chatsRef.current;
-      const chatIds = chatList.map(chat => chat.id);
-      const chatIdSet = new Set(chatIds);
-      const deletedChatIds = [...pendingChatDeletionIdsRef.current].filter(id => !chatIdSet.has(id));
       const changedChats = chatList.filter(chat => persistedChatVersionsRef.current.get(chat.id) !== chatPersistenceVersion(chat));
+      const deletedChatIds = [...pendingChatDeletionIdsRef.current].filter(id => liveChatLedger.indexOfChat(chatList, id) < 0);
       if (!changedChats.length && !deletedChatIds.length) return true;
-
-      const serializedChats: string[] = [];
-      let sliceStartedAt = performance.now();
-      for (const chat of changedChats) {
-        const { traceLogs: storedLogs, ...metadata } = stripChatsForStorage([chat])[0];
-        const serializedLogs: string[] = [];
-        for (const log of storedLogs) {
-          serializedLogs.push(JSON.stringify(log) ?? 'null');
-          if (!keepalive && performance.now() - sliceStartedAt >= 6) {
-            await yieldToMainThread();
-            sliceStartedAt = performance.now();
-          }
-        }
-        const serializedMetadata = JSON.stringify(metadata);
-        serializedChats.push(`${serializedMetadata.slice(0, -1)},"traceLogs":[${serializedLogs.join(',')}]}`);
-      }
+      const chatIds = chatList.map(chat => chat.id);
 
       const savedAt = Math.max(Date.now(), baseRevision + 1);
       const mutationId = crypto.randomUUID();
-      const body = `{"savedAt":${savedAt},"baseRevision":${baseRevision},"mutationId":${JSON.stringify(mutationId)},"chats":[${serializedChats.join(',')}],"chatIds":${JSON.stringify(chatIds)},"partial":true,"deletedChatIds":${JSON.stringify(deletedChatIds)}}`;
-      const keepRequestAlive = keepalive && new Blob([body]).size < 60_000;
+      function* updates() {
+        for (const chat of changedChats) yield stripChatForStorage(chat, true);
+      }
+      const body = await chatRequestBody({
+        savedAt, baseRevision, mutationId, chats: updates(), chatIds, partial: true, deletedChatIds,
+      }, keepalive);
+      const keepRequestAlive = keepalive && body.size < 60_000;
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const response = await requestJson('/api/chats', {
           method: 'PUT',
@@ -7345,11 +7793,13 @@ function DeepWorkUI() {
           if (chatStoreRevisionRef.current === baseRevision || chatStoreRevisionRef.current === durableSavedAt) {
             chatStoreRevisionRef.current = durableSavedAt;
             for (const chat of changedChats) {
-              persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
+              if (!chat.summaryOnly && !storedChatIdsRef.current.has(chat.id)) hydratedChatIdsRef.current.add(chat.id);
+              markChatPersisted(chat);
               storedChatIdsRef.current.add(chat.id);
             }
             for (const id of deletedChatIds) {
               persistedChatVersionsRef.current.delete(id);
+              persistedTracesRef.current.delete(id);
               storedChatIdsRef.current.delete(id);
             }
           }
@@ -7394,6 +7844,7 @@ function DeepWorkUI() {
       }
       pendingDurableSnapshotWrite.current = false;
       flushBackgroundChatUpdates();
+      flushComposerStatesPersist();
       void persistChats(true);
       void flushAppStorage();
       void flushScheduledTaskWrites();
@@ -7403,6 +7854,7 @@ function DeepWorkUI() {
     return () => {
       window.removeEventListener('pagehide', flushChatSnapshot);
       window.removeEventListener('beforeunload', flushChatSnapshot);
+      flushComposerStatesPersist();
     };
   }, []);
 
@@ -7585,24 +8037,27 @@ function DeepWorkUI() {
 
   const removeRunningChat = (chatId: string) => {
     // Mark as stopping so reconcileDetachedPollers won't re-add during the cleanup race window
-    stoppingChatsRef.current.add(chatId);
-    setTimeout(() => stoppingChatsRef.current.delete(chatId), 4000);
-    const currentRunningChats = new Set(runningChatsRef.current);
-    currentRunningChats.delete(chatId);
-    runningChatsRef.current = currentRunningChats;
+    window.clearTimeout(stoppingChatsRef.current.get(chatId));
+    stoppingChatsRef.current.set(chatId, window.setTimeout(() => stoppingChatsRef.current.delete(chatId), 4000));
+    if (runningChatsRef.current.has(chatId)) {
+      const currentRunningChats = new Set(runningChatsRef.current);
+      currentRunningChats.delete(chatId);
+      runningChatsRef.current = currentRunningChats;
+    }
     setRunningChats(prev => {
       if (!prev.has(chatId)) return prev;
       const next = new Set(prev);
       next.delete(chatId);
       return next;
     });
-    setPendingSteering(previous => previous.filter(message => message.chatId !== chatId));
+    setPendingSteering(previous => previous.some(message => message.chatId === chatId)
+      ? previous.filter(message => message.chatId !== chatId) : previous);
   };
 
   const setChatLogsById = (
     chatId: string,
     nextLogsOrUpdater: any[] | ((prev: any[]) => any[]),
-    options: { touchUpdatedAt?: boolean } = {}
+    options: { touchUpdatedAt?: boolean; recoveredKey?: string } = {}
   ) => {
     queueBackgroundChatUpdate(
       chatId,
@@ -7615,8 +8070,11 @@ function DeepWorkUI() {
         // re-canonicalizing an unchanged long transcript allocates every row,
         // wakes React, and can make ten concurrent chats feel like constant
         // foreground work even though their long polls were empty.
-        if (candidateLogs === previousLogs) return previousLogs;
-        return canonicalizeClientTraceLogs(candidateLogs, chatId);
+        const installed = candidateLogs === previousLogs ? previousLogs : canonicalizeClientTraceLogs(candidateLogs, chatId);
+        // Only acknowledge an applied snapshot. Weak keys also invalidate
+        // automatically when history is restored, edited or replaced.
+        if (options.recoveredKey) recoveredTerminalLogs.current.set(installed, options.recoveredKey);
+        return installed;
       },
       options.touchUpdatedAt === true,
     );
@@ -7638,7 +8096,12 @@ function DeepWorkUI() {
     const pending = chatDetailRequestsRef.current.get(chatId);
     if (pending) return pending.promise;
     const currentChat = chatsRef.current.find(chat => chat.id === chatId);
-    if (!currentChat || hydratedChatIdsRef.current.has(chatId) || pendingChatDeletionIdsRef.current.has(chatId) || (
+    if (hydratedChatIdsRef.current.has(chatId)) {
+      hydratedChatIdsRef.current.delete(chatId);
+      hydratedChatIdsRef.current.add(chatId);
+      return Promise.resolve();
+    }
+    if (!currentChat || pendingChatDeletionIdsRef.current.has(chatId) || (
       !storedChatIdsRef.current.has(chatId) && !persistedChatVersionsRef.current.has(chatId)
     )) return Promise.resolve();
 
@@ -7655,7 +8118,7 @@ function DeepWorkUI() {
       try {
         const response = await requestJson(`/api/chats?id=${ encodeURIComponent(chatId) }`, {
           cache: 'no-store', signal: controller.signal,
-        });
+        }, 120_000, readChatBody);
         if (!response.ok) throw new Error(`Chat load HTTP ${response.status}`);
         const payload = await response.json();
         if (controller.signal.aborted) return;
@@ -7668,49 +8131,55 @@ function DeepWorkUI() {
         if (durableChat?.id !== chatId || !Array.isArray(durableChat.traceLogs)) {
           throw new Error('Chat detail returned an invalid conversation');
         }
+        if ((currentChat.rewindVersion || 0) > (durableChat.rewindVersion || 0)) return;
 
         const wasDirty = persistedChatVersionsRef.current.get(chatId) !== chatPersistenceVersion(currentChat);
-        const visibleRevision: ChatSession = activeChatIdRef.current === chatId
-          ? {
-              ...currentChat,
-              traceLogs: traceLogsRef.current,
-              updatedAt: Math.max(
-                Number(currentChat.updatedAt || 0),
-                Number(durableChat.updatedAt || 0),
-              ),
-              // Polling may have populated the visible feed while the summary
-              // was hydrating. Preserve those actions in the full-history merge.
-              summaryOnly: Boolean(currentChat.summaryOnly && traceLogsRef.current.length === 0),
-            }
-          : currentChat.summaryOnly ? { ...currentChat, traceLogs: [] } : currentChat;
-        const hydratedChat = mergeConcurrentChatRevisions(durableChat, visibleRevision);
+        // A clean previously loaded transcript is a cache, not another edit.
+        // Merge only actual local work, never the sidebar's shortened excerpts.
+        const visibleLogs = activeChatIdRef.current === chatId ? traceLogsRef.current : [];
+        const hasVisibleEdits = currentChat.rewindVersion === durableChat.rewindVersion &&
+          visibleLogs.length > 0 && visibleLogs !== currentChat.traceLogs &&
+          chatHasLogsMissingFromDurable(durableChat, { ...currentChat, traceLogs: visibleLogs });
+        let hydratedChat = wasDirty ? mergeConcurrentChatRevisions(durableChat, currentChat) : durableChat;
+        if (hasVisibleEdits) {
+          hydratedChat = mergeConcurrentChatRevisions(hydratedChat, { ...currentChat, traceLogs: visibleLogs, summaryOnly: false });
+        }
         if (workspaceSelectionsRef.current.has(chatId)) hydratedChat.workspacePath = workspaceSelectionsRef.current.get(chatId)!;
-        let finalChat: ChatSession | undefined;
-        setChats(currentChats => currentChats.map(item => {
-          if (item.id !== chatId) return item;
-          const merged = mergeConcurrentChatRevisions(hydratedChat, item);
-          finalChat = enforceChatTraceOwnership({
-            ...merged,
-            ...(workspaceSelectionsRef.current.has(chatId) ? { workspacePath: workspaceSelectionsRef.current.get(chatId)! } : {}),
-            traceLogs: canonicalizeClientTraceLogs(merged.traceLogs || [], chatId),
-          });
-          delete finalChat.summaryOnly;
-          return finalChat;
-        }));
+        const finalChat = {
+          ...hydratedChat,
+          traceLogs: canonicalizeClientTraceLogs(hydratedChat.traceLogs, chatId),
+        };
+        delete finalChat.summaryOnly;
+        const clean = !wasDirty && !hasVisibleEdits && !payload.recovered;
+        if (clean && currentChat.summaryOnly) cleanChatPreviewsRef.current.set(finalChat, currentChat);
+        const hydrated = hydratedChatIdsRef.current;
+        hydrated.add(chatId);
+        const evicted = new Map<string, ChatSession>();
+        if (hydrated.size > CLEAN_CHAT_CACHE_LIMIT) {
+          for (const id of hydrated) {
+            if (hydrated.size <= CLEAN_CHAT_CACHE_LIMIT) break;
+            if (id === chatId || id === activeChatIdRef.current || id === workspaceControls.sideChatId ||
+                visibleChatFeedsRef.current.has(id) || runningChatsRef.current.has(id) || activePollersRef.current.has(id) ||
+                backgroundChatUpdatesRef.current.has(id) || chatDetailRequestsRef.current.has(id) ||
+                pendingChatDeletionIdsRef.current.has(id)) continue;
+            const item = chatsRef.current[liveChatLedger.indexOfChat(chatsRef.current, id)];
+            const preview = item && cleanChatPreviewsRef.current.get(item);
+            if (!preview || persistedChatVersionsRef.current.get(id) !== chatPersistenceVersion(item)) continue;
+            hydrated.delete(id);
+            markChatPersisted(preview);
+            evicted.set(id, preview);
+          }
+        }
+        setChats(currentChats => currentChats.map(item => item.id === chatId ? finalChat : evicted.get(item.id) ?? item));
 
         if (activeChatIdRef.current === chatId) {
-          setTraceLogs(finalChat?.traceLogs ?? canonicalizeClientTraceLogs(hydratedChat.traceLogs || [], chatId));
+          setTraceLogs(finalChat.traceLogs);
           setActiveWorkspacePath(hydratedChat.workspacePath || null);
-          reconcileImportedChatComposer(finalChat || hydratedChat);
+          reconcileImportedChatComposer(finalChat);
         }
-        hydratedChatIdsRef.current.add(chatId);
         updateStatus('ready');
-        const transcriptChanged = Boolean(durableChat.importOrigin) ||
-          wasDirty ||
-          visibleRevision.traceLogs.length > 0 ||
-          hydratedChat.traceLogs.length !== durableChat.traceLogs.length;
-        if (!transcriptChanged && finalChat) {
-          persistedChatVersionsRef.current.set(chatId, chatPersistenceVersion(finalChat));
+        if (clean) {
+          markChatPersisted(finalChat);
         } else {
           // Persist exact recovered turns without blocking startup or other
           // conversations on their context stores.
@@ -7719,7 +8188,7 @@ function DeepWorkUI() {
       } catch {
         if (controller.signal.aborted) return;
         const currentChat = chatsRef.current.find(chat => chat.id === chatId);
-        updateStatus(currentChat && !currentChat.traceLogs.length ? 'unavailable' : 'ready');
+        updateStatus(currentChat && (currentChat.summaryOnly || !currentChat.traceLogs.length) ? 'unavailable' : 'ready');
       } finally {
         if (chatDetailRequestsRef.current.get(chatId)?.controller === controller) {
           chatDetailRequestsRef.current.delete(chatId);
@@ -7885,20 +8354,8 @@ function DeepWorkUI() {
     let chat = chatsRef.current.find(c => c.id === id);
     if (chat) chat = enforceChatTraceOwnership(chat);
 
-    const queuedUpdates = backgroundChatUpdatesRef.current.get(id);
-    if (chat && queuedUpdates?.length) {
-      let latestLogs = chat.traceLogs || [];
-      let touchUpdatedAt = false;
-      for (const update of queuedUpdates) {
-        latestLogs = update.apply(latestLogs);
-        touchUpdatedAt ||= update.touchUpdatedAt;
-      }
-      chat = { ...chat, traceLogs: latestLogs, ...(touchUpdatedAt ? { updatedAt: Date.now() } : {}) };
-      backgroundChatUpdatesRef.current.delete(id);
-      setChats(current => {
-        const updated = current.map(item => item.id === id ? chat! : item);
-        return touchUpdatedAt ? sortChats(updated) : updated;
-      });
+    if (chat && backgroundChatUpdatesRef.current.has(id)) {
+      chat = flushBackgroundChatUpdates(id).find(item => item.id === id);
     }
 
     if (chat) {
@@ -7914,10 +8371,10 @@ function DeepWorkUI() {
       // past the first tools, so replay that run when opening its summary.
       setTraceLogs(chat.summaryOnly ? [] : canonicalizeClientTraceLogs(chat.traceLogs || [], id));
       void hydrateChatHistory(id);
-      if (attached && chat.summaryOnly) {
+      if (attached && !hydratedChatIdsRef.current.has(id) && storedChatIdsRef.current.has(id)) {
         const generation = pollGenerationRef.current.get(id);
         const runId = pollRunIdRef.current.get(id);
-        void fetchAgentPoll(id, -1, 8000, undefined, runId, true).then(snapshot => {
+        void fetchAgentPoll(id, -1, 8000, undefined, runId, 'direct').then(snapshot => {
           if (activeChatIdRef.current !== id || pollGenerationRef.current.get(id) !== generation ||
               (runId && snapshot.runId !== runId) || stoppingChatsRef.current.has(id)) return;
           setChatLogsById(id, logs => mergeAgentPollSnapshot(logs, snapshot, id));
@@ -7925,8 +8382,11 @@ function DeepWorkUI() {
       } else if (attached) {
         catchUpPollersRef.current.get(id)?.();
       }
-      const workspacePath = workspaceSelectionsRef.current.has(id)
-        ? workspaceSelectionsRef.current.get(id)! : chat.workspacePath || null;
+      const isBuilderChat = id.startsWith('agent_builder_');
+      const workspacePath = isBuilderChat
+        ? null
+        : workspaceSelectionsRef.current.has(id)
+          ? workspaceSelectionsRef.current.get(id)! : chat.workspacePath || null;
       setActiveWorkspacePath(workspacePath);
       const scopedChat = { ...chat, workspacePath };
       if (!sidebarFocusGroupRef.current && !id.startsWith('agent_builder_') && !chatMatchesScope(scopedChat, sidebarChatScopeRef.current)) {
@@ -7963,11 +8423,11 @@ function DeepWorkUI() {
         const observedPollGeneration = pollGenerationRef.current.get(id) || 0;
         // Opening a remotely started chat needs a fresh snapshot, independent
         // of any older multiplexed subscription for this chat.
-        fetchAgentPoll(id, -1, 5000, undefined, undefined, true)
+        fetchAgentPoll(id, -1, 5000, undefined, undefined, 'direct')
           .then(data => {
             const currentChat = chatsRef.current.find(candidate => candidate.id === id);
             if (!currentChat || !canRecoverAgentPoll(id, observedPollGeneration)) return;
-            reconcileServerQueuedFollowUps(id, data.queuedFollowUps, data.queueRevision);
+            reconcileServerQueuedFollowUps(id, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
 
             if (data.status === 'running') {
               // Agent is running! Merge server traces into the current turn.
@@ -8039,13 +8499,13 @@ function DeepWorkUI() {
       }
       const source = flushBackgroundChatUpdates(id).find(chat => chat.id === id);
       if (!source) throw new Error('This chat is no longer available. Refresh the chat list and try again.');
-      const snapshot = stripChatsForStorage([source])[0];
+      const snapshot = stripChatForStorage(source);
       // Save only this conversation, merged atomically with its durable
       // version. Unrelated imports/saves must not reject the menu action.
       const response = await requestJson('/api/chats', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, id, chat: snapshot, requestId }),
-      }, 120_000);
+        body: await chatRequestBody({ action, id, chat: snapshot, requestId }),
+      }, 120_000, readChatBody);
       const result = await response.json().catch(() => null);
       if (!response.ok || !result?.chat?.id) throw new Error(result?.error || 'Could not save this chat. Please try again.');
       const savedSource = action === 'copy' ? result.source : result.chat;
@@ -8080,6 +8540,83 @@ function DeepWorkUI() {
     setChats(current => sortChats([result.chat, ...current.filter(chat => chat.id !== result.chat.id)]));
     copyChatRequestIdsRef.current.delete(id);
     openTaskChat(result.chat.id);
+  });
+
+  const [isForkingChat, setIsForkingChat] = useState(false);
+  const forkChatInFlightRef = useRef(false);
+  const forkChat = useEventCallback(async (
+    id: string,
+    target: { mode: 'through-answer' | 'before-message'; key: string },
+    prefill?: { prompt?: string; pins?: PinnedItem[] },
+  ) => {
+    if (forkChatInFlightRef.current || !id || !target.key) return null;
+    forkChatInFlightRef.current = true;
+    setIsForkingChat(true);
+    try {
+      if (!chatSnapshotReadyRef.current && !await requestChatRestoreRef.current?.(true)) {
+        throw new Error('Chat history is still loading. Please try again when it reconnects.');
+      }
+      if (!persistedChatVersionsRef.current.has(id)) {
+        flushBackgroundChatUpdates(id);
+        let saved = await persistChats();
+        if (!saved) {
+          flushBackgroundChatUpdates(id);
+          saved = await persistChats();
+        }
+        if (!saved) throw new Error('Could not save this chat before forking. Try again when it reconnects.');
+      }
+      const source = flushBackgroundChatUpdates(id).find(chat => chat.id === id);
+      if (!source) throw new Error('This chat is no longer available. Refresh the chat list and try again.');
+      const snapshot = stripChatForStorage(source);
+      const requestId = crypto.randomUUID();
+      const response = await requestJson('/api/chats', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: await chatRequestBody({
+          action: 'fork',
+          id,
+          mode: target.mode,
+          targetKey: target.key,
+          chat: snapshot,
+          requestId,
+        }),
+      }, 120_000, readChatBody);
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result?.chat?.id) throw new Error(result?.error || 'Could not fork this chat.');
+      const savedSource = result.source;
+      if (savedSource?.id === id) {
+        storedChatIdsRef.current.add(id);
+        setChats(current => current.map(chat => chat.id === id ? mergeConcurrentChatRevisions(savedSource, chat) : chat));
+      }
+      const savedAt = Number(result.savedAt || 0);
+      if (Number.isFinite(savedAt) && savedAt > 0) {
+        if (savedAt > chatStoreRevisionRef.current) {
+          pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, savedAt);
+          window.setTimeout(() => { void requestChatRestoreRef.current?.(); }, 0);
+        }
+        notifyDurableChatSync(savedAt);
+      }
+      const forked = enforceChatTraceOwnership({
+        ...result.chat,
+        traceLogs: canonicalizeClientTraceLogs(result.chat.traceLogs || [], result.chat.id),
+      });
+      storedChatIdsRef.current.add(forked.id);
+      hydratedChatIdsRef.current.add(forked.id);
+      setChats(current => sortChats([forked, ...current.filter(chat => chat.id !== forked.id)]));
+      if (prefill?.prompt || prefill?.pins?.length) {
+        const key = composerStateKey(forked.id, 'main');
+        updateComposerStateAtKey(key, state => ({
+          ...state,
+          inputValue: prefill.prompt ?? state.inputValue,
+          pinnedItems: prefill.pins?.length ? prefill.pins : state.pinnedItems,
+        }));
+        flushComposerStatesPersist();
+      }
+      openTaskChat(forked.id);
+      return forked;
+    } finally {
+      forkChatInFlightRef.current = false;
+      setIsForkingChat(false);
+    }
   });
 
   const openChatWindow = useEventCallback(async (id: string) => {
@@ -8363,6 +8900,7 @@ function DeepWorkUI() {
       chatDetailRequestsRef.current.get(id)?.controller.abort();
       chatDetailRequestsRef.current.delete(id);
       hydratedChatIdsRef.current.delete(id);
+      persistedTracesRef.current.delete(id);
       storedChatIdsRef.current.delete(id);
     }
     setChatDetailStatuses(previous => {
@@ -8435,7 +8973,8 @@ function DeepWorkUI() {
     setComposerStates(previous => {
       const next = { ...previous };
       idsToDelete.forEach(chatId => delete next[chatId]);
-      appStorage.setItem('eterx_chat_composer_states', JSON.stringify(next));
+      composerStatesRef.current = next;
+      scheduleComposerStatesPersist();
       return next;
     });
     try {
@@ -8542,18 +9081,21 @@ function DeepWorkUI() {
   }, [rememberWorkspaceCommit]);
 
   const scrollButtonIdleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const feedKey = JSON.stringify([activeChatId, activeSubAgentTab]);
+  const feedKey = JSON.stringify([activeChatId, activeSubAgentTab, activeWorkspaceChat?.rewindVersion]);
   const getInitialFeedScrollPosition = useCallback(
     () => chatScrollPositionsRef.current.get(feedKey) ?? (activeSubAgentTab ? 0 : 'bottom'),
     [feedKey, activeSubAgentTab],
   );
   const handleFeedScroll = useCallback((container: HTMLDivElement) => {
     const { scrollTop, scrollHeight, clientHeight } = container;
-    const previousTop = chatScrollPositionsRef.current.get(feedKey) ?? scrollTop;
-    chatScrollPositionsRef.current.set(feedKey, scrollTop);
-    const next = scrollHeight - scrollTop - clientHeight > 100;
+    const previous = chatScrollPositionsRef.current.get(feedKey);
+    const previousTop = previous === 'bottom' ? scrollHeight - clientHeight : previous ?? scrollTop;
+    const distance = scrollHeight - scrollTop - clientHeight;
+    // A pixel offset at the tail goes stale when a chat reopens at a different width.
+    chatScrollPositionsRef.current.set(feedKey, distance <= 1 ? 'bottom' : scrollTop);
+    const next = distance > 100;
     if (scrollButtonIdleRef.current) clearTimeout(scrollButtonIdleRef.current);
-    if (scrollTop < previousTop - 1) {
+    if (scrollTop < previousTop - 1 && distance > 100) {
       setShowScrollBottom(false);
       scrollButtonIdleRef.current = setTimeout(() => {
         scrollButtonIdleRef.current = null;
@@ -8616,7 +9158,7 @@ function DeepWorkUI() {
     timeoutMs = 8000,
     externalSignal?: AbortSignal,
     requestedRunId?: string,
-    direct = false,
+    mode: 'snapshot' | 'direct' | 'live' = 'snapshot',
   ) => {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -8631,13 +9173,13 @@ function DeepWorkUI() {
       // These are logical subscriptions. The transport multiplexes them over
       // at most two HTTP streams, leaving browser slots free for Send/Stop.
       releasePollSlot = await pollingGateRef.current!.acquire(controller.signal);
-      const payload = direct ? await (async () => {
+      const payload = mode === 'direct' ? await (async () => {
         const query = new URLSearchParams({ chatId, after: String(after), wait: '0' });
         if (requestedRunId) query.set('runId', requestedRunId);
         const response = await fetch(`/api/agent/poll?${query}`, { cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error(`Poll HTTP ${response.status}`);
         return response.json();
-      })() : await fetchBatchedAgentPoll({ chatId, after, runId: requestedRunId }, controller.signal);
+      })() : await fetchBatchedAgentPoll({ chatId, after, runId: requestedRunId, snapshotOnly: mode === 'snapshot' }, controller.signal);
       if (
         !payload ||
         typeof payload !== 'object' ||
@@ -8647,6 +9189,7 @@ function DeepWorkUI() {
       ) {
         throw new Error('Poll returned an invalid trace payload.');
       }
+      if (payload.deviceNotice && !controller.signal.aborted) revealAgentDevice(chatId, payload.deviceNotice);
       return {
         ...payload,
         status: payload.status as 'idle' | 'running' | 'completed' | 'failed' | 'stopped',
@@ -9209,7 +9752,7 @@ function DeepWorkUI() {
             ...logs[answerIdx],
             ...processedLog,
             _feedPresentationId: logs[answerIdx]._feedPresentationId || processedLog._feedPresentationId,
-            text: mergeStreamingText(logs[answerIdx].text, trace.text, trace.isDelta === true),
+            text: mergeAnswerText(logs[answerIdx].text, trace),
             _traceIdx: logs[answerIdx]._traceIdx ?? trace._traceIdx,
             _pollIdx: trace._pollIdx ?? trace._traceIdx ?? logs[answerIdx]._pollIdx ?? logs[answerIdx]._traceIdx,
             isLive: incomingIsStreaming ? processedLog.isLive : false,
@@ -9311,10 +9854,7 @@ function DeepWorkUI() {
             endTime: traceAt,
             timestamp: traceAt,
           };
-        } else if (!isDuplicateConsoleOutput(
-          logs.filter(log => traceTurnOwnershipMatches(log, processedLog)),
-          trace,
-        )) {
+        } else if (!isDuplicateConsoleOutput(logs, trace, processedLog)) {
           logs.push(processedLog);
         }
       } else if (trace.type === 'done') {
@@ -9695,9 +10235,7 @@ function DeepWorkUI() {
         // cannot remain truncated or appear to change after reconnect.
         mergedLogs[answerIndex] = {
           ...previousAnswer,
-          text: isSettledAnswerTrace(previousAnswer)
-            ? mergeVisibleNarrativeText(previousAnswer.text, data.finalAnswer)
-            : mergeStreamingText(previousAnswer.text, data.finalAnswer),
+          text: String(data.finalAnswer),
           isLive: false,
           isStreaming: false,
           isLiveTyping: false,
@@ -9814,27 +10352,30 @@ function DeepWorkUI() {
   const flushBackgroundChatUpdates = (onlyChatId?: string): ChatSession[] => {
     if (!onlyChatId) backgroundFlushPendingRef.current = false;
     if (backgroundChatUpdatesRef.current.size === 0) return chatsRef.current;
-    const pending = new Map<string, Array<{
-      apply: (logs: any[]) => any[];
-      touchUpdatedAt: boolean;
-    }>>();
+    let pending = backgroundChatUpdatesRef.current;
     if (onlyChatId) {
-      const updates = backgroundChatUpdatesRef.current.get(onlyChatId);
+      const updates = pending.get(onlyChatId);
       if (!updates?.length) return chatsRef.current;
-      pending.set(onlyChatId, updates);
-      backgroundChatUpdatesRef.current.delete(onlyChatId);
-    } else {
-      backgroundChatUpdatesRef.current.forEach((updates, chatId) => pending.set(chatId, updates));
-      backgroundChatUpdatesRef.current.clear();
+      if (pending.size > 1) {
+        pending.delete(onlyChatId);
+        pending = new Map([[onlyChatId, updates]]);
+      }
     }
+    // Detach before applying updates so a nested enqueue gets its own batch.
+    if (pending === backgroundChatUpdatesRef.current) backgroundChatUpdatesRef.current = new Map();
     const currentChats = chatsRef.current;
-    let changed = false;
+    let updated: ChatSession[] | undefined;
     let shouldSort = false;
+    let summaryChanged = false;
     let visibleChatLogs: any[] | null = null;
-    const updated = currentChats.map(chat => {
-      const updaters = pending.get(chat.id);
-      if (!updaters?.length) return chat;
-      let logs = chat.traceLogs || [];
+    for (const [chatId, updaters] of pending) {
+      const index = liveChatLedger.indexOfChat(currentChats, chatId);
+      if (index < 0 || !updaters.length) continue;
+      const chat = currentChats[index];
+      // Sidebar traces are excerpts. Start a live batch separately so that
+      // storage can merge real events with the durable conversation without
+      // dropping them as a metadata-only save or persisting truncated text.
+      let logs = chat.summaryOnly ? [] : chat.traceLogs || [];
       const previousLogs = logs;
       let touchUpdatedAt = false;
       for (const update of updaters) {
@@ -9852,19 +10393,26 @@ function DeepWorkUI() {
           break;
         }
       }
-      if (logs === previousLogs && !touchUpdatedAt) return chat;
-      changed = true;
+      if ((logs === previousLogs || (chat.summaryOnly && logs.length === 0)) && !touchUpdatedAt) continue;
+      if (logs !== previousLogs) wakeSteeringRecoveryRef.current?.(chatId);
+      updated ??= currentChats.slice();
       shouldSort ||= touchUpdatedAt;
-      if (activeChatIdRef.current === chat.id) visibleChatLogs = logs;
-      return { ...chat, traceLogs: logs, ...(touchUpdatedAt ? { updatedAt: Date.now() } : {}) };
-    });
-    if (changed) {
+      const committed = { ...chat, ...(touchUpdatedAt ? { updatedAt: Date.now() } : {}) };
+      if (!chat.summaryOnly || logs.length) {
+        summaryChanged ||= Boolean(chat.summaryOnly);
+        committed.traceLogs = logs;
+        delete committed.summaryOnly;
+        if (activeChatIdRef.current === chat.id) visibleChatLogs = logs;
+      }
+      updated[index] = committed;
+    }
+    if (updated) {
       const committed = shouldSort ? sortChats(updated) : updated;
       // Advance authoritative state synchronously. The selected feed must
       // publish at normal priority: repeated background chat updates can
       // otherwise keep interrupting its transition and leave it visibly stale.
       chatsRef.current = committed;
-      liveChatLedger.replace(committed);
+      liveChatLedger.replace(committed, shouldSort ? undefined : currentChats);
       // The selected ledger remains current synchronously. Paint the newest
       // cumulative snapshot once per frame instead of once per network chunk.
       if (visibleChatLogs && activeChatIdRef.current) {
@@ -9884,7 +10432,7 @@ function DeepWorkUI() {
       // Side feeds and open search subscribe directly to the live ledger.
       // Ordinary token updates do not change any shell metadata, so they must
       // not rerender the whole page or the apps mounted alongside the chat.
-      if (shouldSort) publishChatMetadata(committed);
+      if (shouldSort || summaryChanged) publishChatMetadata(committed);
       debouncedSaveToFolder();
       return committed;
     }
@@ -9922,7 +10470,7 @@ function DeepWorkUI() {
           const snapshot = await fetchAgentPoll(chatId, -1, 5000);
           flushBackgroundChatUpdates(chatId);
           setChatLogsById(chatId, previous => mergeAgentPollSnapshot(previous, snapshot, chatId));
-          reconcileServerQueuedFollowUps(chatId, snapshot.queuedFollowUps, snapshot.queueRevision);
+          reconcileServerQueuedFollowUps(chatId, snapshot.queuedFollowUps, snapshot.queueRevision, snapshot.queueHeld, snapshot.queueHeldReason);
           if (isTerminalAgentStatus(snapshot.status)) {
             stopPolling(chatId);
             removeRunningChat(chatId);
@@ -10049,6 +10597,7 @@ function DeepWorkUI() {
     } else {
       pollRunIdRef.current.delete(chatId);
     }
+    window.clearTimeout(stoppingChatsRef.current.get(chatId));
     stoppingChatsRef.current.delete(chatId);
     activePollersRef.current.add(chatId);
 
@@ -10185,16 +10734,17 @@ function DeepWorkUI() {
           const cursor = pollCursorsRef.current.get(chatId) ?? -1;
           lastRequestedCursor = cursor;
           const requestedRunId = String(pollRunIdRef.current.get(chatId) || '').trim();
-          let data = await fetchAgentPoll(chatId, cursor, 7000, requestController.signal, requestedRunId || undefined);
+          let data = await fetchAgentPoll(chatId, cursor, 7000, requestController.signal, requestedRunId || undefined, 'live');
           if (data.status === 'idle' && Date.now() - pendingStartAt >= 120_000) {
             // Confirm a missing run outside the shared stream before failing
             // it. A stale subscription is not evidence that startup failed.
-            data = await fetchAgentPoll(chatId, -1, 7000, requestController.signal, requestedRunId || undefined, true);
+            data = await fetchAgentPoll(chatId, -1, 7000, requestController.signal, requestedRunId || undefined, 'direct');
           }
 
           // The request may have been replaced while awaiting the response.
           if (!ownsPollGeneration()) return;
-          reconcileServerQueuedFollowUps(chatId, data.queuedFollowUps, data.queueRevision);
+          reconcileServerQueuedFollowUps(chatId, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
+          updateExecutionPhase(chatId, data);
 
           // Reset error backoff on successful fetch
           errorBackoff = 0;
@@ -10768,7 +11318,7 @@ function DeepWorkUI() {
                       ...logs[answerIdx],
                       ...timedTrace,
                       _feedPresentationId: logs[answerIdx]._feedPresentationId || timedTrace._feedPresentationId,
-                      text: mergeStreamingText(logs[answerIdx].text, trace.text, trace.isDelta === true),
+                      text: mergeAnswerText(logs[answerIdx].text, trace),
                       _traceIdx: logs[answerIdx]._traceIdx ?? trace._traceIdx,
                       _pollIdx: trace._pollIdx ?? trace._traceIdx ?? logs[answerIdx]._pollIdx ?? logs[answerIdx]._traceIdx,
                       isLive: incomingIsStreaming ? timedTrace.isLive : false,
@@ -10872,10 +11422,7 @@ function DeepWorkUI() {
                       endTime: traceAt,
                       timestamp: traceAt,
                     };
-                  } else if (!isDuplicateConsoleOutput(
-                    logs.filter(log => traceTurnOwnershipMatches(log, timedTrace)),
-                    trace,
-                  )) {
+                  } else if (!isDuplicateConsoleOutput(logs, trace, timedTrace)) {
                     logs.push(timedTrace);
                   }
                 } else if (trace.type === 'done' || trace.type === 'error') {
@@ -11283,7 +11830,12 @@ function DeepWorkUI() {
             if (response.ok) {
               const snapshot = await response.json();
               for (const agent of snapshot.agents || []) {
-                if (chatsRef.current.some(chat => chat.id === agent.chatId)) ids.add(agent.chatId);
+                if (ids.has(agent.chatId)) continue;
+                const chat = liveChatLedger.getChat(agent.chatId);
+                if (!chat) continue;
+                const key = settledPollKey(chat.id, agent);
+                if (key && recoveredTerminalLogs.current.get(chat.traceLogs) === key) continue;
+                ids.add(chat.id);
               }
             }
           } catch { /* The regular per-chat recovery remains available offline. */ }
@@ -11305,11 +11857,13 @@ function DeepWorkUI() {
               !canRecoverAgentPoll(chatId, observedPollGeneration) ||
               stoppingChatsRef.current.has(chatId)
             ) return;
-            reconcileServerQueuedFollowUps(chatId, data.queuedFollowUps, data.queueRevision);
+            reconcileServerQueuedFollowUps(chatId, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
+            updateExecutionPhase(chatId, data);
 
             if ((data.traces && data.traces.length > 0) || isTerminalAgentStatus(data.status)) {
-              setChatLogsById(chatId, previousLogs => mergeAgentPollSnapshot(previousLogs, data, chatId));
-              debouncedSaveToFolder();
+              setChatLogsById(chatId, previousLogs => mergeAgentPollSnapshot(previousLogs, data, chatId), {
+                recoveredKey: settledPollKey(chatId, data),
+              });
             }
 
             if (data.status === 'running') {
@@ -11732,7 +12286,11 @@ function DeepWorkUI() {
     try {
       // Steering uses the active server run. Give it the committed selection
       // before it reads the chat again at the next model boundary.
-      const starting = runStartReadinessRef.current.get(targetChatId);
+      // Skip runStartReadiness wait for chats that already own a server session
+      // (their steer parks cleanly server-side via parkSteeringMessage). Only
+      // brand-new chats wait so the first ownership cookie is established first.
+      const hasEstablishedServerRun = targetLogs.some((log: any) => log?._traceIdx != null);
+      const starting = hasEstablishedServerRun ? undefined : runStartReadinessRef.current.get(targetChatId);
       if (starting) await starting;
       const instructionWrite = instructionWritesRef.current.get(targetChatId);
       if (instructionWrite) await instructionWrite;
@@ -11778,7 +12336,12 @@ function DeepWorkUI() {
         console.log('[handleSteer] Steering message sent:', steerMessage.substring(0, 60));
         setChatLogsById(targetChatId, previous => previous.map(log =>
           log?.type === 'steering_queued' && log.steeringId === newSteering.id
-            ? { ...log, deliveryState: 'queued' } : log));
+            ? {
+                ...log,
+                deliveryState: 'queued',
+                ...(typeof receipt.steerMode === 'string' ? { steerMode: receipt.steerMode } : {}),
+              }
+            : log));
         return true;
       }
     } catch (e: any) {
@@ -11842,7 +12405,8 @@ function DeepWorkUI() {
 
     queuedFollowUpAdmissionsRef.current.add(admissionKey);
     const queuedId = requestedQueueId || runOptions?.clientRunId || queuedFollowUpIdsRef.current.get(admissionKey) || crypto.randomUUID();
-    const deliveredAdmissions = settledQueueAdmissionIds(chatsRef.current.find(chat => chat.id === targetChatId)?.traceLogs || []);
+    const targetLogs = chatsRef.current.find(chat => chat.id === targetChatId)?.traceLogs || [];
+    const deliveredAdmissions = settledQueueAdmissionIds(targetLogs);
     if (deliveredAdmissions.has(normalizeAdmissionId(queuedId))) {
       queuedFollowUpAdmissionsRef.current.delete(admissionKey);
       retiredQueuedFollowUpsRef.current.add(queuedFollowUpKey(targetChatId, queuedId));
@@ -11913,7 +12477,11 @@ function DeepWorkUI() {
     try {
       const instructionWrite = instructionWritesRef.current.get(targetChatId);
       if (instructionWrite) await instructionWrite;
-      const starting = runStartReadinessRef.current.get(targetChatId);
+      // Skip runStartReadiness wait for chats that already own a server session
+      // (their steer parks cleanly server-side via parkSteeringMessage). Only
+      // brand-new chats wait so the first ownership cookie is established first.
+      const hasEstablishedServerRun = targetLogs.some((log: any) => log?._traceIdx != null);
+      const starting = hasEstablishedServerRun ? undefined : runStartReadinessRef.current.get(targetChatId);
       if (starting) await starting;
       const pendingStop = stopRequestsRef.current.get(targetChatId);
       if (pendingStop) {
@@ -11965,7 +12533,7 @@ function DeepWorkUI() {
       if (cancelledQueuedFollowUpsRef.current.has(queuedFollowUpKey(targetChatId, queuedId))) return true;
       if (Array.isArray(payload?.items)) {
         if (payload.items.some((item: any) => String(item?.id || '') === queuedId)) {
-          reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision);
+          reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
         } else {
           // An idempotent retry may arrive after the backend has already
           // promoted this item into a real run. It is accepted, but no longer
@@ -12171,31 +12739,36 @@ function DeepWorkUI() {
     );
   };
 
-  const steeringRecoveryRef = useRef<() => Promise<void>>(async () => {});
+  const steeringRecoveryRef = useRef<(ids: Set<string> | undefined, waiting: Set<string>) => Promise<void>>(async () => {});
   const steeringRetryAfterRef = useRef(new Map<string, { attempts: number; at: number }>());
   const steeringRecoveryProjectionRef = useRef(new WeakMap<any[], any[]>());
-  steeringRecoveryRef.current = async () => {
-    for (const chat of chatsRef.current) {
+  steeringRecoveryRef.current = async (ids, recheck) => {
+    const staleRetries = new Set(steeringRetryAfterRef.current.keys());
+    const targets = ids ? Array.from(ids, id => liveChatLedger.getChat(id)) : chatsRef.current;
+    for (const chat of targets) {
+      if (!chat) continue;
       const logs = chat.traceLogs;
       if (!logs?.length) continue;
       // Installed trace arrays are immutable. Reuse recovery candidates until
       // that chat changes instead of copying every saved transcript each tick.
       let waiting = steeringRecoveryProjectionRef.current.get(logs);
       if (!waiting) {
-        waiting = projectSteeringDelivery(logs).pending;
+        waiting = logs.some(log => log?.type === 'steering_queued') ? projectSteeringDelivery(logs).pending : [];
         steeringRecoveryProjectionRef.current.set(logs, waiting);
       }
       for (const pending of waiting) {
-        const activeRun = runningChatsRef.current.has(chat.id) || activePollersRef.current.has(chat.id);
-        if (!['sending', 'uncertain'].includes(pending.deliveryState) &&
-          !(pending.deliveryState === 'queued' && !activeRun)) continue;
+        if (!['sending', 'uncertain', 'queued'].includes(pending.deliveryState)) continue;
         const id = String(pending.steeringId || '');
         const createdAt = Number(pending.startTime || pending.timestamp || 0);
         const retryKey = `${chat.id}:${id}`;
-        if (cancelledQueuedFollowUpsRef.current.has(queuedFollowUpKey(chat.id, id))) continue;
+        if (!id || cancelledQueuedFollowUpsRef.current.has(queuedFollowUpKey(chat.id, id))) continue;
+        recheck.add(chat.id);
+        if (pending.deliveryState === 'queued' &&
+          (runningChatsRef.current.has(chat.id) || activePollersRef.current.has(chat.id))) continue;
+        staleRetries.delete(retryKey);
         const retry = steeringRetryAfterRef.current.get(retryKey);
         const graceMs = pending.deliveryState === 'queued' ? 60_000 : 20_000;
-        if (!id || Date.now() - createdAt < graceMs || (retry && retry.at > Date.now())) continue;
+        if (Date.now() - createdAt < graceMs || (retry && retry.at > Date.now())) continue;
         const attempts = (retry?.attempts || 0) + 1;
         steeringRetryAfterRef.current.set(retryKey, {
           attempts, at: Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(attempts, 5)),
@@ -12211,20 +12784,48 @@ function DeepWorkUI() {
         }
       }
     }
+    for (const key of staleRetries) steeringRetryAfterRef.current.delete(key);
   };
   useEffect(() => {
     let disposed = false;
     let inFlight = false;
-    const recover = async () => {
-      if (disposed || inFlight || !navigator.onLine) return;
-      inFlight = true;
-      try { await steeringRecoveryRef.current(); } finally { inFlight = false; }
+    let timer: number | undefined;
+    // A full restore may replace every transcript. Streaming commits identify
+    // their affected chats, so idle chats fall out of the next recovery pass.
+    let candidates: Set<string> | undefined;
+    const schedule = () => {
+      if (disposed || inFlight || timer !== undefined || !navigator.onLine || candidates?.size === 0) return;
+      timer = window.setTimeout(recover, 5_000);
     };
-    const timer = window.setInterval(() => void recover(), 5_000);
+    const recover = async () => {
+      window.clearTimeout(timer);
+      timer = undefined;
+      if (disposed || inFlight || !navigator.onLine) return;
+      const batch = candidates;
+      const next = new Set<string>();
+      candidates = next;
+      inFlight = true;
+      try {
+        await steeringRecoveryRef.current(batch, next);
+      } catch {
+        // Include the unvisited chats after a failed admission.
+        candidates = undefined;
+      } finally {
+        inFlight = false;
+        schedule();
+      }
+    };
+    wakeSteeringRecoveryRef.current = chatId => {
+      if (chatId) candidates?.add(chatId);
+      else candidates = undefined;
+      schedule();
+    };
+    schedule();
     window.addEventListener('online', recover);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      wakeSteeringRecoveryRef.current = null;
+      window.clearTimeout(timer);
       window.removeEventListener('online', recover);
     };
   }, []);
@@ -12273,6 +12874,174 @@ function DeepWorkUI() {
       composer.setSelectionRange(end, end);
     });
   }, [updateInputValue]);
+
+  const closeRewind = useEventCallback(() => {
+    if (rewindOwnerRef.current) return;
+    rewindRequestRef.current?.abort();
+    rewindRequestRef.current = null;
+    setPendingRewind(null);
+  });
+
+  const requireIdleChat = (id: string) => {
+    if (!visibleChatFeedsRef.current.has(id) ||
+        pendingChatDeletionIdsRef.current.has(id)) throw new Error('Reopen the original chat to rewind it.');
+    if (runningChatsRef.current.has(id) || stoppingChatsRef.current.has(id) || stopRequestsRef.current.has(id) ||
+        directChatRunsRef.current.has(id) || compactingChats[id] || (liveChatId === id && liveState !== 'idle' && liveState !== 'error') ||
+        proxyLoadingChatIdsRef.current.has(id) ||
+        [...sendAdmissionsRef.current.keys()].some(key => key.startsWith(id + '::'))) {
+      throw new Error('Wait for the current turn to finish before rewinding.');
+    }
+    if (queuedFollowUpsRef.current.some(item => item.chatId === id)) {
+      throw new Error('Send or remove queued messages before rewinding.');
+    }
+  };
+
+  const openRewind = useEventCallback(async (messageKey: string, owner?: string) => {
+    const id = owner || activeChatIdRef.current;
+    if (!id || rewindRequestRef.current || rewindOwnerRef.current) return;
+    const request = new AbortController();
+    rewindRequestRef.current = request;
+    const rewindVersion = liveChatLedger.getChat(id)?.rewindVersion || 0;
+    const draft = composerStatesRef.current[composerStateKey(id, 'main')];
+    const hasDraft = id === activeChatIdRef.current
+      ? Boolean(inputValueRef.current || attachments.length || pinnedItems.length)
+      : Boolean(draft?.inputValue || draft?.attachments.length || draft?.pinnedItems.length);
+    const pending = { id, messageKey, rewindVersion, hasDraft };
+    setPendingRewind(pending);
+    try {
+      requireIdleChat(id);
+      await hydrateChatHistory(id);
+      if (request.signal.aborted) return;
+      const source = flushBackgroundChatUpdates(id).find(item => item.id === id);
+      if (!source || source.summaryOnly || !source.traceLogs.some(log => rewindMessageKey(log) === messageKey)) {
+        throw new Error('This message is still loading. Reopen the conversation and try again.');
+      }
+      if (!await persistChats()) throw new Error('Could not save the latest turn. Try again when the chat reconnects.');
+      if (request.signal.aborted) return;
+      const response = await requestJson('/api/chats', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
+        body: JSON.stringify({ action: 'rewind-preview', id, messageKey, rewindVersion }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result?.preview) throw new Error(result?.error || 'Could not prepare this rewind.');
+      if (!request.signal.aborted) setPendingRewind({ ...pending, preview: result.preview });
+    } catch (error) {
+      if (!request.signal.aborted) setPendingRewind({ ...pending, error: error instanceof Error ? error.message : 'Could not prepare this rewind.' });
+    }
+  });
+
+  const forkFromRewind = useEventCallback(async () => {
+    if (!pendingRewind?.preview || rewindOwnerRef.current) return;
+    const { id, messageKey, preview } = pendingRewind;
+    setPendingRewind({ ...pendingRewind, error: undefined });
+    try {
+      await forkChat(id, { mode: 'before-message', key: messageKey }, {
+        prompt: preview.prompt,
+        pins: preview.pins,
+      });
+      rewindRequestRef.current = null;
+      setPendingRewind(null);
+    } catch (error) {
+      setPendingRewind({
+        ...pendingRewind,
+        error: error instanceof Error ? error.message : 'Could not fork this conversation.',
+      });
+    }
+  });
+
+  const confirmRewind = useEventCallback(async (restoreFiles: boolean) => {
+    if (!pendingRewind?.preview || rewindOwnerRef.current) return;
+    const { id, messageKey, rewindVersion, preview } = pendingRewind;
+    if (restoreFiles && !preview.fileToken) return;
+    rewindOwnerRef.current = id;
+    setPendingRewind({ ...pendingRewind, error: undefined, applying: restoreFiles ? 'files' : 'chat' });
+    const commit = async () => {
+      requireIdleChat(id);
+      // Prepare real File objects before mutating either history or files.
+      // The durable path also survives serialization of the composer draft.
+      const recalled: ComposerAttachment[] = [];
+      for (const item of preview.attachments) {
+        const original = await fetch(item.previewUrl + '&download=1', {
+          cache: 'no-store', signal: AbortSignal.timeout(120_000),
+        });
+        if (!original.ok) throw new Error(`Could not restore ${item.name}. Your draft and chat are unchanged.`);
+        const blob = await original.blob();
+        if (item.size && item.size !== blob.size) throw new Error(`The saved copy of ${item.name} has changed. Please try again.`);
+        recalled.push({
+          ...item, localPath: item.path, preview: item.previewUrl, uploadStatus: 'done',
+          file: new File([blob], item.name, { type: item.mimeType }),
+        });
+      }
+      requireIdleChat(id);
+      const body = JSON.stringify({ action: 'rewind', id, messageKey, rewindVersion,
+        token: preview.token, restoreFiles, fileToken: restoreFiles ? preview.fileToken : undefined });
+      const send = () => requestJson('/api/chats', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      }, 120_000, readChatBody);
+      // Reuse the same receipt if the response stream breaks after commit.
+      const response = await send().catch(send);
+      const result = await response.json();
+      const saved = result?.chat as ChatSession | undefined;
+      if (!response.ok || saved?.id !== id || !saved.rewindVersion || !Array.isArray(saved.traceLogs)) {
+        throw new Error(result?.error || 'Could not rewind this chat.');
+      }
+      const chat = enforceChatTraceOwnership({ ...saved, traceLogs: canonicalizeClientTraceLogs(saved.traceLogs, id) });
+      stopPolling(id);
+      backgroundChatUpdatesRef.current.delete(id);
+      chatDetailRequestsRef.current.get(id)?.controller.abort();
+      chatDetailRequestsRef.current.delete(id);
+      if (lastLiveLogsSnapshotRef.current.chatId === id) {
+        lastLiveLogsSnapshotRef.current = { chatId: null, turnId: null, commitKey: null, logs: [] };
+      }
+      const key = composerStateKey(id, 'main');
+      const pins = preview.pins || [];
+      if (!pendingChatDeletionIdsRef.current.has(id) && liveChatLedger.getChat(id)) {
+        markChatPersisted(chat);
+        storedChatIdsRef.current.add(id);
+        hydratedChatIdsRef.current.add(id);
+        setChats(current => sortChats(current.map(item => item.id === id ? chat : item)));
+        composerPayloadEpochsRef.current[key] = (composerPayloadEpochsRef.current[key] || 0) + 1;
+        if (activeChatIdRef.current === id) {
+          setTraceLogs(chat.traceLogs);
+          setLastComposerSend(null);
+          clearUnreadChat(id);
+          setShowScrollBottom(false);
+          retryChatMedia();
+        }
+        if (activeChatIdRef.current === id && activeComposerSurfaceRef.current === 'main') {
+          resetMainDictation(preview.prompt);
+          updateAttachments(recalled);
+          updatePinnedItems(pins);
+          handleEditFeedMessage(preview.prompt);
+          window.requestAnimationFrame(() => {
+            if (activeChatIdRef.current === id) chatFeedRef.current?.scrollToLatest();
+          });
+        } else {
+          updateComposerStateAtKey(key, state => ({ ...state, inputValue: preview.prompt, attachments: recalled, pinnedItems: pins }));
+        }
+        flushComposerStatesPersist();
+      }
+      // This write covers one chat. Catch up with other windows before
+      // treating its revision as the base of the next global patch.
+      const revision = Number(result.savedAt);
+      pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, revision);
+      notifyDurableChatSync(revision);
+      window.dispatchEvent(new CustomEvent('eterx_chats_updated', { detail: { savedAt: revision, durable: true } }));
+      window.setTimeout(() => { void requestChatRestoreRef.current?.(); }, 0);
+    };
+    const write = durableChatWriteChainRef.current.then(commit, commit);
+    durableChatWriteChainRef.current = write.then(() => undefined, () => undefined);
+    try {
+      await write;
+      rewindRequestRef.current = null;
+      setPendingRewind(null);
+    } catch (error) {
+      setPendingRewind({ ...pendingRewind, applying: undefined,
+        error: error instanceof Error ? error.message : 'Could not rewind the conversation.' });
+    } finally {
+      rewindOwnerRef.current = null;
+    }
+  });
 
   const announceLiveTaskEvent = useCallback((
     chatId: string,
@@ -12557,6 +13326,41 @@ function DeepWorkUI() {
     updateAttachments(current => current.length > 0 ? current : originalAttachments);
   };
 
+  const generateInitialChatTitle = async (
+    chatId: string,
+    prompt: string,
+    selectedModel: ModelSelectorEntry,
+    previewRevision: number,
+  ) => {
+    let title = '';
+    try {
+      const response = await fetch('/api/chat/title', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          history: [{ role: 'user', text: prompt.slice(0, TITLE_MAX_MESSAGE_CHARS) }],
+          selectedModel,
+        }),
+      });
+      if (response.ok) {
+        const result = await response.json();
+        if (typeof result.title === 'string') title = result.title.trim();
+      }
+    } catch {
+      // Naming is optional. Keep the local preview if the request fails.
+    }
+
+    const current = chatsRef.current.find(chat => chat.id === chatId);
+    if (current?.titleState !== 'temporary' || current.titleUpdatedAt !== previewRevision) return;
+    const finalTitle = isDefaultChatTitle(title) ? current.title : title;
+    if (isDefaultChatTitle(finalTitle)) return;
+    setChats(chats => chats.map(chat => chat.id === chatId
+      ? { ...chat, title: finalTitle, titleState: 'generated' as const,
+          titleUpdatedAt: Math.max(Date.now(), previewRevision + 1) }
+      : chat));
+    void persistChats();
+  };
+
   const handleSend = async (
     overridePrompt?: string,
     overrideAttachments?: ComposerAttachment[],
@@ -12590,7 +13394,18 @@ function DeepWorkUI() {
   ): Promise<boolean> => {
     if (!runOptionsOverride?.backgroundChat) stopMainDictation();
     const currentInputValue = inputValueRef.current;
-    const promptText = (typeof overridePrompt === 'string' ? overridePrompt : currentInputValue).trim();
+    const rawPromptText = (typeof overridePrompt === 'string' ? overridePrompt : currentInputValue).trim();
+    const draftOwnerAtSend = terminalDraftIdRef.current;
+    const useComposerReviewComments = typeof overridePrompt !== 'string' && !runOptionsOverride?.backgroundChat;
+    const reviewCommentOwnerAtSend = targetChatIdOverride || activeChatIdRef.current || draftOwnerAtSend;
+    const queuedReviewComments = useComposerReviewComments ? getReviewComments(reviewCommentOwnerAtSend) : [];
+    const queuedCitations = useComposerReviewComments ? getCitations(reviewCommentOwnerAtSend) : [];
+    const promptWithQuotes = useComposerReviewComments
+      ? composePromptWithCitations(rawPromptText, queuedCitations)
+      : rawPromptText;
+    const promptText = useComposerReviewComments
+      ? composePromptWithReviewComments(promptWithQuotes, queuedReviewComments)
+      : rawPromptText;
     const requestedAttachments = overrideAttachments ?? attachments;
     const shouldRestoreComposer = typeof overridePrompt !== 'string' && !runOptionsOverride?.backgroundChat;
     const originalComposerInput = currentInputValue;
@@ -12605,7 +13420,6 @@ function DeepWorkUI() {
     // Reserve a real ID before admission. A shared `__new_chat__` key made a
     // still-streaming send from an earlier fresh chat silently reject sends
     // after the user returned to New chat.
-    const draftOwnerAtSend = terminalDraftIdRef.current;
     const sendTarget = resolveChatSendTarget(
       targetChatIdOverride,
       activeChatIdRef.current,
@@ -12613,8 +13427,18 @@ function DeepWorkUI() {
         ? draftOwnerAtSend.slice('terminal-draft-'.length) : crypto.randomUUID(),
     );
     const targetChatIdAtSend = sendTarget.chatId;
+    if (rewindOwnerRef.current === targetChatIdAtSend) return false;
     if (!startupPreferencesReady) await appStorageReady;
     if (sendTarget.fromFreshComposer && (activeChatIdRef.current || terminalDraftIdRef.current !== draftOwnerAtSend)) return false;
+    if (!sendTarget.fromFreshComposer && storedChatIdsRef.current.has(targetChatIdAtSend) &&
+        !hydratedChatIdsRef.current.has(targetChatIdAtSend)) {
+      await hydrateChatHistory(targetChatIdAtSend);
+      // Keep the draft intact on failure or navigation. Never submit a turn
+      // using only sidebar excerpts as history.
+      if (!hydratedChatIdsRef.current.has(targetChatIdAtSend) || pendingChatDeletionIdsRef.current.has(targetChatIdAtSend) ||
+          (!sendTarget.hasExplicitTarget && activeChatIdRef.current !== targetChatIdAtSend) ||
+          (shouldRestoreComposer && inputValueRef.current !== originalComposerInput)) return false;
+    }
     const permissionMode = readChatPermissionPreference(sendTarget.fromFreshComposer ? null : targetChatIdAtSend);
     // A poll response can have reached the renderer queue in the same event
     // loop turn as this submit. Commit it before inspecting terminal state or
@@ -12633,9 +13457,12 @@ function DeepWorkUI() {
     const targetChat = targetChatIdAtSend
       ? chatsRef.current.find(chat => chat.id === targetChatIdAtSend)
       : undefined;
-    const chatInstructions = sendTarget.fromFreshComposer
-      ? normalizeChatInstructions(composerStatesRef.current.new_chat?.draftInstructions)
-      : targetChat ? targetChat.chatInstructions : runOptionsOverride?.chatInstructions;
+    const isBuilderTarget = targetChatIdAtSend.startsWith('agent_builder_');
+    const chatInstructions = isBuilderTarget
+      ? undefined
+      : sendTarget.fromFreshComposer
+        ? normalizeChatInstructions(composerStatesRef.current.new_chat?.draftInstructions)
+        : targetChat ? targetChat.chatInstructions : runOptionsOverride?.chatInstructions;
     const instructionContext = chatInstructions?.length ? {
       // The first send can outrun the chat save. Follow-ups need only the
       // owning chat ID so the server can reuse its committed selection.
@@ -12663,14 +13490,16 @@ function DeepWorkUI() {
         };
     // null explicitly means no project; only undefined may inherit a workspace.
     const workspaceOwnerAtSend = resolveWorkspaceOwner(sendTarget.fromFreshComposer ? draftOwnerAtSend : targetChatIdAtSend);
-    const executionWorkspacePath = runOptionsOverride?.workspacePath !== undefined
-      ? runOptionsOverride.workspacePath
-      : workspaceSelectionsRef.current.has(workspaceOwnerAtSend)
-        ? workspaceSelectionsRef.current.get(workspaceOwnerAtSend)!
-      : targetChat?.workspacePath !== undefined
-        ? targetChat.workspacePath
-        : sendTarget.fromFreshComposer ? readFreshWorkspacePath()
-          : useActiveComposerContext ? activeWorkspacePath : null;
+    const executionWorkspacePath = isBuilderTarget
+      ? null
+      : runOptionsOverride?.workspacePath !== undefined
+        ? runOptionsOverride.workspacePath
+        : workspaceSelectionsRef.current.has(workspaceOwnerAtSend)
+          ? workspaceSelectionsRef.current.get(workspaceOwnerAtSend)!
+        : targetChat?.workspacePath !== undefined
+          ? targetChat.workspacePath
+          : sendTarget.fromFreshComposer ? readFreshWorkspacePath()
+            : useActiveComposerContext ? activeWorkspacePath : null;
     const executionImportFolder = runOptionsOverride?.importFolder
       ?? (sendTarget.fromFreshComposer ? draftImportFolderRef.current : undefined);
     const executionRunLocation = runOptionsOverride?.runLocation ?? (sendTarget.fromFreshComposer
@@ -12814,6 +13643,7 @@ function DeepWorkUI() {
     // same gesture/retry retains clientRunId and is still deduplicated, while
     // rapid follow-ups receive their own admission and lifecycle owner.
     const admissionKey = `${ targetChatIdAtSend }::${ admissionClientRunId }`;
+    if (rewindOwnerRef.current === targetChatIdAtSend) return false;
     const admittedAt = sendAdmissionsRef.current.get(admissionKey) || 0;
     if (Date.now() - admittedAt < 30_000) return false;
     sendAdmissionsRef.current.set(admissionKey, Date.now());
@@ -12864,6 +13694,7 @@ function DeepWorkUI() {
     const userLogAttachments = currentAttachments.map(serializeComposerAttachment);
     const runStartedAt = admissionClientCreatedAt;
     const clientRunId = admissionClientRunId;
+    const rewindVersion = liveChatLedger.getChat(targetChatIdAtSend)?.rewindVersion || 0;
     const userLog = {
       id: `user-turn-${ clientRunId }`,
       admissionId: clientRunId,
@@ -12874,6 +13705,8 @@ function DeepWorkUI() {
       ...(runOptionsOverride?.delegatedBy ? { delegatedBy: runOptionsOverride.delegatedBy } : {}),
       ...(runOptionsOverride?.scheduledTaskId ? { scheduledTaskId: runOptionsOverride.scheduledTaskId } : {}),
       attachments: userLogAttachments,
+      ...(!promptText ? { composerEmpty: true } : {}),
+      ...(runPinnedItems.length ? { composerPins: runPinnedItems.map(({ id, type, path, name }) => ({ id, type, path, name })) } : {}),
       ownerChatId: targetChatIdAtSend,
       runId: clientRunId,
       turnId: clientRunId,
@@ -12909,6 +13742,12 @@ function DeepWorkUI() {
     // and existing-chat sends continue clearing only their own drafts.
     if (runOptionsOverride?.clearComposer !== false) {
       clearDraftComposerState(sendTarget.fromFreshComposer ? null : targetChatIdAtSend);
+      if (useComposerReviewComments && queuedReviewComments.length > 0) {
+        clearReviewComments(reviewCommentOwnerAtSend);
+      }
+      if (useComposerReviewComments && queuedCitations.length > 0) {
+        clearCitations(reviewCommentOwnerAtSend);
+      }
     }
 
     let chatIdToUse = targetChatIdAtSend;
@@ -12977,7 +13816,7 @@ function DeepWorkUI() {
       }
       locallyEditedComposerOwnersRef.current.add(createdChatId);
       composerStatesRef.current = nextComposerStates;
-      try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(nextComposerStates)); } catch { }
+      scheduleComposerStatesPersist();
       setComposerStates(nextComposerStates);
 
       transferredProxyControlsRef.current.set(createdChatId, {
@@ -12987,13 +13826,20 @@ function DeepWorkUI() {
         runtimeModel: executionProxyRuntimeModelSelection,
         followChatModel: targetProxyControls.followChatModel,
       });
-      void writeProxyControl(createdChatId, { action: 'configure', settings: {
-        enabled: executionProxyEnabled,
-        paused: executionProxyPaused,
-        intervention: executionProxyIntervention,
-        modelSelection: executionProxyRuntimeModelSelection,
-        followChatModel: targetProxyControls.followChatModel,
-      } }, message => { if (activeChatIdRef.current === createdChatId) setProxyComposerError(message); });
+      if (
+        executionProxyEnabled ||
+        executionProxyPaused ||
+        executionProxyIntervention !== 'normal' ||
+        !targetProxyControls.followChatModel
+      ) {
+        void writeProxyControl(createdChatId, { action: 'configure', settings: {
+          enabled: executionProxyEnabled,
+          paused: executionProxyPaused,
+          intervention: executionProxyIntervention,
+          modelSelection: executionProxyRuntimeModelSelection,
+          followChatModel: targetProxyControls.followChatModel,
+        } }, message => { if (activeChatIdRef.current === createdChatId) setProxyComposerError(message); });
+      }
       try {
         appStorage.setItem(`eterx_proxy_controls_${ createdChatId }`, JSON.stringify({
           enabled: executionProxyEnabled,
@@ -13036,14 +13882,12 @@ function DeepWorkUI() {
 
       const requestedInitialTitle = String(runOptionsOverride?.initialTitle || '').trim();
       const hasRequestedInitialTitle = !isDefaultChatTitle(requestedInitialTitle);
-      const initialTitle = hasRequestedInitialTitle
-        ? requestedInitialTitle
-        : buildTemporaryTitle(promptText, 4) || DEFAULT_CHAT_TITLE;
+      const titleUpdatedAt = Date.now();
       const newChat: ChatSession = {
         id: chatIdToUse,
-        title: initialTitle,
-        titleState: hasRequestedInitialTitle ? 'manual' : isDefaultChatTitle(initialTitle) ? 'temporary' : 'generated',
-        titleUpdatedAt: Date.now(),
+        title: hasRequestedInitialTitle ? requestedInitialTitle : initialChatPreview(promptText, mediaAttachments[0]?.name),
+        titleState: hasRequestedInitialTitle ? 'manual' : 'temporary',
+        titleUpdatedAt,
         updatedAt: Date.now(),
         traceLogs: [userLog],
         chatInstructions,
@@ -13062,26 +13906,25 @@ function DeepWorkUI() {
         return updated;
       });
       if (!runOptionsOverride?.backgroundChat) setTraceLogs([userLog]);
+      if (!hasRequestedInitialTitle && promptText) {
+        void generateInitialChatTitle(createdChatId, promptText, runModelEntry, titleUpdatedAt);
+      }
     } else {
       const updatedLogs = [...historySourceLogs, userLog];
       setChatLogsById(chatIdToUse, updatedLogs, { touchUpdatedAt: true });
 
-      // A blank or attachment-only first turn may not have supplied a title.
-      // Derive it once locally. Follow-ups never consume a second model call.
+      // An attachment-only chat can receive its first text on a later turn.
       const targetChat = chatsRef.current.find(chat => chat.id === chatIdToUse);
-      if (targetChat && targetChat.titleState !== 'manual' && isDefaultChatTitle(targetChat.title)) {
-        const title = buildTemporaryTitle(promptText);
-        if (title && !isDefaultChatTitle(title)) {
-          setChats(currentChats => {
-            const updated = currentChats.map(chat =>
-              chat.id === chatIdToUse && chat.titleState !== 'manual' && isDefaultChatTitle(chat.title)
-                ? { ...chat, title, titleState: 'generated' as const,
-                    titleUpdatedAt: Math.max(Date.now(), Number(chat.titleUpdatedAt || 0) + 1) }
-                : chat);
-            void persistChats();
-            return updated;
-          });
-        }
+      if (promptText && targetChat && targetChat.titleState !== 'manual'
+        && (targetChat.titleState === 'temporary' || isDefaultChatTitle(targetChat.title))
+        && !previousLogs.some(log => log?.type === 'user_action' && String(log.text || '').trim())) {
+        const titleUpdatedAt = Math.max(Date.now(), Number(targetChat.titleUpdatedAt || 0) + 1);
+        const title = initialChatPreview(promptText);
+        setChats(chats => chats.map(chat => chat.id === chatIdToUse
+          ? { ...chat, title, titleState: 'temporary' as const, titleUpdatedAt }
+          : chat));
+        void persistChats();
+        void generateInitialChatTitle(chatIdToUse, promptText, runModelEntry, titleUpdatedAt);
       }
     }
 
@@ -13155,6 +13998,7 @@ function DeepWorkUI() {
           body: JSON.stringify({
             prompt: promptText,
             ...instructionContext,
+            rewindVersion,
             history: chatHistory,
             mediaAttachments,
             projectId: chatIdToUse,
@@ -13205,13 +14049,13 @@ function DeepWorkUI() {
               runId: clientRunId,
               turnId: clientRunId,
             };
-            if (trace.type === 'answer') {
-              streamAnswerId = String(trace.answerId || streamAnswerId);
-              streamAnswerText = mergeStreamingText(
-                streamAnswerText,
-                String(trace.text || ''),
-                trace.isDelta === true,
-              );
+            if (trace.type === 'answer_cancel' && (!trace.answerId || trace.answerId === streamAnswerId)) {
+              streamAnswerText = '';
+              streamAnswerId = `direct_answer_${crypto.randomUUID()}`;
+            } else if (trace.type === 'answer') {
+              const answerId = String(trace.answerId || streamAnswerId);
+              streamAnswerText = mergeAnswerText(answerId === streamAnswerId ? streamAnswerText : '', trace);
+              streamAnswerId = answerId;
             }
             setChatLogsById(
               chatIdToUse!,
@@ -13318,6 +14162,12 @@ function DeepWorkUI() {
         );
         if (shouldRestoreComposer) {
           restoreComposerDraftIfEmpty(chatIdToUse, originalComposerInput, originalComposerAttachments);
+          if (queuedReviewComments.length > 0) {
+            restoreReviewComments(chatIdToUse || reviewCommentOwnerAtSend, queuedReviewComments);
+          }
+          if (queuedCitations.length > 0) {
+            restoreCitations(chatIdToUse || reviewCommentOwnerAtSend, queuedCitations);
+          }
         }
         markChatUnreadIfBackground(chatIdToUse!, `direct:${clientRunId}:failed`);
         return false;
@@ -13531,6 +14381,7 @@ function DeepWorkUI() {
           body: JSON.stringify({
             agentId: runSelectedAgentId,
             chatId: chatIdToUse,
+            rewindVersion,
             runId: clientRunId,
             messages: runnerMessages,
             mode: runAgentMode,
@@ -13594,6 +14445,7 @@ function DeepWorkUI() {
 
         const handleRunnerEvent = (event: any) => {
           if (!event || typeof event !== 'object') return;
+          if (event.deviceNotice) revealAgentDevice(chatIdToUse!, event.deviceNotice);
           if (event.type === 'thread_snooze') {
             setChatLogsById(chatIdToUse!, previous => processServerTraces([event], previous, chatIdToUse!));
             return;
@@ -13806,9 +14658,9 @@ function DeepWorkUI() {
     const requestPinnedContext = {
       ...instructionContext,
       telemetryWorkspaceView: sidebarFocusGroupRef.current === null ? 'standard' : 'focus',
-      planMode: scheduledDelegation ? false : readChatPlanMode(chatIdToUse),
-      planImplementation: runOptionsOverride?.planImplementation,
-      swarmMode: scheduledDelegation ? runOptionsOverride?.scheduledTaskMode === 'swarm' : readChatSwarmMode(chatIdToUse),
+      planMode: scheduledDelegation || isBuilderChat ? false : readChatPlanMode(chatIdToUse),
+      planImplementation: isBuilderChat ? undefined : runOptionsOverride?.planImplementation,
+      swarmMode: scheduledDelegation ? runOptionsOverride?.scheduledTaskMode === 'swarm' : isBuilderChat ? false : readChatSwarmMode(chatIdToUse),
       ...(scheduledDelegation ? { scheduledChatModes: { planMode: readChatPlanMode(chatIdToUse), swarmMode: readChatSwarmMode(chatIdToUse) } } : {}),
       terminalShell: readStoredTerminalShell(),
               workspacePath: executionWorkspacePath || null,
@@ -13911,6 +14763,7 @@ function DeepWorkUI() {
         },
         body: JSON.stringify({
           prompt: promptText,
+          rewindVersion,
           history: chatHistory,
           mediaAttachments,
           userId: 'default',
@@ -14044,6 +14897,12 @@ function DeepWorkUI() {
         ]);
         if (shouldRestoreComposer) {
           restoreComposerDraftIfEmpty(chatIdToUse, originalComposerInput, originalComposerAttachments);
+          if (queuedReviewComments.length > 0) {
+            restoreReviewComments(chatIdToUse || reviewCommentOwnerAtSend, queuedReviewComments);
+          }
+          if (queuedCitations.length > 0) {
+            restoreCitations(chatIdToUse || reviewCommentOwnerAtSend, queuedCitations);
+          }
         }
         return false;
       }
@@ -14221,7 +15080,7 @@ function DeepWorkUI() {
       });
       const payload = await response.json().catch(() => ({}));
       if (Array.isArray(payload.items)) {
-        reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision);
+        reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
       }
       if (!response.ok || payload?.success !== true) return false;
       if (Array.isArray(payload.items) && !payload.items.some((message: any) => queuedFollowUpKey(targetChatId, message.id) === queueKey)) {
@@ -14260,7 +15119,7 @@ function DeepWorkUI() {
         const settled = (response.ok && payload.success === true) ||
           (response.status === 404 && Array.isArray(payload.items) &&
             !payload.items.some((item: any) => queuedFollowUpKey(removal.chatId, item.id) === queueKey));
-        if (Array.isArray(payload.items)) reconcileServerQueuedFollowUps(removal.chatId, payload.items, payload.queueRevision);
+        if (Array.isArray(payload.items)) reconcileServerQueuedFollowUps(removal.chatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
         if (!settled) return false;
         queuedFollowUpRemovalsRef.current.set(queueKey, { ...removal, pending: false });
         persistQueuedFollowUpRemovals();
@@ -14273,6 +15132,66 @@ function DeepWorkUI() {
     })();
     queuedFollowUpRemovalRequestsRef.current.set(queueKey, request);
     return request;
+  };
+
+  const editQueuedFollowUp = async (id: string, nextText: string, chatId?: string): Promise<boolean> => {
+    const targetChatId = chatId || activeChatIdRef.current;
+    if (!targetChatId || !id || !nextText.trim()) return false;
+    try {
+      const response = await fetch('/api/agent/queue', {
+        method: 'POST',
+        signal: AbortSignal.timeout(15_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'edit', chatId: targetChatId, id, prompt: nextText.trim() }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (Array.isArray(payload.items)) {
+        reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
+      }
+      return response.ok && payload.success === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const reorderQueuedFollowUp = async (id: string, beforeId: string | null, chatId?: string): Promise<boolean> => {
+    const targetChatId = chatId || activeChatIdRef.current;
+    if (!targetChatId || !id) return false;
+    try {
+      const response = await fetch('/api/agent/queue', {
+        method: 'POST',
+        signal: AbortSignal.timeout(15_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'reorder', chatId: targetChatId, id, beforeId }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (Array.isArray(payload.items)) {
+        reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
+      }
+      return response.ok && payload.success === true;
+    } catch {
+      return false;
+    }
+  };
+
+  const toggleQueueHold = async (held: boolean): Promise<boolean> => {
+    const targetChatId = activeChatIdRef.current;
+    if (!targetChatId) return false;
+    try {
+      const response = await fetch('/api/agent/queue', {
+        method: 'POST',
+        signal: AbortSignal.timeout(15_000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: held ? 'hold' : 'resume', chatId: targetChatId }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (Array.isArray(payload.items)) {
+        reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
+      }
+      return response.ok && payload.success === true;
+    } catch {
+      return false;
+    }
   };
 
   const removeQueuedFollowUp = async (item: QueuedFollowUp): Promise<boolean> => {
@@ -14309,6 +15228,7 @@ function DeepWorkUI() {
   const retryQueueRemovalsRef = useRef(confirmQueuedFollowUpRemoval);
   retryQueueRemovalsRef.current = confirmQueuedFollowUpRemoval;
   useEffect(() => {
+    if (!hasPendingQueueRemovals) return;
     let disposed = false;
     const retry = () => {
       if (disposed || !navigator.onLine) return;
@@ -14326,7 +15246,7 @@ function DeepWorkUI() {
       window.removeEventListener('online', retry);
       window.removeEventListener('focus', retry);
     };
-  }, []);
+  }, [hasPendingQueueRemovals]);
 
   const updateChatRuntimeMode = async (chatId: string, kind: 'plan' | 'swarm', enabled: boolean) => {
     // A side draft already has an ID. Its local choice will be sent with its
@@ -14514,6 +15434,7 @@ function DeepWorkUI() {
   };
   connectProxyRunRef.current = refreshSideProxyRun;
   const sideChatActions: SideChatActions = {
+    rewind: openRewind,
     openMain: id => loadChat(id),
     loadProxy: loadProxySnapshot,
     syncProxyModel: async id => {
@@ -14561,12 +15482,16 @@ function DeepWorkUI() {
         const model = parseModelEntryKey(resolveProxyModelSelection(latestControl, latestSettings.modelSelection));
         if (!model) throw new Error('Select a configured model for Proxy before sending this message.');
         if (!chatsRef.current.some(chat => chat.id === id)) {
-          setChats(previous => {
-            if (previous.some(chat => chat.id === id)) return previous;
-            const next = [...previous, { id, title: DEFAULT_CHAT_TITLE, updatedAt: Date.now(), traceLogs: [], modelSelection: latestSettings.modelSelection, workspacePath: latestSettings.workspacePath, runLocation: latestSettings.runLocation }];
-            void persistChats();
-            return next;
-          });
+          const titleUpdatedAt = Date.now();
+          const prompt = request.message.trim();
+          setChats(previous => [...previous, {
+            id, title: initialChatPreview(prompt, mediaAttachments[0]?.name),
+            titleState: 'temporary', titleUpdatedAt, updatedAt: titleUpdatedAt, traceLogs: [],
+            modelSelection: latestSettings.modelSelection, workspacePath: latestSettings.workspacePath,
+            runLocation: latestSettings.runLocation,
+          }]);
+          void persistChats();
+          if (prompt) void generateInitialChatTitle(id, prompt, model, titleUpdatedAt);
         }
         const response = fetch('/api/agent/proxy-manager', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -14630,7 +15555,7 @@ function DeepWorkUI() {
       composerStatesRef.current = { ...composerStatesRef.current, [id]: next };
       if (persist) {
         setComposerStates(composerStatesRef.current);
-        try { appStorage.setItem('eterx_chat_composer_states', JSON.stringify(composerStatesRef.current)); } catch { }
+        scheduleComposerStatesPersist();
         // A picker/upload or a failed send can finish after this side chat was
         // moved into the main pane. Update that same owner's visible draft.
         if (activeChatIdRef.current === id && activeComposerSurfaceRef.current === 'main') {
@@ -14670,8 +15595,7 @@ function DeepWorkUI() {
       onLiveSendText: text => liveChatIdRef.current === id ? liveSessionRef.current?.sendText(text) ?? false : false,
       liveOutputText: liveChatId === id ? liveOutputText : '',
       liveInputText: liveChatId === id ? liveInputText : '',
-      liveMicVolume: liveChatId === id ? liveMicVolume : 0,
-      liveModelVolume: liveChatId === id ? liveModelVolume : 0,
+      liveVolumeStore: liveChatId === id ? liveVolumeStore : undefined,
       liveActiveTool: liveChatId === id ? liveActiveTool : null,
       isMicMuted: liveChatId === id && liveMicMuted,
       onToggleMicMute: () => { if (liveChatIdRef.current === id) toggleLiveMicMute(); },
@@ -14755,12 +15679,22 @@ function DeepWorkUI() {
     let disposed = false;
     let botsAvailable = false;
     let botReconciliationInFlight = false;
+    let botReconciliationTimer: number | undefined;
+    let receivedBotStatus = false;
     const updateBotAvailability = (status: any) => {
-      if (!disposed) botsAvailable = status?.running === true && Array.isArray(status.bots)
+      if (disposed) return;
+      receivedBotStatus = true;
+      const available = status?.running === true && Array.isArray(status.bots)
         && status.bots.some((bot: any) => bot.enabled && bot.paired);
+      if (available === botsAvailable) return;
+      botsAvailable = available;
+      window.clearInterval(botReconciliationTimer);
+      if (botsAvailable) botReconciliationTimer = window.setInterval(() => void reconcileBots(), 5000);
     };
     const unsubscribeBotStatus = desktopApi.onGatewayStatus?.(updateBotAvailability);
-    void desktopApi.getGatewayState?.().then((state: any) => updateBotAvailability(state?.status)).catch(() => undefined);
+    void desktopApi.getGatewayState?.().then((state: any) => {
+      if (!receivedBotStatus) updateBotAvailability(state?.status);
+    }).catch(() => undefined);
     const processGatewayInput = async (input: any) => {
       if (disposed || !input?.id || !input?.conversationId) return;
       try {
@@ -14905,7 +15839,6 @@ function DeepWorkUI() {
         ]);
       } finally { botReconciliationInFlight = false; }
     };
-    const botReconciliationTimer = window.setInterval(() => void reconcileBots(), 5000);
 
     // Native events are the fast path. This reconciliation pass makes delivery
     // durable if an IPC event is missed while the window is hidden or waking.
@@ -14975,7 +15908,9 @@ function DeepWorkUI() {
   // admission identity. A matching server snapshot clears uncertainty first.
   const uncertainFollowUpRetryRef = useRef({ queuedFollowUps, sendQueuedFollowUp });
   uncertainFollowUpRetryRef.current = { queuedFollowUps, sendQueuedFollowUp };
+  const hasUncertainFollowUp = queuedFollowUps.some(item => item.deliveryState === 'uncertain');
   useEffect(() => {
+    if (!hasUncertainFollowUp) return;
     // Poll snapshots can change on every frame. A timer depending on the
     // entire queue would keep restarting and never retry an ambiguous send.
     const timer = window.setInterval(() => {
@@ -14984,13 +15919,13 @@ function DeepWorkUI() {
         .forEach(item => { void current.sendQueuedFollowUp(item, false); });
     }, 20_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [hasUncertainFollowUp]);
 
   const reconcileScheduledRun = useEventCallback(async (task: ScheduledTaskRecord, startError?: string) => {
     const run = task.history?.at(-1);
     if (!run) return;
     const { chatId, id: runId } = run;
-    const data = await fetchAgentPoll(chatId, -1, 5000, undefined, runId, true);
+    const data = await fetchAgentPoll(chatId, -1, 5000, undefined, runId, 'direct');
     const finish = (status: 'completed' | 'failed' | 'cancelled', error?: string, at?: number) =>
       updateScheduledTask({ id: task.id, action: 'finish', runId, status, error, at });
 
@@ -15123,16 +16058,29 @@ function DeepWorkUI() {
       if (disposed || !chatSnapshotReadyRef.current) return;
       const now = Date.now();
       const allowed = canDispatch();
-      const occupiedChats = new Set(tasks.filter(task => task.status === 'running').map(scheduledTaskChatId));
-      for (const task of [...tasks].sort(compareQueuedScheduledTasks)) {
+      window.clearTimeout(nextDueTimer);
+      if (!tasks.length) return;
+      const occupiedChats = new Set<string | undefined>();
+      const candidates: ScheduledTaskRecord[] = [];
+      let next = Infinity;
+      for (const task of tasks) {
+        if (task.status === 'running') occupiedChats.add(scheduledTaskChatId(task));
+        if (allowed && (task.status === 'scheduled' || task.status === 'queued') && task.scheduledTimestamp > now) {
+          next = Math.min(next, task.scheduledTimestamp);
+        }
         if (operations.has(task.id)) continue;
         const run = task.status === 'running' ? task.history?.at(-1) : undefined;
         const needsRecovery = run && now - run.startedAt >= 30_000 &&
           !(runningChatsRef.current.has(run.chatId) && pollRunIdRef.current.get(run.chatId) === run.id);
         const due = allowed && task.status !== 'running' && (isScheduledTaskDue(task, now) || task.runNowRequestedAt);
-        if (!needsRecovery && !due) continue;
+        if (needsRecovery || due) candidates.push(task);
+      }
+      // Most ticks have no runnable work. Keep priority ordering for the
+      // small set that actually competes for chat ownership.
+      for (const task of candidates.sort(compareQueuedScheduledTasks)) {
+        const needsRecovery = task.status === 'running';
         const chatId = scheduledTaskChatId(task);
-        if (due && chatId) {
+        if (!needsRecovery && chatId) {
           if (occupiedChats.has(chatId)) continue;
           occupiedChats.add(chatId);
         }
@@ -15143,14 +16091,7 @@ function DeepWorkUI() {
           console.warn('[Scheduled tasks] The next refresh will retry reconciliation:', error);
         }).finally(() => operations.delete(task.id));
       }
-      window.clearTimeout(nextDueTimer);
-      if (allowed) {
-        const next = tasks.reduce((first, task) => (
-          (task.status === 'scheduled' || task.status === 'queued') && task.scheduledTimestamp > now
-            ? Math.min(first, task.scheduledTimestamp) : first
-        ), Infinity);
-        if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
-      }
+      if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
     };
 
     async function refresh() {
@@ -15236,7 +16177,7 @@ function DeepWorkUI() {
           try {
             const data = await fetchAgentPoll(chat.id, -1, 5000);
             if (cancelled || !canRecoverAgentPoll(chat.id, generation) || !chatsRef.current.some(current => current.id === chat.id)) return;
-            reconcileServerQueuedFollowUps(chat.id, data.queuedFollowUps, data.queueRevision);
+            reconcileServerQueuedFollowUps(chat.id, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
 
             if ((data.traces && data.traces.length > 0) || isTerminalAgentStatus(data.status)) {
               setChatLogsById(
@@ -15286,7 +16227,7 @@ function DeepWorkUI() {
           .then(data => {
             if (!canRecoverAgentPoll(targetChatId, observedPollGeneration) ||
               !chatsRef.current.some(chat => chat.id === targetChatId)) return;
-            reconcileServerQueuedFollowUps(targetChatId, data.queuedFollowUps, data.queueRevision);
+            reconcileServerQueuedFollowUps(targetChatId, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
             if (data.status === 'running') {
               // Agent is running but we're not polling! Restart polling.
               console.log('[Visibility] Reconnecting to running agent...');
@@ -15331,7 +16272,7 @@ function DeepWorkUI() {
   // gap between liveState going 'idle' and the polling loop committing the answer
   // into traceLogs. Without this, both the live answer AND all live action logs
   // disappear simultaneously for one render frame, causing the visible flash.
-  const displayTraceLogs = useMemo(() => {
+  const mainFeedLogs = useMemo(() => {
     // `traceLogs` is the selected chat's canonical ledger and its ownership is
     // repaired when state is loaded/merged. A second render-time owner filter
     // caused valid rows to disappear during optimistic-to-durable hand-offs.
@@ -15364,6 +16305,10 @@ function DeepWorkUI() {
       return true;
     });
 
+    return filteredLogs.length === baseLogs.length ? baseLogs : filteredLogs;
+  }, [traceLogs]);
+
+  const displayTraceLogs = useMemo(() => {
     const freshLiveLogs = isLiveSessionActive ? getLiveTraceLogs() : [];
     const freshLiveTurnId = String(
       liveTurnIdRef.current || freshLiveLogs[0]?.turnId || freshLiveLogs[0]?.runId || ''
@@ -15373,46 +16318,23 @@ function DeepWorkUI() {
       lastLiveLogsSnapshotRef.current = { chatId: null, turnId: null, commitKey: null, logs: [] };
     }
 
-    // Update snapshot whenever we get non-empty live logs
+    // This is the complete current voice turn, unlike sparse worker polls.
+    // An absent answer can have moved to a work note in this very frame.
     if (
-      freshLiveLogs.length > 0 &&
+      freshLiveTurnId &&
       activeChatId &&
       activeChatId === liveChatId &&
+      !liveUsesAgentFeedRef.current && !liveInternalTurnRef.current &&
       !(
         lastLiveLogsSnapshotRef.current.commitKey &&
         lastLiveLogsSnapshotRef.current.turnId === freshLiveTurnId
       )
     ) {
-      const freshTurnId = freshLiveTurnId;
-      const previousSnapshot = lastLiveLogsSnapshotRef.current;
-      const canMerge = previousSnapshot.chatId === activeChatId &&
-        previousSnapshot.turnId === freshTurnId &&
-        !previousSnapshot.commitKey;
-      const previousLogs = canMerge ? previousSnapshot.logs : [];
-      const pickStableTextLog = (type: string) => {
-        const incoming = freshLiveLogs.find(log => log?.type === type);
-        const previous = previousLogs.find(log => log?.type === type);
-        // Providers may shorten a corrected transcript. The latest revision
-        // is authoritative, even when an earlier partial was longer.
-        return incoming || previous;
-      };
-      const userLog = pickStableTextLog('user_action');
-      const answerLog = pickStableTextLog('answer');
-      const incomingActions = freshLiveLogs.filter(
-        log => log?.type !== 'user_action' && log?.type !== 'answer'
-      );
-      const actionLogs = incomingActions.length > 0
-        ? incomingActions
-        : previousLogs.filter(log => log?.type !== 'user_action' && log?.type !== 'answer');
       lastLiveLogsSnapshotRef.current = {
         chatId: activeChatId,
-        turnId: freshTurnId || null,
+        turnId: freshLiveTurnId,
         commitKey: null,
-        logs: [
-          ...(userLog ? [userLog] : []),
-          ...actionLogs,
-          ...(answerLog ? [answerLog] : []),
-        ],
+        logs: freshLiveLogs,
       };
     }
 
@@ -15421,7 +16343,7 @@ function DeepWorkUI() {
     const snapshot = lastLiveLogsSnapshotRef.current;
     const hasCommittedSnapshot = Boolean(
       snapshot.commitKey &&
-      ownedTraceLogs.some(log => log?._liveCommitKey === snapshot.commitKey)
+      traceLogs.some(log => log?._liveCommitKey === snapshot.commitKey)
     );
 
     // Determine which live logs to append
@@ -15447,8 +16369,8 @@ function DeepWorkUI() {
       liveLogs = [];
     }
 
-    return canonicalizeClientTraceLogs([...filteredLogs, ...liveLogs], activeChatId || undefined);
-  }, [activeChatId, liveChatId, isLiveSessionActive, traceLogs, getLiveTraceLogs]);
+    return canonicalizeClientTraceLogs(liveLogs.length ? [...mainFeedLogs, ...liveLogs] : mainFeedLogs, activeChatId || undefined);
+  }, [activeChatId, liveChatId, isLiveSessionActive, traceLogs, mainFeedLogs, getLiveTraceLogs]);
 
   const activeTurnTraceLogs = useMemo(() => {
     for (let i = traceLogs.length - 1; i >= 0; i--) {
@@ -15485,6 +16407,17 @@ function DeepWorkUI() {
     const getTraceEventTime = (log: any) => {
       return normalizeClientTraceTime(log?.startTime || log?.timestamp || log?.endTime, 0);
     };
+    const updateAgentModelInfo = (agent: any, source: any, prefer = false) => {
+      if (!agent || !source || source?.auxiliaryRuntime === true || source?.phase === 'chat_title') return;
+      const nextProvider = String(source?.selectedModelProvider || source?.provider || '').trim();
+      const nextModel = String(source?.selectedModelName || source?.model || source?.modelId || '').trim();
+      if (nextProvider && (prefer || !agent.provider)) agent.provider = nextProvider;
+      if (nextModel && (prefer || !agent.model)) agent.model = nextModel;
+    };
+    const touchAgentActivity = (agent: any, timestamp: number) => {
+      if (!agent || !timestamp) return;
+      agent.lastActivityAt = Math.max(Number(agent.lastActivityAt || 0), timestamp);
+    };
     const settleSubAgentState = (agent: any, log: any, status: 'completed' | 'error' | 'closed' | 'blocked') => {
       if (!agent) return;
       const completedAt = normalizeClientTraceTime(log?.endTime || log?.timestamp, 0);
@@ -15495,7 +16428,9 @@ function DeepWorkUI() {
         : 0;
       agent.status = status;
       clearAgentLiveAction(agent);
+      updateAgentModelInfo(agent, log);
       agent.completedAt = completedAt > 0 ? completedAt : agent.completedAt;
+      touchAgentActivity(agent, completedAt || getTraceEventTime(log));
       agent.durationMs = log?.durationMs !== undefined && Number.isFinite(explicitDuration) && explicitDuration >= 0
         ? explicitDuration
         : measuredDuration || Number(agent.durationMs || 0);
@@ -15555,6 +16490,9 @@ function DeepWorkUI() {
           );
           const existingKey = findExistingAgentKey({ ...detail, turnId: log.turnId, runId: log.runId }, detailName) || detailIdentity;
           const existing = agentMap.get(existingKey);
+          const detailAt = getTraceEventTime(log);
+          const detailProvider = String(detail?.selectedModelProvider || detail?.provider || log?.selectedModelProvider || log?.provider || '').trim();
+          const detailModel = String(detail?.selectedModelName || detail?.model || detail?.modelId || log?.selectedModelName || log?.model || log?.modelId || '').trim();
           agentMap.set(existingKey, {
             id: existingKey,
             subAgentId: detail?.subAgentId || detail?.agentId || existing?.subAgentId,
@@ -15565,13 +16503,16 @@ function DeepWorkUI() {
             name: detailName,
             turnScope: detailScope || existing?.turnScope,
             runScope: log.runId || existing?.runScope,
+            provider: existing?.provider || detailProvider || undefined,
+            model: existing?.model || detailModel || undefined,
             status: existing?.status || String(detail?.status || 'queued'),
             task: existing?.task || detail?.task || '',
             unreadCount: Number(existing?.unreadCount || 0),
             stepCount: Number(existing?.stepCount || 0),
             durationMs: Number(existing?.durationMs || 0),
-            startedAt: existing?.startedAt || normalizeClientTraceTime(detail?.startedAt, 0) || getTraceEventTime(log),
+            startedAt: existing?.startedAt || normalizeClientTraceTime(detail?.startedAt, 0) || detailAt,
             completedAt: existing?.completedAt,
+            lastActivityAt: Math.max(Number(existing?.lastActivityAt || 0), detailAt),
           });
         }
       }
@@ -15599,6 +16540,7 @@ function DeepWorkUI() {
         /^sub_agent_(?:spawn|action|answer|result|complete|error|pause|resume|close)$/.test(String(log.type || '')) ||
         hasSubAgentIdentity
       )) {
+        const createdAt = getTraceEventTime(log);
         agentMap.set(agentIdentity, {
           id: agentIdentity,
           subAgentId: log.subAgentId,
@@ -15609,6 +16551,12 @@ function DeepWorkUI() {
           name,
           turnScope,
           runScope: log.runId,
+          provider: log.auxiliaryRuntime !== true && log.phase !== 'chat_title'
+            ? String(log.selectedModelProvider || log.provider || '').trim() || undefined
+            : undefined,
+          model: log.auxiliaryRuntime !== true && log.phase !== 'chat_title'
+            ? String(log.selectedModelName || log.model || log.modelId || '').trim() || undefined
+            : undefined,
           status: ['sub_agent_answer', 'sub_agent_result', 'sub_agent_complete'].includes(log.type) ? 'completed'
             : log.type === 'sub_agent_error' ? 'error'
               : log.type === 'sub_agent_pause' ? 'paused'
@@ -15618,13 +16566,21 @@ function DeepWorkUI() {
           unreadCount: Number(log.unreadCount || 0),
           stepCount: 0,
           durationMs: 0,
-          startedAt: getTraceEventTime(log),
+          startedAt: createdAt,
+          lastActivityAt: createdAt,
         });
       }
 
       if (log.type === 'sub_agent_spawn') {
         const existing = agentMap.get(agentIdentity);
-        const isNewExecution = Boolean(existing?.completedAt && getTraceEventTime(log) > existing.completedAt);
+        const spawnAt = getTraceEventTime(log);
+        const isNewExecution = Boolean(existing?.completedAt && spawnAt > existing.completedAt);
+        const spawnProvider = log.auxiliaryRuntime !== true && log.phase !== 'chat_title'
+          ? String(log.selectedModelProvider || log.provider || '').trim()
+          : '';
+        const spawnModel = log.auxiliaryRuntime !== true && log.phase !== 'chat_title'
+          ? String(log.selectedModelName || log.model || log.modelId || '').trim()
+          : '';
         const spawned = {
           id: agentIdentity,
           subAgentId: log.subAgentId || existing?.subAgentId,
@@ -15635,6 +16591,8 @@ function DeepWorkUI() {
           name,
           turnScope: turnScope || existing?.turnScope,
           runScope: log.runId || existing?.runScope,
+          provider: spawnProvider || existing?.provider || undefined,
+          model: spawnModel || existing?.model || undefined,
           status: !isNewExecution && (TERMINAL_SUB_AGENT_STATUSES.has(existing?.status) || existing?.status === 'paused')
             ? existing.status : (log.agentStatus || 'working'),
           task: log.task || log.secondary || log.text || '',
@@ -15642,9 +16600,10 @@ function DeepWorkUI() {
           unreadCount: Number(log.unreadCount ?? existing?.unreadCount ?? 0),
           stepCount: 0, durationMs: 0,
           startedAt: isNewExecution || ['queued', 'planned', 'spawning'].includes(existing?.status)
-            ? getTraceEventTime(log) || existing?.startedAt
-            : existing?.startedAt || getTraceEventTime(log),
+            ? spawnAt || existing?.startedAt
+            : existing?.startedAt || spawnAt,
           completedAt: isNewExecution ? undefined : existing?.completedAt,
+          lastActivityAt: Math.max(Number(existing?.lastActivityAt || 0), spawnAt),
         };
         clearAgentLiveAction(spawned);
         agentMap.set(agentIdentity, spawned);
@@ -15656,6 +16615,8 @@ function DeepWorkUI() {
           a.parentAgentName ||= log.parentAgentName;
           a.depth ??= log.depth;
           a.runScope ||= log.runId;
+          updateAgentModelInfo(a, log);
+          touchAgentActivity(a, getTraceEventTime(log));
         }
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused' && reportedStatus !== 'paused') {
           a.status = ['waiting', 'queued', 'planned', 'blocked'].includes(reportedStatus) ? reportedStatus : 'working';
@@ -15677,6 +16638,7 @@ function DeepWorkUI() {
         if (a) {
           a.status = 'paused';
           clearAgentLiveAction(a);
+          touchAgentActivity(a, getTraceEventTime(log));
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
         }
       } else if (log.type === 'sub_agent_resume') {
@@ -15685,6 +16647,7 @@ function DeepWorkUI() {
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status)) {
           a.status = ['queued', 'waiting', 'paused'].includes(reportedStatus) ? reportedStatus : 'working';
           syncAgentLiveActionWithStatus(a);
+          touchAgentActivity(a, getTraceEventTime(log));
           a.unreadCount = Number(log.unreadCount ?? a.unreadCount ?? 0);
         }
       } else if (log.type === 'sub_agent_close') {
@@ -15695,9 +16658,14 @@ function DeepWorkUI() {
         if (a) {
           a.status = 'paused';
           clearAgentLiveAction(a);
+          touchAgentActivity(a, getTraceEventTime(log));
         }
       } else {
         const a = agentMap.get(agentIdentity);
+        if (a) {
+          updateAgentModelInfo(a, log, ['model_selection', 'model_usage', 'context_usage'].includes(String(log.type || '')));
+          touchAgentActivity(a, getTraceEventTime(log));
+        }
         if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status) && a.status !== 'paused') {
           updateAgentLiveAction(a, log);
           if (log.agentStep) a.stepCount = log.agentStep;
@@ -16507,11 +17475,15 @@ function DeepWorkUI() {
     const unsubscribeClosed = api?.onPetWindowClosed?.(() => {
       setPetWidgetOpen(false);
     });
+    const unsubscribeComputerBarSettings = api?.onComputerBarOpenSettings?.((tab: string) => {
+      openSettingsWindow(tab || 'computer');
+    });
     return () => {
       unsubscribeReply?.();
       unsubscribeClosed?.();
+      unsubscribeComputerBarSettings?.();
     };
-  }, [sendSteeringMessage]);
+  }, [openSettingsWindow, sendSteeringMessage]);
 
   const visibleComposerSend = activeView === 'chat' && !activeSubAgentTab && lastComposerSend?.chatId === activeChatId
     ? lastComposerSend
@@ -16806,22 +17778,17 @@ function DeepWorkUI() {
             </DropdownMenu.Root>
           </div>
 
-          {/* Updates stays in its existing position after Help. */}
+          {/* Usage limit replaces Updates in the top bar. */}
           <button type="button"
-            data-active={isSettingsOpen && settingsInitialTab === 'updates' ? 'true' : undefined}
-            data-update-available={hasAvailableUpdate ? 'true' : undefined}
-            onClick={openAndStartUpdate}
-            disabled={desktopUpdate.status === 'installing'}
-            title={hasAvailableUpdate ? desktopUpdate.message : 'Open application updates'}
-            aria-label={desktopUpdate.status === 'installing' ? desktopUpdate.message : hasAvailableUpdate ? `EterX ${desktopUpdate.availableVersion}: ${desktopUpdate.downloadReady ? 'restart to update' : desktopUpdate.status === 'downloading' ? 'downloading; view progress' : 'download update'}` : 'Open application updates'}
-            className="eterx-topbar-btn eterx-topbar-updates relative px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
+            data-active={isUsageOpen ? 'true' : undefined}
+            aria-pressed={isUsageOpen}
+            aria-controls={isUsageOpen ? 'eterx-usage-dashboard' : undefined}
+            onClick={toggleUsage}
+            aria-label="Usage limit"
+            title="Usage limit"
+            className="eterx-topbar-btn eterx-topbar-usage px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
             style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}>
-            {hasAvailableUpdate
-              ? desktopUpdate.status === 'installing' ? 'Installing…'
-                : desktopUpdate.downloadReady ? 'Restart to update'
-                  : desktopUpdate.status === 'downloading' ? desktopUpdate.percent >= 100 ? 'Verifying…' : `Downloading ${Math.floor(desktopUpdate.percent)}%`
-                    : 'Update'
-              : 'Updates'}
+            Usage limit
           </button>
         </div>
         <div className="flex-1 pointer-events-none" />
@@ -16847,7 +17814,7 @@ function DeepWorkUI() {
       <PreviewMiniPlayerHost
         chatId={terminalChatId}
         workspaceOwner={terminalChatId}
-        workPanelOpen={workPanelOpen}
+        workPanelOpen={workPanelOpen && !isUsageOpen && !isSettingsOpen}
       />
       <FloatingPetMonitor
         open={petWidgetOpen && !nativePetAvailable}
@@ -16921,7 +17888,10 @@ function DeepWorkUI() {
           </div>
         )}
         <WorkspacePaneVisibleContext.Provider value={!isUsageOpen}>
-          <div ref={workspaceMainPanelRef} inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined} data-workspace-open={sideWorkspaceOpen} className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
+          <div inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined}
+            data-workspace-open={sideWorkspaceOpen}
+            style={sideWorkspaceOpen ? { '--eterx-side-workspace-width': `${workspaceControls.widthRatio * 100}%` } as React.CSSProperties : undefined}
+            className="eterx-main-panel flex-1 flex flex-col relative overflow-hidden">
             <div inert={sideWorkspaceExpanded || undefined} className="eterx-main-header relative z-50 flex h-[var(--eterx-main-header-height)] shrink-0 items-center justify-between gap-4 border-b border-[var(--eterx-main-panel-border)] pl-3 pr-6 [-webkit-app-region:drag]">
               <div className="flex min-w-0 flex-1 overflow-visible items-center gap-2 pointer-events-auto [-webkit-app-region:no-drag]">
                 <div id="agent-builder-back-portal" className="flex items-center">
@@ -16979,7 +17949,7 @@ function DeepWorkUI() {
 
                   return (
                     <ChatHeaderTitle
-                      path={activeRunLocation === 'sandbox' ? null : activeWorkspacePath}
+                      path={activeRunLocation === 'sandbox' || buildingAgentId ? null : activeWorkspacePath}
                       project={currentWorkspacePicker?.name || projectFolderName(activeWorkspacePath)}
                       title={titleText}
                     />
@@ -16994,7 +17964,7 @@ function DeepWorkUI() {
               )}
 
               <div className="flex shrink-0 items-center gap-1 pointer-events-auto [-webkit-app-region:no-drag] ml-auto">
-                {canUseMonitor && activeChatId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} onOpenTrackerIssue={openTrackerIssue} />}
+                {canUseMonitor && activeChatId && !buildingAgentId && <ChatDevelopmentLinks chatId={activeChatId} owner={terminalChatId} enabled={developmentEnabled} onOpenTrackerIssue={openTrackerIssue} />}
                 {canUseMonitor && (
                   <>
                     <Tooltip text="Bottom terminal" side="bottom">
@@ -17009,7 +17979,7 @@ function DeepWorkUI() {
                       <Tooltip text="Open side workspace" side="bottom">
                         <button ref={workspaceTriggerRef} type="button" aria-label="Open side workspace" aria-expanded={false}
                           onClick={() => {
-                            focusSideWorkspaceCloseOnOpenRef.current = !sideWorkspaceOpen;
+                            workspaceFocusRequest.current = { owner: terminalChatId, target: 'close' };
                             updateWorkspace(terminalChatId, { open: true });
                           }}
                           className="eterx-header-icon-button eterx-workspace-toggle flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/20 hover:bg-[var(--sidebar-toggle-hover-bg)] hover:text-[var(--sidebar-hover-text)] active:bg-[var(--sidebar-toggle-active-bg)] bg-transparent text-[var(--sidebar-muted-text)]">
@@ -17092,7 +18062,7 @@ function DeepWorkUI() {
                 <>
                   {/* Chat Container */}
                   <div
-                    className={`eterx-chat-column flex flex-col relative h-full min-w-0 ${ hasOpenFiles ? `shrink-0 min-w-[320px] ${ isResizingPanels ? 'transition-none' : 'transition-[width,flex-basis] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]' }` : 'w-full transition-all duration-300' }`}
+                    className={`eterx-chat-column flex flex-col relative h-full min-w-0 transition-none ${isRightPanelVisible ? 'shrink-0 min-w-[320px]' : 'w-full'}`}
                     inert={sideWorkspaceExpanded || undefined}
                     data-terminal-placement={sideWorkspaceOpen ? 'right' : terminalState.open ? 'bottom' : undefined}
                     data-proxy-active={proxyAgentSelected ? 'true' : 'false'}
@@ -17123,27 +18093,16 @@ function DeepWorkUI() {
                           const sideCapabilities = Array.isArray(proxyManagerContext?.sideAgent?.capabilities)
                             ? proxyManagerContext.sideAgent.capabilities
                             : [];
-                          const operationLabels: Record<string, string> = {
-                            brief_proxy: 'Supervisor briefed',
-                            guide_adaptively: 'Guidance staged',
-                            watch_condition: 'Condition watched',
-                            before_completion: 'Completion gate added',
-                            queue_after_current: 'Task queued',
-                            start_main: 'Main awakened',
-                            schedule_workflow: 'Workflow scheduled',
-                            replace_queued_task: 'Queue updated',
-                            interrupt_main: 'Main redirected',
-                            stop_main: 'Stop requested',
-                          };
+                          const proxyWindowCovered = isUsageOpen || isSettingsOpen || sideWorkspaceExpanded || cmdPaletteOpen;
 
                           return createPortal(
                             <div
                               ref={proxyChatWindowRef}
                               role="dialog"
                               aria-label="Talk with Proxy"
-                              inert={isUsageOpen || proxyObscuredByWorkPanel}
-                              aria-hidden={isUsageOpen || proxyObscuredByWorkPanel || undefined}
-                              data-usage-covered={isUsageOpen || undefined}
+                              inert={proxyWindowCovered || proxyObscuredByWorkPanel}
+                              aria-hidden={proxyWindowCovered || proxyObscuredByWorkPanel || undefined}
+                              data-usage-covered={proxyWindowCovered || undefined}
                               data-work-panel-obscured={proxyObscuredByWorkPanel}
                               onKeyDown={event => {
                                 if (event.key !== 'Escape') return;
@@ -17230,57 +18189,7 @@ function DeepWorkUI() {
                                   </div>
                                 ) : (
                                   visibleProxyChatMessages.map((msg, idx) => (
-                                    <div
-                                      key={msg.id || idx}
-                                      className={`flex min-w-0 max-w-[92%] flex-col ${ msg.sender === 'user' ? 'self-end items-end' : 'self-start items-start'
-                                        }`}
-                                    >
-                                      <div
-                                        className={`eterx-proxy-message-bubble min-w-0 max-w-full [overflow-wrap:anywhere] text-[11.5px] leading-relaxed ${ msg.sender === 'user'
-                                            ? 'rounded-xl border border-white/[0.08] bg-[#242424] px-3 py-2 text-white/90 shadow-none whitespace-pre-wrap'
-                                            : 'rounded-none border-0 bg-transparent px-0 py-0 text-white/78'
-                                          }`}
-                                      >
-                                        {msg.sender === 'proxy' ? (
-                                          <div className="min-w-0 max-w-full">
-                                            {Array.isArray(msg.work) && msg.work.length > 0 && (
-                                              <div className="mb-3 flex flex-col gap-1.5">
-                                                {msg.work.map((item, workIndex) => {
-                                                  const WorkIcon = item.tool.includes('search')
-                                                    ? Search
-                                                    : item.tool.includes('workspace') || item.tool.includes('parse_')
-                                                      ? FileText
-                                                      : Sparkles;
-                                                  return (
-                                                    <div key={`${item.tool}-${workIndex}`} className="flex min-w-0 items-center gap-2 text-[10.5px] text-white/38">
-                                                      <WorkIcon className="h-3.5 w-3.5 shrink-0 text-white/28" />
-                                                      <span className="truncate">{item.text}</span>
-                                                    </div>
-                                                  );
-                                                })}
-                                              </div>
-                                            )}
-                                            {msg.operation && msg.operation !== 'none' && (
-                                              <div className="mb-2 flex items-center gap-2 text-[10.5px] text-white/42">
-                                                <Check className="h-3.5 w-3.5 text-white/34" />
-                                                <span className="font-medium text-white/52">{operationLabels[msg.operation] || msg.operation.replace(/_/g, ' ')}</span>
-                                                {msg.delivery && msg.delivery !== 'none' && (
-                                                  <span className="text-white/45">{msg.delivery === 'active' ? 'accepted' : msg.delivery}</span>
-                                                )}
-                                              </div>
-                                            )}
-                                            <div className="proxy-manager-markdown max-w-full min-w-0 break-words">
-                                              <ReactMarkdown urlTransform={localAwareUrlTransform} remarkPlugins={replyRemarkPlugins} rehypePlugins={rehypePlugins} components={proxyManagerMarkdownComponents}>
-                                                {formatProxyManagerMarkdown(msg.text)}
-                                              </ReactMarkdown>
-                                            </div>
-                                          </div>
-                                        ) : msg.text}
-                                      </div>
-                                      <span className="mt-1 px-1 text-[8.5px] text-white/20">
-                                        {msg.time}
-                                      </span>
-                                    </div>
+                                    <ProxyChatMessageRow key={msg.id || idx} msg={msg} />
                                   ))
                                 )}
                                 {proxyLiveTurn?.chatId === activeChatId && (
@@ -17345,7 +18254,7 @@ function DeepWorkUI() {
                                     {(proxyAttachments.length > 0 || proxyPinnedItems.length > 0) && (
                                        <div className="flex items-center gap-2 px-1 pt-0.5 pb-1 overflow-x-auto overflow-y-hidden select-none whitespace-nowrap [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
                                          {proxyPinnedItems.map((pin, idx) => (
-                                           <div key={`proxy-pin-${idx}`} className="group relative inline-flex shrink-0 items-center gap-2 rounded-xl border border-white/[0.12] bg-[#222222]/90 p-1 pr-2.5 shadow-none backdrop-blur-md select-none mt-1">
+                                           <div key={`proxy-pin-${pin.path || pin.name}-${idx}`} className="group relative inline-flex shrink-0 items-center gap-2 rounded-xl border border-white/[0.12] bg-[#222222]/90 p-1 pr-2.5 shadow-none backdrop-blur-md select-none mt-1">
                                              <div className="flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-lg bg-white/[0.08] border border-white/[0.06]">
                                                <img src="/icons/ui/pin.png" alt="Pin" className="h-3 w-3 object-contain eterx-popout-icon-img" />
                                              </div>
@@ -17354,6 +18263,7 @@ function DeepWorkUI() {
                                              </div>
                                              <button
                                                type="button"
+                                               aria-label={`Remove ${pin.name}`}
                                                onClick={() => setProxyPinnedItems(prev => prev.filter((_, i) => i !== idx))}
                                                className="absolute -top-1 -right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white text-black shadow-none transition-transform hover:scale-110 active:scale-95 z-10"
                                              >
@@ -17399,10 +18309,6 @@ function DeepWorkUI() {
                                     onChange={(e) => {
                                       proxyDictation.reset(e.target.value);
                                       setProxyChatInput(e.target.value);
-                                      if (!customInputHeight) {
-                                        e.target.style.height = 'auto';
-                                        e.target.style.height = `${Math.min(e.target.scrollHeight, 240)}px`;
-                                      }
                                     }}
                                     onKeyDown={(e) => {
                                       if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -17410,7 +18316,7 @@ function DeepWorkUI() {
                                         handleSendProxyMessage();
                                       }
                                     }}
-                                    placeholder={proxyPaused ? 'Draft a message, then resume Proxy to send…' : 'Guide the task or ask for an update…'}
+                                    placeholder={proxyDictationPhase === 'listening' ? 'Listening…' : proxyDictationPhase === 'finishing' ? 'Transcribing…' : proxyPaused ? 'Draft a message, then resume Proxy to send…' : 'Guide the task or ask for an update…'}
                                     style={customInputHeight ? { height: `${customInputHeight}px` } : undefined}
                                     className="eterx-proxy-textarea w-full bg-transparent text-white text-[12.5px] leading-relaxed outline-hidden placeholder-white/30 resize-none px-1 py-1 min-h-[32px] max-h-[360px] eterx-scrollbar"
                                   />
@@ -17465,6 +18371,7 @@ function DeepWorkUI() {
                                       onSelect={handleProxyModelSelectionChange}
                                       dictation={proxyDictation}
                                       onDictation={() => toggleSpeech('proxy')}
+                                      onVoiceSettings={() => openSettingsWindow('voice')}
                                       busy={proxyChatLoading}
                                       sendDisabled={!proxyEnabled || proxyPaused || !selectedModel || (!proxyChatInput.trim() && proxyAttachments.length === 0 && proxyPinnedItems.length === 0)}
                                     />
@@ -17505,6 +18412,7 @@ function DeepWorkUI() {
                         workspaceName={currentWorkspacePicker?.name || projectFolderName(activeWorkspacePath)}
                         workspaceLocked={Boolean(currentWorkspacePicker?.locked || activeSubAgentTab || isThinking)}
                         canSwitchWorktree={activeRunLocation === 'local'}
+                        chatRunning={isThinking}
                         selectedModel={parseModelEntryKey(effectiveMainModelSelection)}
                         traceLogs={traceLogs}
                         media={chatMedia}
@@ -17586,6 +18494,19 @@ function DeepWorkUI() {
                       onAnswerAskUser={handleAnswerAskUser}
                       focusedQuestion={focusedQuestion}
                       onEditUserMessage={handleEditFeedMessage}
+                      onRewind={activeChatId && !activeSubAgentTab ? openRewind : undefined}
+                      rewindDisabled={!!pendingRewind || isThinking || !!(activeChatId && compactingChats[activeChatId])}
+                      onForkFromAnswer={activeChatId && !activeSubAgentTab ? (answerKey) => {
+                        void forkChat(activeChatId, { mode: 'through-answer', key: answerKey }).catch((error) => {
+                          console.warn('[Fork] Could not fork conversation', error);
+                        });
+                      } : undefined}
+                      forkDisabled={!!pendingRewind || isThinking || isForkingChat || !!(activeChatId && compactingChats[activeChatId])}
+                      forkedFrom={activeWorkspaceChat?.forkedFromChatId ? {
+                        chatId: activeWorkspaceChat.forkedFromChatId,
+                        title: activeWorkspaceChat.forkedFromTitle || 'original chat',
+                      } : null}
+                      onOpenChat={openTaskChat}
                       onOpenAgentTeam={handleOpenAgentTeam}
                       subAgentAssetIndexes={subAgentAssetIndexes}
                       isFeedActivityPaused={Boolean(selectedFeedPaused)}
@@ -17638,8 +18559,7 @@ function DeepWorkUI() {
                       onLiveSendText={(text) => liveSessionRef.current?.sendText(text) ?? false}
                       liveOutputText={activeChatId === liveChatId ? liveOutputText : ''}
                       liveInputText={activeChatId === liveChatId ? liveInputText : ''}
-                      liveMicVolume={liveMicVolume}
-                      liveModelVolume={liveModelVolume}
+                      liveVolumeStore={liveVolumeStore}
                       liveActiveTool={liveActiveTool}
                       isMicMuted={liveMicMuted}
                       onToggleMicMute={toggleLiveMicMute}
@@ -17649,11 +18569,12 @@ function DeepWorkUI() {
                       onNetworkPausedAction={revealNetworkBanner}
                       isCompressed={isRightPanelVisible}
                       showComposerControls
+                      showVoiceControls={!buildingAgentId}
                       executionContextLocked={Boolean(activeSubAgentTab)}
                       allowModelSelectionWhileThinking
                       modelSelectionScope="surface"
-                      taskTracker={currentTaskTracker}
-                      onImplementPlan={activeChatId && !activeSubAgentTab ? reference => handleSend('Please implement the plan.', [], activeChatId, { planImplementation: reference }) : undefined}
+                      taskTracker={buildingAgentId ? null : currentTaskTracker}
+                      onImplementPlan={activeChatId && !activeSubAgentTab && !buildingAgentId ? reference => handleSend('Please implement the plan.', [], activeChatId, { planImplementation: reference }) : undefined}
                       activeChatId={activeChatId}
                       buildingAgentId={buildingAgentId}
                       onOpenAgentBuilder={handleOpenAgentBuilder}
@@ -17674,7 +18595,7 @@ function DeepWorkUI() {
                       onWorkspaceChange={handleWorkspaceChange}
                       onWorkspacePickerStateChange={setWorkspacePickerState}
                       runLocation={activeRunLocation}
-                      prepareManagedWorkspace={!activeChatId && activeRunLocation !== 'local' && !workspaceSelectionsRef.current.has(terminalDraftId)}
+                      prepareManagedWorkspace={!buildingAgentId && !activeChatId && activeRunLocation !== 'local' && !workspaceSelectionsRef.current.has(terminalDraftId)}
                       chatModelSelection={activeSubAgentTab ? effectiveSubAgentModelSelection : effectiveMainModelSelection}
                       onModelSelectionChange={activeSubAgentTab ? handleSubAgentModelSelectionChange : handleModelSelectionChange}
                       fastMode={activeSubAgentTab ? undefined : effectiveMainFastMode}
@@ -17682,11 +18603,11 @@ function DeepWorkUI() {
                       onOpenSettingsTab={openSettingsWindow}
                       chatTitle={activeSubAgentTab ? activeSubAgentInfo?.name || 'Subagent' : chats.find(chat => chat.id === activeChatId)?.title || 'New chat'}
                       chatUsage={composerChatUsage}
-                      onSwarmModeChange={async (enabled) => {
+                      onSwarmModeChange={buildingAgentId ? undefined : async (enabled) => {
                         if (!activeChatId) return;
                         await updateChatRuntimeMode(activeChatId, 'swarm', enabled);
                       }}
-                      onPlanModeChange={async (enabled) => {
+                      onPlanModeChange={buildingAgentId ? undefined : async (enabled) => {
                         if (!activeChatId) return;
                         await updateChatRuntimeMode(activeChatId, 'plan', enabled);
                       }}
@@ -17708,6 +18629,12 @@ function DeepWorkUI() {
                          setActiveView('projects');
                        }}
                        queuedFollowUps={activeSubAgentTab ? [] : selectedQueuedFollowUps}
+                       queueHeld={activeSubAgentTab ? false : queueHeldByChat.get(activeChatId || '')?.held === true}
+                       queueHeldReason={activeSubAgentTab ? undefined : queueHeldByChat.get(activeChatId || '')?.reason}
+                       executionPhase={activeSubAgentTab ? undefined : executionPhaseByChat.get(activeChatId || '')?.phase}
+                       waitingReason={activeSubAgentTab ? undefined : executionPhaseByChat.get(activeChatId || '')?.waitingReason}
+                       pendingSteerCount={activeSubAgentTab ? 0 : (executionPhaseByChat.get(activeChatId || '')?.pendingSteerCount || 0)}
+                       activeBackgroundCount={activeSubAgentTab ? 0 : (executionPhaseByChat.get(activeChatId || '')?.activeBackgroundCount || 0)}
                        arrivingFollowUpId={arrivingFollowUpId}
                        chatMedia={chatMedia}
                         onSendQueuedFollowUp={(requested) => {
@@ -17720,6 +18647,9 @@ function DeepWorkUI() {
                          const item = queuedFollowUpsRef.current.find(message => queuedFollowUpKey(message.chatId, message.id) === key);
                          return item ? removeQueuedFollowUp(item) : true;
                        }}
+                       onEditQueuedFollowUp={editQueuedFollowUp}
+                       onReorderQueuedFollowUp={reorderQueuedFollowUp}
+                       onToggleQueueHold={toggleQueueHold}
                        showScrollBottom={showScrollBottom && effectiveDisplayLogs.length > 0}
                        onScrollToBottom={() => chatFeedRef.current?.scrollToLatest()}
                        topBanner={<ChatLimitRecoveryBannerSlot onManageSubscription={provider => openSettingsWindow('subscription', provider)} onManageApiKeys={() => openSettingsWindow('api')} />}
@@ -17751,38 +18681,6 @@ function DeepWorkUI() {
                     {terminalState.open && terminalState.placement === 'bottom' && <ChatTerminalDock chatId={terminalChatId} cwd={activeWorkspacePath} />}
                     </div>
                   </div>
-                  {workspaceMainPanelRef.current && createPortal(
-                    <AnimatePresence key={terminalChatId}>
-                      {sideWorkspaceOpen && <SideWorkspace
-                        key={terminalChatId}
-                        owner={terminalChatId}
-                        mainChatId={activeChatId}
-                        workspacePath={activeWorkspacePath}
-                        traceLogs={traceLogs}
-                        plan={workPanelPlan}
-                        planRunning={workPanelPlanRunning}
-                        chats={chats}
-                        liveChatLedger={liveChatLedger}
-                        runningChats={sidebarRunningChats}
-                        historyStatus={chatHistoryStatus}
-                        retryHistory={retryChatHistory}
-                        actions={sideChatActions}
-                        agentNavigation={{
-                          agents: autonomousSelected ? [] : realSubAgents,
-                          activeAgentId: activeSubAgentTab,
-                          assetIndexes: subAgentAssetIndexes,
-                          mainChatTitle: chats.find(chat => chat.id === activeChatId)?.title || 'New chat',
-                          mainStatus: mainAgentState?.status || (isThinking ? 'working' : 'idle'),
-                          available: Boolean(activeChatId) && !autonomousSelected,
-                          onSelect: handleOpenAgentTeam,
-                        }}
-                        onCapture={attachBrowserCapture}
-                        restoreTriggerFocus={restoreWorkspaceTriggerFocus}
-                        development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
-                      />}
-                    </AnimatePresence>,
-                    workspaceMainPanelRef.current,
-                  )}
 
                   {isRightPanelVisible && (
                     <button
@@ -17817,6 +18715,40 @@ function DeepWorkUI() {
                 </>
               )}
             </div>
+            {pendingRewind && <RewindDialog pending={pendingRewind} onClose={closeRewind} onConfirm={confirmRewind} onFork={forkFromRewind} />}
+            {sideWorkspaceOpen && <SideWorkspace
+              key={terminalChatId}
+              owner={terminalChatId}
+              mainChatId={activeChatId}
+              workspacePath={activeWorkspacePath}
+              traceLogs={traceLogs}
+              plan={workPanelPlan}
+              planRunning={workPanelPlanRunning}
+              chats={chats}
+              liveChatLedger={liveChatLedger}
+              runningChats={sidebarRunningChats}
+              historyStatus={chatHistoryStatus}
+              retryHistory={retryChatHistory}
+              actions={sideChatActions}
+              agentNavigation={{
+                agents: autonomousSelected ? [] : realSubAgents,
+                activeAgentId: activeSubAgentTab,
+                assetIndexes: subAgentAssetIndexes,
+                mainChatTitle: chats.find(chat => chat.id === activeChatId)?.title || 'New chat',
+                mainStatus: mainAgentState?.status || (isThinking ? 'working' : 'idle'),
+                mainProvider: parseModelEntryKey(effectiveMainModelSelection)?.provider,
+                mainModel: parseModelEntryKey(effectiveMainModelSelection)?.modelId,
+                mainStartedAt: mainAgentState?.startedAt,
+                mainUpdatedAt: chats.find(chat => chat.id === activeChatId)?.updatedAt,
+                available: Boolean(activeChatId) && !autonomousSelected,
+                onSelect: handleOpenAgentTeam,
+              }}
+              onCapture={attachBrowserCapture}
+              restoreTriggerFocus={() => {
+                workspaceFocusRequest.current = { owner: terminalChatId, target: 'open' };
+              }}
+              development={{ startIssueWork, draftReviewFix, reviewModel: activeModelSelection }}
+            />}
           </div>
         </WorkspacePaneVisibleContext.Provider>
       </div>
@@ -17828,6 +18760,8 @@ function DeepWorkUI() {
         onNavigate={navigateWorkspace}
         onToggleUsage={toggleUsage}
         onOpenProfile={openProfileSettings}
+        onOpenSettings={openSettingsWindow}
+        update={workspaceUpdate}
       />
 
       <CommandPalette
@@ -17844,8 +18778,7 @@ function DeepWorkUI() {
 
       <FloatingLiveWidget
         liveState={liveState}
-        liveMicVolume={liveMicVolume}
-        liveModelVolume={liveModelVolume}
+        liveVolumeStore={liveVolumeStore}
         isMicMuted={liveMicMuted}
         isSpeakerMuted={liveSpeakerMuted}
         isCameraEnabled={liveCameraEnabled}

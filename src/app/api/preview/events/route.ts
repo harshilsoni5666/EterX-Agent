@@ -17,18 +17,29 @@ export async function GET(req: NextRequest) {
   let cleanup = () => {};
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      const send = (data: unknown) => controller.enqueue(encoder.encode('data: ' + JSON.stringify(data) + '\n\n'));
+      let closed = false;
+      const send = (data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode('data: ' + JSON.stringify(data) + '\n\n'));
+        } catch {
+          cleanup();
+        }
+      };
       const unsubscribe = manager.subscribe(event => {
-        if (event.type === 'snapshot') return;
+        if (closed || event.type === 'snapshot') return;
         if (('session' in event ? event.session.chatId : event.chatId) === chatId) {
           if ((controller.desiredSize ?? 0) > -32) send(event);
           else cleanup();
         }
       });
       const heartbeat = setInterval(() => {
-        if ((controller.desiredSize ?? 0) > 0) controller.enqueue(encoder.encode(': ping\n\n'));
+        if (closed) return;
+        if ((controller.desiredSize ?? 0) > 0) {
+          try { controller.enqueue(encoder.encode(': ping\n\n')); }
+          catch { cleanup(); }
+        }
       }, 15_000);
-      let closed = false;
       cleanup = () => {
         if (closed) return;
         closed = true;

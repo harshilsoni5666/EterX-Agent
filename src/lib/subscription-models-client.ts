@@ -30,11 +30,11 @@ export function subscriptionCatalogPending(provider: string | undefined): boolea
   if (isNativeProvider(provider)) {
     if (!desktopNativeProvider()) return false;
     const state = readNativeProviders()?.providers[provider];
-    return !state || (!state.models.length && (state.activity === 'sign-in' || state.activity === 'refresh'));
+    return !state || Boolean(state.catalogPending) || (!state.models.length && (state.activity === 'sign-in' || state.activity === 'refresh'));
   }
   if (provider !== 'antigravity' || !desktopAntigravity()) return false;
   const state = readAntigravityState();
-  return !state || (!state.models.length && (state.activity === 'signing-in' || state.activity === 'refreshing' || state.activity === 'switching'));
+  return !state || Boolean(state.catalogPending) || (!state.models.length && (state.activity === 'signing-in' || state.activity === 'refreshing' || state.activity === 'switching'));
 }
 
 export function subscriptionModelAvailable(provider: string, model: string): boolean {

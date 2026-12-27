@@ -10,6 +10,7 @@ import { createCodexSubscriptionClient } from './codex-subscription-runtime';
 import { runSubscriptionTurn } from './native-provider/turn';
 import { isNativeSessionProvider } from '../native-provider-contract';
 import { createProviderChatStream } from './provider-stream-adapter';
+import { applyCompatibleCacheRouting, applyOpenRouterCachePolicy, buildProviderConversationCacheId, withOpenAICacheFallback } from './provider-prompt-cache';
 import { globalToolRegistry, normalizeRegistryToolName } from './tools/registry';
 
 /**
@@ -60,6 +61,7 @@ export type PlannerPlan = {
 };
 
 export type TaskPlanningOptions = {
+  chatId?: string;
   maxSubtasks?: number;
   provider?: MainAgentProvider;
   modelName?: string;
@@ -723,15 +725,19 @@ export class TaskPlannerClient {
     console.log(`[TaskPlanner] Generating execution plan via selected model: ${provider}/${modelName} (max ${maxSteps})`);
     const startTime = Date.now();
 
-    const prompt = [
+    const scope = options.chatId ? options.chatId + ':planner' : undefined;
+    const caching = process.env.ETERX_DISABLE_CONTEXT_CACHE !== '1';
+    const inventory = `AVAILABLE TOOLS:\n${globalToolRegistry.getAllTools()
+        .filter(tool => tool?.name && !DISALLOWED_PLANNER_TOOLS.has(tool.name))
+        .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+        .map(tool => `- ${tool.name}: ${compactSentence(tool.description || '', 'No description available.', 180)}`)
+        .join('\n')}`;
+    const taskDetails = [
       `Task: ${task}`,
       context ? `Additional context: ${context}` : '',
-      `AVAILABLE TOOLS:\n${globalToolRegistry.getAllTools()
-        .filter(tool => tool?.name && !DISALLOWED_PLANNER_TOOLS.has(tool.name))
-        .map(tool => `- ${tool.name}: ${compactSentence(tool.description || '', 'No description available.', 180)}`)
-        .join('\n')}`,
       `Planner constraints: max_steps=${maxSteps}. Produce concrete, task-specific operational steps. No generic "fix code" or "implement core" items.`,
     ].filter(Boolean).join('\n\n');
+    const prompt = inventory + '\n\n' + taskDetails;
 
     try {
       let rawText = '';
@@ -758,35 +764,50 @@ export class TaskPlannerClient {
           model: modelName,
           max_tokens: 5000,
           system: PLANNER_SYSTEM_PROMPT,
-          messages: [{ role: 'user', content: prompt }],
+          messages: [{ role: 'user', content: [
+            { type: 'text', text: inventory, ...(caching ? { cache_control: { type: 'ephemeral' as const } } : {}) },
+            { type: 'text', text: taskDetails },
+          ] }],
         }), MODEL_REQUEST_TIMEOUT_MS), result => ({ usage: result.usage, responseModel: result.model }));
         rawText = (response.content || []).filter((part: any) => part?.type === 'text').map((part: any) => part.text || '').join('');
       } else if (isNativeSessionProvider(provider)) {
-        rawText = (await runSubscriptionTurn(provider, { model: modelName, prompt, instruction: PLANNER_SYSTEM_PROMPT, auxiliary: true,
+        rawText = (await runSubscriptionTurn(provider, { model: modelName, chatId: scope, prompt, instruction: PLANNER_SYSTEM_PROMPT, auxiliary: true,
           signal: AbortSignal.timeout(MODEL_REQUEST_TIMEOUT_MS) })).text;
-      } else if (provider === 'codex') {
-        const client = createCodexSubscriptionClient();
+      } else if (provider === 'codex' || provider === 'openai') {
+        const key = provider === 'openai' ? getRuntimeApiKey('openai') : '';
+        if (provider === 'openai' && !key) throw new Error('OpenAI planning requires a configured API key.');
+        const client = provider === 'codex' ? createCodexSubscriptionClient() : new OpenAI({
+          apiKey: key, baseURL: getProviderBaseURL(provider), timeout: MODEL_REQUEST_TIMEOUT_MS, maxRetries: 0,
+        });
         const stream = createProviderChatStream(client, provider, {
           model: modelName,
           messages: [
             { role: 'system', content: PLANNER_SYSTEM_PROMPT },
             { role: 'user', content: prompt },
           ],
-        });
+        }, undefined, [], scope);
         for await (const chunk of stream) rawText += String(chunk.choices?.[0]?.delta?.content || '');
       } else {
         const baseURL = getProviderBaseURL(provider);
         if (!baseURL) throw new Error(`${provider} planning requires a configured provider endpoint.`);
         const apiKey = getRuntimeApiKey(provider as RuntimeApiKeyProvider) || (isLocalModelProvider(provider) ? 'local-provider' : '');
         if (!apiKey) throw new Error(`${provider} planning requires a configured API key.`);
-        const client = new OpenAI({ timeout: MODEL_REQUEST_TIMEOUT_MS, apiKey, baseURL, maxRetries: 0 });
-        const { response } = await meterModelResponse(provider, modelName, () => this.withTimeout(client.chat.completions.create({
+        const routingId = caching && scope ? buildProviderConversationCacheId(provider, scope) : null;
+        const client = new OpenAI({ timeout: MODEL_REQUEST_TIMEOUT_MS, apiKey, baseURL, maxRetries: 0,
+          defaultHeaders: routingId ? { 'x-grok-conv-id': routingId } : undefined });
+        const body: Record<string, any> = {
           model: modelName,
           messages: [
             { role: 'system', content: PLANNER_SYSTEM_PROMPT },
             { role: 'user', content: prompt },
           ],
-        } as any), MODEL_REQUEST_TIMEOUT_MS), result => ({ usage: result.usage, responseModel: result.model }));
+        };
+        if (provider === 'openrouter') applyOpenRouterCachePolicy(body, scope);
+        else applyCompatibleCacheRouting(provider, body, scope);
+        const send = (request: Record<string, any>) => client.chat.completions.create(request as any);
+        const { response } = await meterModelResponse(provider, modelName, () => this.withTimeout(
+          provider === 'openrouter' || body.prompt_cache_key ? withOpenAICacheFallback(body, send, [provider, 'chat', baseURL, apiKey]) : send(body),
+          MODEL_REQUEST_TIMEOUT_MS), result => ({ usage: result.usage, responseModel: result.model }));
         rawText = String(response.choices?.[0]?.message?.content || '');
       }
 

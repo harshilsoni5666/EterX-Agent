@@ -14,6 +14,7 @@ import path from 'path';
 import fs from 'fs-extra';
 import { spawn, execFile, ChildProcessWithoutNullStreams } from 'child_process';
 import { promisify } from 'util';
+import { createInterface } from 'node:readline';
 import { monitorEmitter } from '../monitor/emitter';
 import {
   getComputerCaptureTarget,
@@ -42,10 +43,34 @@ export interface LiveStreamHandle {
 }
 
 // ─── Global persistent process state ──────────────────────────────────────────
-let _child: ChildProcessWithoutNullStreams | null = null;
-let _pendingFrameResolve: ((frame: string | null) => void) | null = null;
-let _pendingTitleResolve: ((title: string) => void) | null = null;
-let _stdoutBuffer = '';
+interface CaptureSession {
+  active: boolean;
+  timer: NodeJS.Timeout | null;
+  cfg: Required<StreamConfig>;
+  stats: ReturnType<LiveStreamHandle['getStats']>;
+  stop: () => void;
+}
+
+interface CaptureRuntime {
+  stream?: CaptureSession;
+  autoStop?: NodeJS.Timeout;
+  child?: ChildProcessWithoutNullStreams;
+  starting?: Promise<ChildProcessWithoutNullStreams | null>;
+  generation: number;
+  idle?: NodeJS.Timeout;
+  frame?: (frame: string | null) => void;
+  title?: (title: string) => void;
+  titleRequest?: Promise<string>;
+}
+
+// Agent tools and API handlers can be loaded from separate Next route bundles.
+// One process owns one capture loop and one native helper.
+const globalForLiveStream = globalThis as typeof globalThis & {
+  __eterxLiveCapture?: CaptureRuntime;
+  __eterxLiveStreamCleanup?: () => void;
+  __eterxLiveStreamExitListeners?: boolean;
+};
+const capture: CaptureRuntime = globalForLiveStream.__eterxLiveCapture ??= { generation: 0 };
 
 // Ensure compiled binary exists
 async function ensureBinary(): Promise<string> {
@@ -85,166 +110,132 @@ async function ensureBinary(): Promise<string> {
   }
 }
 
-// Clean up child process and resolve pending promises
-function cleanupChild() {
-  if (_child) {
-    try {
-      _child.stdin.write('QUIT\n');
-    } catch {}
-    try {
-      _child.kill();
-    } catch {}
-    _child = null;
+function cleanupChild(expected?: ChildProcessWithoutNullStreams) {
+  if (expected && expected !== capture.child) return;
+  clearTimeout(capture.idle);
+  capture.idle = undefined;
+  capture.generation++;
+  capture.starting = undefined;
+  const { child, frame, title } = capture;
+  capture.child = undefined;
+  capture.frame = undefined;
+  capture.title = undefined;
+  capture.titleRequest = undefined;
+  frame?.(null);
+  title?.('');
+  if (child && !child.killed && child.exitCode === null) {
+    try { child.stdin.end('QUIT\n'); } catch {}
+    try { child.kill(); } catch {}
   }
-
-  if (_pendingFrameResolve) {
-    const resolve = _pendingFrameResolve;
-    _pendingFrameResolve = null;
-    resolve(null);
-  }
-
-  if (_pendingTitleResolve) {
-    const resolve = _pendingTitleResolve;
-    _pendingTitleResolve = null;
-    resolve('');
-  }
-
-  _stdoutBuffer = '';
 }
 
-// Get or spawn the warm C# process
-async function getChildProcess(): Promise<ChildProcessWithoutNullStreams | null> {
-  if (_child && _child.pid && !_child.killed) {
-    return _child;
-  }
+function releaseIdleChild(child: ChildProcessWithoutNullStreams) {
+  if (capture.child !== child || capture.stream || capture.frame || capture.title) return;
+  clearTimeout(capture.idle);
+  capture.idle = setTimeout(() => {
+    if (!capture.stream && !capture.frame && !capture.title) cleanupChild(child);
+  }, 45_000);
+  capture.idle.unref?.();
+}
 
-  cleanupChild();
-
+async function launchChild(generation: number): Promise<ChildProcessWithoutNullStreams | null> {
   try {
     const exePath = await ensureBinary();
-
-    _child = spawn(exePath, [], {
-      stdio: 'pipe',
-      windowsHide: true,
-    });
-
-    _stdoutBuffer = '';
-
-    _child.stdout.on('data', (chunk) => {
-      _stdoutBuffer += chunk.toString('utf8');
-
-      while (true) {
-        const titleIdx = _stdoutBuffer.indexOf('[TITLE]');
-        const frameIdx = _stdoutBuffer.indexOf('[FRAME_END]');
-        if (titleIdx === -1 && frameIdx === -1) break;
-
-        if (frameIdx !== -1 && (titleIdx === -1 || frameIdx < titleIdx)) {
-          const frameContent = _stdoutBuffer.substring(0, frameIdx).trim();
-          _stdoutBuffer = _stdoutBuffer.substring(frameIdx + '[FRAME_END]'.length).replace(/^\r?\n/, '');
-
-          if (_pendingFrameResolve) {
-            const resolve = _pendingFrameResolve;
-            _pendingFrameResolve = null;
-            resolve(frameContent.startsWith('ERROR') ? null : frameContent);
-          }
-          continue;
-        }
-
-        const nextNewline = _stdoutBuffer.indexOf('\n', titleIdx);
-        if (nextNewline === -1) break;
-        const titleLine = _stdoutBuffer.substring(titleIdx + '[TITLE]'.length, nextNewline).trim();
-        _stdoutBuffer = _stdoutBuffer.substring(nextNewline + 1);
-        if (_pendingTitleResolve) {
-          const resolve = _pendingTitleResolve;
-          _pendingTitleResolve = null;
-          resolve(titleLine);
-        }
+    if (generation !== capture.generation) return null;
+    const child = spawn(exePath, [], { stdio: 'pipe', windowsHide: true });
+    capture.child = child;
+    // The helper emits one UTF-8 line per title or JPEG, followed by a
+    // separate frame delimiter. Decode split characters and scan each byte once.
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    let frame: string | null = null;
+    lines.on('line', line => {
+      if (child !== capture.child) return;
+      const content = line.trim();
+      if (content.startsWith('[TITLE]')) {
+        capture.title?.(content.slice('[TITLE]'.length).trim());
+      } else if (content === '[FRAME_END]') {
+        capture.frame?.(frame);
+        frame = null;
+      } else if (capture.frame) {
+        frame = content.startsWith('ERROR') ? null : content;
       }
     });
-
-    _child.on('error', (err) => {
-      console.error('[live-stream] C# process error:', err);
-      cleanupChild();
+    const failed = () => cleanupChild(child);
+    child.stdin.on('error', failed);
+    child.stdout.on('error', failed);
+    lines.on('error', failed);
+    child.on('error', failed);
+    child.once('exit', () => {
+      lines.close();
+      cleanupChild(child);
     });
-
-    _child.on('exit', () => {
-      cleanupChild();
-    });
-
-    return _child;
-  } catch (e: any) {
-    console.error('[live-stream] Failed to start C# process:', e.message);
+    return child;
+  } catch (error: any) {
+    if (generation === capture.generation) cleanupChild();
+    console.error('[live-stream] Failed to start C# process:', error.message);
     return null;
   }
 }
 
+async function getChildProcess(): Promise<ChildProcessWithoutNullStreams | null> {
+  if (process.platform !== 'win32') return null;
+  if (capture.starting) return capture.starting;
+  if (capture.child?.pid && !capture.child.killed && capture.child.exitCode === null) {
+    clearTimeout(capture.idle);
+    return capture.child;
+  }
+  cleanupChild();
+  const request = launchChild(capture.generation).finally(() => {
+    if (capture.starting === request) capture.starting = undefined;
+  });
+  capture.starting = request;
+  return request;
+}
+
 // ─── Single frame capture via warm child process ─────────────────────────────
-async function captureFrame(cfg: Required<StreamConfig>): Promise<string | null> {
+async function captureFrame(cfg: Required<StreamConfig>, signal?: AbortSignal): Promise<string | null> {
   if (cfg.captureProvider === 'cua') {
     const { captureCuaPreview } = await import('./cua-driver');
     return (await captureCuaPreview(cfg.chatId))?.vision?.inlineData.data || null;
   }
-  if (_pendingFrameResolve) return null;
-
+  if (signal?.aborted) return null;
   if (process.platform !== 'win32') {
-    const captured = await capturePlatformScreen('live', { target: 'fullscreen' });
+    const captured = await capturePlatformScreen('live', { target: 'fullscreen', signal });
     return captured?.base64 || null;
   }
-
   if (!isUnsafeHostControlEnabled()) {
     return captureManagedFrame(cfg.quality, cfg.maxWidth, cfg.chatId);
   }
 
-  let targetTitle = cfg.targetTitle || getComputerCaptureTarget(cfg.chatId);
-
+  const targetTitle = cfg.targetTitle || getComputerCaptureTarget(cfg.chatId);
   const child = await getChildProcess();
-  if (!child) return null;
-
-  return new Promise<string | null>((resolve) => {
-    let resolved = false;
-
-    const timeout = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        _pendingFrameResolve = null;
-        resolve(null);
-      }
-    }, 4000);
-
-    _pendingFrameResolve = (frame) => {
-      if (!resolved) {
-        resolved = true;
-        clearTimeout(timeout);
-        resolve(frame);
-      }
+  if (!child || child !== capture.child || capture.frame) return null;
+  if (signal?.aborted) {
+    releaseIdleChild(child);
+    return null;
+  }
+  return new Promise<string | null>(resolve => {
+    // A late reply has no request ID. Retire the process on timeout before
+    // letting a new capture read from the same pipe.
+    const timeout = setTimeout(() => cleanupChild(child), 4000);
+    capture.frame = frame => {
+      clearTimeout(timeout);
+      capture.frame = undefined;
+      releaseIdleChild(child);
+      resolve(frame);
     };
-
     try {
-      if (targetTitle) {
-        const encodedTarget = Buffer.from(targetTitle, 'utf8').toString('base64');
-        child.stdin.write(`CAP_WINDOW_B64 ${cfg.quality} ${cfg.maxWidth} ${encodedTarget}\n`);
-      } else {
-        child.stdin.write(`CAP ${cfg.quality} ${cfg.maxWidth}\n`);
-      }
+      const command = targetTitle
+        ? `CAP_WINDOW_B64 ${cfg.quality} ${cfg.maxWidth} ${Buffer.from(targetTitle, 'utf8').toString('base64')}`
+        : `CAP ${cfg.quality} ${cfg.maxWidth}`;
+      child.stdin.write(`${command}\n`);
     } catch {
-      cleanupChild();
-      if (!resolved) {
-        resolved = true;
-        clearTimeout(timeout);
-        resolve(null);
-      }
+      cleanupChild(child);
     }
   });
 }
 
-// Register one process listener set across dev-server module reloads. The
-// callback pointer is refreshed so the current module instance is cleaned up.
-const globalForLiveStream = globalThis as typeof globalThis & {
-  __eterxLiveStreamCleanup?: () => void;
-  __eterxLiveStreamExitListeners?: boolean;
-};
-globalForLiveStream.__eterxLiveStreamCleanup?.();
-globalForLiveStream.__eterxLiveStreamCleanup = cleanupChild;
+globalForLiveStream.__eterxLiveStreamCleanup = () => stopLiveStream();
 
 if (typeof process !== 'undefined' && !globalForLiveStream.__eterxLiveStreamExitListeners) {
   globalForLiveStream.__eterxLiveStreamExitListeners = true;
@@ -253,33 +244,9 @@ if (typeof process !== 'undefined' && !globalForLiveStream.__eterxLiveStreamExit
   process.on('SIGTERM', () => { globalForLiveStream.__eterxLiveStreamCleanup?.(); process.exit(); });
 }
 
-// ─── Global singleton stream state ───────────────────────────────────────────
-let _stream: {
-  active: boolean;
-  timer: NodeJS.Timeout | null;
-  cfg: Required<StreamConfig>;
-  stats: { fps: number; framesSent: number; kbStreamed: number; activeTitle: string };
-  lastHash: string;
-  staleFrames: number;
-  currentFps: number;
-  stop: () => void;
-} | null = null;
-
-// ─── Quick visual hash (for changed-frame detection) ─────────────────────────
-function quickHash(b64: string): string {
-  const len = b64.length;
-  const step = Math.max(1, Math.floor(len / 160));
-  let h = 0;
-  for (let i = 0; i < len; i += step) h = (Math.imul(31, h) + b64.charCodeAt(i)) | 0;
-  return h.toString(36) + len.toString(36);
-}
-
 // ─── Start streaming ──────────────────────────────────────────────────────────
-export async function startLiveStream(config: StreamConfig = {}, onStop?: () => void): Promise<LiveStreamHandle> {
-  // Stop existing
-  _stream?.stop();
-
-  const cfg: Required<StreamConfig> = {
+function streamConfig(config: StreamConfig): Required<StreamConfig> {
+  return {
     fps:      config.captureProvider === 'cua' ? 1 : Math.min(12, Math.max(1, config.fps ?? 8)),
     quality:  Math.min(95, Math.max(40, config.quality ?? 80)),
     maxWidth: config.maxWidth ?? 1280,
@@ -287,13 +254,19 @@ export async function startLiveStream(config: StreamConfig = {}, onStop?: () => 
     targetTitle: config.targetTitle ?? '',
     captureProvider: config.captureProvider ?? 'native',
   };
+}
 
+export async function startLiveStream(config: StreamConfig = {}, onStop?: () => void): Promise<LiveStreamHandle> {
+  const cfg = streamConfig(config);
+  if (capture.stream?.cfg.chatId !== cfg.chatId) clearAutoStop();
+  capture.stream?.stop();
+  const lifetime = new AbortController();
   const state = {
     active: true,
     timer: null as NodeJS.Timeout | null,
     cfg,
     stats: { fps: cfg.fps, framesSent: 0, kbStreamed: 0, activeTitle: '' },
-    lastHash: '',
+    lastFrame: '',
     staleFrames: 0,
     currentFps: cfg.fps,
     stop: () => {},
@@ -301,28 +274,34 @@ export async function startLiveStream(config: StreamConfig = {}, onStop?: () => 
   state.stop = () => {
     if (!state.active) return;
     state.active = false;
+    lifetime.abort();
     if (state.timer) clearTimeout(state.timer);
-    if (_stream === state) _stream = null;
+    state.lastFrame = '';
+    if (capture.stream === state) capture.stream = undefined;
     onStop?.();
   };
-  _stream = state;
+  capture.stream = state;
 
   const tick = async () => {
     if (!state.active) return;
     const t0 = Date.now();
-    state.stats.activeTitle = state.cfg.targetTitle || getComputerCaptureTarget(state.cfg.chatId);
+    const cfg = state.cfg;
+    state.stats.activeTitle = cfg.targetTitle || getComputerCaptureTarget(cfg.chatId);
 
-    const frame = await captureFrame(state.cfg).catch(() => null);
+    const frame = await captureFrame(cfg, lifetime.signal).catch(() => null);
+    if (!state.active) return;
+    if (state.cfg !== cfg) {
+      state.timer = setTimeout(tick, 0);
+      return;
+    }
     if (!frame && state.cfg.captureProvider === 'cua') {
       state.stop();
       return;
     }
-    state.stats.activeTitle = state.cfg.targetTitle || getComputerCaptureTarget(state.cfg.chatId);
-    if (frame && state.active) {
-      const hash = quickHash(frame);
-      if (hash !== state.lastHash) {
-        // Screen changed — emit frame
-        state.lastHash = hash;
+    if (frame) {
+      // Compare the complete encoded frame so small edits are never missed.
+      if (frame !== state.lastFrame) {
+        state.lastFrame = frame;
         state.staleFrames = 0;
         state.currentFps = Math.min(cfg.fps, state.currentFps + 2);
         state.stats.framesSent++;
@@ -354,12 +333,13 @@ export async function startLiveStream(config: StreamConfig = {}, onStop?: () => 
 
   return {
     stop() {
-      state.stop();
-      cleanupChild();
+      if (capture.stream === state) stopLiveStream();
     },
     setConfig(newCfg) {
-      Object.assign(state.cfg, newCfg);
-      if (newCfg.fps) state.currentFps = state.cfg.captureProvider === 'cua' ? 1 : Math.min(12, newCfg.fps);
+      if (capture.stream !== state) return;
+      state.cfg = streamConfig({ ...state.cfg, ...newCfg });
+      state.currentFps = state.cfg.fps;
+      state.lastFrame = '';
       state.staleFrames = 0;
     },
     getStats() { return { ...state.stats }; },
@@ -367,38 +347,42 @@ export async function startLiveStream(config: StreamConfig = {}, onStop?: () => 
 }
 
 // ─── Stop / status ────────────────────────────────────────────────────────────
+function clearAutoStop() {
+  clearTimeout(capture.autoStop);
+  capture.autoStop = undefined;
+}
+
 export function stopLiveStream(chatId?: string): void {
-  if (chatId && _stream?.cfg.chatId !== chatId) return;
-  if (_autoStopTimer) { clearTimeout(_autoStopTimer); _autoStopTimer = null; }
-  _stream?.stop();
-  cleanupChild();
+  if (chatId && capture.stream?.cfg.chatId !== chatId) return;
+  clearAutoStop();
+  capture.stream?.stop();
+  if (!capture.stream) cleanupChild();
 }
 
 /** Do not let a legacy capture stream publish a different desktop's frames. */
 export function stopNativeLiveStream(): void {
-  if (_autoStopTimer) { clearTimeout(_autoStopTimer); _autoStopTimer = null; }
-  if (_stream?.cfg.captureProvider === 'native') stopLiveStream();
+  if (capture.stream?.cfg.captureProvider === 'native') stopLiveStream();
 }
 
-export function isLiveStreaming(): boolean { return _stream?.active === true; }
-export function getLiveStreamStats() { return _stream?.stats ?? null; }
+export function isLiveStreaming(): boolean { return capture.stream?.active === true; }
+export function getLiveStreamStats() { return capture.stream?.stats ?? null; }
 
 // ─── AUTO-START: keeps stream active while agent is working ──────────────────
-let _autoStopTimer: NodeJS.Timeout | null = null;
-
 export function autoStreamPing(chatId: string): void {
-  if (_autoStopTimer) clearTimeout(_autoStopTimer);
-  _autoStopTimer = setTimeout(() => {
-    stopLiveStream();
-    _autoStopTimer = null;
-  }, 45_000);
-
+  clearAutoStop();
+  if (capture.stream && chatId && capture.stream.cfg.chatId !== chatId) stopLiveStream();
   if (!isLiveStreaming()) {
     startLiveStream({ fps: 8, quality: 80, maxWidth: 1280, chatId }).catch(() => {});
-  } else if (_stream && chatId && _stream.cfg.chatId !== chatId) {
-    stopLiveStream();
-    startLiveStream({ fps: 8, quality: 80, maxWidth: 1280, chatId }).catch(() => {});
   }
+  // Arm only after switching owners, since stopping the old stream disarms it.
+  const owner = capture.stream?.cfg.chatId;
+  const timer = setTimeout(() => {
+    if (capture.autoStop !== timer) return;
+    capture.autoStop = undefined;
+    if (capture.stream?.cfg.chatId === owner) stopLiveStream();
+  }, 45_000);
+  capture.autoStop = timer;
+  timer.unref?.();
 }
 
 // ─── Single frame for vision ──────────────────────────────────────────────────
@@ -408,37 +392,26 @@ export async function captureFrameForVision(quality = 82, maxWidth = 1280, chatI
 
 // ─── Active window title ──────────────────────────────────────────────────────
 export async function getActiveWindowTitle(): Promise<string> {
+  if (capture.titleRequest) return capture.titleRequest;
   const child = await getChildProcess();
-  if (!child) return '';
-
-  return new Promise<string>((resolve) => {
-    let resolved = false;
-
-    const timeout = setTimeout(() => {
-      if (!resolved) {
-        resolved = true;
-        _pendingTitleResolve = null;
-        resolve('');
-      }
-    }, 2000);
-
-    _pendingTitleResolve = (title) => {
-      if (!resolved) {
-        resolved = true;
-        clearTimeout(timeout);
-        resolve(title);
-      }
+  if (!child || child !== capture.child) return '';
+  if (capture.titleRequest) return capture.titleRequest;
+  const request = new Promise<string>(resolve => {
+    const timeout = setTimeout(() => cleanupChild(child), 2000);
+    capture.title = title => {
+      clearTimeout(timeout);
+      capture.title = undefined;
+      releaseIdleChild(child);
+      resolve(title);
     };
-
     try {
       child.stdin.write('TITLE\n');
     } catch {
-      cleanupChild();
-      if (!resolved) {
-        resolved = true;
-        clearTimeout(timeout);
-        resolve('');
-      }
+      cleanupChild(child);
     }
+  }).finally(() => {
+    if (capture.titleRequest === request) capture.titleRequest = undefined;
   });
+  capture.titleRequest = request;
+  return request;
 }

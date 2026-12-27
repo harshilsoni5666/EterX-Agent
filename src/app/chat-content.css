@@ -335,3 +335,704 @@
     background-image: none;
   }
 }
+
+/* CSS Custom Highlight API styling for in-chat Find (Ctrl+F / Cmd+F). */
+::highlight(eterx-thread-find) {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+}
+
+::highlight(eterx-thread-find-active) {
+  background-color: rgba(249, 115, 22, 0.72);
+  color: #111111;
+}
+
+:root[data-theme="light"] ::highlight(eterx-thread-find) {
+  background-color: rgba(250, 204, 21, 0.48);
+  color: inherit;
+}
+
+:root[data-theme="light"] ::highlight(eterx-thread-find-active) {
+  background-color: rgba(249, 115, 22, 0.66);
+  color: #111111;
+}
+
+.eterx-chat-find-bar {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(320px, calc(100% - 28px));
+  height: 36px;
+  padding: 0 6px 0 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(28, 27, 26, 0.96);
+  color: #ececec;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(14px);
+}
+
+:root[data-theme="light"] .eterx-chat-find-bar {
+  border-color: rgba(31, 31, 29, 0.14);
+  background: rgba(255, 255, 255, 0.97);
+  color: #1f1f1d;
+  box-shadow: 0 10px 24px rgba(31, 31, 29, 0.12);
+}
+
+.eterx-chat-find-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.eterx-chat-find-input::placeholder {
+  color: rgba(236, 236, 236, 0.45);
+}
+
+:root[data-theme="light"] .eterx-chat-find-input::placeholder {
+  color: rgba(31, 31, 29, 0.45);
+}
+
+.eterx-chat-find-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.eterx-chat-find-count {
+  flex: 0 0 auto;
+  min-width: 38px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(236, 236, 236, 0.62);
+}
+
+:root[data-theme="light"] .eterx-chat-find-count {
+  color: rgba(31, 31, 29, 0.6);
+}
+
+.eterx-chat-find-count.is-empty {
+  color: #f26d6d;
+}
+
+:root[data-theme="light"] .eterx-chat-find-count.is-empty {
+  color: #c42b49;
+}
+
+.eterx-chat-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.78;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.eterx-chat-find-btn:hover:not(:disabled),
+.eterx-chat-find-btn:focus-visible:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  opacity: 1;
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-chat-find-btn:hover:not(:disabled),
+:root[data-theme="light"] .eterx-chat-find-btn:focus-visible:not(:disabled) {
+  background: rgba(31, 31, 29, 0.08);
+}
+
+.eterx-chat-find-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Highlight-to-Quote selection toolbar, composer chips, sent cards, and flash highlight. */
+::highlight(eterx-citation-flash) {
+  background-color: rgba(245, 158, 11, 0.38);
+  color: inherit;
+}
+
+:root[data-theme="light"] ::highlight(eterx-citation-flash) {
+  background-color: rgba(245, 158, 11, 0.44);
+  color: inherit;
+}
+
+.eterx-selection-toolbar {
+  position: fixed;
+  z-index: 80;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(28, 27, 26, 0.97);
+  color: #f0eee9;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(14px);
+}
+
+:root[data-theme="light"] .eterx-selection-toolbar {
+  border-color: rgba(31, 31, 29, 0.14);
+  background: rgba(255, 255, 255, 0.98);
+  color: #1f1f1d;
+  box-shadow: 0 10px 24px rgba(31, 31, 29, 0.14);
+}
+
+.eterx-selection-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.eterx-selection-toolbar-btn:hover:not(:disabled),
+.eterx-selection-toolbar-btn:focus-visible:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-selection-toolbar-btn:hover:not(:disabled),
+:root[data-theme="light"] .eterx-selection-toolbar-btn:focus-visible:not(:disabled) {
+  background: rgba(31, 31, 29, 0.08);
+}
+
+.eterx-selection-toolbar-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.eterx-composer-quote-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: rgba(245, 158, 11, 0.1);
+  padding: 2px 6px 2px 8px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--foreground, #eceae4);
+}
+
+.eterx-composer-quote-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 5px;
+  opacity: 0.9;
+}
+
+.eterx-composer-quote-chip-main:hover,
+.eterx-composer-quote-chip-main:focus-visible {
+  opacity: 1;
+  background: transparent;
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-composer-quote-chip {
+  background: rgba(245, 158, 11, 0.09);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+.eterx-composer-quote-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 2px;
+  opacity: 0.65;
+}
+
+.eterx-composer-quote-chip button:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.eterx-user-citation-card {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-left: 2.5px solid rgba(245, 158, 11, 0.72);
+  background: rgba(0, 0, 0, 0.18);
+  overflow: hidden;
+}
+
+:root[data-theme="light"] .eterx-user-citation-card {
+  border-color: rgba(0, 0, 0, 0.1);
+  border-left-color: rgba(217, 119, 6, 0.75);
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.eterx-user-citation-card-btn,
+.eterx-user-citation-card-inner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 7px 10px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.eterx-user-citation-card-btn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.eterx-user-citation-card-btn:hover,
+.eterx-user-citation-card-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 1;
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-user-citation-card-btn:hover,
+:root[data-theme="light"] .eterx-user-citation-card-btn:focus-visible {
+  background: rgba(0, 0, 0, 0.045);
+}
+
+.eterx-user-citation-icon {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  opacity: 0.65;
+}
+
+.eterx-user-citation-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+/* Forked conversation origin banner */
+.eterx-forked-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 18px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(236, 234, 228, 0.68);
+  font-size: 11.5px;
+  line-height: 1.3;
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+}
+
+:root[data-theme="light"] .eterx-forked-banner {
+  border-color: rgba(31, 31, 29, 0.1);
+  background: rgba(31, 31, 29, 0.03);
+  color: rgba(31, 31, 29, 0.66);
+}
+
+.eterx-forked-banner-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 255, 255, 0.28);
+  text-underline-offset: 2px;
+}
+
+.eterx-forked-banner-link:hover {
+  color: var(--foreground, #eceae4);
+  text-decoration-color: currentColor;
+}
+
+:root[data-theme="light"] .eterx-forked-banner-link {
+  text-decoration-color: rgba(31, 31, 29, 0.28);
+}
+
+.eterx-forked-banner-note {
+  opacity: 0.72;
+}
+
+/* Composer Prompt Stash controls & popover */
+.eterx-composer-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 4px 0;
+}
+
+.eterx-composer-context-bar .eterx-composer-review-chips {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.eterx-stash-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  padding: 4px 2px 2px;
+}
+
+.eterx-stash-status {
+  font-size: 11px;
+  color: rgba(236, 234, 228, 0.65);
+  white-space: nowrap;
+}
+
+:root[data-theme="light"] .eterx-stash-status {
+  color: rgba(31, 31, 29, 0.65);
+}
+
+.eterx-stash-status.is-error {
+  color: #f26d6d;
+}
+
+:root[data-theme="light"] .eterx-stash-status.is-error {
+  color: #c42b49;
+}
+
+.eterx-stash-action,
+.eterx-stash-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(236, 234, 228, 0.78);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+:root[data-theme="light"] .eterx-stash-action,
+:root[data-theme="light"] .eterx-stash-badge {
+  border-color: rgba(31, 31, 29, 0.13);
+  background: rgba(31, 31, 29, 0.04);
+  color: rgba(31, 31, 29, 0.78);
+}
+
+.eterx-stash-action:hover,
+.eterx-stash-action:focus-visible,
+.eterx-stash-badge:hover,
+.eterx-stash-badge:focus-visible,
+.eterx-stash-badge[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: var(--foreground, #eceae4);
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-stash-action:hover,
+:root[data-theme="light"] .eterx-stash-action:focus-visible,
+:root[data-theme="light"] .eterx-stash-badge:hover,
+:root[data-theme="light"] .eterx-stash-badge:focus-visible,
+:root[data-theme="light"] .eterx-stash-badge[aria-expanded="true"] {
+  background: rgba(31, 31, 29, 0.09);
+  border-color: rgba(31, 31, 29, 0.22);
+  color: #1f1f1d;
+}
+
+.eterx-stash-badge {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .eterx-stash-badge.is-pulsing {
+    animation: eterx-stash-pulse 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes eterx-stash-pulse {
+  0% { transform: scale(0.92); }
+  55% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+
+.eterx-stash-popover {
+  position: absolute;
+  right: 2px;
+  bottom: calc(100% + 8px);
+  z-index: 80;
+  width: min(360px, calc(100vw - 28px));
+  max-height: min(320px, 48vh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(24, 23, 22, 0.98);
+  color: #f0eee9;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(16px);
+}
+
+:root[data-theme="light"] .eterx-stash-popover {
+  border-color: rgba(31, 31, 29, 0.14);
+  background: rgba(255, 255, 255, 0.98);
+  color: #1f1f1d;
+  box-shadow: 0 12px 30px rgba(31, 31, 29, 0.14);
+}
+
+.eterx-stash-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="light"] .eterx-stash-header {
+  border-bottom-color: rgba(31, 31, 29, 0.09);
+}
+
+.eterx-stash-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.eterx-stash-count {
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 0.8;
+}
+
+:root[data-theme="light"] .eterx-stash-count {
+  background: rgba(31, 31, 29, 0.07);
+}
+
+.eterx-stash-clear {
+  border: 0;
+  border-radius: 6px;
+  padding: 2px 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.eterx-stash-clear:hover,
+.eterx-stash-clear:focus-visible {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.08);
+  outline: none;
+}
+
+.eterx-stash-clear.is-confirm {
+  opacity: 1;
+  background: rgba(242, 109, 109, 0.16);
+  color: #f87171;
+  font-weight: 600;
+}
+
+:root[data-theme="light"] .eterx-stash-clear.is-confirm {
+  background: rgba(196, 43, 73, 0.12);
+  color: #c42b49;
+}
+
+.eterx-stash-hint {
+  padding: 6px 12px;
+  font-size: 11px;
+  opacity: 0.65;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="light"] .eterx-stash-hint {
+  border-bottom-color: rgba(31, 31, 29, 0.07);
+}
+
+.eterx-stash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.eterx-stash-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  border-radius: 9px;
+}
+
+.eterx-stash-row:hover,
+.eterx-stash-row:focus-within {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="light"] .eterx-stash-row:hover,
+:root[data-theme="light"] .eterx-stash-row:focus-within {
+  background: rgba(31, 31, 29, 0.045);
+}
+
+.eterx-stash-restore {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.eterx-stash-restore:focus-visible {
+  outline: 1.5px solid rgba(245, 158, 11, 0.55);
+  outline-offset: -1.5px;
+}
+
+.eterx-stash-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.eterx-stash-preview.is-muted {
+  opacity: 0.6;
+  font-style: italic;
+}
+
+.eterx-stash-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+
+.eterx-stash-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 999px;
+  padding: 1px 6px;
+  font-weight: 550;
+}
+
+.eterx-stash-tag.is-quote {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+}
+
+:root[data-theme="light"] .eterx-stash-tag.is-quote {
+  background: rgba(245, 158, 11, 0.16);
+  color: #92400e;
+}
+
+.eterx-stash-tag.is-comment {
+  background: rgba(52, 107, 241, 0.16);
+  color: #93c5fd;
+}
+
+:root[data-theme="light"] .eterx-stash-tag.is-comment {
+  background: rgba(52, 107, 241, 0.14);
+  color: #1d4ed8;
+}
+
+.eterx-stash-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.eterx-stash-delete {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  margin: 4px 4px 4px 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.45;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.eterx-stash-delete:hover,
+.eterx-stash-delete:focus-visible {
+  opacity: 1;
+  background: rgba(242, 109, 109, 0.16);
+  color: #f87171;
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-stash-delete:hover,
+:root[data-theme="light"] .eterx-stash-delete:focus-visible {
+  background: rgba(196, 43, 73, 0.12);
+  color: #c42b49;
+}

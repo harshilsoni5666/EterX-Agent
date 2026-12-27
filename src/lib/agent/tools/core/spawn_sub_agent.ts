@@ -4,7 +4,7 @@ import { globalSubAgentSpawner, agentMessageBus, SubAgentName, clearPendingResul
 import { interAgentMailbox } from '../../roles/inter_agent_comm';
 import { buildSubAgentStrategy, type SpecialistRole } from '../../roles/sub_agent_strategy';
 import { enforceToolCapability } from '../security/tool_policy';
-import { isAccountModelProvider, isConcreteModelId, isModelProvider, modelEntryKey, MODEL_PROVIDER_ORDER } from '../../model-selector-store';
+import { isAccountModelProvider, modelEntryKey, MODEL_PROVIDER_ORDER } from '../../model-selector-store';
 import { NATIVE_PROVIDERS } from '../../../native-provider-contract';
 import { nativeProviderModelList } from '../../native-provider/accounts';
 import { antigravityModelList } from '../../antigravity/provider';
@@ -247,10 +247,10 @@ WHEN TO USE SPECIALIST: focused security, performance, architecture, QA, or rese
       const configured = readStoredModelEntries().filter(entry => !isAccountModelProvider(entry.provider) &&
         (isLocalModelProvider(entry.provider) || getScopedRuntimeApiKeyValues(context?.runtimeSettings, entry.provider).length > 0))
         .map(entry => ({ provider: entry.provider, model: entry.modelId }));
-      const current = isModelProvider(context?.selectedModelProvider) && isConcreteModelId(context?.selectedModelName)
-        ? [{ provider: context.selectedModelProvider as MainAgentProvider, model: String(context.selectedModelName) }] : [];
       const codex = (await readCodexSubscriptionModelIds(context?.abortSignal)).map(model => ({ provider: 'codex' as const, model }));
-      const entries = [...current, ...codex, ...nativeProviderModelList(), ...antigravityModelList(), ...configured];
+      const entries = [...codex, ...nativeProviderModelList(), ...antigravityModelList(), ...configured];
+      const current = entries.findIndex(entry => entry.provider === context?.selectedModelProvider && entry.model === context?.selectedModelName);
+      if (current > 0) entries.unshift(...entries.splice(current, 1));
       const models = [...new Map(entries.map(entry => [modelEntryKey(entry.provider, entry.model), entry])).values()];
       const offset = input.offset ?? 0;
       const limit = input.limit ?? 50;

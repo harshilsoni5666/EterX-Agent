@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
+import { useAppVisibility } from './app-visibility';
 import type { DiscoveredLocalServer, PreviewEvent, PreviewPointerState, PreviewSessionSnapshot } from './preview/contracts';
 
 export interface PreviewMiniPlayerGeometry { x: number; y: number; width: number; height: number }
@@ -174,4 +175,46 @@ class PreviewMiniPlayerStore {
 export const previewMiniPlayerStore = new PreviewMiniPlayerStore();
 export function usePreviewState() {
   return useSyncExternalStore(previewMiniPlayerStore.subscribe, previewMiniPlayerStore.getSnapshot, () => empty);
+}
+
+/** Select an existing reference or primitive so pointer movement and window
+ * geometry don't invalidate unrelated panels and every preview in history. */
+export function usePreviewSelector<T>(select: (state: PreviewState) => T): T {
+  return useSyncExternalStore(
+    previewMiniPlayerStore.subscribe,
+    () => select(previewMiniPlayerStore.getSnapshot()),
+    () => select(empty),
+  );
+}
+
+const serverStreams = new Map<string, { source: EventSource; consumers: number }>();
+
+/** Both visible lists share one subscription. The server stops scanning
+ * when the last consumer goes away, including on minimize. */
+export function useLocalServerDiscovery(chatId: string, enabled: boolean) {
+  const visible = useAppVisibility();
+  useEffect(() => {
+    if (!enabled || !visible || !chatId) return;
+    let stream = serverStreams.get(chatId);
+    if (!stream) {
+      const source = new EventSource('/api/preview/ports?' + new URLSearchParams({ chatId, stream: '1' }));
+      stream = { source, consumers: 0 };
+      serverStreams.set(chatId, stream);
+      source.onmessage = message => {
+        if (serverStreams.get(chatId)?.source !== source) return;
+        try {
+          const payload = JSON.parse(message.data);
+          if (Array.isArray(payload.servers)) previewMiniPlayerStore.setServers(chatId, payload.servers);
+        } catch { /* Wait for the next valid list. */ }
+      };
+    }
+    const active = stream;
+    active.consumers++;
+    return () => {
+      if (--active.consumers === 0) {
+        active.source.close();
+        serverStreams.delete(chatId);
+      }
+    };
+  }, [chatId, enabled, visible]);
 }

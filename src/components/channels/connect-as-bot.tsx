@@ -6,8 +6,8 @@ import { appStorage, appStorageReady, flushAppStorage } from '../../lib/client-s
 import { isModelCatalogStorageKey, PROVIDER_BASE_URLS_STORAGE_KEY, readAvailableModelEntries, refreshSavedModelCatalog } from '../../lib/model-catalog-client';
 import { getModelThinkingOptions, normalizeThinkingLevelForModel, type ModelThinkingCapabilities } from '../../lib/agent/model-routing';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
-import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
-import { API_KEY_PRESENCE_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY, MODEL_SELECTOR_STORAGE_KEY, MODEL_CATALOG_STORAGE_KEY, MODEL_THINKING_CAPABILITIES_STORAGE_KEY, isModelProvider, isAccountModelProvider, modelEntryKey, parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
+import { API_KEY_PRESENCE_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY, MODEL_THINKING_CAPABILITIES_STORAGE_KEY, isModelProvider, isAccountModelProvider, modelEntryKey, parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { normalizeTelegramToken, TELEGRAM_CLIENT_VERSION } from '../../lib/agent/gateways/telegram-token.cjs';
 
 type BotProfile = {
@@ -69,13 +69,12 @@ export function ConnectAsBot({ onBack, onChanged }: { onBack: () => void; onChan
       setBots(previous => JSON.stringify(previous) === JSON.stringify(nextBots) ? previous : nextBots);
       setRunning(status.running === true);
     });
-    const timer = window.setInterval(refreshVisible, 10000);
-    const unsubscribeVisibility = subscribeAppVisibility(refreshVisible);
-    return () => { off?.(); window.clearInterval(timer); unsubscribeVisibility(); };
+    const unsubscribeVisibility = subscribeVisibleInterval(refreshVisible, 10000);
+    return () => { off?.(); unsubscribeVisibility(); };
   }, [api, refresh]);
   useEffect(() => {
     const modelSettings = new Set([
-      MODEL_SELECTOR_STORAGE_KEY, MODEL_CATALOG_STORAGE_KEY, MODEL_THINKING_CAPABILITIES_STORAGE_KEY,
+      MODEL_THINKING_CAPABILITIES_STORAGE_KEY,
       API_KEY_PRESENCE_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY, PROVIDER_BASE_URLS_STORAGE_KEY,
     ]);
     const read = (event?: Event) => {

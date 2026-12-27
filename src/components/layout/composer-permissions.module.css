@@ -26,7 +26,7 @@
 }
 
 :global(:root[data-theme="dark"]) .trigger:active {
-  background: var(--composer-control-hover);
+  background: var(--composer-control-surface);
 }
 
 .trigger:focus-visible,

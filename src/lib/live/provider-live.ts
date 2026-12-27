@@ -3,8 +3,10 @@ import { createLiveSessionTelemetry, recordLiveUsage } from './live-usage';
 import { requestJson } from '../request-json';
 import { captureMicrophone } from '../microphone';
 import { createPlaybackContext, routeAudioElement } from '../audio-output';
+import { base64ToBytes, bytesToBase64, changedVolumeBands, copyPcm16 } from './stream-bytes';
 import {
   AgentLiveSession,
+  type LiveAgentActivity,
   type LiveSession,
   type LiveSessionCallbacks,
   type LiveSessionOptions,
@@ -12,10 +14,8 @@ import {
   type LiveSystemEvent,
 } from './agent-live';
 import {
-  DEFAULT_DEEPGRAM_LISTEN_MODEL,
   DEFAULT_DEEPGRAM_SPEAK_MODEL,
   DEFAULT_DEEPGRAM_THINK_MODEL,
-  DEFAULT_XAI_LIVE_MODEL,
   DEEPGRAM_MAX_RECONNECT_ATTEMPTS,
   getDeepgramReconnectDelay,
 } from './live-provider';
@@ -30,6 +30,7 @@ import {
   updateLiveInteractionPolicy,
 } from './live-behavior';
 import { manageLiveTerminalTask } from './live-terminal';
+import { LiveToolNarration } from './tool-narration';
 
 const appendText = (current: string, next: string): string => {
   if (!current) return next;
@@ -44,31 +45,6 @@ const appendText = (current: string, next: string): string => {
   }
   const needsSpace = /[\p{L}\p{N}]$/u.test(current) && /^[\p{L}\p{N}]/u.test(next);
   return `${current}${needsSpace ? ' ' : ''}${next}`;
-};
-
-const bytesToBase64 = (bytes: Uint8Array): string => {
-  let binary = '';
-  const step = 0x8000;
-  for (let index = 0; index < bytes.length; index += step) {
-    binary += String.fromCharCode(...bytes.subarray(index, Math.min(index + step, bytes.length)));
-  }
-  return btoa(binary);
-};
-
-const base64ToBytes = (value: string): Uint8Array => {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-};
-
-const pcmBytesToFloat32 = (bytes: Uint8Array): Float32Array => {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const result = new Float32Array(Math.floor(bytes.byteLength / 2));
-  for (let index = 0; index < result.length; index += 1) {
-    result[index] = view.getInt16(index * 2, true) / 32768;
-  }
-  return result;
 };
 
 const resamplePcm = (input: Float32Array, sourceRate: number, targetRate: number): Int16Array => {
@@ -127,10 +103,11 @@ export const XAI_LIVE_PRE_READY_AUDIO_MAX_MS = 2_000;
 const XAI_LIVE_MAX_RECONNECT_ATTEMPTS = 5;
 
 export const buildXaiRealtimeUrl = (
-  model = DEFAULT_XAI_LIVE_MODEL,
+  model: string,
   conversationId?: string | null,
 ): string => {
-  const params = new URLSearchParams({ model: String(model || DEFAULT_XAI_LIVE_MODEL) });
+  if (!model || model === 'auto') throw new Error('Choose an available Grok Voice model before connecting.');
+  const params = new URLSearchParams({ model });
   if (conversationId) params.set('conversation_id', conversationId);
   return `wss://api.x.ai/v1/realtime?${params.toString()}`;
 };
@@ -209,6 +186,7 @@ export class ProviderLiveSession implements LiveSession {
   private retiredInputItems = new Set<string>();
   private inputTranscriptTimer: ReturnType<typeof setTimeout> | null = null;
   private outputTranscript = '';
+  private toolNarration = new LiveToolNarration();
   private realtimeOutputParts = new Map<string, { text: string; audio: string }>();
   private realtimeEventIds = new Set<string>();
   private ignoredRealtimeResponses = new Set<string>();
@@ -286,7 +264,8 @@ export class ProviderLiveSession implements LiveSession {
     this.state = state;
     if (state === 'idle' || state === 'error') this.sessionTelemetry.stopped(state === 'error' ? 'failed' : 'closed');
     this.callbacks.onStateChange(state);
-    if (state === 'idle' || state === 'error') cancelAnimationFrame(this.modelVolumeLoopId);
+    if (state === 'speaking') this.startModelVolumeLoop();
+    else this.stopModelVolumeLoop();
   }
 
   private isCurrentAttempt(attempt: number): boolean {
@@ -373,7 +352,7 @@ export class ProviderLiveSession implements LiveSession {
         output: { error: 'The connection ended during this action. It may already have taken effect; read the task or target state before retrying.' },
         failed: true,
       });
-      this.callbacks.onAgentActivity?.({
+      this.emitToolActivity({
         id: `provider_live_tool_${id}`, kind: 'tool', phase: 'blocked',
         label: 'Live connection interrupted',
         detail: 'Read the task status before retrying an action that may already have started.',
@@ -948,7 +927,7 @@ export class ProviderLiveSession implements LiveSession {
     // Mint a fresh credential for each connection. Let server close/error
     // events trigger recovery instead of cutting off a healthy conversation
     // on the credential's expiry timer.
-    const model = String(auth.model || (this.options.model && this.options.model !== 'auto' ? this.options.model : DEFAULT_XAI_LIVE_MODEL));
+    const model = String(auth.model || this.options.model || '').trim();
     const socket = new WebSocket(buildXaiRealtimeUrl(model, this.xaiConversationId), [`xai-client-secret.${token}`]);
     this.ws = socket;
     this.watchSocketReadiness(socket, attempt);
@@ -1128,20 +1107,20 @@ export class ProviderLiveSession implements LiveSession {
       const effectiveTargetRate = this.provider.transport === 'elevenlabs-native'
         ? this.elevenLabsInputSampleRate
         : targetSampleRate;
-      const base64 = pcm16ToBase64(input, sourceRate, effectiveTargetRate);
       if (this.provider.transport === 'deepgram-native') {
         if (this.ws?.readyState === WebSocket.OPEN && this.audioReady) {
           this.deepgramLastAudioAt = Date.now();
-          const bytes = base64ToBytes(base64);
-          this.ws.send(bytes.buffer as ArrayBuffer);
+          // This transport accepts binary PCM directly.
+          this.ws.send(resamplePcm(input, sourceRate, effectiveTargetRate).buffer as ArrayBuffer);
         }
       } else if (this.provider.transport === 'xai-native') {
         if (this.ws?.readyState === WebSocket.OPEN) {
+          const base64 = pcm16ToBase64(input, sourceRate, effectiveTargetRate);
           if (this.xaiSessionReady) this.sendJson({ type: 'input_audio_buffer.append', audio: base64 });
           else this.queueXaiPreReadyAudio(base64);
         }
       } else if (this.provider.transport === 'elevenlabs-native') {
-        this.sendJson({ user_audio_chunk: base64 });
+        this.sendJson({ user_audio_chunk: pcm16ToBase64(input, sourceRate, effectiveTargetRate) });
       }
     };
     this.captureSource.connect(this.scriptProcessor);
@@ -1155,7 +1134,8 @@ export class ProviderLiveSession implements LiveSession {
   }
 
   private sendDeepgramSettings(): void {
-    const listenModel = this.options.model && this.options.model !== 'auto' ? this.options.model : DEFAULT_DEEPGRAM_LISTEN_MODEL;
+    const listenModel = this.options.model;
+    if (!listenModel || listenModel === 'auto') throw new Error('Choose an available Deepgram model before connecting.');
     const speakModel = this.options.voice && this.options.voice !== 'auto' ? this.options.voice : DEFAULT_DEEPGRAM_SPEAK_MODEL;
     const functions = this.realtimeTools().map(definition => {
       const { type: _type, ...deepgramDefinition } = definition;
@@ -1191,6 +1171,7 @@ export class ProviderLiveSession implements LiveSession {
 
   private interruptCurrentTurn(): void {
     if (this.realtimeResponseId) this.ignoreRealtimeResponse(this.realtimeResponseId);
+    this.awaitingToolContinuation = false;
     this.realtimeResponseInProgress = false;
     this.realtimeResponseRequested = false;
     this.remoteAudioResponseId = null;
@@ -1198,6 +1179,7 @@ export class ProviderLiveSession implements LiveSession {
     this.retireInputTranscription();
     this.flushPlayback();
     this.callbacks.onInterrupted(this.internalTextTurn ? { internalEvent: true } : undefined);
+    this.toolNarration.reset();
     this.internalTextTurn = false;
     this.inputTranscript = '';
     this.outputTranscript = '';
@@ -1208,6 +1190,7 @@ export class ProviderLiveSession implements LiveSession {
 
   private finalizeElevenLabsInterruption(): void {
     if (!this.elevenLabsInterruptionPending) return;
+    this.awaitingToolContinuation = false;
     if (this.elevenLabsInterruptionTimer) {
       clearTimeout(this.elevenLabsInterruptionTimer);
       this.elevenLabsInterruptionTimer = null;
@@ -1215,6 +1198,7 @@ export class ProviderLiveSession implements LiveSession {
     this.elevenLabsInterruptionPending = false;
     this.elevenLabsInterruptedTurnFinalized = true;
     this.callbacks.onInterrupted(this.internalTextTurn ? { internalEvent: true } : undefined);
+    this.toolNarration.reset();
     this.internalTextTurn = false;
     this.inputTranscript = '';
     this.outputTranscript = '';
@@ -1233,6 +1217,13 @@ export class ProviderLiveSession implements LiveSession {
   }
 
   private completeCurrentTurn(): void {
+    // The end of audio for a tool preamble can trail the tool result.
+    // Keep the input attached until the continuation has actually arrived.
+    if (this.toolNarration.active || (this.awaitingToolContinuation && !this.outputTranscript.trim())) {
+      this.setState('thinking');
+      return;
+    }
+    this.awaitingToolContinuation = false;
     const completion = {
       input: this.inputTranscript.trim(),
       output: this.outputTranscript.trim(),
@@ -1408,7 +1399,10 @@ export class ProviderLiveSession implements LiveSession {
       return payload;
     }
     if (name === 'read_workspace_file') {
-      const response = await fetch(`/api/code/files?filePath=${encodeURIComponent(String(args.filePath || ''))}`, { signal });
+      const response = await fetch('/api/code/files', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+        body: JSON.stringify({ filePath: String(args.filePath || '') }),
+      });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok || payload?.success === false) {
         throw new Error(payload?.error || `File read failed (${response.status}).`);
@@ -1491,6 +1485,7 @@ export class ProviderLiveSession implements LiveSession {
     argumentsValue: unknown,
     attempt: number,
     reply?: (output: unknown, failed: boolean) => boolean,
+    expectsResponse = true,
   ): Promise<void> {
     const callId = String(callIdValue || '').trim();
     const name = String(nameValue || '').trim();
@@ -1499,7 +1494,7 @@ export class ProviderLiveSession implements LiveSession {
       const previous = this.completedToolOutputs.get(callId);
       if (!previous || this.activeToolCalls.has(callId) || this.replayingToolOutputs.has(callId)) return;
       this.replayingToolOutputs.add(callId);
-      this.awaitingToolContinuation = true;
+      if (expectsResponse) this.awaitingToolContinuation = true;
       // Let the entire response register its tool calls before requesting a
       // continuation. A replay returns evidence without repeating the action.
       queueMicrotask(() => {
@@ -1511,7 +1506,7 @@ export class ProviderLiveSession implements LiveSession {
       });
       return;
     }
-    this.awaitingToolContinuation = true;
+    if (expectsResponse) this.awaitingToolContinuation = true;
     this.handledToolCallIds.add(callId);
     if (this.handledToolCallIds.size > 200) {
       const oldest = this.handledToolCallIds.values().next().value;
@@ -1543,7 +1538,12 @@ export class ProviderLiveSession implements LiveSession {
     const label = `${String(args.action_verb || 'Working')} ${String(args.action_target || name)}`.trim().slice(0, 100);
     this.callbacks.onToolCallActive?.(name);
     this.callbacks.onToolAction?.(String(args.action_verb || 'Working'), String(args.action_target || name));
-    this.callbacks.onAgentActivity?.({
+    const reportActivity = (activity: LiveAgentActivity) => {
+      // Fire-and-forget calls can accompany a genuine final reply.
+      if (expectsResponse) this.emitToolActivity(activity);
+      else this.callbacks.onAgentActivity?.(activity);
+    };
+    reportActivity({
       id: activityId,
       kind: name === 'send_prompt_to_main_agent' ? 'delegation' : 'tool',
       phase: 'started',
@@ -1571,7 +1571,7 @@ export class ProviderLiveSession implements LiveSession {
     if (this.isCurrentAttempt(attempt)) this.completedToolOutputs.set(callId, { output, failed });
     if (!this.isCurrentAttempt(attempt) || this.activeToolCalls.get(callId) !== controller) return;
     this.activeToolCalls.delete(callId);
-    this.callbacks.onAgentActivity?.({
+    reportActivity({
       id: activityId,
       kind: name === 'send_prompt_to_main_agent' ? 'delegation' : 'tool',
       phase: failed ? 'failed' : 'completed',
@@ -1608,7 +1608,10 @@ export class ProviderLiveSession implements LiveSession {
     const text = String(done ? message.transcript ?? message.text ?? '' : message.delta ?? '');
     // Deltas are literal fragments, not cumulative hypotheses. Deduplicate
     // event IDs rather than deleting legitimate repeated words or syllables.
-    part[channel] = done ? text : part[channel] + text;
+    // Some transports only send a completion marker after the last delta.
+    // A missing snapshot must not erase the completed utterance.
+    if (!done) part[channel] += text;
+    else if (text.trim()) part[channel] = text;
     this.realtimeOutputParts.set(key, part);
     // Prefer the spoken transcript when an item has both audio and text.
     this.outputTranscript = [...this.realtimeOutputParts.values()].map(value => value.audio || value.text).join('\n');
@@ -1616,10 +1619,27 @@ export class ProviderLiveSession implements LiveSession {
     this.emitOutputTranscript();
   }
 
-  private emitOutputTranscript(): void {
-    this.callbacks.onOutputTranscription(
-      this.outputTranscript, this.internalTextTurn ? { internalEvent: true } : undefined,
-    );
+  private emitToolActivity(activity: LiveAgentActivity): void {
+    const transition = this.toolNarration.update(activity);
+    if (transition === 'open') {
+      this.pendingTurnCompletion = null;
+      if (this.outputTranscript) this.emitOutputTranscript();
+    } else if (transition === 'closed') {
+      if (this.outputTranscript) this.emitOutputTranscript('closed');
+      // The next response is a continuation of the same user request, but
+      // its output items must not rebuild the pre-tool transcript.
+      this.outputTranscript = '';
+      this.realtimeOutputParts.clear();
+    }
+    this.callbacks.onAgentActivity?.(activity);
+  }
+
+  private emitOutputTranscript(narration?: 'open' | 'closed'): void {
+    const phase = narration ?? (this.toolNarration.active ? 'open' : undefined);
+    this.callbacks.onOutputTranscription(this.outputTranscript, {
+      ...(this.internalTextTurn ? { internalEvent: true } : {}),
+      ...(phase ? { narration: phase } : {}),
+    });
   }
 
   private handleProviderMessage(raw: unknown, attempt = this.lifecycleId): void {
@@ -1820,15 +1840,16 @@ export class ProviderLiveSession implements LiveSession {
         }, delayMs);
       } else if (type === 'client_tool_call') {
         const call = message.client_tool_call || {};
+        const expectsResponse = shouldSendElevenLabsToolResult(call.expects_response);
         void this.handleRealtimeFunctionCall(call.tool_call_id, call.tool_name, call.parameters, attempt, (output, failed) => {
-          if (!shouldSendElevenLabsToolResult(call.expects_response)) return true;
+          if (!expectsResponse) return true;
           return this.sendJson({
             type: 'client_tool_result',
             tool_call_id: String(call.tool_call_id || ''),
             result: this.serializeToolOutput(output),
             is_error: failed,
           });
-        });
+        }, expectsResponse);
       } else if (type === 'error') {
         this.failProvider(attempt, String(message.message || message.error || 'ElevenLabs conversation error.'));
       }
@@ -1932,6 +1953,7 @@ export class ProviderLiveSession implements LiveSession {
       const functionCalls = Array.isArray(message.response?.output)
         ? message.response.output.filter((item: any) => item?.type === 'function_call'
           && (!item.status || item.status === 'completed')) : [];
+      if (responseId && functionCalls.length) this.ignoreRealtimeResponse(responseId);
       for (const call of functionCalls) {
         void this.handleRealtimeFunctionCall(call.call_id || call.id, call.name, call.arguments, attempt);
       }
@@ -1972,7 +1994,7 @@ export class ProviderLiveSession implements LiveSession {
       this.ensurePlayback();
       const context = this.playbackContext as AudioContext;
       const buffer = context.createBuffer(1, Math.floor(bytes.byteLength / 2), sampleRate);
-      buffer.getChannelData(0).set(pcmBytesToFloat32(bytes));
+      copyPcm16(bytes, buffer.getChannelData(0));
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(this.playbackAnalyser as AnalyserNode);
@@ -1991,40 +2013,32 @@ export class ProviderLiveSession implements LiveSession {
     }
   }
 
+  private stopModelVolumeLoop(): void {
+    if (!this.modelVolumeLoopId) return;
+    cancelAnimationFrame(this.modelVolumeLoopId);
+    this.modelVolumeLoopId = 0;
+    this.callbacks.onModelVolume?.(0);
+  }
+
   private startModelVolumeLoop(): void {
-    if (this.modelVolumeLoopId) cancelAnimationFrame(this.modelVolumeLoopId);
-    let values = new Uint8Array(this.playbackAnalyser?.frequencyBinCount ?? 0);
+    if (this.modelVolumeLoopId || !this.playbackAnalyser || this.state !== 'speaking' ||
+      this.speakerMuted || !this.callbacks.onModelVolume) return;
+    let values = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
     let previousBuckets: number[] | null = null;
-    let mutedPublished = false;
     const tick = () => {
-      if (!this.playbackAnalyser || this.manualDisconnect || this.state === 'idle' || this.state === 'error') {
+      if (!this.playbackAnalyser || this.manualDisconnect || this.state !== 'speaking' || this.speakerMuted) {
         this.modelVolumeLoopId = 0;
         this.callbacks.onModelVolume?.(0);
         return;
       }
-      if (this.playbackAnalyser && this.state === 'speaking' && !this.speakerMuted) {
-        mutedPublished = false;
-        if (values.length !== this.playbackAnalyser.frequencyBinCount) {
-          values = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
-        }
-        this.playbackAnalyser.getByteFrequencyData(values);
-        const buckets = [0, 0, 0, 0];
-        const size = Math.max(1, Math.floor(values.length / buckets.length));
-        for (let bucket = 0; bucket < buckets.length; bucket += 1) {
-          let total = 0;
-          for (let index = bucket * size; index < Math.min(values.length, (bucket + 1) * size); index += 1) total += values[index];
-          buckets[bucket] = Math.min(100, Math.round((total / size / 255) * 100));
-        }
-        if (!previousBuckets || buckets.some((value, index) => value !== previousBuckets![index])) {
-          this.callbacks.onModelVolume?.(buckets);
-          previousBuckets = buckets;
-        }
-      } else if (this.speakerMuted && !mutedPublished) {
-        this.callbacks.onModelVolume?.(0);
-        mutedPublished = true;
-        previousBuckets = null;
-      } else if (this.state !== 'speaking') {
-        previousBuckets = null;
+      if (values.length !== this.playbackAnalyser.frequencyBinCount) {
+        values = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
+      }
+      this.playbackAnalyser.getByteFrequencyData(values);
+      const buckets = changedVolumeBands(values, previousBuckets);
+      if (buckets) {
+        this.callbacks.onModelVolume?.(buckets);
+        previousBuckets = buckets;
       }
       this.modelVolumeLoopId = requestAnimationFrame(tick);
     };
@@ -2050,6 +2064,8 @@ export class ProviderLiveSession implements LiveSession {
 
   setSpeakerMuted(muted: boolean): void {
     this.speakerMuted = muted;
+    if (muted) this.stopModelVolumeLoop();
+    else this.startModelVolumeLoop();
     const audio = this.audioElement;
     if (audio && muted) audio.muted = true;
     else if (audio) {
@@ -2170,6 +2186,7 @@ export class ProviderLiveSession implements LiveSession {
     if (this.state === 'speaking' || this.activeSources.length > 0) this.interruptCurrentTurn();
     this.internalTextTurn = internal;
     this.inputTranscript = internal ? '' : trimmed;
+    this.toolNarration.reset();
     this.outputTranscript = '';
     this.realtimeOutputParts.clear();
     this.emitOutputTranscript();
@@ -2285,6 +2302,7 @@ export class ProviderLiveSession implements LiveSession {
     this.callbacks.onModelVolume?.(0);
     this.callbacks.onToolCallActive?.(null);
     this.activeToolCalls.forEach(controller => controller.abort());
+    this.toolNarration.reset();
     this.activeToolCalls.clear();
     this.handledToolCallIds.clear();
     this.completedToolOutputs.clear();

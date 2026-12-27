@@ -257,19 +257,19 @@
 .dangerButton,
 .iconButton {
   display: inline-flex;
-  min-height: 30px;
+  min-height: 32px;
   flex: none;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  padding: 0 11px;
+  border: 1px solid var(--settings-border-strong);
+  border-radius: 8px;
   background: var(--settings-control);
   color: var(--settings-text);
   cursor: pointer;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
@@ -281,6 +281,7 @@
 }
 
 .primaryButton {
+  border-color: transparent;
   background: var(--settings-primary);
   color: var(--settings-on-primary);
 }

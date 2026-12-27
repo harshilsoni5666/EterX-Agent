@@ -1,7 +1,7 @@
 'use client';
 import { useEffect } from 'react';
 import { requestJson } from '../request-json';
-import type { ImportJob, ImportReport, ImportStatus } from './types';
+import type { ImportJob, ImportReport, ImportMonitor } from './types';
 
 export const IMPORT_UPDATED_EVENT = 'eterx_imports_updated';
 async function readImportResponse<T>(response: Pick<Response, 'ok' | 'status' | 'json'>): Promise<T> {
@@ -61,8 +61,8 @@ export function useImportSync() {
   useEffect(() => {
     const controller = new AbortController();
     let inFlight = false;
-    let enabled = false;
-    const watchingSince = Date.now();
+    let refreshQueued = false;
+    let watchingSince = Date.now();
     const delivered = new Set<string>();
     const publish = (report?: ImportReport) => {
       if (!report) return;
@@ -72,32 +72,31 @@ export function useImportSync() {
       if (delivered.size > 100) delivered.delete(delivered.values().next().value!);
       if (report.created || report.updated || report.setup) notifyImportChange(report);
     };
-    const tick = async () => {
-      if (inFlight || controller.signal.aborted || !enabled) return;
+    const refresh = async () => {
+      if (controller.signal.aborted) return;
+      if (inFlight) { refreshQueued = true; return; }
       inFlight = true;
       try {
-        const data = await importRequest<{ job: ImportJob | null }>({ action: 'sync', automatic: true }, controller.signal);
-        if (data.job) {
-          const job = await waitForImportJob(data.job, undefined, controller.signal);
-          publish(job.report);
+        const response = await requestJson(`/api/imports?watch=${watchingSince}`, { cache: 'no-store', signal: controller.signal }, 120_000);
+        const status = await readImportResponse<ImportMonitor>(response);
+        for (const report of status.reports) {
+          publish(report);
+          watchingSince = Math.max(watchingSince, report.completedAt + 1);
         }
-      } catch { /* Errors are saved per source and shown in Settings > Import. */ }
-      finally { inFlight = false; }
-    };
-    const refresh = async () => {
-      try {
-        const status = await importRequest<ImportStatus>(undefined, controller.signal);
-        enabled = status.autoSync;
-        for (const source of Object.values(status.sources)) if ((source?.lastReport?.completedAt || 0) >= watchingSince) publish(source?.lastReport);
-        if (status.activeJob && status.activeJob.kind !== 'scan' && !inFlight) {
-          inFlight = true;
-          try {
-            const completed = await waitForImportJob(status.activeJob, undefined, controller.signal);
-            publish(completed.report);
-          } finally { inFlight = false; }
+        let job: ImportJob | null | undefined = status.activeJob;
+        if (!job && status.syncDue) {
+          job = (await importRequest<{ job: ImportJob | null }>({ action: 'sync', automatic: true }, controller.signal)).job;
         }
-        void tick();
+        if (job && job.kind !== 'scan') {
+          const completed = await waitForImportJob(job, undefined, controller.signal);
+          publish(completed.report);
+          refreshQueued = true;
+        }
       } catch { /* Settings retains an explicit retry action. */ }
+      finally {
+        inFlight = false;
+        if (refreshQueued) { refreshQueued = false; void refresh(); }
+      }
     };
     void refresh();
     // Observe imports even when automatic sync is paused: Settings can close

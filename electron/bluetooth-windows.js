@@ -831,10 +831,10 @@ class WindowsBluetoothBackend extends EventEmitter {
   }
 
   async ensureStarted() {
-    if (this.worker && !this.worker.killed) return;
     if (this.startPromise) return this.startPromise;
+    if (this.worker && !this.worker.killed) return;
 
-    this.startPromise = new Promise((resolve, reject) => {
+    const start = new Promise((resolve, reject) => {
       const encodedLoader = Buffer.from(BOOTSTRAP_LOADER, 'utf16le').toString('base64');
       const child = spawn(
         this._powershellPath(),
@@ -846,23 +846,25 @@ class WindowsBluetoothBackend extends EventEmitter {
       let settled = false;
 
       const failPending = message => {
-        for (const entry of this.pending.values()) {
+        for (const [id, entry] of this.pending) {
+          if (entry.worker !== child) continue;
+          this.pending.delete(id);
           clearTimeout(entry.timer);
           entry.reject(new Error(message));
         }
-        this.pending.clear();
       };
 
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          this.stop();
+          if (this.worker === child) this.stop();
           reject(new Error('Windows Bluetooth service timed out while starting.'));
         }
       }, 15_000);
 
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', chunk => {
+        if (this.worker !== child) return;
         this.stdoutBuffer += chunk;
         let idx;
         while ((idx = this.stdoutBuffer.indexOf('\n')) !== -1) {
@@ -902,20 +904,31 @@ class WindowsBluetoothBackend extends EventEmitter {
         }
       });
 
-      child.stderr.setEncoding('utf8');
-      child.once('error', error => {
+      // An unread stderr pipe can block PowerShell during a noisy session.
+      child.stderr.resume();
+      const failWorker = error => {
         clearTimeout(timer);
-        if (this.worker === child) this.worker = null;
+        if (this.worker === child) {
+          this.worker = null;
+          this.pairingRequest = null;
+          if (child.exitCode == null && !child.killed) {
+            try { child.kill(); } catch {}
+          }
+        }
         failPending(error.message);
         if (!settled) {
           settled = true;
           reject(error);
         }
-      });
+      };
+      child.once('error', failWorker);
+      child.stdin.on('error', failWorker);
       child.once('exit', () => {
         clearTimeout(timer);
-        if (this.worker === child) this.worker = null;
-        this.startPromise = null;
+        if (this.worker === child) {
+          this.worker = null;
+          this.pairingRequest = null;
+        }
         failPending('Windows Bluetooth worker exited.');
         if (!settled) {
           settled = true;
@@ -926,10 +939,10 @@ class WindowsBluetoothBackend extends EventEmitter {
       const payload = Buffer.from(WORKER_SCRIPT, 'utf8').toString('base64');
       child.stdin.write(`${payload}\n`);
     }).finally(() => {
-      this.startPromise = null;
+      if (this.startPromise === start) this.startPromise = null;
     });
-
-    return this.startPromise;
+    this.startPromise = start;
+    return start;
   }
 
   async _send(cmd, payload = {}, timeoutMs = 15_000) {
@@ -944,7 +957,7 @@ class WindowsBluetoothBackend extends EventEmitter {
         this.pending.delete(reqId);
         reject(new Error('Bluetooth operation timed out.'));
       }, timeoutMs);
-      this.pending.set(reqId, { resolve, reject, timer });
+      this.pending.set(reqId, { resolve, reject, timer, worker: targetWorker });
       try {
         targetWorker.stdin.write(`${JSON.stringify({ reqId, cmd, ...payload })}\n`);
       } catch (error) {
@@ -1016,11 +1029,19 @@ class WindowsBluetoothBackend extends EventEmitter {
   stop() {
     const child = this.worker;
     this.worker = null;
+    this.startPromise = null;
+    this.stdoutBuffer = '';
     this.pairingRequest = null;
+    for (const [id, entry] of this.pending) {
+      if (entry.worker !== child) continue;
+      this.pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new Error('Windows Bluetooth service stopped.'));
+    }
     if (child && !child.killed) {
       try { child.stdin.write(`${JSON.stringify({ cmd: 'quit' })}\n`); } catch {}
       setTimeout(() => {
-        try { if (!child.killed) child.kill(); } catch {}
+        try { if (child.exitCode == null && !child.killed) child.kill(); } catch {}
       }, 300).unref();
     }
   }

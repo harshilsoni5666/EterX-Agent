@@ -1,33 +1,33 @@
 .root {
-  --import-bg: #141414;
-  --import-surface: #191919;
-  --import-raised: #222222;
-  --import-line: #303030;
-  --import-text: #ededed;
-  --import-muted: #a0a0a0;
-  --import-soft: #7f7f7f;
-  --import-primary: #e7e7e7;
-  --import-primary-text: #1b1b1b;
-  --import-accent: #83a9d3;
-  --import-accent-soft: #1d2936;
-  --import-error: #e9a79c;
+  --import-bg: #0b0b0c;
+  --import-surface: #121214;
+  --import-raised: #19191c;
+  --import-line: rgb(255 255 255 / 9%);
+  --import-text: #f3f3f4;
+  --import-muted: #94949b;
+  --import-soft: #6f6f77;
+  --import-primary: #f2f2f3;
+  --import-primary-text: #111113;
+  --import-accent: #7da7f0;
+  --import-accent-soft: #1a2436;
+  --import-error: #f29a91;
   color: var(--import-text);
   font-size: 13px;
   line-height: 1.5;
 }
 :global(:root[data-theme='light']) .root {
-  --import-bg: #fafaf8;
+  --import-bg: #f7f7f8;
   --import-surface: #ffffff;
-  --import-raised: #f0f0ed;
-  --import-line: #deded8;
-  --import-text: #292927;
-  --import-muted: #6c6c67;
-  --import-soft: #85857f;
-  --import-primary: #30302e;
+  --import-raised: #f4f4f6;
+  --import-line: rgb(15 15 18 / 9.5%);
+  --import-text: #18181b;
+  --import-muted: #5f6168;
+  --import-soft: #787a82;
+  --import-primary: #18181b;
   --import-primary-text: #fff;
-  --import-accent: #426fa9;
-  --import-accent-soft: #eaf1f8;
-  --import-error: #a64334;
+  --import-accent: #2563eb;
+  --import-accent-soft: #ebf2fd;
+  --import-error: #b4392f;
 }
 .root p, .root h4 { margin: 0; }
 .root button, .root input, .root select, .root textarea { font: inherit; }
@@ -39,7 +39,7 @@
 .sectionHeading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 11px; }
 .sectionHeading h4 { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
 .eyebrow { font-size: 10px; letter-spacing: .03em; color: var(--import-soft); font-weight: 550; }
-.card { border-radius: 16px; overflow: hidden; background: var(--import-surface); box-shadow: 0 1px 2px #0000000a; }
+.card { border: 1px solid var(--import-line); border-radius: 12px; overflow: hidden; background: var(--import-surface); }
 .settingRow { display: flex; align-items: center; gap: 14px; padding: 20px; }
 .settingIcon { flex-shrink: 0; color: var(--import-muted); display: grid; place-items: center; width: 30px; height: 30px; }
 .settingRow > .settingIcon { width: 36px; height: 36px; border-radius: 11px; color: var(--import-muted); background: var(--import-raised); }

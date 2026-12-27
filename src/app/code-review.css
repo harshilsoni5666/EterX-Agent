@@ -349,6 +349,180 @@
 .eterx-review-diff-gap > div { display: none; }
 .eterx-review-diff-gap > span { border: 0; background: transparent; padding: 0; margin: 0; }
 
+/* Inline diff review comments & composer chips */
+.eterx-diff-comment-stack {
+  display: flex;
+  flex-direction: column;
+  border-block: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(24, 24, 23, 0.96);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+:root[data-theme="light"] .eterx-diff-comment-stack {
+  border-block-color: rgba(0, 0, 0, 0.08);
+  background: #f8f8f7;
+}
+.eterx-diff-comment-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-inline-start: 2px solid #346bf1;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--foreground, #eceae4);
+}
+.eterx-diff-comment-icon { margin-top: 2px; flex-shrink: 0; opacity: 0.72; }
+.eterx-diff-comment-body { min-width: 0; flex: 1; }
+.eterx-diff-comment-body p { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; }
+.eterx-diff-comment-range { font-size: 11px; font-weight: 600; opacity: 0.65; }
+.eterx-diff-comment-delete {
+  flex-shrink: 0;
+  padding: 4px;
+  border-radius: 6px;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.eterx-diff-comment-delete:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+.eterx-diff-comment-draft {
+  padding: 10px 12px;
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  color: var(--foreground, #eceae4);
+  caret-color: currentColor;
+}
+.eterx-diff-comment-draft textarea {
+  width: 100%;
+  resize: vertical;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: inherit;
+  outline: none;
+}
+:root[data-theme="light"] .eterx-diff-comment-draft textarea {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: #ffffff;
+}
+.eterx-diff-comment-draft textarea:focus { border-color: #346bf1; }
+.eterx-diff-comment-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+.eterx-diff-comment-actions > span { margin-right: auto; opacity: 0.55; }
+.eterx-diff-comment-cancel,
+.eterx-diff-comment-submit {
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 550;
+}
+.eterx-diff-comment-cancel { opacity: 0.72; }
+.eterx-diff-comment-cancel:hover { opacity: 1; background: rgba(255, 255, 255, 0.07); }
+.eterx-diff-comment-submit { background: #346bf1; color: #ffffff; }
+.eterx-diff-comment-submit:disabled { opacity: 0.4; cursor: not-allowed; }
+.eterx-review-comment-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8ab4ff;
+  background: rgba(52, 107, 241, 0.16);
+}
+.eterx-review-comment-hint {
+  margin-inline-start: auto;
+  margin-inline-end: 8px;
+  font-size: 11px;
+  opacity: 0.5;
+}
+.eterx-composer-review-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 6px 2px 4px;
+}
+.eterx-composer-review-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  border: 1px solid rgba(52, 107, 241, 0.28);
+  background: rgba(52, 107, 241, 0.1);
+  padding: 4px 8px;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--foreground, #eceae4);
+}
+:root[data-theme="light"] .eterx-composer-review-chip {
+  background: rgba(52, 107, 241, 0.08);
+  border-color: rgba(52, 107, 241, 0.25);
+}
+.eterx-composer-review-chip-file { font-weight: 600; white-space: nowrap; }
+.eterx-composer-review-chip-range { opacity: 0.65; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.eterx-composer-review-chip-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.72;
+}
+.eterx-composer-review-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  padding: 2px;
+  opacity: 0.65;
+}
+.eterx-composer-review-chip button:hover { opacity: 1; background: rgba(255, 255, 255, 0.12); }
+.eterx-user-review-comments { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.eterx-user-review-comment-card {
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.18);
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+:root[data-theme="light"] .eterx-user-review-comment-card {
+  border-color: rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.03);
+}
+.eterx-user-review-comment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  opacity: 0.72;
+  margin-bottom: 4px;
+}
+.eterx-user-review-comment-head strong { font-weight: 600; opacity: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eterx-user-review-comment-text { white-space: pre-wrap; word-break: break-word; }
+.eterx-user-review-comment-diff { margin-top: 6px; font-size: 11px; }
+.eterx-user-review-comment-diff summary { cursor: pointer; opacity: 0.7; user-select: none; }
+.eterx-user-review-comment-diff pre {
+  margin: 4px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: rgba(0, 0, 0, 0.25);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+}
+:root[data-theme="light"] .eterx-user-review-comment-diff pre { background: rgba(0, 0, 0, 0.05); }
+
 /* Fallback previews use the same semantic hues as Shiki, Monaco and Prism. */
 :root[data-theme] body :is(.eterx-inline-diff-content, .eterx-inline-code-content, .eterx-review-diff-content, .eterx-review-code-content) .eterx-syntax-comment { color: var(--syntax-comment) !important; font-style: normal; }
 :root[data-theme] body :is(.eterx-inline-diff-content, .eterx-inline-code-content, .eterx-review-diff-content, .eterx-review-code-content) .eterx-syntax-string { color: var(--syntax-string) !important; }

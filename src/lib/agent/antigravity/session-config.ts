@@ -12,12 +12,14 @@ export const selectOptions = (option: any): Array<{ value: string; name?: string
     .flatMap((entry: any) => Array.isArray(entry?.options) ? entry.options : [entry])
     .filter((entry: any) => typeof entry?.value === 'string');
 
-export const modelOption = (result: any) => configOptions(result).find(option => option?.category === 'model' || option?.id === 'model');
+export const modelOption = (result: any) => configOptions(result).find(option =>
+  (option?.category === 'model' || option?.id === 'model') && (option?.type === undefined || option?.type === 'select'));
 const THINKING_OPTION_PATTERN = /^(?:thought|thinking|reasoning)[_-]?(?:level|effort)$|^effort$/i;
 
 export const thinkingOption = (result: any) => configOptions(result).find(option =>
-  THINKING_OPTION_PATTERN.test(String(option?.category ?? '').trim())
-  || THINKING_OPTION_PATTERN.test(String(option?.id ?? '').trim()));
+  (option?.type === undefined || option?.type === 'select')
+  && (THINKING_OPTION_PATTERN.test(String(option?.category ?? '').trim())
+    || THINKING_OPTION_PATTERN.test(String(option?.id ?? '').trim())));
 
 export function sessionModels(result: any): AntigravityModel[] {
   const config = modelOption(result);
@@ -26,9 +28,14 @@ export function sessionModels(result: any): AntigravityModel[] {
   const models = new Map<string, AntigravityModel>();
   for (const model of offered) {
     if (typeof model.id !== 'string' || !isConcreteModelId(model.id) || model.id.length > 220) continue;
-    models.set(model.id, { id: model.id, label: typeof model.label === 'string' ? model.label.slice(0, 200) : model.id, thinking: null });
+    models.set(model.id, { id: model.id, label: typeof model.label === 'string' && model.label.trim() ? model.label.slice(0, 200) : model.id, thinking: null });
   }
-  return [...models.values()];
+  const list = [...models.values()];
+  const labelCounts = new Map<string, number>();
+  for (const item of list) labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+  return list.map(item => (labelCounts.get(item.label) ?? 0) > 1
+    ? { ...item, label: `${item.label} (${item.id})`.slice(0, 200) }
+    : item);
 }
 
 function thinkingLevel(value: string, label?: string): MainAgentThinkingLevel | undefined {
@@ -45,7 +52,7 @@ const THINKING_FALLBACKS: Record<MainAgentThinkingLevel, readonly MainAgentThink
   max: ['max', 'xhigh', 'high', 'medium', 'low'],
 };
 
-const LEGACY_SUFFIX_PATTERN = /^(.+?)-(off|minimal|low|medium|high|xhigh|max)$/i;
+const LEGACY_SUFFIX_PATTERN = /^(.+?)-(off|minimal|extra-low|low|medium|high|xhigh|max|tiered)$/i;
 
 export function resolveAntigravityWireThinking(
   result: any,
@@ -95,7 +102,10 @@ export async function selectSessionModel(client: AntigravityAcpClient, session: 
   if (skipIfCurrent && resolvedModel === current) return session;
   if (config) {
     const response = await client.request('session/set_config_option', { sessionId: client.sessionId, configId: config.id, value: resolvedModel });
-    if (Array.isArray(response?.configOptions)) return response;
+    if (Array.isArray(response?.configOptions)) {
+      client.configOptions = response.configOptions;
+      return { ...session, configOptions: response.configOptions };
+    }
     return client.configOptions ? { ...session, configOptions: client.configOptions } : session;
   }
   await client.request('session/set_model', { sessionId: client.sessionId, modelId: resolvedModel });
@@ -108,15 +118,22 @@ export async function selectSessionThinking(
   modelId: string,
   requested: MainAgentThinkingLevel | undefined,
 ) {
-  const suffix = !requested ? LEGACY_SUFFIX_PATTERN.exec(modelId)?.[2]?.toLowerCase() as MainAgentThinkingLevel | undefined : undefined;
+  const rawSuffix = !requested ? LEGACY_SUFFIX_PATTERN.exec(modelId)?.[2]?.toLowerCase() : undefined;
+  const suffix = rawSuffix ? (normalizeAdvertisedThinkingLevel(rawSuffix) ?? undefined) : undefined;
   const desired = requested ?? suffix;
   const resolved = resolveAntigravityWireThinking(session, modelId, desired);
   if (resolved && resolved.value !== resolved.currentValue) {
-    await client.request('session/set_config_option', {
-      sessionId: client.sessionId,
-      configId: resolved.configId,
-      value: resolved.value,
-    });
+    try {
+      const response = await client.request('session/set_config_option', {
+        sessionId: client.sessionId,
+        configId: resolved.configId,
+        value: resolved.value,
+      });
+      if (Array.isArray(response?.configOptions)) client.configOptions = response.configOptions;
+    } catch (error: any) {
+      // Some Antigravity models advertise a thinking option that rejects non-default values with -32602.
+      if (error?.code !== -32602) throw error;
+    }
   }
 }
 

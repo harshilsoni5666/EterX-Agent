@@ -37,9 +37,12 @@ export async function POST(req: NextRequest) {
     const body = await readJsonObject(req);
     const chatId = cleanString(body.chatId, 180);
     const toolName = cleanString(body.toolName, 80);
-    const input = body.input && typeof body.input === 'object' && !Array.isArray(body.input)
-      ? { ...body.input, chatId }
-      : { chatId };
+    const desktop = toolName === 'screen_agent' || toolName === 'computer';
+    const input: Record<string, unknown> = body.input && typeof body.input === 'object' && !Array.isArray(body.input)
+      ? { ...body.input } : {};
+    // Desktop ownership is supplied through the validated execution context.
+    if (desktop) delete input.chatId;
+    else input.chatId = chatId;
 
     if (!isSafeChatId(chatId)) {
       return attachAgentApiSessionCookie(jsonError('A valid Live owner chat ID is required.', 400), session);
@@ -55,6 +58,13 @@ export async function POST(req: NextRequest) {
       finishPreviewAgentTurn({ chatId, runId, agentId: 'live' });
       return attachAgentApiSessionCookie(NextResponse.json({ success: true }), session);
     }
+    // The selected driver and tool schema may have changed since starting.
+    // A validated owner must still be able to stop its own session.
+    if (desktop && input.action === 'session_stop') {
+      await finishDesktopSession({ chatId, runId }, body.endDesktopRun === true);
+      return attachAgentApiSessionCookie(NextResponse.json({ success: true, toolName,
+        result: { success: true, action: 'session_stop', result: 'Native desktop session ended.', desktopSession: { active: false } } }), session);
+    }
     const tool = globalToolRegistry.getTool(toolName);
     if (!tool) {
       return attachAgentApiSessionCookie(jsonError(`Tool "${ toolName }" is unavailable.`, 404), session);
@@ -66,13 +76,6 @@ export async function POST(req: NextRequest) {
       }), session);
     }
 
-    // Ending an owned desktop session is allowed even after access is revoked.
-    // It does not grant input access or disconnect the browser.
-    if (['screen_agent', 'computer'].includes(toolName) && (parsed.data as any).action === 'session_stop') {
-      await finishDesktopSession({ chatId, runId }, body.endDesktopRun === true);
-      return attachAgentApiSessionCookie(NextResponse.json({ success: true, toolName,
-        result: { success: true, action: 'session_stop', result: 'Native desktop session ended.', desktopSession: { active: false } } }), session);
-    }
     const computerUseEnabled = body.computerUseEnabled === true;
     const browserAccessEnabled = body.browserAccessEnabled === true;
     const result = await withTelemetryScope({ origin: 'interactive', feature: 'live', role: 'main' }, () => tool.execute(parsed.data, {

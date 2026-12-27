@@ -14,6 +14,9 @@
  */
 import { NextRequest } from 'next/server';
 import { AgentRunner } from '../../../../lib/agent/agent-runner';
+import { deviceNotice } from '../../../../lib/devices/notices';
+import { beginCustomTurn, isRewinding } from '../../../../lib/agent/rewind-activity';
+import { loadConversationScope } from '../../../../lib/chat-store';
 import { readAgentFlowProfile } from '../../../../lib/agent/builder-agent';
 import { buildScopedRuntimeSettings } from '../../../../lib/agent/runtime-api-keys';
 import { hydrateServerRuntimeSettings } from '../../../../lib/agent/server-runtime-hydration';
@@ -138,6 +141,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const conversationScopeId = await loadConversationScope(chatId, body.rewindVersion);
+    if (isRewinding(chatId)) return attachAgentApiSessionCookie(jsonError('This chat is being rewound.', 409), activeSession);
     // Stream events back
     const encoder = new TextEncoder();
     const telemetry = beginTelemetryTurn(crypto.randomUUID(), {
@@ -162,7 +167,8 @@ export async function POST(req: NextRequest) {
         const writeEvent = (event: any) => {
           if (closed) return false;
           try {
-            controller.enqueue(encoder.encode(JSON.stringify(event) + '\n'));
+            const notice = deviceNotice(chatId);
+            controller.enqueue(encoder.encode(JSON.stringify(notice ? { ...event, deviceNotice: notice } : event) + '\n'));
             return true;
           } catch {
             closed = true;
@@ -173,6 +179,7 @@ export async function POST(req: NextRequest) {
 
         req.signal.addEventListener('abort', abortRun);
         const finishSnoozableRun = registerSnoozableThreadRun(chatId, runId, req.signal, writeEvent);
+        const finishCustomTurn = beginCustomTurn(chatId);
 
         try {
           if (!finishSnoozableRun) throw new Error('This run is already active or was cancelled.');
@@ -186,7 +193,8 @@ export async function POST(req: NextRequest) {
             chatId,
             agentSessionId,
             runLocation: typeof runLocation === 'string' ? runLocation : 'local',
-            pinnedContext: { ...pinnedContext, ownerChatId: chatId, runId, abortSignal: req.signal },
+            pinnedContext: { ...pinnedContext, ownerChatId: chatId, runId, abortSignal: req.signal,
+              conversationScopeId, captureTurnFiles: true },
           })) {
             if (event.type === 'done' || event.type === 'error') finishSnoozableRun();
             if (closed || req.signal.aborted) {
@@ -208,6 +216,7 @@ export async function POST(req: NextRequest) {
             timestamp: Date.now(),
           });
         } finally {
+          finishCustomTurn();
           finishSnoozableRun?.();
           telemetry.finish(req.signal.aborted || closed ? 'cancelled' : runFailed ? 'failed' : 'succeeded');
           if (!req.signal.aborted && resolveSelfImprovementEnabled(pinnedContext?.selfImprovementEnabled)) {

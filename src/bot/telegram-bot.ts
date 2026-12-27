@@ -949,7 +949,7 @@ function sanitizeFinalAnswer(answer: string) {
 async function waitForAgent(ctx: any, agentChatId: string, statusMessageId: number | null, task: RunningTelegramTask) {
   let cursor = -1;
   let lastStatusEdit = 0;
-  let allTraces: any[] = [];
+  const allTraces: any[] = [];
   let activeStatusText = statusMessageId == null ? '' : 'Thinking';
   let lastRenderedStatusText = '';
   let shimmerFrame = 0;
@@ -963,11 +963,13 @@ async function waitForAgent(ctx: any, agentChatId: string, statusMessageId: numb
     if (result.status === 'running') sawRunning = true;
 
     if (result.traces?.length) {
-      allTraces = allTraces.concat(result.traces);
       cursor = result.maxIndex ?? cursor;
       lastTraceAt = now;
 
-      for (const trace of result.traces) statusTextFromTrace(trace, task);
+      for (const trace of result.traces) {
+        allTraces.push(trace);
+        statusTextFromTrace(trace, task);
+      }
     }
 
     if (result.status === 'running' && now - lastTraceAt > 8000) {
@@ -1003,9 +1005,9 @@ async function waitForAgent(ctx: any, agentChatId: string, statusMessageId: numb
     if (result.status !== 'running' && result.status !== 'idle') {
       // Give AgentRegistry one extra tick to append terminal "done" traces and artifact paths.
       await new Promise((resolve) => setTimeout(resolve, 300));
-      const finalSweep = agentRegistry.getTraces(agentChatId, cursor);
+      const finalSweep = agentRegistry.getTraces(agentChatId, cursor, result.runId);
       if (finalSweep.traces?.length) {
-        allTraces = allTraces.concat(finalSweep.traces);
+        for (const trace of finalSweep.traces) allTraces.push(trace);
       }
       return { result: finalSweep.status === 'idle' ? result : finalSweep, traces: allTraces, statusMessageId: liveStatusMessageId };
     }
@@ -1050,7 +1052,7 @@ bot.command('status', (ctx) => {
     ctx.reply('Status: idle\nRunning: no');
     return;
   }
-  const result = agentRegistry.getTraces(agentChatId, -1);
+  const result = agentRegistry.getRunSummary(agentChatId);
   ctx.reply(buildPublicTaskStatus(running, result.status));
 });
 

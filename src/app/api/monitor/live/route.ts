@@ -8,7 +8,8 @@
  */
 
 import { NextRequest } from 'next/server';
-import { monitorEmitter } from '../../../../lib/agent/monitor/emitter';
+import { monitorEmitter, monitorFrameKey } from '../../../../lib/agent/monitor/emitter';
+import { monitorEventStream } from '../../../../lib/agent/monitor/event-stream';
 import { rejectCrossOrigin } from '../../agent/_shared';
 
 export const runtime = 'nodejs';
@@ -22,58 +23,14 @@ export async function GET(req: NextRequest) {
   const chatId = url.searchParams.get('chatId') || undefined;
   const onlyFrames = url.searchParams.get('frames') === '1';
 
-  const encoder = new TextEncoder();
-
-  const stream = new ReadableStream({
-    start(controller) {
-      let closed = false;
-
-      const send = (data: Record<string, any>) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
-        } catch { closed = true; }
-      };
-
-      // Send initial state
-      send({
-        type: 'connected',
-        ts: Date.now(),
-        stats: monitorEmitter.getStats(),
-      });
-
-      // Replay recent events
-      const recent = chatId
-        ? monitorEmitter.getRecentForChat(chatId, onlyFrames ? 5 : 80, { includeVisual: true })
-        : monitorEmitter.getRecent(onlyFrames ? 5 : 80);
-      for (const ev of recent) {
-        if (closed) break;
-        if (onlyFrames && ev.type !== 'live_frame' && ev.type !== 'desktop_screenshot' && ev.type !== 'browser_screenshot') continue;
-        send(ev);
-      }
-
-      // Subscribe to new events
-      const onEvent = (ev: any) => {
-        if (closed) return;
-        if (onlyFrames && ev.type !== 'live_frame' && ev.type !== 'desktop_screenshot' && ev.type !== 'browser_screenshot' && ev.type !== 'heartbeat') return;
-        send(ev);
-      };
-      const unsub = chatId
-        ? monitorEmitter.subscribeForChat(chatId, onEvent, { replay: false, includeVisual: true })
-        : monitorEmitter.subscribe(onEvent);
-
-      // Heartbeat every 8s
-      const hb = setInterval(() => {
-        if (closed) { clearInterval(hb); return; }
-        send({ type: 'ping', ts: Date.now(), stats: monitorEmitter.getStats() });
-      }, 8000);
-
-      req.signal.addEventListener('abort', () => {
-        closed = true;
-        unsub();
-        clearInterval(hb);
-        try { controller.close(); } catch { }
-      });
+  const stream = monitorEventStream(req.signal, chatId, {
+    connected: { type: 'connected', ts: Date.now(), stats: monitorEmitter.getStats() },
+    includeVisual: true,
+    replayLimit: onlyFrames ? 5 : 80,
+    project: event => !onlyFrames || event.type === 'heartbeat' || monitorFrameKey(event) ? event : undefined,
+    heartbeat: {
+      interval: 8000,
+      data: () => ({ type: 'ping', ts: Date.now(), stats: monitorEmitter.getStats() }),
     },
   });
 

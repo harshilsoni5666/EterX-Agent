@@ -57,6 +57,7 @@ const categoryIcons = new Map<string, LucideIcon>(Object.entries({
 }));
 
 const toolIcons = new Map<string, LucideIcon>(Object.entries({
+  device: Smartphone,
   workspace_run_command: SquareTerminal,
   workspace_edit_file: FilePenLine,
   terminal_access: SquareTerminal,

@@ -34,8 +34,11 @@ export const isEmbeddedModelLabel = (value: unknown) =>
 
 /** Provider model catalogs must contain concrete model IDs, never router/default placeholders. */
 export const isConcreteModelId = (value: unknown) => {
-  const id = String(value || '').trim().toLowerCase();
+  if (typeof value !== 'string' || isEmbeddedModelLabel(value)) return false;
+  const id = value.trim().toLowerCase();
   return Boolean(id)
+    && !/[\r\n\0]/.test(id)
+    && id !== '[object object]'
     && id !== AUTO_MODEL_SELECTION
     && id !== 'openrouter/auto'
     && !id.startsWith('kilo-auto/')
@@ -121,31 +124,8 @@ export const parseModelEntryKey = (value: unknown): ModelSelectorEntry | null =>
   }
 };
 
-const normalizeLegacyCatalog = (raw: unknown): ModelSelectorEntry[] => {
-  if (!raw || typeof raw !== 'object') return [];
-  const source = raw as Record<string, unknown>;
-  const entries: ModelSelectorEntry[] = [];
-
-  MODEL_PROVIDER_ORDER.forEach(provider => {
-    const value = source[provider];
-    const models = Array.isArray(value)
-      ? value
-      : typeof value === 'string'
-        ? value.split(/[\n,]/)
-        : [];
-
-    models
-      .map(model => String(model || '').trim())
-      .filter(Boolean)
-      .forEach(modelId => entries.push({ provider, modelId }));
-  });
-
-  return entries;
-};
-
-export const normalizeModelSelectorEntries = (raw: unknown, legacyCatalog?: unknown): ModelSelectorEntry[] => {
+export const normalizeModelSelectorEntries = (raw: unknown): ModelSelectorEntry[] => {
   const sourceEntries: ModelSelectorEntry[] = [];
-  const hasExplicitSelectorList = Array.isArray(raw);
 
   if (Array.isArray(raw)) {
     raw.forEach(item => {
@@ -157,18 +137,14 @@ export const normalizeModelSelectorEntries = (raw: unknown, legacyCatalog?: unkn
       if (!item || typeof item !== 'object') return;
       const source = item as Record<string, unknown>;
       const provider = String(source.provider || '').trim();
-      const modelId = String(source.modelId || source.model || source.id || '').trim();
+      const id = source.modelId ?? source.model ?? source.id;
+      const modelId = typeof id === 'string' ? id.trim() : '';
       if (isModelProvider(provider) && isConcreteModelId(modelId)) sourceEntries.push({ provider, modelId });
     });
   }
 
-  const usableSourceEntries = sourceEntries.filter(entry => !isEmbeddedModelLabel(entry.modelId) && isConcreteModelId(entry.modelId));
-  if (usableSourceEntries.length === 0 && !hasExplicitSelectorList) {
-    usableSourceEntries.push(...normalizeLegacyCatalog(legacyCatalog).filter(entry => !isEmbeddedModelLabel(entry.modelId) && isConcreteModelId(entry.modelId)));
-  }
-
   const seen = new Set<string>();
-  return usableSourceEntries.filter(entry => {
+  return sourceEntries.filter(entry => {
     const key = modelEntryKey(entry.provider, entry.modelId);
     if (seen.has(key)) return false;
     seen.add(key);
@@ -183,32 +159,10 @@ export const entriesToModelCatalog = (entries: ModelSelectorEntry[]) =>
     return catalog;
   }, {} as Partial<Record<MainAgentProvider, string[]>>);
 
-export const ensureModelSelectorEntry = (
-  entries: ModelSelectorEntry[],
-  provider: MainAgentProvider,
-  modelId: string,
-) => {
-  const cleanModel = String(modelId || '').trim();
-  if (!isConcreteModelId(cleanModel)) return entries;
-  if (!cleanModel) return entries;
-  const key = modelEntryKey(provider, cleanModel);
-  if (entries.some(entry => modelEntryKey(entry.provider, entry.modelId) === key)) return entries;
-  return [...entries, { provider, modelId: cleanModel }];
-};
-
-export const removeModelSelectorEntry = (
-  entries: ModelSelectorEntry[],
-  provider: MainAgentProvider,
-  modelId: string,
-) => {
-  const key = modelEntryKey(provider, modelId);
-  return entries.filter(entry => modelEntryKey(entry.provider, entry.modelId) !== key);
-};
-
 export const splitStoredKeyPool = (value: unknown): string[] => {
   if (Array.isArray(value)) return value.flatMap(item => splitStoredKeyPool(item));
   if (typeof value !== 'string') return [];
-  return value.split(/[\n,]/).map(item => item.trim()).filter(Boolean);
+  return value.split(/[\n,;]+/).map(item => item.trim()).filter(Boolean);
 };
 
 export const composeApiKeysForSelection = (

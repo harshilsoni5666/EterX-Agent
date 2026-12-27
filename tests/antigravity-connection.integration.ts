@@ -87,16 +87,16 @@ async function main() {
 
     // 1. Workspace prep avoids custom agent.md lockout, reuses selected workspace, and prunes stale turn-* folders.
     {
-      const first = await prepareAntigravityTurnWorkspace();
-      assert.equal(first.isolated, true);
-      assert.equal(existsSync(path.join(first.cwd, '.agents', 'agents', ANTIGRAVITY_AGENT, 'agent.md')), false, 'must not generate custom agent.md that hides MCP tools');
-
-      const stale = path.join(path.dirname(first.cwd), 'turn-stale-cleanup');
+      const sessionsDir = path.join(dataDir, 'antigravity', 'sessions');
+      const stale = path.join(sessionsDir, 'turn-stale-cleanup');
       await mkdir(stale, { recursive: true });
       const twoDaysAgo = new Date(Date.now() - 48 * 60 * 60_000);
       await utimes(stale, twoDaysAgo, twoDaysAgo);
 
-      const second = await prepareAntigravityTurnWorkspace();
+      const first = await prepareAntigravityTurnWorkspace();
+      assert.equal(first.isolated, true);
+      assert.equal(existsSync(path.join(first.cwd, '.agents', 'agents', ANTIGRAVITY_AGENT, 'agent.md')), false, 'must not generate custom agent.md that hides MCP tools');
+
       await new Promise(resolve => setTimeout(resolve, 150));
       assert.equal(existsSync(stale), false, 'stale turn-* workspaces older than 24h should be pruned');
       assert.equal(existsSync(first.cwd), true, 'fresh turn workspaces should remain untouched');
@@ -110,7 +110,6 @@ async function main() {
       assert.equal(existsSync(pinnedDir), true, 'disposing non-isolated workspace must never remove user workspace');
 
       await first.dispose();
-      await second.dispose();
     }
 
     // 2. ACP client handshake, config updates, auth banners, and stderr diagnosis.

@@ -1,7 +1,8 @@
 // Local, script-free, transparent desktop chrome. No app content or credentials
 // enter this renderer; the main process owns its lifetime and stop shortcut.
-module.exports = function computerUseOverlayHtml(bannerTop) {
+module.exports = function computerUseOverlayHtml(bannerTop, hideBanner = false) {
   const top = Math.max(10, Math.round(Number(bannerTop) || 14));
+  const bodyClass = hideBanner ? ' class="bar-active"' : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
@@ -11,6 +12,7 @@ module.exports = function computerUseOverlayHtml(bannerTop) {
     html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; pointer-events: none; }
     body { opacity: 1; transition: opacity 180ms ease-out; user-select: none; -webkit-font-smoothing: antialiased; }
     body.leaving { opacity: 0; }
+    body.bar-active .banner { opacity: 0; transform: translate(-50%, -4px); pointer-events: none; }
     .perimeter {
       position: fixed; inset: 0; overflow: hidden; pointer-events: none;
       border: 1px solid rgb(105 158 241 / 56%);
@@ -45,6 +47,7 @@ module.exports = function computerUseOverlayHtml(bannerTop) {
       background: rgb(20 23 29 / 97%); color: #edf0f5;
       box-shadow: 0 4px 16px rgb(0 0 0 / 19%), 0 1px 3px rgb(0 0 0 / 12%);
       font: 400 12px/18px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', sans-serif;
+      transition: opacity 140ms ease, transform 140ms ease;
       animation: banner-in 220ms ease-out both;
     }
     .identity, .shortcut { display: inline-flex; align-items: center; white-space: nowrap; }
@@ -67,7 +70,7 @@ module.exports = function computerUseOverlayHtml(bannerTop) {
     @media (max-width: 300px) { .banner { flex-wrap: wrap; justify-content: center; } .divider { display: none; } }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition-duration: 100ms !important; will-change: auto; } }
     @media (prefers-contrast: more) { .banner { background: #14171d; border-color: #aeb7c5; } .activity, .shortcut { color: #edf0f5; } }
-  </style></head><body>
+  </style></head><body${bodyClass}>
     <div class="perimeter" aria-hidden="true">
       <i class="edge-glow horizontal top"></i><i class="edge-glow horizontal bottom"></i>
       <i class="edge-glow vertical left"></i><i class="edge-glow vertical right"></i><i class="corners"></i>

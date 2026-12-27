@@ -61,6 +61,7 @@ const {
   openBluetoothSettings,
 } = require('./bluetooth-audio');
 const { restartAudioService } = require('./audio-service');
+const { openMicrophoneSettings } = require('./audio-settings');
 const {
   launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
@@ -82,6 +83,7 @@ delete process.env.ETERX_CODEX_BRIDGE_ADDRESS;
 delete process.env.ETERX_CODEX_BRIDGE_KEY;
 const IS_DESKTOP_DEVELOPMENT = !app.isPackaged;
 let computerUseOverlay = null;
+let computerBar = null;
 
 // Development should never display a stale local bundle. Packaged builds keep
 // Chromium's HTTP cache so repeat launches do not reload every compiled asset.
@@ -184,6 +186,7 @@ const RESERVED_RENDERER_PREFERENCE_KEYS = new Set([
   'eterx_model_api_keys',
 ]);
 let rendererPreferencesWriteChain = Promise.resolve();
+let rendererPreferenceCache;
 
 function rendererPreferencesPath(fileName = RENDERER_PREFERENCES_FILE) {
   return path.join(getEterxSettingsRoot(), fileName);
@@ -197,33 +200,67 @@ function normalizeRendererPreferences(raw) {
         !RESERVED_RENDERER_PREFERENCE_KEYS.has(key)
         && key.length <= 180
         && typeof value === 'string'
-      ))
-      .map(([key, value]) => [key, String(value)]),
+      )),
   );
 }
 
+function preferenceFingerprint(source, stat) {
+  return `${source}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
+
+function parsePreferences(source, fingerprint, text) {
+  const values = normalizeRendererPreferences(JSON.parse(text));
+  if (!values) throw new Error(`${path.basename(source)} does not contain a valid preference object.`);
+  rendererPreferenceCache = { fingerprint, values };
+  return values;
+}
+
+// Native first paint and the telemetry preference gate must be synchronous.
+// Share parsed values with the asynchronous IPC path, keyed by file identity.
+function readPreferenceFileSync(source) {
+  const stat = fs.statSync(source, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const fingerprint = preferenceFingerprint(source, stat);
+  if (rendererPreferenceCache?.fingerprint === fingerprint) return rendererPreferenceCache.values;
+  return parsePreferences(source, fingerprint, fs.readFileSync(source, 'utf8'));
+}
+
 function readRendererPreferences() {
-  let storedFileFound = false;
   let lastError = null;
   for (const source of [
     rendererPreferencesPath(),
     rendererPreferencesPath(RENDERER_PREFERENCES_BACKUP_FILE),
   ]) {
     try {
-      if (!fs.existsSync(source)) continue;
-      storedFileFound = true;
-      const preferences = normalizeRendererPreferences(JSON.parse(fs.readFileSync(source, 'utf8')));
+      const preferences = readPreferenceFileSync(source);
       if (preferences) return preferences;
-      lastError = new Error(`${path.basename(source)} does not contain a valid preference object.`);
     } catch (error) {
       lastError = error;
       logToFile(`[preferences] Could not read ${path.basename(source)}: ${error?.message || error}`);
     }
   }
-  if (storedFileFound) {
-    throw lastError || new Error('Stored desktop preferences are unavailable.');
-  }
+  if (lastError) throw lastError;
   return {};
+}
+
+async function readPreferenceSnapshot() {
+  const primary = rendererPreferencesPath();
+  let lastError;
+  for (const source of [primary, rendererPreferencesPath(RENDERER_PREFERENCES_BACKUP_FILE)]) {
+    try {
+      const fingerprint = preferenceFingerprint(source, await fs.promises.stat(source));
+      const values = rendererPreferenceCache?.fingerprint === fingerprint
+        ? rendererPreferenceCache.values
+        : parsePreferences(source, fingerprint, await fs.promises.readFile(source, 'utf8'));
+      return { values, primary: source === primary };
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      lastError = error;
+      logToFile(`[preferences] Could not read ${path.basename(source)}: ${error?.message || error}`);
+    }
+  }
+  if (lastError) throw lastError;
+  return { values: {}, primary: false };
 }
 
 async function replaceRendererPreferencesFile(temporary, target) {
@@ -232,7 +269,7 @@ async function replaceRendererPreferencesFile(temporary, target) {
     try {
       // Replace in one rename on every platform. Deleting first can expose
       // stale backup data to another window and lose the latest save on error.
-      fs.renameSync(temporary, target);
+      await fs.promises.rename(temporary, target);
       return;
     } catch (error) {
       lastError = error;
@@ -244,20 +281,27 @@ async function replaceRendererPreferencesFile(temporary, target) {
   throw lastError || new Error('Could not replace desktop preferences.');
 }
 
-async function writeRendererPreferences(preferences) {
+async function writeRendererPreferences(preferences, backupPrimary) {
   const settingsRoot = getEterxSettingsRoot();
   const target = rendererPreferencesPath();
   const backup = rendererPreferencesPath(RENDERER_PREFERENCES_BACKUP_FILE);
   const temporary = `${target}.tmp-${process.pid}-${Date.now()}`;
-  fs.mkdirSync(settingsRoot, { recursive: true });
-  fs.writeFileSync(temporary, `${JSON.stringify(preferences, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  if (fs.existsSync(target)) {
-    try { fs.copyFileSync(target, backup); } catch { }
-  }
+  await fs.promises.mkdir(settingsRoot, { recursive: true });
   try {
+    await fs.promises.writeFile(temporary, `${JSON.stringify(preferences, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+    // If the primary was corrupt, the backup is the last good copy.
+    if (backupPrimary) await fs.promises.copyFile(target, backup).catch(() => {});
+    const staged = await fs.promises.stat(temporary);
     await replaceRendererPreferencesFile(temporary, target);
+    // Renaming can change ctime. Only associate our values with the file we
+    // wrote if another process hasn't already replaced it.
+    const saved = await fs.promises.stat(target).catch(() => null);
+    if (saved && staged.dev === saved.dev && staged.ino === saved.ino &&
+        staged.mtimeMs === saved.mtimeMs && staged.size === saved.size) {
+      rendererPreferenceCache = { fingerprint: preferenceFingerprint(target, saved), values: preferences };
+    }
   } catch (error) {
-    try { fs.rmSync(temporary, { force: true }); } catch { }
+    await fs.promises.rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
 }
@@ -277,7 +321,9 @@ async function updateRendererPreferences(rawUpdate) {
     }
   }
 
-  const current = readRendererPreferences();
+  const snapshot = await readPreferenceSnapshot();
+  const current = Object.assign(Object.create(null), snapshot.values);
+  let changed = false;
   const previousSettings = current.eterx_settings;
   for (const [key, value] of Object.entries(submittedValues)) {
     if (
@@ -285,14 +331,19 @@ async function updateRendererPreferences(rawUpdate) {
       || key.length > 180
       || typeof value !== 'string'
     ) continue;
+    if (current[key] === value) continue;
     current[key] = value;
+    changed = true;
   }
   if (Array.isArray(rawUpdate?.remove)) {
     rawUpdate.remove.forEach((key) => {
-      if (typeof key === 'string' && !RESERVED_RENDERER_PREFERENCE_KEYS.has(key)) delete current[key];
+      if (typeof key !== 'string' || RESERVED_RENDERER_PREFERENCE_KEYS.has(key) || !Object.hasOwn(current, key)) return;
+      delete current[key];
+      changed = true;
     });
   }
-  await writeRendererPreferences(current);
+  if (!changed && snapshot.primary) return;
+  await writeRendererPreferences(current, snapshot.primary);
   if (previousSettings !== current.eterx_settings) {
     desktopTelemetryPermission = undefined;
     const previous = productTelemetrySettings(previousSettings);
@@ -1018,6 +1069,8 @@ function destroyDesktopWindowsForUpdate() {
   activeBootId += 1;
   bootInProgress = false;
   mainWindowWantsVisible = false;
+  try { computerBar?.dispose(); } catch { }
+  computerBar = null;
   try { computerUseOverlay?.dispose(); } catch { }
   computerUseOverlay = null;
   try { desktopSpeechDictation.shutdown(); } catch { }
@@ -1226,11 +1279,13 @@ function requestDesktopSubscription(route, body, timeout, fallbackMessage) {
         try {
           const result = JSON.parse(data);
           if (response.statusCode !== 200) {
-            reject(Object.assign(new Error(result.error || fallbackMessage), { status: response.statusCode }));
+            reject(Object.assign(new Error(result?.error || fallbackMessage), { status: response.statusCode }));
           } else {
             resolve(result);
           }
-        } catch (error) { reject(error); }
+        } catch {
+          reject(Object.assign(new Error(fallbackMessage), { status: response.statusCode }));
+        }
       });
     });
     request.on('error', reject);
@@ -1376,6 +1431,11 @@ function isMainWindowVisible() {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
 }
 
+function canRefreshModelCatalogs() {
+  return !isQuitting && electronNet.isOnline() && (isMainWindowVisible() ||
+    [...chatWindows].some(window => !window.isDestroyed() && window.isVisible() && !window.isMinimized()));
+}
+
 let lastPublishedMainWindowVisibility;
 function publishMainWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
@@ -1383,6 +1443,7 @@ function publishMainWindowVisibility() {
   if (visible === lastPublishedMainWindowVisibility) return;
   lastPublishedMainWindowVisibility = visible;
   mainWindow.webContents.send('desktop-window-visibility-changed', visible);
+  if (visible) chatGptSubscription?.refreshModelsIfDue();
 }
 
 ipcMain.handle('desktop-window-visibility-get', (event) => {
@@ -1695,11 +1756,71 @@ function secureRuntimeSettingsPath() {
   return path.join(getEterxSettingsRoot(), SECURE_RUNTIME_SETTINGS_FILE);
 }
 
+function getLinuxStorageBackend() {
+  if (process.platform !== 'linux') return null;
+  try {
+    return typeof safeStorage.getSelectedStorageBackend === 'function'
+      ? safeStorage.getSelectedStorageBackend()
+      : null;
+  } catch {
+    return 'unknown';
+  }
+}
+
 async function secureStorageAvailable() {
   try {
     return await safeStorage.isAsyncEncryptionAvailable();
   } catch {
     return false;
+  }
+}
+
+function replaceFileWithRetrySync(temporary, target) {
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) {
+      throw Object.assign(new Error('Refusing to overwrite a symlinked encrypted file.'), { code: 'ELOOP' });
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      fs.renameSync(temporary, target);
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(target, 0o600); } catch { }
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      if (!['EACCES', 'EBUSY', 'EPERM', 'EAGAIN'].includes(error?.code) || attempt >= 3) throw error;
+      const delayMs = 80 * (attempt + 1);
+      try {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+      } catch {
+        const waitUntil = Date.now() + delayMs;
+        while (Date.now() < waitUntil) { /* fallback backoff for transient Windows AV locks */ }
+      }
+    }
+  }
+  throw lastError || new Error('Could not atomically replace encrypted file.');
+}
+
+function writeBufferAtomicallySync(target, buffer) {
+  const temporary = `${target}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, buffer);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    replaceFileWithRetrySync(temporary, target);
+  } catch (error) {
+    try { fs.rmSync(temporary, { force: true }); } catch { }
+    throw error;
   }
 }
 
@@ -1865,11 +1986,19 @@ async function readSecureRuntimeSettings() {
     try {
       if (!fs.existsSync(source)) continue;
       const encrypted = fs.readFileSync(source);
-      const { result: decoded } = await safeStorage.decryptStringAsync(encrypted);
-      return { available: true, ...normalizeSecureRuntimeSettings(JSON.parse(decoded)) };
+      const { result: decoded, shouldReEncrypt } = await safeStorage.decryptStringAsync(encrypted);
+      const normalized = normalizeSecureRuntimeSettings(JSON.parse(decoded));
+      if (shouldReEncrypt && source === secureRuntimeSettingsPath()) {
+        try {
+          writeBufferAtomicallySync(source, await safeStorage.encryptStringAsync(JSON.stringify(normalized)));
+        } catch (error) {
+          console.warn('[EterX] Could not re-encrypt runtime settings:', error?.message || error);
+        }
+      }
+      return { available: true, ...normalized };
     } catch { }
   }
-  return { available: true, apiKeys: {}, liveApiKeys: {}, modelApiKeys: {}, modelOverrides: {}, baseURLs: {}, image: undefined };
+  return { available: true, apiKeys: {}, liveApiKeys: {}, modelApiKeys: {}, modelOverrides: {}, baseURLs: {}, image: undefined, video: undefined };
 }
 
 async function writeSecureRuntimeSettings(raw) {
@@ -1924,12 +2053,18 @@ async function connectorStoreSecret() {
   if (!await secureStorageAvailable()) return '';
   try {
     if (fs.existsSync(target)) {
-      const { result } = await safeStorage.decryptStringAsync(fs.readFileSync(target));
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(fs.readFileSync(target));
+      if (shouldReEncrypt && result) {
+        try {
+          writeBufferAtomicallySync(target, await safeStorage.encryptStringAsync(result));
+        } catch (error) {
+          console.warn('[EterX] Could not re-encrypt connector secret:', error?.message || error);
+        }
+      }
       return result;
     }
     const secret = crypto.randomBytes(32).toString('hex');
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, await safeStorage.encryptStringAsync(secret), { mode: 0o600 });
+    writeBufferAtomicallySync(target, await safeStorage.encryptStringAsync(secret));
     return secret;
   } catch (error) {
     console.warn('[EterX] Connector secret unavailable:', error?.message || error);
@@ -1981,8 +2116,15 @@ async function readGatewaySettings() {
       try {
         if (!fs.existsSync(source)) continue;
         const encrypted = fs.readFileSync(source);
-        const { result } = await safeStorage.decryptStringAsync(encrypted);
+        const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(encrypted);
         savedGatewaySettings = normalizeGatewayConfig(JSON.parse(result));
+        if (shouldReEncrypt && source === secureGatewaySettingsPath()) {
+          try {
+            writeBufferAtomicallySync(source, await safeStorage.encryptStringAsync(JSON.stringify(savedGatewaySettings)));
+          } catch (error) {
+            console.warn('[EterX] Could not re-encrypt gateway settings:', error?.message || error);
+          }
+        }
         return savedGatewaySettings;
       } catch { }
     }
@@ -2003,15 +2145,20 @@ async function writeGatewaySettings(raw) {
   const settings = normalizeGatewayConfig(raw);
   const useSecureStorage = await secureStorageAvailable();
   const target = useSecureStorage ? secureGatewaySettingsPath() : fallbackGatewaySettingsPath();
-  const temporary = `${target}.tmp-${process.pid}`;
+  const temporary = `${target}.tmp-${process.pid}-${crypto.randomUUID()}`;
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const serialized = JSON.stringify(settings);
     const encrypted = useSecureStorage ? await safeStorage.encryptStringAsync(serialized) : encryptFallbackGatewaySettings(settings);
-    fs.writeFileSync(temporary, encrypted, { mode: 0o600 });
+    const fd = fs.openSync(temporary, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, encrypted);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.backup`);
-    fs.rmSync(target, { force: true });
-    fs.renameSync(temporary, target);
+    replaceFileWithRetrySync(temporary, target);
     savedGatewaySettings = settings;
     return { ok: true, settings };
   } catch (error) {
@@ -2353,6 +2500,8 @@ function migrateLegacyUserData() {
     FALLBACK_GATEWAY_KEY_FILE,
     FALLBACK_GATEWAY_SETTINGS_FILE,
     'eterx-connector-secret.bin',
+    'chatgpt-subscription.enc',
+    'chatgpt-subscription.enc.backup',
   ];
   const dataRoot = getEterxDataRoot();
   const settingsRoot = getEterxSettingsRoot();
@@ -2490,8 +2639,7 @@ function readStoredRendererTheme() {
   const preferencesDir = getEterxSettingsRoot();
   for (const source of [path.join(preferencesDir, 'preferences.json'), path.join(preferencesDir, 'preferences.backup.json')]) {
     try {
-      if (!fs.existsSync(source)) continue;
-      const preferences = JSON.parse(fs.readFileSync(source, 'utf8'));
+      const preferences = readPreferenceFileSync(source);
       const rawSettings = preferences?.eterx_settings;
       if (typeof rawSettings !== 'string') continue;
       const settings = JSON.parse(rawSettings);
@@ -2523,7 +2671,6 @@ function writeNativeTheme(theme) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(temporary, JSON.stringify({ theme: safeTheme }, null, 2), 'utf8');
     if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.backup`);
-    fs.rmSync(target, { force: true });
     fs.renameSync(temporary, target);
   } catch (error) {
     console.warn('[EterX] Failed to persist native theme:', error);
@@ -3401,8 +3548,20 @@ async function showSplashScreen({ recovery = false } = {}) {
   const splashWindow = mainWindow;
   const theme = readNativeTheme();
 
-  // Match the web loader on every platform to avoid a material/color flash.
+  // Clear any OS backdrop and align the window chrome with the solid black splash.
   applyNativeWindowTheme(theme);
+  try {
+    splashWindow.setBackgroundColor('#000000');
+    if (process.platform !== 'darwin' && typeof splashWindow.setTitleBarOverlay === 'function') {
+      splashWindow.setTitleBarOverlay({
+        color: '#000000',
+        symbolColor: '#D0D0D0',
+        height: NATIVE_FRAME_HEIGHT,
+      });
+    }
+  } catch (error) {
+    console.warn('[EterX] Failed to apply splash chrome:', error);
+  }
   const nativeBackdrop = false;
   await splashWindow.loadFile(path.join(__dirname, 'splash.html'), {
     // Keep the query small. Embedding the full PNG as a data URL can create a
@@ -3570,7 +3729,15 @@ async function openPetWindow(status) {
   // `forward: true` only forwards mouse movement on macOS. Click-through mode
   // here made the Live controls unreachable on Windows and Linux.
   petWindow.setIgnoreMouseEvents(false);
+  if (process.platform !== 'linux') {
+    petWindow.setContentProtection(true);
+  } else {
+    try { petWindow.setContentProtection(true); } catch { /* Optional on Linux WMs. */ }
+  }
+  const computerTaskModule = require('./computer-task');
+  computerTaskModule.registerProtectedWindow(petWindow);
   petWindow.on('closed', () => {
+    computerTaskModule.unregisterProtectedWindow(petWindow);
     petWindow = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('pet-window-closed');
@@ -3686,7 +3853,9 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
   chatWindow.setMenuBarVisibility(false);
   const publishVisibility = () => {
     if (!chatWindow.isDestroyed() && !chatWindow.webContents.isDestroyed()) {
-      chatWindow.webContents.send('desktop-window-visibility-changed', chatWindow.isVisible() && !chatWindow.isMinimized());
+      const visible = chatWindow.isVisible() && !chatWindow.isMinimized();
+      chatWindow.webContents.send('desktop-window-visibility-changed', visible);
+      if (visible) chatGptSubscription?.refreshModelsIfDue();
     }
   };
   for (const name of ['show', 'hide', 'minimize', 'restore']) chatWindow.on(name, publishVisibility);
@@ -4301,7 +4470,7 @@ ipcMain.on('native-theme-set', (_event, theme) => {
 ipcMain.handle('renderer-preferences-get', async () => {
   try {
     await rendererPreferencesWriteChain.catch(() => undefined);
-    return { ok: true, values: readRendererPreferences() };
+    return { ok: true, values: (await readPreferenceSnapshot()).values };
   } catch (error) {
     logToFile(`[preferences] Could not load renderer preferences: ${error?.message || error}`);
     return { ok: false, error: error?.message || 'Could not load desktop preferences.' };
@@ -4353,6 +4522,8 @@ registerChatGptSubscriptionHandler('disconnect', (subscription, id) =>
   typeof id === 'string' ? subscription.disconnect(id) : null);
 registerChatGptSubscriptionHandler('disconnect-all', subscription => subscription.disconnectAll());
 registerChatGptSubscriptionHandler('dismiss-plan-welcome', subscription => subscription.dismissPlanWelcome());
+registerChatGptSubscriptionHandler('retry', subscription => subscription.retryLoad());
+registerChatGptSubscriptionHandler('reset-store', subscription => subscription.resetStore());
 
 const ANTIGRAVITY_ACTIONS = new Set(['state', 'watch', 'detect', 'binary', 'install', 'sign-in', 'submit-code', 'cancel', 'refresh', 'refresh-usage', 'sign-out', 'disconnect-all', 'switch', 'remove']);
 ipcMain.handle('antigravity-provider', (event, input) => {
@@ -4361,11 +4532,12 @@ ipcMain.handle('antigravity-provider', (event, input) => {
   if (!ANTIGRAVITY_ACTIONS.has(action) || (action === 'submit-code' && (typeof code !== 'string' || code.length > 8192))) return null;
   return requestDesktopSubscription('/api/settings/antigravity', {
     action, code: action === 'submit-code' ? code : undefined,
+    refreshCatalog: action === 'watch' && canRefreshModelCatalogs(),
     accountId: typeof accountId === 'string' ? accountId.slice(0, 80) : undefined,
     label: typeof label === 'string' ? label.slice(0, 80) : undefined,
     binaryPath: action === 'binary' && typeof binaryPath === 'string' ? binaryPath.slice(0, 1024) : undefined,
     revision: typeof revision === 'string' ? revision.slice(0, 96) : undefined,
-  }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the Antigravity connection.');
+  }, action === 'watch' ? 27_000 : action === 'refresh-usage' ? 25_000 : 12_000, 'EterX could not reach the Antigravity connection.');
 });
 
 ipcMain.handle('subscription-choose-cli', async event => {
@@ -4382,8 +4554,8 @@ ipcMain.handle('subscription-choose-cli', async event => {
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 
-const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'detect', 'install', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear']);
-const NATIVE_PROVIDERS = new Set(['cursor', 'grok-build', 'claude-code']);
+const NATIVE_PROVIDER_ACTIONS = new Set(['watch', 'detect', 'install', 'refresh', 'refresh-usage', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'remove', 'clear']);
+const NATIVE_PROVIDERS = new Set(['cursor', 'grok-build', 'claude-code', 'codex']);
 ipcMain.handle('native-provider', (event, input) => {
   if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame || !isTrustedAppUrl(event.senderFrame.url)) return null;
   const { action, provider } = input || {};
@@ -4391,6 +4563,8 @@ ipcMain.handle('native-provider', (event, input) => {
   const value = (field, max) => typeof input[field] === 'string' ? input[field].slice(0, max) : undefined;
   return requestDesktopSubscription('/api/settings/native-providers', {
     action, provider, accountId: value('accountId', 80), label: value('label', 80),
+    codexMode: provider === 'codex' && ['auto', 'http'].includes(input.codexMode) ? input.codexMode : undefined,
+    refreshCatalog: action === 'watch' && canRefreshModelCatalogs(),
     apiKey: action === 'sign-in' && provider === 'cursor' ? value('apiKey', 4096) : undefined,
     binaryPath: value('binaryPath', 1024), revision: value('revision', 96),
   }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the provider connection.');
@@ -4553,6 +4727,7 @@ ipcMain.handle('desktop-update-mark-viewed', (_event, successfulInstallCompleted
 
 ipcMain.on('desktop-update-network-online', (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  chatGptSubscription?.refreshModelsIfDue(true);
   if (!desktopUpdateState.checkError || !desktopUpdateChecksAreActive()) return;
   desktopUpdateNextCheckAt = Math.max(Date.now() + 2_000, desktopUpdateLastAttemptAt + 60_000);
   scheduleAutomaticDesktopUpdateCheck();
@@ -4874,6 +5049,12 @@ ipcMain.handle('speech-model-cancel', (event, modelId) => {
   catch (error) { return { success: false, error: String(error?.message || error) }; }
 });
 
+function microphoneAccessStatus() {
+  if (process.platform === 'linux') return 'unknown';
+  try { return systemPreferences.getMediaAccessStatus?.('microphone') || 'unknown'; }
+  catch { return 'unknown'; }
+}
+
 ipcMain.handle('speech-dictation-start', async (event, requestedLanguage, sessionId, modelId) => {
   if (!isTrustedRenderer(event.sender)) {
     return { started: false, supported: false, error: 'Untrusted renderer origin.' };
@@ -4881,9 +5062,7 @@ ipcMain.handle('speech-dictation-start', async (event, requestedLanguage, sessio
   if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128) {
     return { started: false, supported: true, error: 'Invalid speech session. Try the microphone again.' };
   }
-  const microphone = process.platform !== 'linux' && typeof systemPreferences.getMediaAccessStatus === 'function'
-    ? systemPreferences.getMediaAccessStatus('microphone')
-    : 'unknown';
+  const microphone = microphoneAccessStatus();
   if (microphone === 'denied' || microphone === 'restricted') {
     return {
       started: false,
@@ -5002,12 +5181,58 @@ ipcMain.handle('voice-bluetooth-settings', async event => {
   catch { return false; }
 });
 
+ipcMain.handle('computer-task-status', async (event, panel) => {
+  if (!isTrustedRenderer(event.sender) || event.senderFrame !== event.sender.mainFrame) return { ready: false, message: 'Untrusted renderer.' };
+  if (!computerUseOverlay) return { ready: false, message: 'Desktop stop controls are unavailable. Reopen EterX to reconnect.' };
+  const native = require('./computer-task');
+  if (panel === 'accessibility' || panel === 'screen') await native.permissions(panel);
+  return native.status();
+});
+
+function isTrustedComputerBarEvent(event) {
+  return isTrustedRenderer(event.sender) && event.senderFrame === event.sender.mainFrame;
+}
+
+ipcMain.handle('computer-bar-open', async (event) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return { open: false, error: 'Floating Computer Use bar is unavailable.' };
+  try { return await computerBar.open(); }
+  catch (error) { return { open: false, error: String(error?.message || error) }; }
+});
+
+ipcMain.handle('computer-bar-close', async (event) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return { open: false };
+  return computerBar.close();
+});
+
+ipcMain.handle('computer-bar-state', (event) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return { open: false };
+  return { open: computerBar.isOpen() };
+});
+
+ipcMain.handle('computer-bar-focus-main', (event, tab) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return false;
+  return computerBar.focusMain(tab);
+});
+
+ipcMain.on('computer-bar-resize', (event, options) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return;
+  computerBar.resize(options);
+});
+
+ipcMain.on('computer-bar-move', (event, pos) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return;
+  computerBar.move(pos);
+});
+
+ipcMain.on('computer-bar-set-running', (event, running) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar) return;
+  computerBar.setRunning(Boolean(running));
+});
+
 ipcMain.handle('live-media-permissions', async (event) => {
   if (!isTrustedRenderer(event.sender)) return { microphone: 'denied', error: 'Untrusted renderer origin.' };
   try {
-    let microphone = typeof systemPreferences.getMediaAccessStatus === 'function'
-      ? systemPreferences.getMediaAccessStatus('microphone')
-      : 'unknown';
+    let microphone = microphoneAccessStatus();
     if (process.platform === 'darwin' && microphone === 'not-determined') {
       microphone = await systemPreferences.askForMediaAccess('microphone') ? 'granted' : 'denied';
     }
@@ -5017,33 +5242,10 @@ ipcMain.handle('live-media-permissions', async (event) => {
   }
 });
 
-ipcMain.handle('microphone-permission-help', async (event) => {
-  if (!isTrustedRenderer(event.sender)) return false;
-  const settingsTarget = process.platform === 'win32'
-    ? 'ms-settings:privacy-microphone'
-    : process.platform === 'darwin'
-      ? 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
-      : '';
-  const parent = BrowserWindow.fromWebContents(event.sender);
-  const detail = process.platform === 'linux'
-    ? 'Allow microphone access for EterX in your desktop privacy settings or application permissions, then try again.'
-    : 'Allow microphone access for EterX, then return to the app and try dictation again.';
-  const buttons = settingsTarget ? ['Open privacy settings', 'Cancel'] : ['OK'];
-  const options = {
-    type: 'info',
-    title: 'Microphone permission needed',
-    message: 'EterX needs microphone access for local voice dictation.',
-    detail,
-    buttons,
-    defaultId: 0,
-    cancelId: buttons.length - 1,
-    noLink: true,
-  };
-  const result = parent
-    ? await dialog.showMessageBox(parent, options)
-    : await dialog.showMessageBox(options);
-  if (settingsTarget && result.response === 0) await shell.openExternal(settingsTarget);
-  return true;
+ipcMain.handle('microphone-settings-open', async (event, panel) => {
+  if (!isTrustedRenderer(event.sender) || !isTrustedAppUrl(event.senderFrame?.url)) return false;
+  try { return await openMicrophoneSettings(shell, panel); }
+  catch { return false; }
 });
 
 app.on('ready', async () => {
@@ -5074,10 +5276,16 @@ app.on('ready', async () => {
   try {
     codexBridgeEnvironment = app.isPackaged ? await createCodexBridgeEnvironment() : devCodexBridgeEnvironment;
     chatGptSubscription = createChatGptSubscription({
+      canRefreshCatalog: canRefreshModelCatalogs,
       directory: getEterxSettingsRoot(),
       safeStorage,
-      canEncrypt: async () => await secureStorageAvailable()
-        && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+      getStorageBackend: getLinuxStorageBackend,
+      canEncrypt: async () => {
+        if (!await secureStorageAvailable()) return false;
+        if (process.platform !== 'linux') return true;
+        const backend = getLinuxStorageBackend();
+        return backend !== 'basic_text' && backend !== 'unknown';
+      },
       openBrowser: url => shell.openExternal(url),
       requestHandoff: requestSubscriptionHandoff,
       callbackAssets: {
@@ -5100,8 +5308,26 @@ app.on('ready', async () => {
     logToFile('[subscription] Could not start the local ChatGPT connection.');
   }
 
+  const computerTaskModule = require('./computer-task');
+  computerBar = require('./computer-bar').createComputerBar({
+    getAppTarget,
+    getMainWindow: () => mainWindow,
+    isDev: IS_DESKTOP_DEVELOPMENT,
+    registerProtectedWindow: computerTaskModule.registerProtectedWindow,
+    unregisterProtectedWindow: computerTaskModule.unregisterProtectedWindow,
+    onVisibilityChange: visible => {
+      computerUseOverlay?.syncBarVisibility?.();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('computer-bar-visibility', Boolean(visible));
+      }
+    },
+  });
+
   try {
-    computerUseOverlay = await require('./computer-use-overlay').startComputerUseOverlay(getEterxDataRoot(), logToFile);
+    computerUseOverlay = await require('./computer-use-overlay').startComputerUseOverlay(getEterxDataRoot(), logToFile, {
+      isBarOpen: () => Boolean(computerBar?.isOpen()),
+      onRestack: () => computerBar?.raiseIfVisible?.(),
+    });
   } catch (error) {
     logToFile(`[computer-use] Desktop overlay could not start: ${error.message || error}`);
   }
@@ -5140,9 +5366,14 @@ app.on('ready', async () => {
   powerMonitor.on('resume', () => {
     desktopUpdateSystemSuspended = false;
     desktopUpdateDownloadActivityAt = Date.now();
+    chatGptSubscription?.retryIfUnavailable?.();
+    chatGptSubscription?.refreshModelsIfDue(true);
     void notifyDesktopResume();
   });
-  powerMonitor.on('unlock-screen', () => startAutomaticDesktopUpdateChecks({ immediate: true }));
+  powerMonitor.on('unlock-screen', () => {
+    chatGptSubscription?.retryIfUnavailable?.();
+    startAutomaticDesktopUpdateChecks({ immediate: true });
+  });
   await gatewayInitialization;
 });
 
@@ -5154,6 +5385,8 @@ app.on('window-all-closed', function () {
 
 app.on('before-quit', (event) => {
   remoteAccess.shutdown();
+  computerBar?.dispose();
+  computerBar = null;
   computerUseOverlay?.dispose();
   computerUseOverlay = null;
   clearBootRetry();

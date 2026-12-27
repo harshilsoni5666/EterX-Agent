@@ -18,24 +18,22 @@ export function readModelUsage(log: any) {
   let prompt = read('promptTokens', 'prompt_tokens', 'inputTokens', 'input_tokens',
     'totalInputTokens', 'total_input_tokens', 'promptTokenCount', 'prompt_token_count', 'inputTokenCount');
   const cacheRead = read('cache_read_input_tokens', 'cacheReadInputTokens');
-  const cacheWrite = read('cacheWriteTokens', 'cache_write_tokens', 'cacheCreationTokens', 'cache_creation_tokens',
+  const cacheWrite = read('cacheWriteTokens', 'cache_write_tokens', 'cachedWriteTokens', 'cached_write_tokens', 'cacheCreationTokens', 'cache_creation_tokens',
     'cache_creation_input_tokens', 'cacheCreationInputTokens')
-    ?? metric(usage.prompt_tokens_details?.cache_write_tokens, usage.input_tokens_details?.cache_write_tokens,
+    ?? metric(usage.prompt_tokens_details?.cache_write_tokens, usage.input_tokens_details?.cache_write_tokens, usage.input_token_details?.cache_write_tokens,
       usage.cache_creation ? (metric(usage.cache_creation.ephemeral_5m_input_tokens) || 0)
         + (metric(usage.cache_creation.ephemeral_1h_input_tokens) || 0) : undefined);
   // Native Anthropic input excludes cache reads/writes; normalized promptTokens includes them.
   if ((String(log?.provider || '').toLowerCase() === 'anthropic'
       || cacheRead !== undefined || read('cache_creation_input_tokens') !== undefined)
     && read('promptTokens', 'prompt_tokens') === undefined) {
-    if (prompt !== undefined || cacheRead !== undefined || cacheWrite !== undefined) {
-      prompt = (prompt || 0) + (cacheRead || 0) + (cacheWrite || 0);
-    }
+    if (prompt !== undefined) prompt += (cacheRead || 0) + (cacheWrite || 0);
   }
   if (prompt === undefined) {
     const hit = read('prompt_cache_hit_tokens'), miss = read('prompt_cache_miss_tokens');
     if (hit !== undefined && miss !== undefined) prompt = hit + miss;
   }
-  const reasoning = metric(read('reasoningTokens', 'reasoning_tokens', 'totalThoughtTokens',
+  const reasoning = metric(read('reasoningTokens', 'reasoning_tokens', 'thoughtTokens', 'thinkingTokens', 'totalThoughtTokens',
     'total_thought_tokens', 'thoughtsTokenCount', 'thoughts_token_count', 'thoughtTokenCount'),
     usage.completion_tokens_details?.reasoning_tokens, usage.output_tokens_details?.reasoning_tokens);
   const visible = read('visibleOutputTokens', 'visible_output_tokens', 'candidatesTokenCount',
@@ -51,14 +49,19 @@ export function readModelUsage(log: any) {
   const promptTokens = inputMeasured ? prompt || 0 : 0;
   const outputTokens = outputMeasured ? output || 0 : reasoningMeasured ? reasoning || 0 : 0;
   const cached = metric(read('prompt_cache_hit_tokens'), read('cachedTokens', 'cached_tokens', 'cachedInputTokens', 'cached_input_tokens', 'totalCachedTokens', 'total_cached_tokens',
-    'cacheReadTokens', 'cachedContentTokenCount', 'cached_content_token_count'), cacheRead,
-    usage.prompt_tokens_details?.cached_tokens, usage.input_tokens_details?.cached_tokens);
+    'cacheReadTokens', 'cachedReadTokens', 'cached_read_tokens', 'cache_read_tokens',
+    'cachedContentTokenCount', 'cached_content_token_count'), cacheRead,
+    usage.prompt_tokens_details?.cached_tokens, usage.prompt_token_details?.cached_tokens, usage.input_tokens_details?.cached_tokens,
+    usage.input_token_details?.cached_tokens, usage.prompt_tokens_details?.cache_read_tokens, usage.input_tokens_details?.cache_read_tokens,
+    usage.inputTokensDetails?.cachedTokens, usage.promptTokensDetails?.cachedTokens);
   const explicitUncached = read('uncachedPromptTokens', 'uncached_prompt_tokens');
   const ratio = read('cacheHitRatio');
-  const cacheMeasured = measured('cacheTokensMeasured', cached ?? ratio ?? explicitUncached);
-  const cachedTokens = cacheMeasured ? Math.min(promptTokens, cached
-    ?? (ratio !== undefined ? promptTokens * Math.min(1, ratio)
-      : Math.max(0, promptTokens - (explicitUncached ?? promptTokens)))) : 0;
+  const cacheMeasured = measured('cacheTokensMeasured', cached ?? (inputMeasured ? ratio ?? explicitUncached : undefined));
+  const cacheMeasuredInputTokens = cacheMeasured && inputMeasured
+    ? Math.min(promptTokens, read('cacheMeasuredInputTokens', 'cache_measured_input_tokens') ?? promptTokens) : 0;
+  const cachedTokens = cacheMeasured ? Math.min(inputMeasured ? cacheMeasuredInputTokens : Infinity, cached
+    ?? (ratio !== undefined ? cacheMeasuredInputTokens * Math.min(1, ratio)
+      : Math.max(0, cacheMeasuredInputTokens - (explicitUncached ?? cacheMeasuredInputTokens)))) : 0;
   const total = read('totalTokens', 'total_tokens', 'totalTokenCount', 'total_token_count');
   return {
     processedTokens: total !== undefined && total > 0 ? total : promptTokens + outputTokens,
@@ -75,7 +78,9 @@ export function readModelUsage(log: any) {
     outputMeasured,
     reasoningMeasured,
     cacheMeasured,
-    totalMeasured: total !== undefined || inputMeasured || outputMeasured || reasoningMeasured,
+    cacheMeasuredInputTokens,
+    totalMeasured: (total !== undefined && (total > 0 || (log?.promptTokensMeasured ?? usage.promptTokensMeasured) == null))
+      || inputMeasured || outputMeasured || reasoningMeasured,
   };
 }
 
@@ -111,7 +116,7 @@ export function mergeModelUsageReceipt(previous: any, incoming: any): any {
   }
   for (const key of ['usage', 'usageMetadata']) {
     if (earlier[key] && later[key]) merged[key] = { ...earlier[key], ...later[key] };
-    if (earlier[key] && later[key]) for (const detail of ['prompt_tokens_details', 'input_tokens_details', 'completion_tokens_details', 'output_tokens_details']) {
+    if (earlier[key] && later[key]) for (const detail of ['prompt_tokens_details', 'prompt_token_details', 'input_tokens_details', 'input_token_details', 'completion_tokens_details', 'output_tokens_details']) {
       if (earlier[key][detail] && later[key][detail]) merged[key][detail] = { ...earlier[key][detail], ...later[key][detail] };
     }
   }
@@ -121,7 +126,7 @@ export function mergeModelUsageReceipt(previous: any, incoming: any): any {
     promptTokensMeasured: ['promptTokens', 'inputTokens'],
     completionTokensMeasured: ['completionTokens', 'outputTokens', 'visibleOutputTokens', 'generatedTokens'],
     reasoningTokensMeasured: ['reasoningTokens'],
-    cacheTokensMeasured: ['cachedTokens', 'cacheReadTokens', 'uncachedPromptTokens', 'cacheHitRatio'],
+    cacheTokensMeasured: ['cachedTokens', 'cacheReadTokens', 'uncachedPromptTokens', 'cacheHitRatio', 'cacheMeasuredInputTokens'],
     cacheWriteTokensMeasured: ['cacheWriteTokens', 'cacheCreationTokens'],
   };
   for (const container of [null, 'usage', 'usageMetadata'] as const) {
@@ -186,13 +191,20 @@ const cacheChangeExplanations: Record<string, string> = {
 
 export function describeModelCacheChange(log: any, followsCompaction: boolean): string {
   if (followsCompaction) return 'This request follows context compaction, which changed part of the reusable prefix.';
+  if (log?.cacheDiagnostics?.nativeSessionReused) {
+    return 'EterX continued the same provider session. The cache meter uses only token counts reported for this turn.';
+  }
+  if (log?.cacheDiagnostics?.nativeInput && log.cacheDiagnostics.reason === 'prefix_preserved') {
+    return 'The text and tools sent by EterX kept the same prefix. The subscription client can add more context.';
+  }
   return log?.cacheDiagnostics?.version === 1 ? cacheChangeExplanations[log.cacheDiagnostics.reason] || '' : '';
 }
 
 /** Billing totals include reasoning once and use provider totals when reported. */
 export function summarizeModelUsage(logs: any[]) {
   let input = 0, output = 0, total = 0, cached = 0, cacheMeasuredInput = 0, receipts = 0;
-  let cacheMeasuredRequests = 0, cacheHitRequests = 0, cacheWrites = 0;
+  let cacheMeasuredRequests = 0, cacheHitRequests = 0, cacheWrites = 0, cacheWriteReports = 0;
+  let latestCacheScope: 'request' | 'turn' = 'request';
   let latestCacheHitRate: number | null = null, latestCacheAt = -1;
   let latestCacheOwner = '', latestCacheModel = '', latestCacheExplanation = '';
   const compactedRequests = new Set(logs.filter(log => log?.type === 'context_compaction'
@@ -201,13 +213,17 @@ export function summarizeModelUsage(logs: any[]) {
   for (const log of uniqueModelUsageLogs(logs)) {
     const usage = readModelUsage(log);
     const at = contextMeasurementTime(log);
-    if (at >= latestCacheAt) {
+    if (at >= latestCacheAt && log.phase !== 'chat_title' && !log.auxiliaryRuntime) {
       latestCacheAt = at;
-      latestCacheHitRate = usage.cacheMeasured && usage.inputMeasured && usage.promptTokens > 0
-        ? usage.cachedTokens / usage.promptTokens : null;
+      latestCacheScope = log.usageScope === 'turn' ? 'turn' : 'request';
+      latestCacheHitRate = usage.cacheMeasuredInputTokens > 0 ? usage.cachedTokens / usage.cacheMeasuredInputTokens : null;
       latestCacheOwner = String(log.subAgent || log.agentName || (log.subAgentId || log.subAgentChatId ? 'Worker agent' : 'Main agent'));
       latestCacheModel = String(log.model || log.modelId || '');
       latestCacheExplanation = describeModelCacheChange(log, compactedRequests.has(log.contextRequestId));
+    }
+    if (usage.cacheWriteTokens !== undefined) {
+      cacheWriteReports++;
+      cacheWrites += usage.cacheWriteTokens;
     }
     if (!usage.totalMeasured) continue;
     receipts += 1;
@@ -218,17 +234,16 @@ export function summarizeModelUsage(logs: any[]) {
     outputMeasured ||= usage.outputMeasured || usage.reasoningMeasured;
     if (usage.cacheMeasured && usage.inputMeasured) {
       cached += usage.cachedTokens;
-      cacheMeasuredInput += usage.promptTokens;
-      if (usage.promptTokens > 0) {
+      cacheMeasuredInput += usage.cacheMeasuredInputTokens;
+      if (usage.cacheMeasuredInputTokens > 0) {
         cacheMeasuredRequests += 1;
         if (usage.cachedTokens > 0) cacheHitRequests += 1;
       }
     }
-    cacheWrites += usage.cacheWriteTokens || 0;
   }
   return { input, output, total, cached, receipts, inputMeasured, outputMeasured,
     cacheMeasuredInput, cacheMeasuredRequests, cacheHitRequests, cacheWrites, latestCacheHitRate,
-    latestCacheOwner, latestCacheModel, latestCacheExplanation,
+    latestCacheOwner, latestCacheModel, latestCacheExplanation, latestCacheScope, cacheWriteReports,
     cacheReportingCoverage: input > 0 ? cacheMeasuredInput / input : null,
     cacheHitRate: cacheMeasuredInput > 0 ? cached / cacheMeasuredInput : null };
 }

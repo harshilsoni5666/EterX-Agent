@@ -5,43 +5,124 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  background: var(--background, #000000);
-  color: #d4d4d4;
+  background-color: #000000;
+  color: #f4f4f7;
   font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif;
   user-select: none;
   cursor: default;
 }
 .eterx-startup, .eterx-startup * { box-sizing: border-box; }
 .eterx-startup-drag { position: absolute; inset: 0 0 auto; height: 38px; -webkit-app-region: drag; }
-.eterx-startup-content { display: grid; justify-items: center; gap: 26px; padding: 32px; text-align: center; transform: translateY(-28px); }
-.eterx-startup-logo { display: block; width: 92px; height: 92px; object-fit: contain; -webkit-user-drag: none; }
-.eterx-startup-title { margin: 18px 0 0; color: inherit; font: 650 36px/1.12 "Segoe UI", -apple-system, BlinkMacSystemFont, Arial, sans-serif; }
-.eterx-startup-status { display: flex; align-items: center; justify-content: center; gap: 14px; min-height: 52px; padding: 14px 22px; border: 1px solid rgba(255,255,255,.025); border-radius: 10px; background: rgba(255,255,255,.03); font-size: 20px; font-weight: 600; line-height: 1.2; }
-.eterx-startup-spinner { width: 20px; height: 20px; flex: 0 0 20px; border: 2px solid rgba(255,255,255,.18); border-top-color: currentColor; border-radius: 50%; animation: eterx-startup-spin 950ms linear infinite; }
-.eterx-startup-caption { margin: -10px 0 0; color: #909090; font-size: 15px; line-height: 1.5; }
-:root[data-theme="light"] .eterx-startup { background: #fafaf8; color: #2b2b29; }
-:root[data-theme="light"] .eterx-startup-status { background: rgba(31,31,29,.035); border-color: rgba(31,31,29,.08); }
-:root[data-theme="light"] .eterx-startup-spinner { border-color: rgba(31,31,29,.18); border-top-color: currentColor; }
-:root[data-theme="light"] .eterx-startup-caption { color: #6f6f6c; }
-/* Only the desktop splash opts in; the shared app loader keeps its solid fill. */
-:root[data-splash-backdrop="native"],
-:root[data-splash-backdrop="native"] body { background: transparent; }
-:root[data-splash-backdrop="native"][data-theme="light"] .eterx-startup { background: rgba(250,250,248,.72); }
-@keyframes eterx-startup-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .eterx-startup-spinner { animation: none; } }
-@media (max-width: 420px) { .eterx-startup-title { font-size: 28px; } .eterx-startup-status { font-size: 17px; } }
+.eterx-startup-logo-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: clamp(72px, 8.2vw, 120px);
+  aspect-ratio: 512 / 336;
+  isolation: isolate;
+}
+.eterx-startup-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+  user-select: none;
+  filter: brightness(0.76) contrast(1.04);
+}
+.eterx-startup-logo-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  -webkit-mask-image: url("./splash-logo.png");
+  mask-image: url("./splash-logo.png");
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  mix-blend-mode: screen;
+}
+.eterx-startup-logo-shimmer::before {
+  content: "";
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: 0;
+  width: 58%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(196, 208, 255, 0.24) 26%,
+    rgba(255, 255, 255, 0.96) 50%,
+    rgba(214, 222, 255, 0.26) 74%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-160%, 0, 0) skewX(-22deg);
+  will-change: transform;
+  animation: eterx-logo-shimmer 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-play-state: running;
+}
+@keyframes eterx-logo-shimmer {
+  0% {
+    transform: translate3d(-160%, 0, 0) skewX(-22deg);
+  }
+  88%, 100% {
+    transform: translate3d(225%, 0, 0) skewX(-22deg);
+  }
+}
+.eterx-startup[aria-busy="false"] .eterx-startup-logo {
+  filter: none;
+}
+.eterx-startup[aria-busy="false"] .eterx-startup-logo-shimmer {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .eterx-startup-logo {
+    filter: none;
+  }
+  .eterx-startup-logo-shimmer {
+    display: none;
+  }
+}
 
 /* Opacity on the whole shell prevents child visibility overrides from
    exposing individual composer controls before the landing page is ready. */
 .eterx-app-shell[data-startup-ready="false"] { opacity: 0 !important; pointer-events: none !important; }
 .eterx-app-shell[data-startup-ready="false"] * { pointer-events: none !important; }
-.eterx-startup-reload {
-  position: absolute; bottom: max(48px, env(safe-area-inset-bottom)); left: 50%;
-  transform: translateX(-50%); padding: 10px 18px; border: 1px solid currentColor;
-  border-radius: 10px; background: transparent; color: inherit; font: inherit;
-  font-size: 14px; cursor: pointer; -webkit-app-region: no-drag;
+
+.eterx-startup-recovery {
+  position: absolute;
+  bottom: max(48px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  background: rgba(8, 7, 22, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-size: 14px;
+  white-space: nowrap;
 }
-.eterx-startup-reload[hidden] { display: none; }
-.eterx-startup-reload:hover { background: rgba(128,128,128,.12); }
-.eterx-startup-reload:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
-.eterx-startup-reload:disabled { opacity: .6; cursor: wait; }
+.eterx-startup-recovery[hidden] { display: none; }
+.eterx-startup-recovery-message { color: rgba(244, 244, 247, 0.88); }
+.eterx-startup-reload {
+  padding: 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.eterx-startup-reload:hover { background: rgba(255, 255, 255, 0.16); }
+.eterx-startup-reload:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
+.eterx-startup-reload:disabled { opacity: 0.6; cursor: wait; }

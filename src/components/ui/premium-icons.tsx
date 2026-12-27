@@ -33,10 +33,10 @@ export const PremiumMic = ({ className, strokeWidth = 2 }: any) => (
   </svg>
 );
 
-export const PremiumSend = ({ className, strokeWidth = 2.25 }: { className?: string; strokeWidth?: number }) => (
-  <svg viewBox="1 1 22 22" fill="none" className={className} aria-hidden="true">
+export const PremiumSend = ({ className, strokeWidth = 2.75 }: { className?: string; strokeWidth?: number }) => (
+  <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
     <path
-      d="M12 21.25V4.2M4.5 11.25l6.6-6.6q.9-.9 1.8 0l6.6 6.6"
+      d="M12 18V6M6 12l6-6 6 6"
       stroke="currentColor"
       strokeWidth={strokeWidth}
       strokeLinecap="round"

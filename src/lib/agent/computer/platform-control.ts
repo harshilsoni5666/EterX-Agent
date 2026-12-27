@@ -10,16 +10,18 @@ type PlatformActionResult = {
   provider: string;
 };
 
-const executableCache = new Map<string, boolean>();
+const executableCache = new Map<string, { found: boolean; expiresAt: number }>();
 
 async function hasExecutable(command: string): Promise<boolean> {
-  if (executableCache.has(command)) return executableCache.get(command)!;
+  const cached = executableCache.get(command);
+  if (cached && (cached.found || cached.expiresAt > Date.now())) return cached.found;
   try {
     await execFileAsync(process.platform === 'win32' ? 'where' : 'which', [command], { timeout: 2500 });
-    executableCache.set(command, true);
+    executableCache.set(command, { found: true, expiresAt: Infinity });
     return true;
   } catch {
-    executableCache.set(command, false);
+    // Recheck missing binaries periodically so newly installed tools work without restarting.
+    executableCache.set(command, { found: false, expiresAt: Date.now() + 30_000 });
     return false;
   }
 }
@@ -215,8 +217,8 @@ async function runLinux(action: string, input: any): Promise<PlatformActionResul
       await xdo('key', '--clearmodifiers', mapped);
       return { success: true, result: `Pressed ${key}.`, provider };
     }
-    if (action === 'minimize' || action === 'maximize' || action === 'close_window') {
-      const key = action === 'minimize' ? 'alt+F9' : action === 'maximize' ? 'alt+F10' : 'alt+F4';
+    if (action === 'minimize' || action === 'maximize') {
+      const key = action === 'minimize' ? 'alt+F9' : 'alt+F10';
       await xdo('key', '--clearmodifiers', key);
       return { success: true, result: `${action} completed.`, provider };
     }
@@ -254,7 +256,19 @@ async function runLinux(action: string, input: any): Promise<PlatformActionResul
       return { success: true, result: `Focused ${query}.`, provider };
     }
     if (action === 'launch_app') {
-      const app = String(input.text || '');
+      const app = String(input.text || '').trim();
+      if (!app) return { success: false, result: 'No app name provided.', provider };
+      if (!/^[a-z]+:\/\//i.test(app) && !app.includes('/') && await hasExecutable('gtk-launch')) {
+        try {
+          await execFileAsync('gtk-launch', [app], { timeout: 10000 });
+          return { success: true, result: `Launched ${app}.`, provider };
+        } catch { /* Fall back to direct executable or xdg-open. */ }
+      }
+      if (!/^[a-z]+:\/\//i.test(app) && !app.includes('/') && await hasExecutable(app)) {
+        const child = spawn(app, [], { detached: true, stdio: 'ignore' });
+        child.unref();
+        return { success: true, result: `Launched ${app}.`, provider };
+      }
       await execFileAsync('xdg-open', [app], { timeout: 10000 });
       return { success: true, result: `Launched ${app}.`, provider };
     }

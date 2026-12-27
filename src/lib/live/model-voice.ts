@@ -95,7 +95,7 @@ export class ModelVoiceSession implements LiveSession {
             }
           });
           this.capture = createDictationCapture(
-            pcm => this.onLocalAudio(pcm),
+            (pcm, _revision, rms) => this.onLocalAudio(pcm, rms),
             () => this.fail('The microphone disconnected. Reconnect it and restart Live.'),
             message => this.fail(message),
           );
@@ -136,14 +136,10 @@ export class ModelVoiceSession implements LiveSession {
     local.ready = true;
   }
 
-  private onLocalAudio(pcm: ArrayBuffer): void {
+  private onLocalAudio(pcm: ArrayBuffer, rms: number): void {
     const local = this.local;
     if (!this.active || !local?.ready || local.draining || this.micMuted || this.speaking) return;
-    const samples = new Int16Array(pcm);
-    let energy = 0;
-    for (const sample of samples) energy += (sample / 32768) ** 2;
-    const rms = Math.sqrt(energy / Math.max(1, samples.length));
-    const ms = samples.length / 16;
+    const ms = pcm.byteLength / 32;
     this.callbacks.onMicVolume?.(Math.min(100, Math.round(rms * 400)));
     if (rms >= 0.012) { local.speechMs += ms; local.silenceMs = 0; }
     else local.silenceMs += ms;

@@ -6,9 +6,11 @@ import { clearTerminalError, closeTerminal, createTerminal, resizeTerminalDock, 
 import { chatTerminalTheme, terminalTitle } from '../../lib/chat-terminal-theme';
 import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { fitTerminalSurface } from '../../lib/chat-terminal-runtime';
+import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 
 function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { chatId: string; cwd?: string | null; resolveCwd?: () => Promise<string | undefined>; embedded?: boolean }) {
   const state = useChatTerminals(chatId);
+  const paneVisible = useWorkspacePaneVisible();
   const isSide = state.placement === 'right';
   const dock = useRef<HTMLElement>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -121,13 +123,13 @@ function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { c
     if (tab && host.current?.clientWidth && host.current?.clientHeight) fitTerminalSurface(tab);
   };
   useEffect(() => {
-    if (state.open && tab?.managedTaskId) return streamManagedTerminal(chatId, tab);
-  }, [chatId, tab, state.open]);
+    if (paneVisible && state.open && tab?.managedTaskId) return streamManagedTerminal(chatId, tab);
+  }, [chatId, tab, state.open, paneVisible]);
   useEffect(() => {
     if (!state.open || !tab) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const syncCursor = () => {
-      const visible = isAppVisible();
+      const visible = paneVisible && isAppVisible();
       tab.terminal.options.disableStdin = Boolean(tab.managedTaskId) || tab.exitCode !== undefined;
       tab.terminal.options.cursorBlink = !tab.managedTaskId && visible && tab.exitCode === undefined && !reducedMotion.matches;
       tab.element.dataset.documentVisible = String(visible);
@@ -142,9 +144,9 @@ function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { c
       if (!tab.managedTaskId) (window as any).electronAPI?.terminalVisible?.(tab.id, false);
       tab.terminal.options.cursorBlink = false;
     };
-  }, [tab, tab?.exitCode, state.open]);
+  }, [tab, tab?.exitCode, state.open, paneVisible]);
   useEffect(() => {
-    if (!state.open || !tab || !host.current) { keepTabFocus.current = false; return; }
+    if (!paneVisible || !state.open || !tab || !host.current) { keepTabFocus.current = false; return; }
     const container = host.current;
     container.appendChild(tab.element);
     tab.terminal.options.cursorStyle = 'bar';
@@ -195,9 +197,11 @@ function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { c
     const fit = () => {
       cancelAnimationFrame(frame);
       if (fitTimer) clearTimeout(fitTimer);
+      if (disposed || !isAppVisible()) return;
       // Let the dock follow the pointer immediately. Reflow terminal rows only
       // after movement settles, instead of repeatedly resizing the shell.
       const schedule = () => { frame = requestAnimationFrame(() => {
+        if (disposed || !isAppVisible()) return;
         const width = container.clientWidth;
         const height = container.clientHeight;
         const pixelRatio = window.devicePixelRatio;
@@ -231,7 +235,7 @@ function ChatTerminalDockView({ chatId, cwd, resolveCwd, embedded = false }: { c
     else if (!tab.managedTaskId && window.matchMedia('(hover: hover) and (pointer: fine)').matches) activateTerminal();
     keepTabFocus.current = false;
     return () => { disposed = true; observer.disconnect(); window.removeEventListener('resize', refit); window.visualViewport?.removeEventListener('resize', refit); document.fonts.removeEventListener('loadingdone', refit); themeObserver.disconnect(); cursorStyleHandler.dispose(); typingListener.dispose(); container.removeEventListener('pointerup', onPointerUp); if (typingTimer) clearTimeout(typingTimer); delete tab.element.dataset.typing; unsubscribeVisibility(); cancelAnimationFrame(frame); if (fitTimer) clearTimeout(fitTimer); tab.element.remove(); };
-  }, [tab, state.open]);
+  }, [tab, state.open, paneVisible]);
   if (!state.open) return null;
   return (
     <section ref={dock} className="eterx-terminal-dock" data-embedded={embedded} data-placement={state.placement} style={embedded ? undefined : isSide ? { width: dockSize } : { height: dockSize }} aria-label="Chat terminal">

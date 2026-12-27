@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getEterxDataDir } from './storage-paths';
+import { normalizeComputerControl, type ComputerControl } from '../computer-control';
 import type { SearchSettings } from '../search/search-config';
 import { normalizeImageSettings, type ImageSettings } from '../image/image-generation-config';
 import { normalizeVideoSettings, type VideoSettings } from '../video/video-generation-config';
@@ -12,6 +13,7 @@ import { normalizeAgentToolSettings, type AgentToolSettings } from './builtin-ag
 export type StoredRuntimeSettings = {
   browserAccess?: boolean;
   computerUse?: boolean;
+  computerControl?: ComputerControl;
   agentTools?: AgentToolSettings;
   apiRetries?: number;
   apiKeys?: Record<string, string | string[]>;
@@ -55,7 +57,7 @@ const replaceFileWithRetry = async (temporary: string, target: string) => {
 const fileRevision = (source: string) => {
   try {
     const stat = fs.statSync(source);
-    return `${stat.mtimeMs}:${stat.size}`;
+    return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
   } catch {
     return 'missing';
   }
@@ -72,7 +74,18 @@ export function getStoredRuntimeSettingsRevision(): string {
 
 const runtimeSettingsGlobal = globalThis as typeof globalThis & {
   __eterxRuntimeSettingsWriteChain?: Promise<void>;
+  __eterxRuntimeSettingsCache?: { revision: string; value: StoredRuntimeSettings };
 };
+
+const cloneStoredSettings = (settings: StoredRuntimeSettings): StoredRuntimeSettings => ({
+  ...settings,
+  ...(settings.computerControl ? { computerControl: { ...settings.computerControl } } : {}),
+  ...(settings.apiKeys ? { apiKeys: { ...settings.apiKeys } } : {}),
+  ...(settings.liveApiKeys ? { liveApiKeys: { ...settings.liveApiKeys } } : {}),
+  ...(settings.modelApiKeys ? { modelApiKeys: { ...settings.modelApiKeys } } : {}),
+  ...(settings.modelOverrides ? { modelOverrides: { ...settings.modelOverrides } } : {}),
+  ...(settings.baseURLs ? { baseURLs: { ...settings.baseURLs } } : {}),
+});
 
 const preserveCorruptRuntimeSettings = (source: string) => {
   if (source !== SETTINGS_FILE || !fs.existsSync(source)) return;
@@ -90,6 +103,8 @@ const normalizeStoredSettings = (value: unknown): StoredRuntimeSettings => {
   return {
     browserAccess: typeof source.browserAccess === 'boolean' ? source.browserAccess : undefined,
     computerUse: typeof source.computerUse === 'boolean' ? source.computerUse : undefined,
+    computerControl: source.computerControl && typeof source.computerControl === 'object'
+      ? normalizeComputerControl(source.computerControl as Partial<ComputerControl>) : undefined,
     agentTools: normalizeAgentToolSettings(source.agentTools),
     apiRetries: normalizeApiRetries(source.apiRetries),
     apiKeys: source.apiKeys && typeof source.apiKeys === 'object' && !Array.isArray(source.apiKeys)
@@ -123,6 +138,11 @@ const normalizeStoredSettings = (value: unknown): StoredRuntimeSettings => {
 };
 
 export function readStoredRuntimeSettings(): StoredRuntimeSettings {
+  const revision = getStoredRuntimeSettingsRevision();
+  const cached = runtimeSettingsGlobal.__eterxRuntimeSettingsCache;
+  if (cached && cached.revision === revision) {
+    return cloneStoredSettings(cached.value);
+  }
   for (const source of [SETTINGS_FILE, SETTINGS_BACKUP_FILE]) {
     try {
       if (!fs.existsSync(source)) continue;
@@ -141,11 +161,15 @@ export function readStoredRuntimeSettings(): StoredRuntimeSettings {
       const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), iv);
       decipher.setAuthTag(tag);
       const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-      return normalizeStoredSettings(JSON.parse(plaintext));
+      const normalized = normalizeStoredSettings(JSON.parse(plaintext));
+      runtimeSettingsGlobal.__eterxRuntimeSettingsCache = { revision: getStoredRuntimeSettingsRevision(), value: normalized };
+      return cloneStoredSettings(normalized);
     } catch {
       preserveCorruptRuntimeSettings(source);
     }
   }
+  const empty: StoredRuntimeSettings = {};
+  runtimeSettingsGlobal.__eterxRuntimeSettingsCache = { revision: getStoredRuntimeSettingsRevision(), value: empty };
   return {};
 }
 
@@ -179,6 +203,7 @@ export async function updateStoredRuntimeSettings(patch: StoredRuntimeSettings |
       try { fs.copyFileSync(SETTINGS_FILE, SETTINGS_BACKUP_FILE); } catch { }
     }
     await replaceFileWithRetry(temporary, SETTINGS_FILE);
+    runtimeSettingsGlobal.__eterxRuntimeSettingsCache = { revision: getStoredRuntimeSettingsRevision(), value: next };
   } catch (error) {
     if (temporary) {
       try { fs.rmSync(temporary, { force: true }); } catch { }
@@ -200,6 +225,7 @@ export async function clearStoredRuntimeSettings(): Promise<void> {
   try {
     fs.rmSync(SETTINGS_FILE, { force: true });
     fs.rmSync(SETTINGS_BACKUP_FILE, { force: true });
+    runtimeSettingsGlobal.__eterxRuntimeSettingsCache = undefined;
   } catch (error) {
     console.warn('[EterX] Could not clear folder-backed runtime settings:', error instanceof Error ? error.message : error);
     throw error;

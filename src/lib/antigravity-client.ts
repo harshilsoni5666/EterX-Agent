@@ -40,7 +40,7 @@ export async function requestAntigravity(action: AntigravityAction, options?: Om
   snapshot = result;
   for (const listener of listeners) listener();
   const pending = (result.activity === 'signing-in' || result.activity === 'switching' || result.activity === 'refreshing') && !result.models.length;
-  const nextCatalog = JSON.stringify([result.activeAccountId, result.models, result.capabilities, pending]);
+  const nextCatalog = JSON.stringify([result.activeAccountId, result.models, result.capabilities, result.catalogPending, pending]);
   if (nextCatalog !== catalog) {
     catalog = nextCatalog;
     window.dispatchEvent(new CustomEvent('eterx-settings-updated', { detail: { type: 'antigravity-subscription-updated' } }));

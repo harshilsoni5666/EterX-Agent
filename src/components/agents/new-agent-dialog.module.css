@@ -1,0 +1,324 @@
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgb(16 16 15 / 38%);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  -webkit-app-region: no-drag;
+}
+
+:global([data-theme="dark"]) .overlay {
+  background: rgb(0 0 0 / 62%);
+}
+
+.dialog {
+  --dialog-bg: #faf9f7;
+  --dialog-surface: #efede8;
+  --dialog-surface-hover: #eae7e1;
+  --dialog-surface-focus: #e6e3dc;
+  --dialog-ink: #1f1f1d;
+  --dialog-muted: #6f6b64;
+  --dialog-subtle: #96928a;
+  --dialog-focus-ring: rgb(31 31 29 / 8%);
+  --dialog-badge-bg: #efede8;
+  --dialog-ghost-hover: rgb(31 31 29 / 6%);
+  --dialog-primary-bg: #181816;
+  --dialog-primary-bg-hover: #2c2c29;
+  --dialog-primary-ink: #fafaf8;
+
+  position: relative;
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow: hidden;
+  border: 0;
+  border-radius: 22px;
+  background: var(--dialog-bg);
+  color: var(--dialog-ink);
+  box-shadow:
+    0 24px 64px rgb(24 22 19 / 14%),
+    0 4px 16px rgb(24 22 19 / 6%);
+  font-family: inherit;
+  -webkit-app-region: no-drag;
+}
+
+:global([data-theme="dark"]) .dialog {
+  --dialog-bg: #171719;
+  --dialog-surface: #222225;
+  --dialog-surface-hover: #27272b;
+  --dialog-surface-focus: #2a2a2e;
+  --dialog-ink: #f3f2ef;
+  --dialog-muted: #9b9994;
+  --dialog-subtle: #6b6964;
+  --dialog-focus-ring: rgb(255 255 255 / 9%);
+  --dialog-badge-bg: rgb(255 255 255 / 7%);
+  --dialog-ghost-hover: rgb(255 255 255 / 8%);
+  --dialog-primary-bg: #f5f4f0;
+  --dialog-primary-bg-hover: #ffffff;
+  --dialog-primary-ink: #111112;
+
+  box-shadow:
+    0 32px 84px rgb(0 0 0 / 58%),
+    0 8px 24px rgb(0 0 0 / 34%);
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 24px 22px 20px 24px;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+
+.badge {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 13px;
+  background: var(--dialog-badge-bg);
+  color: var(--dialog-ink);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  user-select: none;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms ease;
+}
+
+.badgeActive {
+  background: var(--dialog-primary-bg);
+  color: var(--dialog-primary-ink);
+}
+
+.titleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
+  color: var(--dialog-ink);
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--dialog-muted);
+}
+
+.closeButton {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dialog-muted);
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+
+.closeButton:hover:not(:disabled) {
+  background: var(--dialog-ghost-hover);
+  color: var(--dialog-ink);
+}
+
+.closeButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--dialog-focus-ring);
+}
+
+.closeButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.body {
+  padding: 0 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.labelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.label {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--dialog-muted);
+  letter-spacing: -0.006em;
+}
+
+.counter {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dialog-subtle);
+}
+
+.inputShell {
+  display: flex;
+  align-items: center;
+  height: 46px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 13px;
+  background: var(--dialog-surface);
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.inputShell:hover {
+  background: var(--dialog-surface-hover);
+}
+
+.inputShell:focus-within {
+  background: var(--dialog-surface-focus);
+  box-shadow: 0 0 0 3px var(--dialog-focus-ring);
+}
+
+.input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dialog-ink);
+  font-size: 14px;
+  font-weight: 450;
+  line-height: 1.4;
+  letter-spacing: -0.008em;
+  outline: none;
+  caret-color: var(--dialog-ink);
+}
+
+.input::placeholder {
+  color: var(--dialog-subtle);
+  font-weight: 400;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 2px 24px 22px;
+  border: 0;
+  background: transparent;
+}
+
+.cancelButton,
+.primaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  border: 0;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 560;
+  letter-spacing: -0.008em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    opacity 160ms ease,
+    transform 120ms ease;
+}
+
+.cancelButton {
+  padding: 0 14px;
+  background: transparent;
+  color: var(--dialog-muted);
+}
+
+.cancelButton:hover:not(:disabled) {
+  background: var(--dialog-ghost-hover);
+  color: var(--dialog-ink);
+}
+
+.primaryButton {
+  padding: 0 16px;
+  background: var(--dialog-primary-bg);
+  color: var(--dialog-primary-ink);
+}
+
+.primaryButton:hover:not(:disabled) {
+  background: var(--dialog-primary-bg-hover);
+}
+
+.primaryButton:active:not(:disabled),
+.cancelButton:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.primaryButton:disabled,
+.cancelButton:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.cancelButton:focus-visible,
+.primaryButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--dialog-focus-ring);
+}
+
+.primaryArrow {
+  transition: transform 150ms ease;
+}
+
+.primaryButton:hover:not(:disabled) .primaryArrow {
+  transform: translateX(2px);
+}
+
+.spinner {
+  animation: dialogSpin 780ms linear infinite;
+}
+
+@keyframes dialogSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .badge,
+  .closeButton,
+  .inputShell,
+  .cancelButton,
+  .primaryButton,
+  .primaryArrow {
+    transition: none;
+  }
+
+  .spinner {
+    animation: none;
+  }
+}

@@ -1,4 +1,4 @@
-import { previewMiniPlayerStore, usePreviewState } from '../../lib/preview-mini-player-store';
+import { previewMiniPlayerStore, usePreviewSelector } from '../../lib/preview-mini-player-store';
 import { ensureAgentPreviewWorkspaceTab, setWorkspaceOpenState } from '../../lib/side-workspace-store';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -365,28 +365,13 @@ const LiveMarkdown = React.memo(({ text, streaming, components, reply = false }:
 });
 LiveMarkdown.displayName = 'LiveMarkdown';
 
-const THOUGHT_PROSE_HEADING_MAX = 160;
-const THOUGHT_PROSE_MIN_CHARS = 12;
-
-const cleanThoughtLineText = (line: string): string =>
-  line
-    .replace(/^>\s*/, '')
-    .replace(/^(?:[-*+]|\d+[.)])\s+/, '')
-    .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, '$1')
-    .replace(/\*\*([^*\n]+)\*\*|`([^`\n]+)`/g, '$1$2')
-    .replace(/(?:^|(?<=\s))(?:__([^_\n]+)__|\*([^*\n]+)\*|_([^_\n]+)_)(?=\s|[.,!?;:)]|$)/g, '$1$2$3')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const extractThoughtHeadings = (text: unknown, isStreaming = true): { explicit: string; prose: string } => {
-  if (typeof text !== 'string') return { explicit: '', prose: '' };
+const extractThoughtHeading = (text: unknown, isStreaming: boolean): string => {
+  if (typeof text !== 'string') return '';
   const lines = text.replace(/<\/?(?:thought|work_note)>/gi, '').split(/\r?\n/);
   let fence = '';
   let explicit = '';
-  let prose = '';
   for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = lines[index];
-    const line = rawLine.trim();
+    const line = lines[index].trim();
     const marker = line.match(/^(`{3,}|~{3,})/);
     if (marker) {
       if (!fence) fence = marker[1];
@@ -406,62 +391,30 @@ const extractThoughtHeadings = (text: unknown, isStreaming = true): { explicit: 
     const candidate = String(bold?.[1] || bold?.[2] || atx?.[1] || setext)
       .replace(/\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`/g, '$1$2$3')
       .replace(/[:：]\s*$/, '').trim();
-    if (candidate && candidate.length <= 120) {
-      explicit = candidate;
-      continue;
-    }
-
-    // For models (such as Gemini / Antigravity) that stream unformatted
-    // reasoning paragraphs without Markdown headings, surface the latest real
-    // prose line cleanly so the header still reflects active thinking.
-    if (!line || /^(?:={3,}|-{3,}|\*{3,}|_{3,}|`{1,2})$/.test(line)) continue;
-    if (/^(?:\t| {4})\S/.test(rawLine)) continue;
-    if (/^#{1,6}(?:\s|$)/.test(line) && isStreaming && index === lines.length - 1) continue;
-
-    const plain = cleanThoughtLineText(line);
-    if (!plain || /^(?:thinking|thought|working)\.?$/i.test(plain)) continue;
-    const isLastLine = index === lines.length - 1;
-    const hasSubstance = plain.length >= THOUGHT_PROSE_MIN_CHARS || (plain.split(/\s+/).length >= 2 && plain.length >= 8);
-    if (hasSubstance || (!isStreaming && !prose && plain.length >= 4) || (!isLastLine && plain.length >= 8)) {
-      prose = plain.length > THOUGHT_PROSE_HEADING_MAX
-        ? plain.slice(0, THOUGHT_PROSE_HEADING_MAX).trimEnd()
-        : plain;
-    }
+    if (candidate && candidate.length <= 120) explicit = candidate;
   }
-  return { explicit, prose };
-};
-
-export const getRecentThoughtHeading = (logs: any[]): string => {
-  const tools = new Set<string>();
-  let heading = '';
-  let headingKey = '';
-  for (let index = 0; index < logs.length; index += 1) {
-    const log = logs[index];
-    if (['user', 'user_message', 'final_answer', 'answer'].includes(log?.type)) {
-      heading = ''; headingKey = ''; tools.clear();
-      continue;
-    }
-    if (log?.type === 'thought_stream') {
-      const next = getThoughtEventHeading(log);
-      const key = next.toLowerCase().replace(/[\s\p{P}]+/gu, '');
-      if (next && key !== headingKey) {
-        heading = next; headingKey = key; tools.clear();
-      }
-    }
-    if (['command', 'tool_call', 'file_edit', 'exploration', 'browser', 'communication'].includes(log?.type)) {
-      tools.add(getActionIdentity(log, index));
-    }
-  }
-  return tools.size <= 3 ? heading : '';
+  return explicit;
 };
 
 export const getThoughtEventHeading = (log: any): string => {
-  // Prefer explicit Markdown titles, then provider metadata, then plain-text prose.
-  const { explicit, prose } = extractThoughtHeadings(log?.text, isThoughtStreamOpen(log));
+  const explicit = extractThoughtHeading(log?.text, isThoughtStreamOpen(log));
   if (explicit) return explicit;
-  const metadataHeading = [log?.thinkingTitle, log?.reasoningTitle, log?.heading, log?.title, log?.currentAction, log?.statusText, log?.label]
-    .find(value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !value.includes('\n') && !/^(?:thinking|thought|working)$/i.test(value.trim()))?.trim();
-  return metadataHeading || prose;
+  // Only title fields are suitable here. Status text and labels can contain
+  // reasoning paragraphs or the previous tool's completion message.
+  return [log?.thinkingTitle, log?.reasoningTitle, log?.heading, log?.title]
+    .find(value => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 120 && !/[\r\n]/.test(value) && !/^(?:thinking|thought|working)$/i.test(value.trim()))?.trim() || '';
+};
+
+export const getRecentThoughtHeading = (logs: any[], startIndex = 0): string => {
+  // Closed and repeated headings remain valid while the group is active.
+  for (let index = logs.length - 1; index >= startIndex; index -= 1) {
+    const log = logs[index];
+    if (['user', 'user_message', 'final_answer', 'answer'].includes(log?.type)) break;
+    if (log?.type !== 'thought_stream') continue;
+    const heading = getThoughtEventHeading(log);
+    if (heading) return heading;
+  }
+  return '';
 };
 
 export const ProfessionalThought = React.memo((props: { text: string, playbackId?: string, isLatest: boolean, isThinking: boolean, variant?: 'thought' | 'answer' | 'note', suffix?: React.ReactNode, startedAt?: number, updatedAt?: number, thoughtLogs?: any[], reveal?: boolean }) => {
@@ -649,16 +602,12 @@ const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false }: {
   const live = isActive && isThoughtStreamOpen(tail);
   if (!showThinkingInContainer) {
     if (!isActive || !showLiveHeading) return null;
-    const thoughtHeading = getRecentThoughtHeading(logs);
-    const heading = thoughtHeading || (live ? 'Thinking' : 'Working');
-    const showBrainIcon = live || Boolean(thoughtHeading);
+    const heading = getRecentThoughtHeading(logs) || 'Thinking';
     return (
       <span className="eterx-live-working-indicator eterx-thought-state-label w-fit max-w-full gap-2" role="status" aria-atomic="true">
-        {showBrainIcon && (
-          <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center text-[var(--activity-live-ink,var(--eterx-ui-working-text))]" aria-hidden="true">
-            <Brain size={15} strokeWidth={1.8} />
-          </span>
-        )}
+        <span className="eterx-sequence-icon flex h-5 w-5 shrink-0 items-center justify-center text-[var(--activity-live-ink,var(--eterx-ui-working-text))]" aria-hidden="true">
+          <Brain size={15} strokeWidth={1.8} />
+        </span>
         <ActivityShimmer className="eterx-thinking-shimmer min-w-0 truncate text-[15px] font-medium tracking-[-0.01em] text-[var(--eterx-ui-working-text)]">
           {heading}
         </ActivityShimmer>
@@ -1086,13 +1035,20 @@ const fileChangePathsMatch = (left: unknown, right: unknown) => {
 // Prefer an exact path. A filename-only preview must never supply the diff for
 // two different files (for example, several route.ts files in one edit).
 const findFileChangePreview = (previews: any[], path: string, paths: string[]) => {
-  const latest = [...previews].reverse();
-  return latest.find(item => normalizeFileChangePath(item?.filepath || item?.filename) === normalizeFileChangePath(path))
-    || latest.find(item => {
-      const previewPath = item?.filepath || item?.filename;
-      return fileChangePathsMatch(previewPath, path)
-        && paths.filter(candidate => fileChangePathsMatch(previewPath, candidate)).length === 1;
-    });
+  const normalizedTarget = normalizeFileChangePath(path);
+  for (let i = previews.length - 1; i >= 0; i -= 1) {
+    const item = previews[i];
+    if (normalizeFileChangePath(item?.filepath || item?.filename) === normalizedTarget) return item;
+  }
+  for (let i = previews.length - 1; i >= 0; i -= 1) {
+    const item = previews[i];
+    const previewPath = item?.filepath || item?.filename;
+    if (
+      fileChangePathsMatch(previewPath, path)
+      && paths.filter(candidate => fileChangePathsMatch(previewPath, candidate)).length === 1
+    ) return item;
+  }
+  return undefined;
 };
 
 const fileDiffLines = (diff = '') => diff
@@ -1191,18 +1147,17 @@ const AgentWorkResult = ({ result, flush }: { result: any; flush: boolean }) => 
 
 // ─── Main component ────────────────────────────────────────────────────────
 function SharedPreviewResult({ previewId, title, url }: { previewId: string; title?: string; url?: string }) {
-  const { chatId, sessions } = usePreviewState();
-  const session = sessions.find(item => item.id === previewId);
+  const session = usePreviewSelector(snapshot => snapshot.sessions.find(item => item.id === previewId));
   const label = session?.title || title || url || 'Browser preview';
   return <div className="eterx-preview-trace">
     <span className="truncate" title={url}>{label}</span>
     {session && <button type="button" onClick={() => {
-      ensureAgentPreviewWorkspaceTab(chatId, {
+      ensureAgentPreviewWorkspaceTab(session.chatId, {
         previewId, title: session.title, url: session.url, favicon: session.faviconUrl,
         runtime: session.runtime, openedBy: session.openedBy, focusTab: true,
       });
       previewMiniPlayerStore.closeMiniPlayer(false);
-      setWorkspaceOpenState(chatId, true);
+      setWorkspaceOpenState(session.chatId, true);
     }}>Open preview</button>}
   </div>;
 }
@@ -2325,50 +2280,56 @@ export const previewBelongsToAction = (preview: any, action: any, timeline: any[
     preview.taskId,
     preview.backgroundTaskId,
   ]);
-  const precedingActions = source
-    .map((candidate, index) => ({ candidate, index }))
-    .filter(({ candidate, index }) =>
-      index < previewIndex && ACTION_EVENT_TYPES.has(String(candidate?.type || '')),
-    );
+  const hasPreviewTransport = previewTransportIds.length > 0;
 
   // File previews have a stronger semantic owner than a run-wide transport:
   // the nearest preceding mutation of that exact path. Prefer it before task
   // or stream fallback so delayed multi-file previews cannot jump to a later
   // action that happened to share the same background process.
   if (preview.type === 'file_preview') {
-    const matchingFileActions = [...precedingActions].reverse().filter(({ candidate }) => {
+    let firstFileMatchIndex = -1;
+    let firstTransportFileMatchIndex = -1;
+    for (let index = previewIndex - 1; index >= 0; index -= 1) {
+      const candidate = source[index];
+      if (!ACTION_EVENT_TYPES.has(String(candidate?.type || ''))) continue;
       const targets = collectFileTargets(candidate);
-      return targets.length > 0 && filePreviewMatchesTargets(preview, targets);
-    });
-    if (matchingFileActions.length > 0) {
-      if (previewTransportIds.length > 0) {
-        const matchingTransportAndFile = matchingFileActions.find(({ candidate }) => {
-          const candidateTransportIds = compactTraceOwnerIds([
-            candidate.streamId,
-            candidate.taskId,
-            candidate.backgroundTaskId,
-          ]);
-          return previewTransportIds.some(ownerId => candidateTransportIds.includes(ownerId));
-        });
-        if (matchingTransportAndFile) return matchingTransportAndFile.index === actionIndex;
+      if (targets.length === 0 || !filePreviewMatchesTargets(preview, targets)) continue;
+      if (firstFileMatchIndex < 0) {
+        firstFileMatchIndex = index;
+        if (!hasPreviewTransport) return index === actionIndex;
       }
-      return matchingFileActions[0].index === actionIndex;
+      if (hasPreviewTransport) {
+        const candidateTransportIds = compactTraceOwnerIds([
+          candidate.streamId,
+          candidate.taskId,
+          candidate.backgroundTaskId,
+        ]);
+        if (previewTransportIds.some(ownerId => candidateTransportIds.includes(ownerId))) {
+          firstTransportFileMatchIndex = index;
+          break;
+        }
+      }
     }
+    if (firstTransportFileMatchIndex >= 0) return firstTransportFileMatchIndex === actionIndex;
+    if (firstFileMatchIndex >= 0) return firstFileMatchIndex === actionIndex;
   }
 
-  if (previewTransportIds.length > 0) {
+  if (hasPreviewTransport) {
     const previewCommand = compactActionKeyPart(preview?.command).toLowerCase();
-    const nearestTransportOwner = [...precedingActions].reverse().find(({ candidate }) => {
+    for (let index = previewIndex - 1; index >= 0; index -= 1) {
+      const candidate = source[index];
+      if (!ACTION_EVENT_TYPES.has(String(candidate?.type || ''))) continue;
       const candidateTransportIds = compactTraceOwnerIds([
         candidate.streamId,
         candidate.taskId,
         candidate.backgroundTaskId,
       ]);
-      if (!previewTransportIds.some(ownerId => candidateTransportIds.includes(ownerId))) return false;
+      if (!previewTransportIds.some(ownerId => candidateTransportIds.includes(ownerId))) continue;
       const candidateCommand = compactActionKeyPart(candidate?.command).toLowerCase();
-      return !previewCommand || !candidateCommand || previewCommand === candidateCommand;
-    });
-    if (nearestTransportOwner) return nearestTransportOwner.index === actionIndex;
+      if (!previewCommand || !candidateCommand || previewCommand === candidateCommand) {
+        return index === actionIndex;
+      }
+    }
   }
 
   return false;
@@ -3346,17 +3307,23 @@ const ActionChip = ({
     const searchLogs = myIdx !== -1
       ? actionPreviews.filter(item => (previewIndex.positions.get(item) ?? -1) >= myIdx)
       : actionPreviews;
+    const findLastCandidate = (list: any[], pred: (item: any) => boolean) => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (pred(list[i])) return list[i];
+      }
+      return undefined;
+    };
     const findOwnerPreview = (items: any[]) => {
       const candidates = items.filter((item: any) => {
         if (item?.type !== 'file_preview' && item?.type !== 'tool_result_preview' && item?.type !== 'console_output') return false;
         return previewBelongsToAction(item, log, allLogs);
       });
-      const best = [...candidates].reverse().find((item: any) => item?.type === 'file_preview' && isFeedTraceOpen(item))
+      const best = findLastCandidate(candidates, (item: any) => item?.type === 'file_preview' && isFeedTraceOpen(item))
         || candidates.find((item: any) => item?.type === 'file_preview' && Array.isArray(item?.diffLines) && item.diffLines.length > 0)
         || candidates.find((item: any) => item?.type === 'file_preview' && item?.isEdit)
-        || [...candidates].reverse().find((item: any) => item?.type === 'console_output' && (item?.exitCode !== undefined || item?.isStreaming === false))
-        || [...candidates].reverse().find((item: any) => item?.type === 'console_output')
-        || [...candidates].reverse().find((item: any) => item?.type === 'tool_result_preview')
+        || findLastCandidate(candidates, (item: any) => item?.type === 'console_output' && (item?.exitCode !== undefined || item?.isStreaming === false))
+        || findLastCandidate(candidates, (item: any) => item?.type === 'console_output')
+        || findLastCandidate(candidates, (item: any) => item?.type === 'tool_result_preview')
         || candidates[0];
       if (best?.type !== 'file_preview') return best;
       return {
@@ -4075,9 +4042,10 @@ const ControlActivityGroup = ({
 };
 
 // Closed sequences do not retain hidden output trees or live subscriptions.
-const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, children }: {
+const ActionSequenceSummary = ({ logs, allLogs, headingStartIndex, isActive, keepOpenWhileRunning, children }: {
   logs: any[];
   allLogs: any[];
+  headingStartIndex?: number;
   isActive: boolean;
   keepOpenWhileRunning: boolean;
   children: React.ReactNode;
@@ -4166,13 +4134,13 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
       isExplicitlySettledAction(result) && previewBelongsToAction(result, log, allLogs)
     );
   }) : undefined, [isActive, logs, allLogs]);
-  // The outer Worked label owns turn liveness. This header represents actual
-  // actions, including fast calls received already complete on the first poll.
+  // A result closes its tool row immediately. The active group keeps a live
+  // thinking heading until another tool starts or the phase ends.
   const activityLabel = [currentAction?.currentAction, currentAction?.statusText, currentAction?.label]
     .map(value => String(value || '').trim())
     .find(value => value && value.length <= 96);
-  const thinking = currentAction?.type === 'thought_stream';
-  const runningCommand = Boolean(currentAction && isTerminalTrace(currentAction));
+  const thinking = isActive && (!currentAction || currentAction.type === 'thought_stream');
+  const runningCommand = Boolean(currentAction && !thinking && isTerminalTrace(currentAction));
   // Show an invocation only while that command is actually running. Settled
   // groups keep their normal summary, including "Ran commands".
   const commandHeadingLog = runningCommand ? currentAction : undefined;
@@ -4192,8 +4160,8 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
     ? liveFileTargets.slice(0, 2).map(target => target.filename).join(', ') + (liveFileTargets.length > 2 ? ` +${liveFileTargets.length - 2} more` : '')
     : '';
   const thoughtHeading = useMemo(
-    () => (thinking ? getThoughtEventHeading(currentAction) || getRecentThoughtHeading(allLogs) : ''),
-    [thinking, currentAction, allLogs],
+    () => thinking ? getRecentThoughtHeading(allLogs, headingStartIndex) : '',
+    [thinking, allLogs, headingStartIndex],
   );
   const liveSummary = currentAction && !thinking && !runningCommand ? getActionSummary(currentAction) : null;
   const skillName = liveSummary?.key === 'skill'
@@ -4208,8 +4176,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
       : liveSummary?.live || 'Working'
     : 'Working';
   const usesDetailedHeading = currentAction?.type === 'file_edit' || runningCommand || thinking || liveSummary?.key === 'skill';
-  const headingIsLive = Boolean(currentAction);
-  const rawHeading = headingIsLive
+  const rawHeading = isActive
     ? (usesDetailedHeading ? liveLabel : activityLabel || liveLabel)
     : label || 'Thought';
   // Command names and paths are case-sensitive; do not title-case them.
@@ -4246,7 +4213,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
         </span>
         {hasGroup && (
           <ActivityTextPreview className="eterx-sequence-heading select-none">
-            <ActivityShimmer active={headingIsLive} className="block">
+            <ActivityShimmer active={isActive} className="block">
               {heading}
             </ActivityShimmer>
           </ActivityTextPreview>
@@ -4258,7 +4225,7 @@ const ActionSequenceSummary = ({ logs, allLogs, isActive, keepOpenWhileRunning, 
       <ActivityDisclosure open={!hasGroup || open} id={contentId} className={hasGroup ? 'eterx-activity-disclosure' : undefined}>
           <ActivityViewport
             active={isActive}
-            label={label || 'Tool activity'}
+            label={heading}
             onInspect={() => {
               manualDisclosureRef.current = true;
               setOpen(true);
@@ -4337,8 +4304,8 @@ const ActionGroupRows = ({
   );
 };
 
-const JoinedActionGroup = React.memo(({ logs, isActiveGroup, keepOpenWhileRunning, allLogs }: {
-  logs: any[]; isActiveGroup: boolean; keepOpenWhileRunning: boolean; allLogs: any[];
+const JoinedActionGroup = React.memo(({ logs, isActiveGroup, keepOpenWhileRunning, allLogs, headingStartIndex }: {
+  logs: any[]; isActiveGroup: boolean; keepOpenWhileRunning: boolean; allLogs: any[]; headingStartIndex?: number;
 }) => {
   if (!logs.length) return null;
   if (logs.length === 1 && logs[0].type === 'task_plan') return <TaskPlanCard plan={logs[0]} />;
@@ -4358,7 +4325,7 @@ const JoinedActionGroup = React.memo(({ logs, isActiveGroup, keepOpenWhileRunnin
     }
   });
   return (
-    <ActionSequenceSummary logs={logs} allLogs={allLogs} isActive={isActiveGroup} keepOpenWhileRunning={keepOpenWhileRunning}>
+    <ActionSequenceSummary logs={logs} allLogs={allLogs} headingStartIndex={headingStartIndex} isActive={isActiveGroup} keepOpenWhileRunning={keepOpenWhileRunning}>
       <div className="eterx-action-sequence-content flex flex-col gap-1.5">
         {parts.map((part, index) => {
           const log = part.logs[0];
@@ -4372,6 +4339,7 @@ const JoinedActionGroup = React.memo(({ logs, isActiveGroup, keepOpenWhileRunnin
   );
 }, (previous, next) => {
   if (previous.isActiveGroup !== next.isActiveGroup || previous.keepOpenWhileRunning !== next.keepOpenWhileRunning) return false;
+  if (next.isActiveGroup && previous.headingStartIndex !== next.headingStartIndex) return false;
   if (previous.logs.length !== next.logs.length || previous.logs.some((log, index) => log !== next.logs[index])) return false;
   if (previous.allLogs === next.allLogs) return true;
   if (next.isActiveGroup) return false;
@@ -5030,7 +4998,17 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
         }
         const firstIdx = seg.firstIdx ?? seg.lastIdx ?? i;
         const groupKey = `g-${ getActionIdentity(seg.logs[0], firstIdx) }`;
-        return <JoinedActionGroup key={groupKey} logs={seg.logs} isActiveGroup={isThinking && isLast && i === displaySegs.length - 1} keepOpenWhileRunning={isThinking && isLast} allLogs={timelineLogs} />;
+        // The thought introducing a group is rendered separately. Include it
+        // in heading lookup without reaching back into an earlier phase.
+        const previous = displaySegs[i - 1];
+        return <JoinedActionGroup
+          key={groupKey}
+          logs={seg.logs}
+          isActiveGroup={phaseIsActive}
+          keepOpenWhileRunning={isThinking && isLast}
+          allLogs={timelineLogs}
+          headingStartIndex={previous?.kind === 'thought' ? previous.idx : firstIdx}
+        />;
       })}
       {showLiveIndicator && showInitialPendingIndicator && isThinking && isLast && displaySegs.length === 0 && timelineLogs.length === 0 && (
         <LivePendingIndicator key="task-pending" subscriptionProvider={subscriptionProvider} />

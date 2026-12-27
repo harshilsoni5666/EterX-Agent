@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isAppVisible, subscribeVisibleInterval } from './app-visibility';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from './client-storage';
 import { GIT_CHANGED_EVENT } from './git/client';
 import { normalizeScratchRetention, requestWorkspace, type ManagedWorkspace, type RunLocation, type WorkspaceAction } from './managed-workspaces';
@@ -34,23 +35,38 @@ export function useManagedWorkspace(ownerId: string, path: string | null, commit
     let disposed = false;
     setWorkspace(null);
     setError('');
+    if (!path || !ownerId || ownerId === 'terminal-draft-initial') return;
+    let reading = false;
+    let refreshQueued = false;
     const refresh = async () => {
-      if (!path || !ownerId || ownerId === 'terminal-draft-initial' || pending.current.has(ownerId)) return;
+      if (disposed || !isAppVisible() || pending.current.has(ownerId)) return;
+      if (reading) { refreshQueued = true; return; }
+      reading = true;
       const revision = ++readRevision.current;
       try {
         const value = await requestWorkspace({ action: 'inspect', chatId: ownerId, path });
-        if (!disposed && revision === readRevision.current) setWorkspace(value);
+        if (!disposed && revision === readRevision.current) {
+          setWorkspace(previous => {
+            if (!previous || !value) return value;
+            const keys = Object.keys(value) as Array<keyof ManagedWorkspace>;
+            return keys.length === Object.keys(previous).length && keys.every(key => previous[key] === value[key])
+              ? previous : value;
+          });
+        }
       } catch (reason) {
         if (!disposed && revision === readRevision.current) setError(reason instanceof Error ? reason.message : 'Workspace details are unavailable.');
+      } finally {
+        reading = false;
+        if (refreshQueued) { refreshQueued = false; void refresh(); }
       }
     };
     void refresh();
     window.addEventListener('focus', refresh);
     window.addEventListener(GIT_CHANGED_EVENT, refresh);
-    const timer = window.setInterval(() => void refresh(), 60000);
+    const stopPolling = subscribeVisibleInterval(refresh, 60000);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      stopPolling();
       window.removeEventListener('focus', refresh);
       window.removeEventListener(GIT_CHANGED_EVENT, refresh);
     };

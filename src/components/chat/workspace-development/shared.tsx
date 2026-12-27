@@ -178,15 +178,32 @@ export function WorkItemReader({ label, listLabel, active, onBack, children }: {
     focused.current = true;
   }, [active]);
 
-  return <section ref={reader} className="eterx-dev-reader" aria-label={label} tabIndex={-1}>
-    <button type="button" className="eterx-dev-back" onClick={() => {
-      const list = reader.current?.parentElement?.querySelector('.eterx-dev-browser');
-      const target = list?.querySelector<HTMLElement>('button[aria-current="true"]') || list?.querySelector<HTMLInputElement>('input[type="search"]');
-      onBack();
-      requestAnimationFrame(() => {
-        if (target?.isConnected) target.focus({ preventScroll: true });
-      });
-    }}><ArrowLeft size={14} />{listLabel}</button>
+  const goBack = () => {
+    const list = reader.current?.parentElement?.querySelector('.eterx-dev-browser');
+    const target = list?.querySelector<HTMLElement>('button[aria-current="true"]') || list?.querySelector<HTMLInputElement>('input[type="search"]');
+    onBack();
+    requestAnimationFrame(() => {
+      if (target?.isConnected) target.focus({ preventScroll: true });
+    });
+  };
+  return <section ref={reader} className="eterx-dev-reader" aria-label={label} tabIndex={-1}
+    onKeyDown={event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing ||
+          !event.currentTarget.closest('.eterx-git-workspace') || (event.target as HTMLElement).closest('[data-dev-popover]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if ((event.target as HTMLElement).closest('input, textarea, [contenteditable="true"]') || event.currentTarget.querySelector('.eterx-dev-confirm')) {
+        event.currentTarget.focus({ preventScroll: true });
+        return;
+      }
+      goBack();
+    }}>
+    <div className="eterx-dev-reader-nav">
+      <button type="button" className="eterx-dev-back" aria-label={'Back to ' + listLabel} onClick={goBack}>
+        <ArrowLeft size={16} aria-hidden="true" />{listLabel}
+      </button>
+      <span>{label}</span>
+    </div>
     {children}
   </section>;
 }

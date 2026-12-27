@@ -614,6 +614,7 @@ export async function openWorkingContextCheckpoint(input: {
     contents: migratedContents,
     remainingHistory: remainingHistory.map(withoutWorkingDialogueMetadata),
     calibration,
+    fixedContext,
     currentRequestIncluded,
     setFixedContext(sections: FixedContextSections | undefined) { fixedContext = sections; },
     async save(contents: any[], model = input.model, provider = input.provider, measured?: Checkpoint['calibration']): Promise<void> {

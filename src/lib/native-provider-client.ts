@@ -37,7 +37,7 @@ export async function requestNativeProvider(request: NativeProviderRequest) {
   for (const notify of subscribers) notify();
   const nextCatalog = JSON.stringify(NATIVE_PROVIDERS.map(provider => {
     const item = result.providers[provider];
-    return [item.activeAccountId, item.models, !item.models.length && ['refresh', 'sign-in'].includes(item.activity || '')];
+    return [item.activeAccountId, item.models, item.catalogPending, !item.models.length && ['refresh', 'sign-in'].includes(item.activity || '')];
   }));
   if (nextCatalog !== catalog) {
     catalog = nextCatalog;
@@ -46,15 +46,31 @@ export async function requestNativeProvider(request: NativeProviderRequest) {
   return result;
 }
 
+export async function refreshClaudeAccountUsage(accountId: string) {
+  const previous = snapshot?.providers['claude-code'].accounts.find(account => account.id === accountId);
+  const result = await requestNativeProvider({ provider: 'claude-code', action: 'refresh-usage', accountId });
+  const updated = result?.providers['claude-code'].accounts.find(account => account.id === accountId && account.connected);
+  return Boolean(updated?.limits?.length && (updated.limitsUpdatedAt ?? 0) > (previous?.limitsUpdatedAt ?? 0));
+}
+
 export function watchNativeProviders() {
   if (!desktopNativeProvider()) return;
   let watching = true;
+  let failures = 0;
   let timer: number | undefined;
   const next = async () => {
-    let delay = 50;
+    let delay = 150;
     try {
-      if (!await requestNativeProvider({ action: 'watch', revision: snapshot?.revision })) delay = 2000;
-    } catch { delay = 2000; }
+      if (await requestNativeProvider({ action: 'watch', revision: snapshot?.revision })) {
+        failures = 0;
+      } else {
+        delay = Math.min(30_000, 2_000 * 2 ** failures);
+        failures = Math.min(4, failures + 1);
+      }
+    } catch {
+      delay = Math.min(30_000, 2_000 * 2 ** failures);
+      failures = Math.min(4, failures + 1);
+    }
     if (watching) timer = window.setTimeout(next, delay);
   };
   void next();

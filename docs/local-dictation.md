@@ -2,8 +2,8 @@
 
 EterX uses **Parakeet Unified English 0.6B (Q8)** for English and Auto-detect
 when you have no saved model choice. The first session downloads the 731 MB model.
-For a selected non-English language, EterX uses the bundled **Whisper Large v3
-(Q5)** by default. Irish uses Fun-ASR Nano Multilingual. Saved model choices
+For a selected non-English language, EterX uses **Whisper Large v3
+(Q5)** by default (downloaded on first use or from Settings → Voice). Irish uses Fun-ASR Nano Multilingual. Saved model choices
 take precedence, and **Use app default** restores automatic selection.
 
 Settings → Voice contains audio devices, real-time Bluetooth controls, and the local speech
@@ -35,8 +35,7 @@ dictation sessions. The selected installed model shows **Default**. Failed
 downloads show an error and Retry action; cancelled downloads can be restarted.
 The Downloaded filter finds installed models and downloads in progress.
 
-Whisper Large v3 Q5 ships with the desktop installer. Other models download
-on demand into the application user-data directory. Downloads stream to a
+Speech models download on demand into the application user-data directory. Downloads stream to a
 temporary file, resume after transient connection failures when the host supports
 it, and pass a pinned SHA-256 check before installation. Settings and dictation
 share a per-model task. Explicit Settings downloads can continue after closing
@@ -84,7 +83,7 @@ be supplied with `ETERX_WHISPER_CMAKE_GENERATOR`, for example
 `Visual Studio 17 2022`. Cache manifests distinguish source builds from
 prebuilt runtimes so changing this choice prepares the appropriate runtime.
 
-Whisper executables, native libraries, and the bundled model ship as real files
+Whisper executables and native libraries ship as real files
 under `resources/runtime/assets/native/whisper`, outside `app.asar`. Source
 builds include all x64 CPU backends, selected according to available instructions;
 prebuilt Windows packages retain the backends supplied by upstream.
@@ -93,8 +92,7 @@ path, and macOS can retry on CPU if Metal initialization fails.
 
 For older layouts, the launcher also recognizes `app.asar.unpacked`. A runtime
 found only inside `app.asar` is copied with its libraries into a versioned
-user-data directory before launch. An archived model is also materialized to
-disk. The process is bound only to loopback and uses a random request prefix;
+user-data directory before launch. The process is bound only to loopback and uses a random request prefix;
 readiness requires the server's model-loaded health response.
 
 Runtime manifests invalidate stale build caches when packaging changes.

@@ -19,7 +19,11 @@ function waitForTimer(ms: number, context: any): Promise<boolean> {
     const cancel = () => finish(false);
     const timer = setTimeout(() => finish(true), ms);
     signal?.addEventListener('abort', cancel, { once: true });
-    if (typeof context?.isCancelled === 'function') polling = setInterval(() => { if (context.isCancelled()) cancel(); }, 250);
+    // Tool contexts forward both project Stop and upstream abort to the signal.
+    if (!signal && typeof context?.isCancelled === 'function') {
+      polling = setInterval(() => { if (context.isCancelled()) cancel(); }, 250);
+      polling.unref?.();
+    }
     if (signal?.aborted || context?.isCancelled?.()) cancel();
   });
 }

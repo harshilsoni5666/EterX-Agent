@@ -14,6 +14,19 @@ import { AttachmentTextPreviewHost } from '../chat/attachment-text-preview';
 import { AttachmentDocumentPreviewHost } from '../chat/attachment-document-preview';
 import { ImagePreviewActions } from '../chat/image-preview-actions';
 import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/queued-message-attachments';
+import { openWorkspaceReview } from '../../lib/side-workspace-store';
+import { clearReviewComments, removeReviewComment, restoreReviewComments, useReviewComments } from '../../lib/review-comments-store';
+import { clearCitations, removeCitation, restoreCitations, useCitations } from '../../lib/citations-store';
+import { Archive, BookmarkPlus, Quote } from 'lucide-react';
+import {
+  addStashEntry,
+  clearPromptStash,
+  hasStashableDraft,
+  popStashEntryWithSwap,
+  removeStashEntry,
+  usePromptStash,
+} from '../../lib/prompt-stash-store';
+import { ComposerStashMenu } from './composer-stash-menu';
 import type { ChatMediaItem } from '../chat/chat-media';
 import { dispatchChatPreview, subscribeChatPreview } from '../chat/chat-preview';
 import { requestJson } from '../../lib/request-json';
@@ -21,16 +34,20 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMe
 import { createPortal } from 'react-dom';
 import { Info, ChevronLeft, BookText, BarChart3, Route, FolderCog, Network, Lightbulb, Brain, CodeXml, MessageCircle } from 'lucide-react';
 import { CODING_MODES, getCodingMode, type CodingAgentId } from '../../lib/code/coding-modes';
+
+import { AgentToolsContextMenu, prefetchAgentTools, type AgentToolsAnchor } from './agent-tools-menu';
 import { CodingModeDetails } from './coding-mode-details';
 import { consumeSidebarDroppedFiles, SIDEBAR_FILE_DROP_EVENT } from './desktop-focus-list';
 import { ComposerPermissionSelector, ComposerToolApprovals, useComposerPermissions } from './composer-permissions';
 import { motion, AnimatePresence, useIsPresent, useReducedMotion } from 'framer-motion';
-import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ArrowUpRight, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
+import { FileText, X, Check, Activity, CheckCircle2, XCircle, Folder, FolderClosed, File as FileIcon, ChevronDown, ChevronRight, Image as ImageIcon, AlertCircle, ArrowUpRight, ArrowUp, ArrowDown, Pencil, Pause, Play, LaptopMinimal, GitBranch, Cloud, CloudOff, ExternalLink, Gauge, Plus, Minus, RotateCcw, Download, Copy, CircleSlash, GitFork, Terminal, Bot, Zap } from 'lucide-react';import { PremiumMic, PremiumSend, PremiumPlus, PremiumAudioLines, PremiumVolume2, PremiumVolumeX, PremiumMicOff } from '../ui/premium-icons';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
+import { LiveVolumeBars } from '../chat/live-volume-bars';
+import type { LiveVolumeStore } from '../../lib/live/volume-store';
 import { focusComposerTextarea, shouldAutoFocusComposer } from '../../lib/composer-focus';
 import { DictationButton } from '../ui/dictation-button';
-import type { DictationControls } from '../../lib/use-local-dictation';
+import { useDictationSubmit, type DictationControls } from '../../lib/use-local-dictation';
 import { Shimmer } from '../ui/shimmer';
 import { AdaptiveMenu } from '../ui/adaptive-menu';
 import { updateVerticalScrollFades, useScrollFades } from '../ui/scroll-fades';
@@ -55,10 +72,8 @@ import {
   API_KEY_PRESENCE_STORAGE_KEY,
   CHAT_MODEL_SELECTION_STORAGE_KEY,
   MODEL_API_KEY_PRESENCE_STORAGE_KEY,
-  MODEL_CATALOG_STORAGE_KEY,
   MODEL_OVERRIDE_STORAGE_KEY,
   MODEL_PROVIDER_MODE,
-  MODEL_SELECTOR_STORAGE_KEY,
   MODEL_THINKING_CAPABILITIES_STORAGE_KEY,
   MODEL_THINKING_LEVELS_STORAGE_KEY,
   isEmbeddedModelLabel,
@@ -67,6 +82,7 @@ import {
   type ModelSelectorEntry,
 } from '../../lib/agent/model-selector-store';
 import { appStorage, appStorageReady, FOLDER_STORAGE_READY_EVENT } from '../../lib/client-storage';
+import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { reportTelemetryInteraction } from '../../lib/telemetry/interaction-client';
 import { useManagedWorkspace } from '../../lib/use-managed-workspace';
 import { WorkspaceLocationMenu } from './workspace-location-menu';
@@ -222,6 +238,9 @@ interface QueuedFollowUpItem {
   attachmentCount?: number;
   rendererOwned?: boolean;
   serverBacked?: boolean;
+  lane?: 'steering_handoff' | 'automatic' | 'message';
+  queuePosition?: number;
+  steerWhenReadyRunId?: string;
   deliveryState?: 'pending' | 'uncertain' | 'rejected';
 }
 
@@ -264,6 +283,7 @@ export interface ChatInputProps {
   onDismissDictationError?: () => void;
   liveMicVolume?: number;
   liveModelVolume?: number | number[];
+  liveVolumeStore?: LiveVolumeStore;
   liveActiveTool?: string | null;
   isMicMuted?: boolean;
   onToggleMicMute?: () => void;
@@ -304,7 +324,7 @@ export interface ChatInputProps {
   onModelSelectionChange?: (selection: string) => void;
   fastMode?: boolean;
   onFastModeChange?: (enabled: boolean | undefined) => void;
-  onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription', provider?: SubscriptionProvider) => void;
+  onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription' | 'voice', provider?: SubscriptionProvider) => void;
   chatTitle?: string;
   chatUsage?: ReturnType<typeof summarizeChatUsage>;
   onCompact?: () => Promise<void>;
@@ -319,10 +339,12 @@ export interface ChatInputProps {
     measurementNote?: string;
     utilizationPct: number;
     breakdown?: ContextUsageBreakdown;
-    cacheStatus?: { label: string; detail: string };
+    cacheStatus?: { label: string; detail: string; sessionReused?: boolean };
     providerMetrics?: {
+      scope?: 'request' | 'turn';
       cacheHitRatio?: number;
       cachedInputTokens?: number;
+      unreportedInputTokens?: number;
       uncachedInputTokens?: number;
       outputTokens?: number;
       reasoningTokens?: number;
@@ -353,10 +375,19 @@ export interface ChatInputProps {
     isEstimated?: boolean;
   } | null;
   queuedFollowUps?: QueuedFollowUpItem[];
+  queueHeld?: boolean;
+  queueHeldReason?: string;
+  executionPhase?: string;
+  waitingReason?: string;
+  pendingSteerCount?: number;
+  activeBackgroundCount?: number;
   arrivingFollowUpId?: string;
   chatMedia?: ChatMediaItem[];
   onSendQueuedFollowUp?: (item: QueuedFollowUpItem) => Promise<boolean> | boolean;
   onRemoveQueuedFollowUp?: (id: string, chatId?: string) => boolean | void | Promise<boolean>;
+  onEditQueuedFollowUp?: (id: string, nextText: string, chatId?: string) => Promise<boolean> | boolean;
+  onReorderQueuedFollowUp?: (id: string, beforeId: string | null, chatId?: string) => Promise<boolean> | boolean;
+  onToggleQueueHold?: (held: boolean) => Promise<boolean> | boolean;
   showScrollBottom?: boolean;
   onScrollToBottom?: () => void;
   autoFocusRequest?: number;
@@ -372,6 +403,7 @@ type ComposerTextareaProps = Omit<
   revision: number | string;
   value: string;
   onValueChange: (value: string) => void;
+  presentDictation?: DictationControls['presentDraft'];
 };
 
 function resizeComposerTextarea(textarea: HTMLTextAreaElement) {
@@ -427,6 +459,7 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
   revision,
   value,
   onValueChange,
+  presentDictation,
   ...props
 }, forwardedRef) => {
   const [draft, setDraft] = useState(value);
@@ -450,8 +483,9 @@ const ComposerTextarea = React.memo(React.forwardRef<HTMLTextAreaElement, Compos
   React.useLayoutEffect(() => {
     if (elementRef.current && draft === draftRef.current) {
       resizeComposerTextarea(elementRef.current);
+      presentDictation?.(elementRef.current);
     }
-  }, [draft, ownerKey, revision]);
+  }, [draft, ownerKey, revision, presentDictation]);
 
   React.useLayoutEffect(() => {
     const textarea = elementRef.current;
@@ -673,6 +707,7 @@ type SavedAgentSummary = {
 
 type AvailableAgentSummary = {
   agentId: string;
+  kind?: 'agent' | 'flow';
   name: string;
   status: string;
   mission?: string;
@@ -866,7 +901,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   liveError = null,
   dictationError = null,
   onDismissDictationError,
-  liveMicVolume = 0, liveModelVolume = 0, liveActiveTool = null,
+  liveVolumeStore, liveMicVolume = 0, liveModelVolume = 0, liveActiveTool = null,
   isMicMuted = false, onToggleMicMute = () => { },
   isSpeakerMuted = false, onToggleSpeakerMute = () => { },
   onLiveSendText,
@@ -915,10 +950,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   onSwarmModeChange,
   contextUsage = null,
   queuedFollowUps = [],
+  queueHeld = false,
+  queueHeldReason,
+  executionPhase,
+  waitingReason,
+  pendingSteerCount = 0,
+  activeBackgroundCount = 0,
   arrivingFollowUpId,
   chatMedia = [],
   onSendQueuedFollowUp,
   onRemoveQueuedFollowUp,
+  onEditQueuedFollowUp,
+  onReorderQueuedFollowUp,
+  onToggleQueueHold,
   showScrollBottom = false,
   onScrollToBottom = () => { },
   autoFocusRequest = 0,
@@ -928,11 +972,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const workspaceVisible = useWorkspacePaneVisible();
   const reduceMotion = useReducedMotion();
   const isAgentBuilder = Boolean(buildingAgentId || activeChatId?.startsWith('agent_builder_') || activeChatId?.includes('agent_builder'));
+  const effectiveShowVoiceControls = showVoiceControls && !isAgentBuilder;
   const isLiveActive = liveState !== 'idle' && liveState !== 'error';
   const isAgentRunning = isThinking || canStop;
   const hasAnyLiveSession = isLiveActive || hasBackgroundLiveSession;
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = dictation.inputRef;
   const latestInputValueRef = useRef(inputValue);
   const goalTextareaRef = useRef<HTMLTextAreaElement>(null);
   const slashDragFrameRef = useRef<number | null>(null);
@@ -954,17 +999,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const isStopping = stoppingChatIds.has(activeComposerChatKey);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const modelPickerDialogId = React.useId();
-  const [modelCatalogLoading, setModelCatalogLoading] = useState(false);
   const [modelPickerViews, setModelPickerViews] = useState<ModelPickerViews>({});
   const modelPickerScrollPositions = useRef<ModelPickerScrollPositions>(new Map());
   const closeModelPicker = useCallback(() => setShowModelMenu(false), []);
   const [showAgentMenu, setShowAgentMenu] = useState(false);
   const [codingDetails, setCodingDetails] = useState<CodingAgentId | null>(null);
+  const [agentToolsMenu, setAgentToolsMenu] = useState<AgentToolsAnchor | null>(null);
   const [showContextUsagePanel, setShowContextUsagePanel] = useState(false);
   const [openStatusMenu, setOpenStatusMenu] = useState<StatusRailMenu>(null);
   const [availableAgents, setAvailableAgents] = useState<AvailableAgentSummary[]>([]);
   const agentSelectorRef = useRef<HTMLDivElement>(null);
   const agentMenuRef = useRef<HTMLDivElement>(null);
+  const agentToolsMenuRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const composerShellRef = useRef<HTMLDivElement>(null);
   const composerControlsRef = useRef<HTMLDivElement>(null);
@@ -972,6 +1018,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const contextUsagePanelRef = useRef<HTMLElement>(null);
   const contextUsageTriggerRef = useRef<HTMLButtonElement>(null);
   const [sendingQueuedFollowUpIds, setSendingQueuedFollowUpIds] = useState<Set<string>>(new Set());
+  const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
+  const [editingQueuedText, setEditingQueuedText] = useState('');
   const queueActionsRef = useRef<Set<string>>(new Set());
   const beginQueueAction = (key: string) => {
     if (queueActionsRef.current.has(key)) return false;
@@ -1216,6 +1264,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const [localWorkspacePath, setLocalWorkspacePath] = useState<string | null>(null);
   const activeWorkspacePath = workspacePath !== undefined ? workspacePath : localWorkspacePath;
   const projectPickerOwner = workspaceOwnerId || activeChatId || 'terminal-draft-initial';
+  const reviewComments = useReviewComments(projectPickerOwner);
+  const citations = useCitations(projectPickerOwner);
+  const stashEntries = usePromptStash();
+  const [stashMenuOpen, setStashMenuOpen] = useState(false);
+  const [stashStatus, setStashStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  const [stashPulseKey, setStashPulseKey] = useState(0);
+  const stashButtonRef = useRef<HTMLButtonElement | null>(null);
+  const stashStatusTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (stashStatusTimerRef.current !== null) window.clearTimeout(stashStatusTimerRef.current);
+  }, []);
+  const showStashStatus = useCallback((text: string, error = false) => {
+    setStashStatus({ text, error });
+    if (stashStatusTimerRef.current !== null) window.clearTimeout(stashStatusTimerRef.current);
+    stashStatusTimerRef.current = window.setTimeout(() => setStashStatus(null), error ? 3600 : 2400);
+  }, []);
   const applyWorkspaceChange = useCallback((location: RunLocation, path: string | null, sourcePath = path) => {
     if (onWorkspaceChange) {
       const target = { owner: projectPickerOwner, path: activeWorkspacePath, runLocation };
@@ -1233,13 +1297,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const managedWorkspace = useManagedWorkspace(projectPickerOwner, activeWorkspacePath, applyWorkspaceChange);
   const withPreparedWorkspace = useCallback((dispatch: () => void) => {
+    if (isAgentBuilder) {
+      dispatch();
+      return;
+    }
     if (managedWorkspace.busy) return;
     if (prepareManagedWorkspace && runLocation !== 'local') {
       void managedWorkspace.choose(runLocation).then(prepared => { if (prepared) dispatch(); });
       return;
     }
     dispatch();
-  }, [managedWorkspace.busy, managedWorkspace.choose, prepareManagedWorkspace, runLocation]);
+  }, [isAgentBuilder, managedWorkspace.busy, managedWorkspace.choose, prepareManagedWorkspace, runLocation]);
   const startLiveWithWorkspace = useCallback(() => withPreparedWorkspace(onLiveStart), [onLiveStart, withPreparedWorkspace]);
   const runLocationLabel = runLocation === 'worktree' ? 'Worktree' : runLocation === 'sandbox' ? 'Scratch workspace' : 'Work locally';
   useEffect(() => {
@@ -1322,29 +1390,22 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [refreshAvailableAgents, showAgentMenu]);
 
   useEffect(() => {
-    if (!showModelMenu) return;
-    let open = true;
-    const refresh = () => {
-      void refreshSavedModelCatalog().then(() => {
-        if (open) setModelCatalogLoading(false);
-      });
-    };
+    if (!showModelMenu || !workspaceVisible) return;
+    const refresh = () => { if (isAppVisible()) void refreshSavedModelCatalog(); };
     refresh();
-    const timer = window.setInterval(refresh, 30_000);
-    return () => {
-      open = false;
-      window.clearInterval(timer);
-    };
-  }, [showModelMenu]);
+    return subscribeVisibleInterval(refresh, 30_000);
+  }, [showModelMenu, workspaceVisible]);
 
 
-  useEffect(() => {
+  // The server and the first hydration render start empty. Restore the
+  // already-loaded snapshot before the composer paints, without a network wait.
+  useLayoutEffect(() => {
     refreshStoredModelSettings();
     let disposed = false;
     let refreshPending = false;
     const modelStorageKeys = new Set([
       MODEL_API_KEY_STORAGE_KEY, MODEL_API_KEY_PRESENCE_STORAGE_KEY,
-      MODEL_SELECTOR_STORAGE_KEY, MODEL_CATALOG_STORAGE_KEY, MODEL_OVERRIDE_STORAGE_KEY,
+      MODEL_OVERRIDE_STORAGE_KEY,
       MODEL_THINKING_CAPABILITIES_STORAGE_KEY, MODEL_THINKING_LEVELS_STORAGE_KEY,
       CHAT_MODEL_SELECTION_STORAGE_KEY, PROVIDER_BASE_URLS_STORAGE_KEY,
     ]);
@@ -1404,12 +1465,36 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
   }, [onAgentChange, refreshAvailableAgents, selectedAgent]);
 
-  useEffect(() => { setCodingDetails(null); }, [showAgentMenu, activeChatId]);
+  useEffect(() => {
+    setCodingDetails(null);
+    setAgentToolsMenu(null);
+    if (showAgentMenu) prefetchAgentTools();
+  }, [showAgentMenu, activeChatId]);
   const closeCodingDetails = () => {
     const modeId = codingDetails;
     setCodingDetails(null);
     requestAnimationFrame(() => agentMenuRef.current?.querySelector<HTMLButtonElement>(`[data-coding-info="${modeId}"]`)?.focus({ preventScroll: true }));
   };
+  const openAgentToolsMenu = (event: React.MouseEvent<HTMLElement>, agent: AgentToolsAnchor['agent'], custom?: AvailableAgentSummary) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setAgentToolsMenu({
+      agent, customId: custom?.agentId, customName: custom?.name,
+      rect: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
+    });
+  };
+  const closeAgentToolsMenu = useCallback((restoreFocus = false) => {
+    setAgentToolsMenu(prev => {
+      if (restoreFocus && prev) {
+        const trigger = prev.customId ? 'custom-' + prev.customId : prev.agent;
+        requestAnimationFrame(() =>
+          agentMenuRef.current?.querySelector<HTMLElement>(`[data-agent-tools-trigger="${trigger}"]`)?.focus({ preventScroll: true }),
+        );
+      }
+      return null;
+    });
+  }, []);
 
   // Close agent menu on outside click
   useEffect(() => {
@@ -1417,15 +1502,23 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const handler = (e: PointerEvent) => {
       const target = e.target as Node | null;
       const path = e.composedPath();
+      if (agentToolsMenuRef.current && (agentToolsMenuRef.current.contains(target) || path.includes(agentToolsMenuRef.current))) {
+        return;
+      }
       if ([agentSelectorRef.current, agentMenuRef.current].some(element =>
         element && (element.contains(target) || path.includes(element))
-      )) return;
+      )) {
+        if (agentToolsMenu && e.button === 0) setAgentToolsMenu(null);
+        return;
+      }
+      setAgentToolsMenu(null);
       setShowAgentMenu(false);
     };
     const escHandler = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
-      if (codingDetails) closeCodingDetails();
+      if (agentToolsMenu) closeAgentToolsMenu(true);
+      else if (codingDetails) closeCodingDetails();
       else {
         setShowAgentMenu(false);
         agentSelectorRef.current?.querySelector<HTMLButtonElement>('.eterx-agent-button')?.focus({ preventScroll: true });
@@ -1437,7 +1530,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       document.removeEventListener('pointerdown', handler, true);
       document.removeEventListener('keydown', escHandler);
     };
-  }, [showAgentMenu, codingDetails]);
+  }, [showAgentMenu, codingDetails, agentToolsMenu, closeAgentToolsMenu]);
 
   useEffect(() => {
     setShowContextUsagePanel(false);
@@ -1555,9 +1648,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const hasCancellableInstructions = Boolean(activeChatId && onCancelChatInstruction && chatInstructions.length);
   const availableSlashCommands = useMemo(() => SLASH_COMMANDS.filter(command => {
+    if (isAgentBuilder) return command.action === 'compact' || command.action === 'usage';
     if (command.action === 'cancel-instruction') return hasCancellableInstructions;
     return !chatMode || !['auto', 'plan', 'swarm'].includes(command.action || '');
-  }), [chatMode, hasCancellableInstructions]);
+  }), [chatMode, hasCancellableInstructions, isAgentBuilder]);
 
   const closeSlashPanel = useCallback(() => setSlashPanel(null), []);
   const closeInstructionMenu = useCallback((restoreFocus = false) => {
@@ -2055,24 +2149,28 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
   const hasPreparingAttachments = attachments.some(att => att.uploadStatus === 'uploading');
   const hasErroredAttachments = attachments.some(att => att.uploadStatus === 'error');
-  const hasComposerPayload = hasPromptText || attachments.length > 0;
+  const hasComposerPayload = hasPromptText || attachments.length > 0 || reviewComments.length > 0 || citations.length > 0;
   // Live, Send (including steering), and Stop share one fixed action slot.
   const composerAction = isStopping || (isAgentRunning && (!hasComposerPayload || isNetworkPaused))
     ? 'stop'
     : isNetworkPaused
       ? 'network-paused'
-      : hasComposerPayload || !showVoiceControls
+      : hasComposerPayload || !effectiveShowVoiceControls
         ? 'send'
         : 'live';
   const finishingDictation = dictation.phase === 'finishing';
-  const waitForDictation = finishingDictation && (composerAction === 'send' || composerAction === 'live');
-  const composerActionLabel = waitForDictation ? 'Finishing transcription' : composerAction === 'stop'
+  const waitForDictation = (composerAction === 'live' && dictation.phase !== 'idle')
+    || (composerAction === 'send' && (finishingDictation || dictation.phase === 'starting'));
+  const composerActionLabel = waitForDictation
+    ? finishingDictation ? 'Finishing transcription' : 'Dictation in progress'
+    : composerAction === 'stop'
     ? isStopping ? 'Stopping agent' : 'Stop agent'
     : composerAction === 'network-paused'
       ? 'Waiting for network'
       : composerAction === 'live'
         ? hasBackgroundLiveSession ? 'Move Live to this chat' : 'Start Live Conversation'
-        : isAgentRunning ? 'Send follow-up' : 'Send message';
+        : dictation.phase === 'listening' ? 'Finish dictation and send'
+          : isAgentRunning ? 'Send follow-up' : 'Send message';
   const composerActionTooltip = composerAction === 'send' && !waitForDictation
     ? !hasComposerPayload ? 'Type a message to send'
       : hasErroredAttachments ? 'Remove failed attachment'
@@ -2152,7 +2250,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     const owner = activeChatId;
     const draft = latestInputValueRef.current;
     if (modeRequestsRef.current.has(`${owner || 'new_chat'}:plan`) || implementingPlan.current) return;
-    const command = chatMode ? null : draft.match(/^\/(plan|auto)(?:\s+([\s\S]*))?$/i);
+    const command = chatMode || isAgentBuilder ? null : draft.match(/^\/(plan|auto)(?:\s+([\s\S]*))?$/i);
     const message = command ? command[2] || '' : draft;
     if (command) {
       const planning = command[1].toLowerCase() === 'plan';
@@ -2160,7 +2258,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       replaceComposerDraft(message);
       if (!message.trim() && !attachments.length) return;
     }
-    if (!chatMode && !isAgentRunning && !attachments.length && taskTracker?.status === 'proposed' && taskTracker.planId && onImplementPlan
+    if (!chatMode && !isAgentBuilder && !isAgentRunning && !attachments.length && taskTracker?.status === 'proposed' && taskTracker.planId && onImplementPlan
       && command?.[1]?.toLowerCase() !== 'plan' && /^(?:please\s+)?implement\s+(?:(?:the|this|that)\s+)?(?:proposed\s+|implementation\s+)?plan[.!]?$/i.test(message.trim())) {
       await implementPlan(message);
       return;
@@ -2171,11 +2269,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       notifyAgentFaceSend();
       handleSend();
     });
-  }, [activeChatId, chatMode, attachments.length, setPlanModeActive, replaceComposerDraft, taskTracker, onImplementPlan, implementPlan, isAgentRunning, handleSteer, withPreparedWorkspace, handleSend, ownsComposer]);
+  }, [activeChatId, chatMode, isAgentBuilder, attachments.length, setPlanModeActive, replaceComposerDraft, taskTracker, onImplementPlan, implementPlan, isAgentRunning, handleSteer, withPreparedWorkspace, handleSend, ownsComposer]);
 
   useEffect(() => {
-    if (finishingDictation || isLiveActive || isStopping || managedWorkspace.busy || queuedSendRef.current !== activeComposerChatKey || hasPreparingAttachments || hasErroredAttachments) return;
-    if (!latestInputValueRef.current.trim() && attachments.length === 0) {
+    if (dictation.phase !== 'idle' || isLiveActive || isStopping || (!isAgentBuilder && managedWorkspace.busy) || queuedSendRef.current !== activeComposerChatKey || hasPreparingAttachments || hasErroredAttachments) return;
+    if (!latestInputValueRef.current.trim() && attachments.length === 0 && reviewComments.length === 0 && citations.length === 0) {
       queuedSendRef.current = null;
       return;
     }
@@ -2192,17 +2290,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
       return;
     }
     void dispatchPrompt();
-  }, [finishingDictation, isLiveActive, isStopping, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isNetworkPaused, isAgentRunning, dispatchPrompt, showComposerNotice]);
+  }, [dictation.phase, isLiveActive, isStopping, isAgentBuilder, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, reviewComments.length, citations.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isNetworkPaused, isAgentRunning, dispatchPrompt, showComposerNotice]);
 
-  const submitPrompt = useCallback(() => {
+  const submitDraft = useCallback(() => {
     if (finishingDictation) return;
     if (modeRequestsRef.current.has(`${activeComposerChatKey}:plan`) || implementingPlan.current) return;
     if (isStopping && !isLiveActive) return;
-    if (managedWorkspace.busy) {
+    if (!isAgentBuilder && managedWorkspace.busy) {
       showComposerNotice('Preparing workspace', 'Your workspace is still being created. Send your message once it is ready.');
       return;
     }
-    const hasCurrentPayload = Boolean(latestInputValueRef.current.trim()) || attachments.length > 0;
+    const hasCurrentPayload = Boolean(latestInputValueRef.current.trim()) || attachments.length > 0 || reviewComments.length > 0 || citations.length > 0;
     if (isNetworkPaused) {
       onNetworkPausedAction();
       return;
@@ -2248,8 +2346,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     // when Enter is pressed while the UI is transitioning between states.
     if (!hasCurrentPayload) return;
     void dispatchPrompt();
-  }, [finishingDictation, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
+  }, [finishingDictation, isAgentBuilder, managedWorkspace.busy, activeComposerChatKey, activeConfiguredChatModel, attachments.length, reviewComments.length, citations.length, getAttachmentCompatibilityIssue, hasErroredAttachments, hasPreparingAttachments, isLiveActive, isNetworkPaused, isAgentRunning, isStopping, onLiveSendText, onNetworkPausedAction, dispatchPrompt, setInputValue, showComposerNotice]);
 
+  const submitPrompt = useDictationSubmit(dictation, submitDraft);
   const slashMenuVisible = slashStart !== null && !slashPanel && liveState === 'idle';
   const isSlashCommandDisabled = useCallback((command: SlashCommand) => {
     if (command.action === 'compact') return compacting || !onCompact;
@@ -2272,11 +2371,63 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     else if (rowBottom > list.scrollTop + list.clientHeight - padding) list.scrollTop = rowBottom - list.clientHeight + padding;
   }, [activeSlashCommand, slashMenuVisible]);
 
+  const stashCurrentDraft = useCallback(() => {
+    if (isLiveActive || finishingDictation) return;
+    const draft = {
+      prompt: latestInputValueRef.current,
+      citations,
+      reviewComments,
+    };
+    if (!hasStashableDraft(draft)) {
+      if (stashEntries.length > 0) setStashMenuOpen((value) => !value);
+      return;
+    }
+    const result = addStashEntry(draft);
+    if (!result.ok) {
+      showStashStatus(result.error || 'Could not stash draft.', true);
+      return;
+    }
+    replaceComposerDraft('');
+    clearCitations(projectPickerOwner);
+    clearReviewComments(projectPickerOwner);
+    setStashPulseKey((key) => key + 1);
+    showStashStatus(attachments.length > 0 ? 'Stashed (attachments kept)' : 'Draft stashed');
+  }, [attachments.length, citations, finishingDictation, isLiveActive, projectPickerOwner, replaceComposerDraft, reviewComments, showStashStatus, stashEntries.length]);
+
+  const restoreStashItem = useCallback((entryId: string) => {
+    const result = popStashEntryWithSwap(entryId, {
+      prompt: latestInputValueRef.current,
+      citations,
+      reviewComments,
+    });
+    if (!result.ok || !result.restored) {
+      showStashStatus(result.error || 'Could not restore draft.', true);
+      return;
+    }
+    clearCitations(projectPickerOwner);
+    clearReviewComments(projectPickerOwner);
+    restoreCitations(projectPickerOwner, result.restored.citations);
+    restoreReviewComments(projectPickerOwner, result.restored.reviewComments);
+    replaceComposerDraft(result.restored.prompt);
+    setStashMenuOpen(false);
+    if (result.swapped) setStashPulseKey((key) => key + 1);
+    showStashStatus(result.swapped ? 'Restored (previous draft stashed)' : 'Draft restored');
+    window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+  }, [citations, projectPickerOwner, replaceComposerDraft, reviewComments, showStashStatus, textareaRef]);
+
   const handleTextareaKeyDown = useCallback((event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter also finalizes IME composition. Do not submit while an input method
     // is still composing a character (keyCode 229 covers missing native
     // composition flags).
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
+      if (!isLiveActive) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) stashCurrentDraft();
+      }
+      return;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const { key, shiftKey } = event;
 
@@ -2303,11 +2454,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
     if (key === 'Enter' && !shiftKey && readPromptEnterBehavior() === 'send') {
       event.preventDefault();
-      if (!event.repeat && (event.currentTarget.value.trim() || (!isLiveActive && attachments.length > 0))) submitPrompt();
+      if (!event.repeat && (event.currentTarget.value.trim() || (!isLiveActive && (attachments.length > 0 || reviewComments.length > 0 || citations.length > 0)))) submitPrompt();
       return;
     }
     if (key === 'Enter' || (key === 'ArrowDown' && !shiftKey)) insertComposerLineBreak(event);
-  }, [activeSlashCommand, attachments.length, availableSlashCommands, isLiveActive, selectSlashCommand, selectableSlashCommands, slashMenuVisible, submitPrompt]);
+  }, [activeSlashCommand, attachments.length, reviewComments.length, citations.length, availableSlashCommands, isLiveActive, selectSlashCommand, selectableSlashCommands, slashMenuVisible, stashCurrentDraft, submitPrompt]);
 
   const liveAnimateState: any = { boxShadow: 'none' };
   const liveTransition: any = { duration: 0.2, ease: "easeOut" };
@@ -2316,8 +2467,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // New chats can already have a reserved/persisted ID while still showing
   // the centered empty composer. Anchor direction follows layout, not ID.
   const isNewChatHome = isEmptyHome;
-  const showWorkspaceRail = isNewChatHome || runLocation !== 'local' || openStatusMenu === 'project';
-  const resolvedComposerPlaceholder = composerPlaceholder || (isLiveActive ? "Type..." : isThinking ? "Send a message while EterX works" : planModeActive && !chatMode ? "What would you like to plan?" : isNewChatHome ? "What should EterX work on?" : "Message EterX");
+  const showWorkspaceRail = !isAgentBuilder && (isNewChatHome || runLocation !== 'local' || openStatusMenu === 'project');
+  const resolvedComposerPlaceholder = dictation.phase === 'listening' ? 'Listening…'
+    : finishingDictation ? 'Transcribing…'
+      : composerPlaceholder || (isLiveActive ? "Type..." : isThinking ? "Send a message while EterX works" : planModeActive && !chatMode ? "What would you like to plan?" : isNewChatHome ? "What should EterX work on?" : "Message EterX");
   const toggleStatusMenu = useCallback((event: React.MouseEvent, menu: Exclude<StatusRailMenu, null>) => {
     event.stopPropagation();
     setOpenPillDrop(null);
@@ -2534,7 +2687,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     };
   }, [activeAgentDisplay.label, composerPermissions.defaultToFullAccess, hasContextUsage, isCompressed,
     isLiveActive, modelDisplayLabel, modelFastEnabled, selectedThinkingLevel?.label,
-    showAgentSelector, showComposerControls, showComposerPermissions, showVoiceControls]);
+    showAgentSelector, showComposerControls, showComposerPermissions, effectiveShowVoiceControls]);
 
   // The composer is an absolute overlay. Keep the feed's bottom inset equal
   // to the complete dock height, including the queued-follow-up rail, so the
@@ -2627,21 +2780,25 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [getEffectiveThinkingLevel, onFastModeChange, onThinkingLevelChange, modelSelectionScope, onModeChange, storedModelSettings.modelOverrides, onModelSelectionChange]);
   const controlPopoutVerticalClass = 'bottom-[calc(100%+8px)]';
   const pillPopoutVerticalClass = isEmptyHome ? 'bottom-full mb-2' : 'bottom-[calc(100%+72px)] mb-0';
-  const contextUsageBreakdown = (contextUsage?.breakdownSource === 'serialized_payload' || contextUsage?.breakdown) && contextUsage?.breakdown
-    ? normalizeContextUsageBreakdown(contextUsage.breakdown, contextUsage.usedTokens)
-    : null;
-  const contextUsageRows = contextUsageBreakdown
-    ? CONTEXT_USAGE_CATEGORIES
-        .filter(({ key }) => (key !== 'providerOverhead' && key !== 'instructions') || contextUsageBreakdown[key] > 0)
-        .map(category => ({
-          ...category,
-          label: category.key === 'skills'
-            ? 'Loaded skills'
-            : category.key === 'subagentDefinitions' ? 'Subagent definitions' : category.label,
-          tokens: contextUsageBreakdown[category.key],
-        }))
-    : [];
-  const instructionSegment = contextUsageRows.find(row => row.key === 'instructions');
+  const contextUsageBreakdown = useMemo(() => (
+    (contextUsage?.breakdownSource === 'serialized_payload' || contextUsage?.breakdown) && contextUsage?.breakdown
+      ? normalizeContextUsageBreakdown(contextUsage.breakdown, contextUsage.usedTokens)
+      : null
+  ), [contextUsage?.breakdownSource, contextUsage?.breakdown, contextUsage?.usedTokens]);
+  const contextUsageRows = useMemo(() => (
+    contextUsageBreakdown
+      ? CONTEXT_USAGE_CATEGORIES
+          .filter(({ key }) => (key !== 'providerOverhead' && key !== 'instructions') || contextUsageBreakdown[key] > 0)
+          .map(category => ({
+            ...category,
+            label: category.key === 'skills'
+              ? 'Loaded skills'
+              : category.key === 'subagentDefinitions' ? 'Subagent definitions' : category.label,
+            tokens: contextUsageBreakdown[category.key],
+          }))
+      : []
+  ), [contextUsageBreakdown]);
+  const instructionSegment = useMemo(() => contextUsageRows.find(row => row.key === 'instructions'), [contextUsageRows]);
   const dockPositionClass = isEmptyHome
     ? 'top-[45%] -translate-y-1/2'
     : `eterx-chat-input-dock-active top-auto bottom-0 ${isCompressed ? 'pb-4 pt-8' : 'pb-5 pt-10'}`;
@@ -2665,11 +2822,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1, pointerEvents: 'auto' }}
             exit={{ opacity: 0, pointerEvents: 'none' }}
-            transition={{ duration: reduceMotion ? 0 : 0.15 }}
+            transition={{ duration: reduceMotion ? 0 : 0.12 }}
             style={{ top: 'calc(var(--eterx-composer-top-padding, 0px) - 36px)' }}
             className="eterx-composer-scroll-latest absolute z-[70] flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-[#18181b]/55 text-white/85 shadow-[0_8px_24px_rgba(0,0,0,0.34)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow] hover:bg-[#26262a]/72 hover:text-white cursor-pointer"
           >
-            <ChevronDown className="h-4 w-4" />
+            <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
           </motion.button>
         )}</AnimatePresence>
 
@@ -2742,7 +2899,41 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
       )}
 
-      {!isEmptyHome && queuedFollowUps.length > 0 && (
+      {!isEmptyHome && (executionPhase === 'steering' || executionPhase === 'waiting_input' || executionPhase === 'waiting_background' || executionPhase === 'stopping' || executionPhase === 'settling' || pendingSteerCount > 0) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none mb-1.5 flex w-full max-w-full items-center justify-start px-1"
+          style={{ width: 'var(--eterx-composer-actual-width, var(--eterx-composer-max, 680px))' }}
+        >
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-white/70 backdrop-blur-sm">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                executionPhase === 'stopping'
+                  ? 'bg-rose-400'
+                  : executionPhase === 'waiting_input'
+                    ? 'bg-amber-300'
+                    : 'bg-emerald-300 animate-pulse'
+              }`}
+            />
+            <span>
+              {executionPhase === 'stopping'
+                ? 'Stopping…'
+                : executionPhase === 'settling'
+                  ? 'Finishing up…'
+                  : executionPhase === 'waiting_input'
+                    ? (waitingReason || 'Waiting for your answer…')
+                    : executionPhase === 'steering' || pendingSteerCount > 0
+                      ? (pendingSteerCount > 1 ? `Steering live (${pendingSteerCount})…` : 'Steering live…')
+                      : activeBackgroundCount > 0
+                        ? `Waiting on ${activeBackgroundCount} background task${activeBackgroundCount === 1 ? '' : 's'}…`
+                        : 'Waiting on background work…'}
+            </span>
+          </span>
+        </div>
+      )}
+
+      {!isEmptyHome && (queuedFollowUps.length > 0 || queueHeld) && (
         <div
           role="region"
           aria-label="Queued follow-ups"
@@ -2750,26 +2941,160 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           style={{ width: 'var(--eterx-composer-actual-width, var(--eterx-composer-max, 680px))' }}
         >
           <div className="w-full">
-            <div className="flex max-h-[180px] flex-col items-end gap-2 overflow-y-auto overscroll-contain px-0.5 pb-0.5 eterx-scrollbar">
-              {queuedFollowUps.map(message => {
+            {(queueHeld || (onToggleQueueHold && queuedFollowUps.some(item => item.serverBacked))) && (
+              <div className="mb-1.5 flex items-center justify-end gap-2 px-1 text-[11px] text-white/55">
+                {queueHeld && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-2 py-0.5 text-amber-200/90">
+                    <Pause className="h-3 w-3" strokeWidth={2} />
+                    <span>{queueHeldReason || 'Queue paused'}</span>
+                  </span>
+                )}
+                {onToggleQueueHold && (
+                  <button
+                    type="button"
+                    onClick={() => { void onToggleQueueHold(!queueHeld); }}
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white/90 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/30"
+                    aria-label={queueHeld ? 'Resume queued follow-ups' : 'Pause queued follow-ups'}
+                  >
+                    {queueHeld ? <Play className="h-3 w-3" strokeWidth={2} /> : <Pause className="h-3 w-3" strokeWidth={2} />}
+                    <span>{queueHeld ? 'Resume queue' : 'Pause queue'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="flex max-h-[220px] flex-col items-end gap-2 overflow-y-auto overscroll-contain px-0.5 pb-0.5 eterx-scrollbar">
+              {queuedFollowUps.map((message, idx) => {
                 const attachmentCount = message.attachments?.length || message.attachmentCount || 0;
                 const fallbackLabel = `${ attachmentCount } attachment${ attachmentCount === 1 ? '' : 's' }`;
                 const queueActionKey = `${message.chatId || activeComposerChatKey}:${message.id}`;
                 const isSending = sendingQueuedFollowUpIds.has(queueActionKey);
                 const isPending = message.deliveryState === 'pending';
+                const isEditable = Boolean(onEditQueuedFollowUp && message.serverBacked && message.lane !== 'steering_handoff' && message.lane !== 'automatic' && !isPending);
+                const isEditing = editingQueuedId === message.id;
+                const prevItem = idx > 0 ? queuedFollowUps[idx - 1] : undefined;
+                const nextItem = idx < queuedFollowUps.length - 1 ? queuedFollowUps[idx + 1] : undefined;
+                const afterNextItem = idx < queuedFollowUps.length - 2 ? queuedFollowUps[idx + 2] : undefined;
+                const canMoveUp = Boolean(onReorderQueuedFollowUp && message.serverBacked && prevItem?.serverBacked && message.lane !== 'steering_handoff' && prevItem.lane !== 'steering_handoff' && message.lane !== 'automatic' && prevItem.lane !== 'automatic');
+                const canMoveDown = Boolean(onReorderQueuedFollowUp && message.serverBacked && nextItem?.serverBacked && message.lane !== 'steering_handoff' && nextItem.lane !== 'steering_handoff' && message.lane !== 'automatic' && nextItem.lane !== 'automatic');
                 const actionLabel = message.deliveryState === 'rejected' || message.deliveryState === 'uncertain'
                   ? 'Retry' : isThinking ? message.rendererOwned ? 'Send next' : 'Steer' : 'Send now';
+                const commitEdit = async () => {
+                  const trimmed = editingQueuedText.trim();
+                  if (!trimmed || !onEditQueuedFollowUp) return;
+                  if (!beginQueueAction(`${queueActionKey}:edit`)) return;
+                  try {
+                    const ok = await onEditQueuedFollowUp(message.id, trimmed, message.chatId);
+                    if (ok === false) showComposerNotice('Could not update queued message', 'The message may have already started.');
+                    else {
+                      setEditingQueuedId(null);
+                      setEditingQueuedText('');
+                    }
+                  } finally {
+                    finishQueueAction(`${queueActionKey}:edit`);
+                  }
+                };
                 return (
-                  <div key={message.id} data-composer-arrival={message.id === arrivingFollowUpId || undefined} className="group/pending flex max-w-[90%] min-w-0 shrink-0 items-center gap-2 rounded-[20px] bg-[#202020] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--foreground)]">
+                  <div key={message.id} data-composer-arrival={message.id === arrivingFollowUpId || undefined} className="group/pending flex max-w-[90%] min-w-0 shrink-0 items-center gap-1.5 rounded-[20px] bg-[#202020] px-3.5 py-2.5 text-[13px] leading-5 text-[var(--foreground)]">
                     <div className="min-w-0 flex-1">
-                      {message.text && <div className="whitespace-pre-wrap break-words">{message.text}</div>}
-                      {message.attachments?.length
-                        ? <QueuedMessageAttachments attachments={message.attachments} media={chatMedia} />
-                        : attachmentCount > 0 && <span className="text-xs text-[var(--muted-foreground)]">{fallbackLabel}</span>}
-                      {message.deliveryState && <div role="status" className="mt-1 text-[11px] text-[var(--muted-foreground)]">
-                        {isPending ? 'Queuing…' : message.deliveryState === 'uncertain' ? 'Waiting for confirmation…' : 'Not sent. Retry when ready.'}
-                      </div>}
+                      {isEditing ? (
+                        <div className="flex flex-col gap-1.5">
+                          <textarea
+                            value={editingQueuedText}
+                            onChange={e => setEditingQueuedText(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                void commitEdit();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setEditingQueuedId(null);
+                                setEditingQueuedText('');
+                              }
+                            }}
+                            rows={2}
+                            autoFocus
+                            className="w-full min-w-[200px] resize-none rounded-lg border border-white/15 bg-black/30 px-2 py-1 text-[13px] leading-5 text-[var(--foreground)] outline-hidden focus:border-white/30"
+                            aria-label="Edit queued message"
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => { setEditingQueuedId(null); setEditingQueuedText(''); }}
+                              className="rounded-full px-2 py-0.5 text-[11px] text-white/60 hover:bg-white/[0.08] hover:text-white/90"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!editingQueuedText.trim()}
+                              onClick={() => { void commitEdit(); }}
+                              className="rounded-full bg-white/12 px-2.5 py-0.5 text-[11px] text-white/90 hover:bg-white/20 disabled:opacity-40"
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          {message.text && <div className="whitespace-pre-wrap break-words">{message.text}</div>}
+                          {message.attachments?.length
+                            ? <QueuedMessageAttachments attachments={message.attachments} media={chatMedia} />
+                            : attachmentCount > 0 && <span className="text-xs text-[var(--muted-foreground)]">{fallbackLabel}</span>}
+                          {(message.deliveryState || message.steerWhenReadyRunId) && (
+                            <div role="status" className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+                              {message.steerWhenReadyRunId
+                                ? 'Parked — will steer as soon as this turn starts…'
+                                : isPending ? 'Queuing…' : message.deliveryState === 'uncertain' ? 'Waiting for confirmation…' : 'Not sent. Retry when ready.'}
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
+                    {!isEditing && (canMoveUp || canMoveDown) && (
+                      <div className="flex shrink-0 flex-col gap-0.5">
+                        <button
+                          type="button"
+                          disabled={!canMoveUp}
+                          onClick={async () => {
+                            if (!canMoveUp || !prevItem || !onReorderQueuedFollowUp) return;
+                            await onReorderQueuedFollowUp(message.id, prevItem.id, message.chatId);
+                          }}
+                          className="flex h-4 w-5 items-center justify-center rounded text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/85 disabled:opacity-25"
+                          aria-label="Move queued message up"
+                          title="Move up"
+                        >
+                          <ArrowUp className="h-3 w-3" strokeWidth={2} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canMoveDown}
+                          onClick={async () => {
+                            if (!canMoveDown || !onReorderQueuedFollowUp) return;
+                            await onReorderQueuedFollowUp(message.id, afterNextItem?.id ?? null, message.chatId);
+                          }}
+                          className="flex h-4 w-5 items-center justify-center rounded text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/85 disabled:opacity-25"
+                          aria-label="Move queued message down"
+                          title="Move down"
+                        >
+                          <ArrowDown className="h-3 w-3" strokeWidth={2} />
+                        </button>
+                      </div>
+                    )}
+                    {!isEditing && isEditable && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingQueuedId(message.id);
+                          setEditingQueuedText(message.text || '');
+                        }}
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/50 transition-colors hover:bg-white/[0.08] hover:text-white/85 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/30"
+                        aria-label="Edit queued follow-up"
+                        title="Edit"
+                      >
+                        <Pencil className="h-3.5 w-3.5" strokeWidth={2} />
+                      </button>
+                    )}
+                    {!isEditing && (
                     <button
                       type="button"
                       disabled={!onSendQueuedFollowUp || isSending || isPending}
@@ -2793,6 +3118,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       {isSending || isPending ? <span className="h-3 w-3 animate-spin rounded-full border-2 border-white/25 border-t-white/80" /> : <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2.05} />}
                       <span>{actionLabel}</span>
                     </button>
+                    )}
                     <button
                       type="button"
                       disabled={!onRemoveQueuedFollowUp}
@@ -2928,6 +3254,39 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   </div>
                 </div>
 
+                {contextUsage.cacheStatus && (
+                  <section className="mt-3" aria-label="Prompt cache">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h3 className="eterx-context-panel-title text-[11px] font-semibold">Prompt cache</h3>
+                      {contextUsage.providerMetrics && (
+                        <span className="eterx-context-panel-meta text-[10.5px]">
+                          {contextUsage.providerMetrics.scope === 'turn' ? 'Whole turn' : 'Latest request'}
+                        </span>
+                      )}
+                    </div>
+                    {contextUsage.providerMetrics?.cacheHitRatio != null && (
+                      <div className="eterx-context-panel-track mt-1.5 h-1.5 overflow-hidden rounded-full"
+                        role="meter" aria-label="Cached input" aria-valuemin={0} aria-valuemax={100}
+                        aria-valuenow={Number((100 * contextUsage.providerMetrics.cacheHitRatio).toFixed(2))}>
+                        <div className="h-full rounded-full bg-emerald-500" style={{ width: `${100 * contextUsage.providerMetrics.cacheHitRatio}%` }} />
+                      </div>
+                    )}
+                    <div className="eterx-context-panel-meta mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] leading-4 tabular-nums">
+                      {contextUsage.providerMetrics?.cachedInputTokens != null && <span>{contextUsage.providerMetrics.cachedInputTokens.toLocaleString()} cached</span>}
+                      {contextUsage.providerMetrics?.uncachedInputTokens != null && <span>{contextUsage.providerMetrics.uncachedInputTokens.toLocaleString()} uncached</span>}
+                      {!!contextUsage.providerMetrics?.unreportedInputTokens && <span>{contextUsage.providerMetrics.unreportedInputTokens.toLocaleString()} without cache detail</span>}
+                      {contextUsage.providerMetrics?.cacheWriteTokens != null && <span>{contextUsage.providerMetrics.cacheWriteTokens.toLocaleString()} written</span>}
+                      {contextUsage.cacheStatus.sessionReused != null && (
+                        <span title="Session reuse keeps the conversation available. The provider reports cached tokens separately.">
+                          {contextUsage.cacheStatus.sessionReused ? 'Continued provider session' : 'New provider session'}
+                        </span>
+                      )}
+                      {contextUsage.providerMetrics?.cacheHitRatio == null && contextUsage.providerMetrics?.cachedInputTokens == null
+                        && !contextUsage.providerMetrics?.cacheWriteTokens && <span>{contextUsage.cacheStatus.detail}</span>}
+                    </div>
+                  </section>
+                )}
+
                 {contextUsageRows.length > 0 && (
                   <>
                     <h3 className="eterx-context-panel-title mt-3 text-[11px] font-semibold">Request composition</h3>
@@ -2979,7 +3338,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           })()}
         </AnimatePresence>
 
-        {slashPanel === 'agents' && (
+        {!isAgentBuilder && slashPanel === 'agents' && (
           <div
             className="eterx-composer-popout absolute bottom-[calc(100%+12px)] left-1/2 z-40 w-[min(320px,calc(100vw-64px))] select-none overflow-hidden rounded-[20px] border border-white/[0.10] bg-[#1C1C1C] p-1.5 text-[#F2F0EC] shadow-none"
             style={{ transform: `translate(calc(-50% + ${ slashPanelOffset.x }px), ${ slashPanelOffset.y }px)` }}
@@ -3083,7 +3442,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </div>
         )}
 
-        {(slashPanel === 'usage' || slashPanel === 'workspace') && (
+        {(slashPanel === 'usage' || (!isAgentBuilder && slashPanel === 'workspace')) && (
           <div className={`eterx-context-usage-panel absolute bottom-[calc(100%+8px)] left-1/2 z-[85] -translate-x-1/2 w-[calc(100%-32px)] ${isCompressed ? 'max-w-[488px]' : 'max-w-[752px]'} overflow-y-auto rounded-[20px] border p-4`} role="dialog" aria-label={slashPanel === 'usage' ? 'Chat usage' : 'Workspace'} onKeyDown={event => { if (event.key === 'Escape') closeSlashPanel(); }}>
             <div className="mb-4 flex items-center justify-between">
               <h2 className="eterx-context-panel-title text-sm font-semibold">{slashPanel === 'usage' ? 'Chat usage' : 'Workspace'}</h2>
@@ -3097,16 +3456,18 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   ['Total input tokens', chatUsage?.inputMeasured ? chatUsage.input.toLocaleString() : 'Not reported'],
                   ['Total output tokens', chatUsage?.outputMeasured ? chatUsage.output.toLocaleString() : 'Not reported'],
                   ['Cache hit rate', chatUsage?.cacheHitRate == null ? 'Not reported' : `${(chatUsage.cacheHitRate * 100).toFixed(1)}%`],
-                  ['Latest request cache hit', chatUsage?.latestCacheHitRate == null ? 'Not reported' : `${(chatUsage.latestCacheHitRate * 100).toFixed(1)}%`],
-                  ['Latest request agent', chatUsage?.latestCacheOwner || 'Not reported'],
-                  ['Latest request model', chatUsage?.latestCacheModel || 'Not reported'],
+                  ['Cached input tokens', chatUsage?.cacheMeasuredRequests ? chatUsage.cached.toLocaleString() : 'Not reported'],
+                  ['Cache write tokens', chatUsage?.cacheWriteReports ? chatUsage.cacheWrites.toLocaleString() : 'Not reported'],
+                  [chatUsage?.latestCacheScope === 'turn' ? 'Latest turn cache hit' : 'Latest request cache hit', chatUsage?.latestCacheHitRate == null ? 'Not reported' : `${(chatUsage.latestCacheHitRate * 100).toFixed(1)}%`],
+                  ['Latest agent', chatUsage?.latestCacheOwner || 'Not reported'],
+                  ['Latest model', chatUsage?.latestCacheModel || 'Not reported'],
                   ['Cache reporting coverage', chatUsage?.cacheReportingCoverage == null ? 'Not reported' : `${(chatUsage.cacheReportingCoverage * 100).toFixed(1)}% of input tokens`],
                   ['Current context (active agent)', contextUsage && contextUsage.contextWindow > 0
                     ? `${contextUsage.usedTokens.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()} tokens` : 'Not measured yet'],
                 ].map(([label, value]) => <div key={label} className="flex items-center justify-between gap-4"><dt className="opacity-65">{label}</dt><dd className="text-right font-medium tabular-nums">{value}</dd></div>)}
               </dl>
               {chatUsage?.latestCacheExplanation && <p className="mt-3 text-xs leading-relaxed opacity-75">{chatUsage.latestCacheExplanation}</p>}
-              <p className="mt-3 text-[11px] leading-relaxed opacity-60">Cache hit rate is cached input tokens divided by input tokens on requests with provider cache reporting. Chat totals include worker requests; a selected worker shows its own usage. Cold and post-compaction requests remain included. Cache writes and output tokens do not count as hits; missing reports are excluded. Current context belongs to the active agent.</p>
+              <p className="mt-3 text-[11px] leading-relaxed opacity-60">The hit rate uses only input tokens with provider cache counts. It includes cold starts and requests after compaction. Cache writes are part of uncached input. A subscription turn can include several model calls. Chat totals include workers, and the context gauge follows the active agent.</p>
             </> : <>
               <div className="flex items-center gap-3 rounded-xl bg-white/[0.04] p-3">
                 <Folder className="h-5 w-5 shrink-0 opacity-65" />
@@ -3213,11 +3574,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
               </div>
 
               <div className="flex items-center gap-2.5">
-                <div className="flex items-center gap-[3px] h-[18px]">
-                  {Array.from({ length: 4 }).map((_, i) => (
-                    <div key={i} className="w-[3px] rounded-full bg-white transition-all duration-100 ease-out" style={{ height: `${Math.max(8, Math.min(18, 8 + (liveMicVolume / 100) * 10))}px` }} />
-                  ))}
-                </div>
+                <LiveVolumeBars compact store={liveVolumeStore} mic={liveMicVolume} />
                 {liveActiveTool && <Shimmer className="text-[11.5px] font-medium text-[#C8C1B8]">{(liveActiveTool ?? '').replace(/_/g, ' ')}...</Shimmer>}
               </div>
 
@@ -3259,7 +3616,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 aria-label="Send live message"
                 className={`eterx-live-message-send-button w-[34px] h-[34px] mb-0.5 shrink-0 flex items-center justify-center rounded-full transition-all duration-200 ${
                   liveState !== 'connecting' && hasPromptText
-                    ? 'bg-[#F2EFEA] text-black hover:bg-white shadow-none active:scale-95 cursor-pointer'
+                    ? 'bg-[var(--composer-send-surface)] text-[var(--composer-send-ink)] hover:bg-[var(--composer-send-hover)] shadow-none active:scale-95 cursor-pointer'
                     : 'bg-[#2D2D2D] text-[#8C8984] hover:bg-[#333333] hover:text-white cursor-pointer opacity-70'
                 }`}
               >
@@ -3314,50 +3671,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     animate={{ x: liveActiveTool ? -20 : 0 }}
                     transition={{ type: 'spring', bounce: 0.15, duration: 0.6 }}
                   >
-                    {/* Centered Frequency Bar Visualizer — Lag Free & Modern */}
-                    <div className="flex items-center justify-center gap-[4px] h-[36px]">
-                      {Array.from({ length: 4 }).map((_, i) => {
-                        const isSpeaking = liveState === 'speaking';
-                        const isConnecting = liveState === 'connecting';
-                        const isListening = liveState === 'listening';
-
-                        let h = 14;
-                        let baseVol = 0;
-
-                        if (isSpeaking) {
-                          if (Array.isArray(liveModelVolume)) {
-                            baseVol = (liveModelVolume[i] / 100) * 24;
-                            h = 14 + baseVol;
-                          } else {
-                            const multiplier = [0.6, 1.0, 0.85, 0.5][i];
-                            baseVol = ((liveModelVolume as number) / 100) * 22;
-                            h = 14 + (baseVol * multiplier);
-                          }
-                        } else if (isListening) {
-                          const multiplier = [0.6, 1.0, 0.9, 0.7][i];
-                          baseVol = (liveMicVolume / 100) * 22;
-                          h = 14 + (baseVol * multiplier);
-                        }
-
-                        const targetHeight = Math.max(14, Math.min(36, h));
-
-                        return (
-                          <div
-                            key={i}
-                            className={`w-[14px] rounded-full bg-white transition-all duration-100 ease-out ${
-                              isConnecting ? 'animate-pulse' : ''
-                            }`}
-                            style={{
-                              height: `${targetHeight}px`,
-                              opacity: isConnecting ? 0.75 : 1,
-                              transform: `scaleY(${isConnecting ? 1 + (i % 2) * 0.2 : 1})`,
-                            }}
-                          />
-                        );
-                      })}
-                    </div>
-
-                    {/* Removed center tool indicator to keep bars perfectly centered */}
+                    <LiveVolumeBars store={liveVolumeStore} state={liveState} mic={liveMicVolume} model={liveModelVolume} />
                   </motion.div>
 
                   {/* Absolute positioned End Button and Status Text on the right */}
@@ -3412,7 +3726,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </motion.div>
               ) : (
                 <div className="eterx-composer-textarea-wrap relative w-full">
-                  <AnimatePresence>{!chatMode && (planModeActive || swarmModeActive) && (
+                  <AnimatePresence>{!chatMode && !isAgentBuilder && (planModeActive || swarmModeActive) && (
                     <ComposerFade collapse>
                     <div className="eterx-composer-mode-row" role="group" aria-label="Active modes">
                       {([{ kind: 'plan', active: planModeActive, label: 'Plan', tooltip: 'Explore and propose changes', Icon: Lightbulb, toggle: setPlanModeActive },
@@ -3681,8 +3995,132 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     </ComposerScrollArea>
                     </ComposerFade>
                   )}</AnimatePresence>
+                  {!isLiveActive && (reviewComments.length > 0 || citations.length > 0 || hasPromptText || stashEntries.length > 0 || Boolean(stashStatus)) && (
+                    <div className="eterx-composer-context-bar relative">
+                    {(reviewComments.length > 0 || citations.length > 0) && (
+                    <div className="eterx-composer-review-chips eterx-scrollbar" role="list" aria-label="Queued context">
+                      {citations.map(citation => {
+                        const preview = citation.text.replace(/\s+/g, ' ').trim();
+                        return (
+                          <div key={citation.id} role="listitem" className="eterx-composer-quote-chip" title={citation.text}>
+                            <button
+                              type="button"
+                              className="eterx-composer-quote-chip-main"
+                              aria-label="Jump to quoted passage in chat"
+                              onClick={() => {
+                                window.dispatchEvent(new CustomEvent('eterx-jump-citation', {
+                                  detail: { owner: projectPickerOwner, quote: citation },
+                                }));
+                              }}
+                            >
+                              <Quote size={11} strokeWidth={2.2} className="shrink-0 opacity-75" aria-hidden="true" />
+                              <span className="eterx-composer-review-chip-preview">{preview}</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Remove quoted passage"
+                              onClick={() => removeCitation(projectPickerOwner, citation.id)}
+                            >
+                              <X size={11} strokeWidth={2.5} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {reviewComments.map(comment => {
+                        const fileName = comment.filePath.replace(/\\/g, '/').split('/').pop() || comment.filePath;
+                        return (
+                          <div key={comment.id} role="listitem" className="eterx-composer-review-chip" title={`${comment.filePath} (${comment.rangeLabel})\n${comment.text}`}>
+                            <button
+                              type="button"
+                              aria-label={`Open ${fileName} in Review`}
+                              onClick={() => openWorkspaceReview(projectPickerOwner, { selected: comment.filePath, hideViewed: false })}
+                            >
+                              <span className="eterx-composer-review-chip-file">{fileName}</span>
+                              <span className="eterx-composer-review-chip-range">:{comment.rangeLabel}</span>
+                              <span className="eterx-composer-review-chip-preview">{comment.text}</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Remove comment on ${fileName}`}
+                              onClick={() => removeReviewComment(projectPickerOwner, comment.id)}
+                            >
+                              <X size={11} strokeWidth={2.5} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {reviewComments.length + citations.length > 1 && (
+                        <button
+                          type="button"
+                          className="eterx-diff-comment-cancel shrink-0"
+                          onClick={() => {
+                            clearReviewComments(projectPickerOwner);
+                            clearCitations(projectPickerOwner);
+                          }}
+                        >
+                          Clear all
+                        </button>
+                      )}
+                    </div>
+                    )}
+                    <div className="eterx-stash-controls">
+                      {stashStatus && (
+                        <span
+                          role="status"
+                          aria-live="polite"
+                          className={`eterx-stash-status ${stashStatus.error ? 'is-error' : ''}`}
+                        >
+                          {stashStatus.text}
+                        </span>
+                      )}
+                      {(hasPromptText || citations.length > 0 || reviewComments.length > 0) && (
+                        <button
+                          type="button"
+                          className="eterx-stash-action"
+                          title="Stash draft (Ctrl+Shift+S)"
+                          aria-label="Stash current draft"
+                          onClick={stashCurrentDraft}
+                        >
+                          <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
+                          <span>Stash</span>
+                        </button>
+                      )}
+                      {stashEntries.length > 0 && (
+                        <button
+                          key={stashPulseKey}
+                          ref={stashButtonRef}
+                          type="button"
+                          className={`eterx-stash-badge ${stashPulseKey > 0 ? 'is-pulsing' : ''}`}
+                          aria-expanded={stashMenuOpen}
+                          aria-haspopup="dialog"
+                          aria-label={`Stashed drafts (${stashEntries.length})`}
+                          onClick={() => setStashMenuOpen((value) => !value)}
+                        >
+                          <Archive className="h-3 w-3" aria-hidden="true" />
+                          <span>{stashEntries.length}</span>
+                        </button>
+                      )}
+                    </div>
+                    <ComposerStashMenu
+                      open={stashMenuOpen}
+                      entries={stashEntries}
+                      hasCurrentDraft={hasPromptText || citations.length > 0 || reviewComments.length > 0}
+                      anchorRef={stashButtonRef}
+                      onRestore={restoreStashItem}
+                      onDelete={(entryId) => {
+                        if (!removeStashEntry(entryId)) showStashStatus('Could not delete draft.', true);
+                      }}
+                      onClearAll={() => {
+                        if (!clearPromptStash()) showStashStatus('Could not clear stash.', true);
+                        else setStashMenuOpen(false);
+                      }}
+                      onClose={() => setStashMenuOpen(false)}
+                    />
+                    </div>
+                  )}
                   <ComposerTextarea
                     ref={textareaRef}
+                    presentDictation={dictation.presentDraft}
                     ownerKey={activeComposerChatKey}
                     revision={composerDraftRevision}
                     value={inputValue}
@@ -3734,7 +4172,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       setOpenPillDrop(null);
                       setShowPinMenu(prev => !prev);
                     }}
-                    className={`${ inputControlButton } ${ showPinMenu || pinnedItems.length > 0 ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
+                    className={inputControlButton}
                     aria-label="Pin folder or files"
                     aria-haspopup="menu"
                     aria-expanded={showPinMenu}
@@ -3751,9 +4189,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 <AnimatePresence>{showPinMenu && (
                   <AdaptiveMenu fade preferredSide="top"
                     style={{ transform: 'translateX(-50%)' }}
-                    className={`eterx-composer-popout eterx-pin-popout absolute ${ controlPopoutVerticalClass } left-1/2 z-[120] flex w-[148px] origin-bottom flex-col rounded-[14px] border border-white/[0.105] bg-[#1A1A1A]/95 backdrop-blur-2xl p-[4px] shadow-none`}
+                    className={`eterx-composer-popout eterx-pin-popout eterx-frosted-overlay absolute ${ controlPopoutVerticalClass } left-1/2 z-[120] flex w-[148px] origin-bottom flex-col rounded-[12px] p-[4px]`}
                   >
-                    <span className="eterx-composer-popout-caret pointer-events-none absolute -bottom-[4px] left-1/2 z-0 h-[9px] w-[9px] -translate-x-1/2 rotate-45 border-b border-r border-white/[0.105] bg-[#1A1A1A]/95" />
+                    <span className="eterx-composer-popout-caret pointer-events-none absolute -bottom-[4px] left-1/2 z-0 h-[9px] w-[9px] -translate-x-1/2 rotate-45 border-b border-r border-white/[0.065] bg-[#111111]" />
                     <button type="button" onClick={handlePinFolder} className="group/menu relative z-10 flex h-[38px] w-full items-center gap-[8px] rounded-[10px] px-[8px] text-left text-white transition-all duration-150 hover:bg-white/[0.095] hover:shadow-none focus-visible:bg-white/[0.095] focus-visible:outline-hidden active:scale-[0.99]">
                       <span className="flex h-[23px] w-[23px] shrink-0 items-center justify-center text-white transition-colors">
                         <PinFolderIcon className="h-[22px] w-[22px]" />
@@ -3864,7 +4302,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={`Agent: ${activeAgentDisplay.label}`}
                     title={executionContextLocked ? `${activeAgentDisplay.label} is the active worker for this tab` : isThinking ? 'Changes apply to the next turn; the active run keeps its agent.' : activeAgentDisplay.description}
                     data-open={showAgentMenu ? 'true' : undefined}
-                    className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2.5 pr-1' : 'max-w-[232px] pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' } ${ showAgentMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
+                    className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2.5 pr-1' : 'max-w-[232px] pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                         <Brain
@@ -3891,7 +4329,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       role="dialog"
                        aria-label="Chat and agent selection"
                     >
-                      <div data-menu-scroll-region className="eterx-agent-menu-scroll eterx-composer-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                      <div
+                        data-menu-scroll-region
+                        className="eterx-agent-menu-scroll eterx-composer-scroll-fade min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                        onScroll={() => { if (agentToolsMenu) setAgentToolsMenu(null); }}
+                      >
                       {codingDetails ? <CodingModeDetails modeId={codingDetails} onBack={closeCodingDetails} /> : <>
                       {/* Header */}
                       <div className="eterx-menu-heading px-2.5 pt-1 pb-1.5">
@@ -3901,7 +4343,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       {/* Chat (direct conversation path) */}
                       <button
                         type="button"
+                        data-agent-tools-trigger="chat"
+                        data-agent-tools-open={agentToolsMenu?.agent === 'chat' ? 'true' : undefined}
+                        onContextMenu={event => openAgentToolsMenu(event, 'chat')}
                         onClick={() => {
+                          setAgentToolsMenu(null);
                           onAgentChange?.(null, 'Chat', true);
                           setShowAgentMenu(false);
                         }}
@@ -3918,7 +4364,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       {/* General (default) */}
                       <button
                         type="button"
+                        data-agent-tools-trigger="general"
+                        data-agent-tools-open={agentToolsMenu?.agent === 'general' ? 'true' : undefined}
+                        onContextMenu={event => openAgentToolsMenu(event, 'general')}
                         onClick={() => {
+                          setAgentToolsMenu(null);
                           onAgentChange?.(null, 'General', false);
                           setShowAgentMenu(false);
                         }}
@@ -3934,8 +4384,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                       {CODING_MODES.map(mode => {
                         const selected = !chatMode && getCodingMode(selectedAgent)?.id === mode.id;
-                        return <div key={mode.id} data-selected={selected} className={`eterx-coding-menu-row eterx-agent-option flex items-center rounded-[11px] ${selected ? 'bg-white/[0.08]' : ''}`}>
-                          <button type="button" onClick={() => {
+                        return <div
+                          key={mode.id}
+                          data-selected={selected}
+                          data-agent-tools-open={agentToolsMenu?.agent === mode.id ? 'true' : undefined}
+                          onContextMenu={event => openAgentToolsMenu(event, mode.id)}
+                          className={`eterx-coding-menu-row eterx-agent-option flex items-center rounded-[11px] ${selected ? 'bg-white/[0.08]' : ''}`}
+                        >
+                          <button type="button" data-agent-tools-trigger={mode.id} onClick={() => {
+                            setAgentToolsMenu(null);
                             onAgentChange?.(mode.id, mode.label, false);
                             setShowAgentMenu(false);
                           }} aria-pressed={selected}
@@ -3944,7 +4401,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                             {selected && <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.05} aria-hidden="true" />}
                           </button>
                           <button type="button" aria-label={`View ${mode.label} tools`} aria-haspopup="dialog" data-coding-info={mode.id}
-                            onClick={() => setCodingDetails(mode.id)}
+                            onClick={() => {
+                              setAgentToolsMenu(null);
+                              setCodingDetails(mode.id);
+                            }}
                             className="mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg opacity-60 hover:bg-white/[0.055] hover:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]">
                             <Info className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
                           </button>
@@ -3991,6 +4451,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                               <button
                                 key={agent.agentId}
                                 type="button"
+                                data-agent-tools-trigger={'custom-' + agent.agentId}
+                                data-agent-tools-open={agentToolsMenu?.customId === agent.agentId ? 'true' : undefined}
+                                onContextMenu={agent.kind === 'flow' ? undefined : event => openAgentToolsMenu(event, 'custom', agent)}
                                 onClick={() => {
                                   onAgentChange?.(agent.agentId, agent.name, false);
                                   setShowAgentMenu(false);
@@ -4033,6 +4496,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     </AdaptiveMenu>
                   )}
                   </AnimatePresence>
+                  <AnimatePresence>
+                    {showAgentMenu && !executionContextLocked && agentToolsMenu && (
+                      <AgentToolsContextMenu
+                        key={agentToolsMenu.customId ? 'custom-' + agentToolsMenu.customId : 'agent-tools-menu'}
+                        anchor={agentToolsMenu}
+                        menuRef={agentToolsMenuRef}
+                        onClose={closeAgentToolsMenu}
+                      />
+                    )}
+                  </AnimatePresence>
                 </div>
               )}
 
@@ -4045,18 +4518,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 <button
                   type="button"
                   disabled={isModelLocked}
-                  onClick={() => {
-                    if (!showModelMenu) {
-                      setModelCatalogLoading(modelOptions.length === 0);
-                    }
-                    setShowModelMenu(open => !open);
-                  }}
+                  onClick={() => setShowModelMenu(open => !open)}
                   data-open={showModelMenu ? 'true' : undefined}
                   aria-expanded={showModelMenu}
                   aria-haspopup="dialog"
                   aria-controls={showModelMenu ? modelPickerDialogId : undefined}
                   aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
-                  className={`eterx-model-button inline-flex h-[34px] w-fit max-w-full min-w-0 items-center justify-start gap-1 rounded-full border border-transparent bg-[#2D2D2D] px-2 text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${ showModelMenu ? '!bg-[#333333] !border-transparent !text-white' : '' }`}
+                  className="eterx-model-button inline-flex h-[34px] w-fit max-w-full min-w-0 items-center justify-start gap-1 rounded-full border border-transparent bg-[#2D2D2D] px-2 text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   <span ref={modelButtonContentRef} className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
                     onWheel={event => {
@@ -4100,7 +4568,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       anchorRef={modelSelectorRef}
                       openBelow={isNewChatHome}
                       models={modelOptions}
-                      loading={modelCatalogLoading}
                       permission={showComposerPermissions ? composerPermissions : undefined}
                       onOpenApiSettings={onOpenSettingsTab && (() => {
                         closeModelPicker();
@@ -4127,14 +4594,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 </AnimatePresence>}
               </div>
 
-              {showVoiceControls && <DictationButton dictation={dictation} onClick={toggleSpeech} />}
+              {effectiveShowVoiceControls && <DictationButton dictation={dictation} onClick={toggleSpeech}
+                onVoiceSettings={onOpenSettingsTab && (() => onOpenSettingsTab('voice'))} />}
 
               <div className="eterx-composer-action-slot">
                 <Tooltip text={composerActionTooltip} side="top">
                   <button
                     type="button"
                     onClick={composerAction === 'stop' ? handleStopClick : composerAction === 'network-paused' ? onNetworkPausedAction : composerAction === 'live' ? startLiveWithWorkspace : submitPrompt}
-                    disabled={isStopping || waitForDictation || (composerAction === 'send' && !hasComposerPayload) || ((composerAction === 'send' || composerAction === 'live') && managedWorkspace.busy)}
+                    disabled={isStopping || waitForDictation || (composerAction === 'send' && !hasComposerPayload) || (!isAgentBuilder && (composerAction === 'send' || composerAction === 'live') && managedWorkspace.busy)}
                     aria-label={composerActionLabel}
                     aria-busy={isStopping || waitForDictation || composerAction === 'network-paused'}
                     data-active={composerAction === 'live' && hasAnyLiveSession ? 'true' : undefined}
@@ -4230,7 +4698,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                 <AnimatePresence>{openStatusMenu === 'run' && (
                     <AdaptiveMenu
                       fade
-                      className="eterx-composer-popout eterx-status-popout eterx-status-popout-run"
+                      className="eterx-composer-popout eterx-status-popout eterx-status-popout-run eterx-frosted-overlay"
                       preferredSide={isNewChatHome ? 'bottom' : 'top'}
                       role="dialog"
                       aria-label="Run location menu"

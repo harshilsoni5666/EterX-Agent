@@ -27,6 +27,8 @@
     "@cursor/sdk": "1.5.0",
     "@google/genai": "^2.32.0",
     "@monaco-editor/react": "^4.7.0",
+    "@pierre/diffs": "^1.7.3",
+    "@pierre/highlights": "^0.7.0",
     "@pierre/trees": "^1.0.0-beta.6",
     "@radix-ui/react-collapsible": "^1.2.1",
     "@radix-ui/react-dialog": "^1.3.1",
@@ -45,9 +47,9 @@
     "@tanstack/react-virtual": "^3.14.25",
     "@tavily/core": "^1.0.0",
     "@types/three": "^0.187.0",
+    "@xmldom/xmldom": "0.8.15",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "@xmldom/xmldom": "0.8.15",
     "adm-zip": "^0.6.1",
     "axios": "^1.21.0",
     "boring-avatars": "^2.0.4",
@@ -58,6 +60,7 @@
     "d3-color": "^3.1.1",
     "d3-scale": "^4.0.3",
     "docx": "^9.15.1",
+    "dompurify": "^3.5.2",
     "electron-updater": "^6.8.11",
     "fast-myers-diff": "3.2.0",
     "fraction.js": "^5.2.1",
@@ -84,6 +87,7 @@
     "parse5": "^7.3.0",
     "pdf-parse": "^2.4.5",
     "pdfjs-dist": "5.4.296",
+    "pele": "^1.13.0",
     "playwright-core": "^1.64.1",
     "pptxgenjs": "^4.0.1",
     "qrcode.react": "^4.2.0",
@@ -92,7 +96,6 @@
     "react-markdown": "^10.1.0",
     "react-router-dom": "^7.18.5",
     "react-simple-maps": "^5.0.5",
-    "react-syntax-highlighter": "^16.1.2",
     "recharts": "^3.10.1",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
@@ -181,12 +184,13 @@
     "test:sidebar-focus": "tsx tests/sidebar-focus-parity.integration.ts",
     "test:sidebar-navigation": "tsx tests/sidebar-navigation-layout.integration.ts",
     "test:side-workspace": "tsx tests/side-workspace-toggle.integration.ts",
+    "test:device": "tsx tests/device.integration.ts",
     "test:browser-preview": "tsx tests/preview-session.integration.ts && tsx tests/preview-ports-and-ui.integration.ts",
     "test:speech-dictation": "tsx tests/speech-dictation-runtime.integration.ts",
     "test:voice-bluetooth": "tsx tests/voice-bluetooth-settings.integration.tsx",
     "test:agent-builder-quality": "tsx tests/agent-builder-quality.integration.ts",
     "test:antigravity": "tsx tests/antigravity-connection.integration.ts",
-    "test:usage-limits": "tsx tests/usage-limits.integration.ts && tsx tests/usage-limits-ui.integration.tsx && tsx tests/limit-recovery.integration.ts",
+    "test:usage-limits": "tsx tests/usage-limits.integration.ts && tsx tests/usage-limits-ui.integration.tsx && tsx tests/limit-recovery.integration.ts && tsx tests/subscription-account.integration.ts",
     "test:provider-runtime": "tsx tests/provider-runtime.integration.ts && tsx tests/model-catalog-pagination.integration.ts && tsx tests/provider-cache-contract.integration.ts && tsx tests/gemini-stream-recovery.integration.ts && npm run test:antigravity && npm run test:usage-limits",
     "test:local-openai-compat": "tsx tests/local-openai-compat.integration.ts",
     "test:development-ui": "tsx tests/development-ui-state.integration.ts",
@@ -214,7 +218,7 @@
     "compression": "normal",
     "asar": true,
     "asarUnpack": [
-      "desktop-runtime/assets/native/**/*",
+      "desktop-runtime/targets/*/assets/native/**/*",
       "runtime/assets/native/**/*"
     ],
     "npmRebuild": false,
@@ -226,10 +230,11 @@
       "electron/whisper-languages.json",
       "electron/splash.html",
       "electron/splash.css",
+      "electron/splash-logo.png",
       "package.json",
       "release-notes.json",
       {
-        "from": "desktop-runtime",
+        "from": "desktop-runtime/targets/${os}-${arch}",
         "to": "runtime",
         "filter": [
           "server.js",
@@ -241,6 +246,7 @@
           "assets/**/*",
           "!assets/native/whisper/**/*",
           "!**/*.map",
+          "!**/*.pdb",
           "!.next/cache/**/*",
           "!**/.env*",
           "!**/.DS_Store",
@@ -251,7 +257,7 @@
     ],
     "extraResources": [
       {
-        "from": "desktop-runtime/assets/native/whisper",
+        "from": "desktop-runtime/targets/${os}-${arch}/assets/native/whisper",
         "to": "runtime/assets/native/whisper",
         "filter": [
           "**/*",
@@ -259,37 +265,36 @@
         ]
       },
       {
-        "from": "desktop-runtime/assets/native/whisper/models/ggml-large-v3-q5_0.bin",
-        "to": "runtime/assets/native/whisper/ggml-large-v3-q5_0.ggml"
-      },
-      {
-        "from": "public/icon.ico",
-        "to": "icon.ico"
-      },
-      {
         "from": "public/logo.png",
         "to": "logo.png"
       },
       {
-        "from": "desktop-runtime/dependencies.asar",
+        "from": "desktop-runtime/targets/${os}-${arch}/dependencies.asar",
         "to": "runtime/dependencies.asar"
       },
       {
-        "from": "desktop-runtime/dependencies.asar.unpacked/node_modules",
+        "from": "desktop-runtime/targets/${os}-${arch}/dependencies.asar.unpacked/node_modules",
         "to": "runtime/dependencies.asar.unpacked/node_modules"
       },
       {
-        "from": "desktop-runtime/terminal",
+        "from": "desktop-runtime/targets/${os}-${arch}/terminal",
         "to": "runtime/terminal",
         "filter": [
           "**/*",
-          "!**/*.map"
+          "!**/*.map",
+          "!**/*.pdb"
         ]
       }
     ],
     "win": {
       "icon": "public/icon.ico",
       "executableName": "EterX",
+      "extraResources": [
+        {
+          "from": "public/icon.ico",
+          "to": "icon.ico"
+        }
+      ],
       "target": [
         {
           "target": "nsis",
@@ -314,7 +319,6 @@
       "runAfterFinish": false,
       "deleteAppDataOnUninstall": false,
       "differentialPackage": true,
-      "preCompressedFileExtensions": [".ggml"],
       "installerIcon": "public/icon.ico",
       "uninstallerIcon": "public/icon.ico",
       "installerHeaderIcon": "public/icon.ico"
@@ -359,7 +363,8 @@
         "NSBluetoothAlwaysUsageDescription": "EterX uses Bluetooth to connect headphones, headsets, and speakers for voice input and audio playback.",
         "NSMicrophoneUsageDescription": "EterX uses the microphone only while you enable local voice dictation or Live Agent.",
         "NSCameraUsageDescription": "EterX uses the camera only when you enable camera sharing in Live Agent.",
-        "NSScreenCaptureUsageDescription": "EterX captures the screen only while you explicitly enable screen sharing in Live Agent."
+        "NSScreenCaptureUsageDescription": "EterX captures your screen while you share it in Live Agent or approve a Computer Use task.",
+        "NSAccessibilityUsageDescription": "EterX uses the mouse and keyboard during Computer Use tasks you approve."
       },
       "entitlementsInherit": "setup/entitlements.mac.plist"
     }
@@ -367,13 +372,13 @@
   "devDependencies": {
     "@electron/asar": "4.3.3",
     "@tailwindcss/postcss": "^4.3.4",
+    "@types/dompurify": "^3.2.0",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^26",
     "@types/papaparse": "^5.5.2",
     "@types/qrcode-terminal": "^0.12.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@types/react-syntax-highlighter": "^15.5.13",
     "concurrently": "^10.0.6",
     "cross-env": "^10.1.0",
     "dotenv": "^18.0.9",

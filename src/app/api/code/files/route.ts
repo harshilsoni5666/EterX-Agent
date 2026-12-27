@@ -72,7 +72,7 @@ type TreeSnapshot = {
 type TreeCacheEntry = {
   snapshot?: TreeSnapshot;
   pending?: Promise<TreeSnapshot>;
-  watchers: FSWatcher[];
+  watchers: Map<string, FSWatcher>;
   revision: number;
   builtRevision: number;
   builtAt: number;
@@ -89,12 +89,12 @@ const MAX_CACHED_TREES = 6;
 function disposeTreeCacheEntry(key: string, entry: TreeCacheEntry) {
   entry.disposed = true;
   entry.watchers.forEach(watcher => watcher.close());
-  entry.watchers = [];
+  entry.watchers.clear();
   if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
   if (treeCache.get(key) === entry) treeCache.delete(key);
 }
 
-async function readTreeSnapshot(root: string, maxDepth: number): Promise<TreeSnapshot> {
+async function readTreeSnapshot(root: string, maxDepth: number, refresh = false): Promise<TreeSnapshot> {
   const key = `${root}:${maxDepth}`;
   let entry = treeCache.get(key);
   if (!entry) {
@@ -103,7 +103,7 @@ async function readTreeSnapshot(root: string, maxDepth: number): Promise<TreeSna
       if (oldest) disposeTreeCacheEntry(oldest[0], oldest[1]);
     }
     entry = {
-      watchers: [], revision: 0, builtRevision: -1, builtAt: 0,
+      watchers: new Map(), revision: 0, builtRevision: -1, builtAt: 0,
       lastUsedAt: Date.now(), watchFailed: false, disposed: false,
     };
     treeCache.set(key, entry);
@@ -121,13 +121,12 @@ async function readTreeSnapshot(root: string, maxDepth: number): Promise<TreeSna
   }
   entry.lastUsedAt = Date.now();
   if (entry.pending) return entry.pending;
-  if (entry.snapshot && !entry.watchFailed && entry.builtRevision === entry.revision && Date.now() - entry.builtAt < TREE_RECONCILE_MS) {
+  if (!refresh && entry.snapshot && !entry.watchFailed && entry.builtRevision === entry.revision && Date.now() - entry.builtAt < TREE_RECONCILE_MS) {
     return entry.snapshot;
   }
 
   const ownedEntry = entry;
-  ownedEntry.watchers.forEach(watcher => watcher.close());
-  ownedEntry.watchers = [];
+  const visited = new Set<string>();
   ownedEntry.watchFailed = false;
   const revision = ownedEntry.revision;
   const state: TreeBuildState = {
@@ -135,19 +134,42 @@ async function readTreeSnapshot(root: string, maxDepth: number): Promise<TreeSna
     onReadError() { ownedEntry.watchFailed = true; },
     observeDirectory(directory) {
       if (ownedEntry.disposed) return;
+      visited.add(directory);
+      if (ownedEntry.watchers.has(directory)) return;
       try {
         // Observe only directories that actually appear in the bounded tree.
         // This avoids recursive watchers over dependencies and build output.
-        const watcher = watch(directory, { persistent: false }, (_event, filename) => {
+        const watcher = watch(directory, { persistent: false }, (event, filename) => {
           if (filename && isSkippedName(String(filename))) return;
           ownedEntry.revision += 1;
+          // On Unix a replaced folder's watcher follows the old inode.
+          // Reattach that subtree on the next read while keeping siblings.
+          if (event === 'rename') {
+            const child = filename ? path.join(directory, String(filename)) : directory;
+            if (!ownedEntry.watchers.has(child)) return;
+            const prefix = child.endsWith(path.sep) ? child : child + path.sep;
+            for (const [name, stale] of ownedEntry.watchers) {
+              if (name === child || name.startsWith(prefix)) {
+                ownedEntry.watchers.delete(name);
+                stale.close();
+              }
+            }
+          }
         });
         watcher.on('error', () => {
+          if (ownedEntry.watchers.get(directory) !== watcher) return;
+          ownedEntry.watchers.delete(directory);
           ownedEntry.watchFailed = true;
           ownedEntry.revision += 1;
           watcher.close();
         });
-        ownedEntry.watchers.push(watcher);
+        watcher.on('close', () => {
+          if (ownedEntry.watchers.get(directory) === watcher) {
+            ownedEntry.watchers.delete(directory);
+            ownedEntry.revision += 1;
+          }
+        });
+        ownedEntry.watchers.set(directory, watcher);
       } catch {
         // Network volumes and watcher limits retain the original fresh scan
         // on every request. A failed watch must never freeze the explorer.
@@ -172,6 +194,12 @@ async function readTreeSnapshot(root: string, maxDepth: number): Promise<TreeSna
   try {
     return await ownedEntry.pending;
   } finally {
+    for (const [directory, watcher] of ownedEntry.watchers) {
+      if (!visited.has(directory)) {
+        ownedEntry.watchers.delete(directory);
+        watcher.close();
+      }
+    }
     ownedEntry.pending = undefined;
   }
 }
@@ -181,10 +209,31 @@ const parsePositiveInt = (value: unknown, fallback?: number) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
-const splitLines = (content: string) => {
-  if (content.length === 0) return [];
-  return content.split(/\r?\n/);
-};
+// Keep the existing one-based paging contract, including the empty final
+// line after a trailing newline. Only allocate text for the requested page.
+function readLineRange(content: string, offset: number, limit?: number) {
+  if (!content) return { content: '', totalLines: 0, loadedLines: 0, startLine: 0, endLine: 0, truncated: false };
+  let totalLines = 0;
+  let cursor = 0;
+  let start = 0;
+  let end = content.length;
+  const last = limit ? offset + limit - 1 : Infinity;
+  for (;;) {
+    totalLines++;
+    if (totalLines <= offset) start = cursor;
+    const newline = content.indexOf('\n', cursor);
+    if (newline < 0) break;
+    if (totalLines === last) end = newline > cursor && content.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
+    cursor = newline + 1;
+  }
+  const startLine = Math.min(offset, totalLines);
+  const endLine = Math.min(last, totalLines);
+  return {
+    content: content.slice(start, end).replace(/\r\n/g, '\n'),
+    totalLines, loadedLines: endLine - startLine + 1, startLine, endLine,
+    truncated: startLine > 1 || endLine < totalLines,
+  };
+}
 
 async function getFileTree(dirPath: string, depth: number, maxDepth: number, state: TreeBuildState): Promise<FileEntry[]> {
   if (depth > maxDepth || state.entries >= MAX_TREE_ENTRIES) return [];
@@ -201,16 +250,16 @@ async function getFileTree(dirPath: string, depth: number, maxDepth: number, sta
       });
 
     const result: FileEntry[] = [];
-    for (const entry of sorted) {
+    for (let index = 0; index < sorted.length; index++) {
+      const entry = sorted[index];
       if (state.entries >= MAX_TREE_ENTRIES || result.length >= MAX_CHILDREN_PER_DIR) {
         state.truncated = true;
         break;
       }
 
-      const fullPath = path.join(dirPath, entry.name);
-      state.entries++;
-
       if (entry.isDirectory()) {
+        const fullPath = path.join(dirPath, entry.name);
+        state.entries++;
         state.signatureParts.push(`d:${fullPath}`);
         result.push({
           name: entry.name,
@@ -219,26 +268,23 @@ async function getFileTree(dirPath: string, depth: number, maxDepth: number, sta
           children: await getFileTree(fullPath, depth + 1, maxDepth, state),
         });
       } else {
-        try {
-          const stats = await fs.stat(fullPath);
-          state.signatureParts.push(`f:${fullPath}:${stats.size}:${Math.floor(stats.mtimeMs)}`);
-          result.push({
-            name: entry.name,
-            path: fullPath,
-            type: 'file',
-            size: stats.size,
-            extension: path.extname(entry.name).slice(1).toLowerCase(),
-          });
-        } catch {
-          state.onReadError?.();
-          state.signatureParts.push(`f:${fullPath}:0:0`);
-          result.push({
-            name: entry.name,
-            path: fullPath,
-            type: 'file',
-            extension: path.extname(entry.name).slice(1).toLowerCase(),
-          });
+        // Directories sort first. Read the file tail in small parallel
+        // batches and commit in order so traversal limits and hashes stay stable.
+        const count = Math.min(8, MAX_TREE_ENTRIES - state.entries, MAX_CHILDREN_PER_DIR - result.length);
+        const batch = sorted.slice(index, index + count);
+        const files = await Promise.all(batch.map(async file => {
+          const filePath = path.join(dirPath, file.name);
+          const stats = await fs.stat(filePath).catch(() => null);
+          return { filePath, file, stats };
+        }));
+        for (const { filePath, file, stats } of files) {
+          if (!stats) state.onReadError?.();
+          state.signatureParts.push(`f:${filePath}:${stats?.size ?? 0}:${Math.floor(stats?.mtimeMs ?? 0)}`);
+          result.push({ name: file.name, path: filePath, type: 'file', size: stats?.size,
+            extension: path.extname(file.name).slice(1).toLowerCase() });
         }
+        state.entries += batch.length;
+        index += batch.length - 1;
       }
     }
 
@@ -247,6 +293,17 @@ async function getFileTree(dirPath: string, depth: number, maxDepth: number, sta
     state.onReadError?.();
     return [];
   }
+}
+
+async function onlySubfolder(directory: string): Promise<FileEntry | null> {
+  const handle = await fs.opendir(directory, { bufferSize: 8 });
+  let child: FileEntry | null = null;
+  for await (const entry of handle) {
+    if (isSkippedName(entry.name) || entry.isSymbolicLink()) continue;
+    if (child || !entry.isDirectory()) return null;
+    child = { name: entry.name, type: 'directory', path: path.join(directory, entry.name) };
+  }
+  return child;
 }
 
 export async function GET(req: NextRequest) {
@@ -272,7 +329,26 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: 'Path is not a directory' }, { status: 400 });
     }
 
-    return NextResponse.json(await readTreeSnapshot(dirPath, maxDepth));
+    if (searchParams.get('onlyChild') === '1') {
+      return NextResponse.json({ child: await onlySubfolder(dirPath) });
+    }
+    if (searchParams.get('listing') === '1') {
+      // A single expanded row displays names and kinds only. It has no use
+      // for per-file stat calls or persistent watches on the Next server.
+      const entries = (await fs.readdir(dirPath, { withFileTypes: true }))
+        .filter(entry => !isSkippedName(entry.name) && !entry.isSymbolicLink())
+        .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+      return NextResponse.json({
+        tree: entries.slice(0, MAX_CHILDREN_PER_DIR).map(entry => ({
+          name: entry.name, path: path.join(dirPath, entry.name), type: entry.isDirectory() ? 'directory' : 'file',
+        })),
+      });
+    }
+    const snapshot = await readTreeSnapshot(dirPath, maxDepth, searchParams.get('refresh') === '1');
+    if (searchParams.get('signature') === snapshot.signature) {
+      return NextResponse.json({ unchanged: true, signature: snapshot.signature });
+    }
+    return NextResponse.json(snapshot);
   } catch (error: any) {
     return NextResponse.json({ error: formatUnknownError(error, 'Could not read workspace files') }, { status: 500 });
   }
@@ -317,27 +393,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ unchanged: true, version });
     }
     const content = await fs.readFile(normalizedPath, 'utf-8');
-    const lines = splitLines(content);
-    const totalLines = lines.length;
-
     const requestedOffset = parsePositiveInt(offset, 1) || 1;
     const requestedLimit = parsePositiveInt(limit);
     const effectiveLimit = requestedLimit ? Math.min(requestedLimit, MAX_READ_LINES) : undefined;
-    const startIndex = totalLines === 0 ? 0 : Math.min(Math.max(0, requestedOffset - 1), totalLines);
-    const endIndex = effectiveLimit ? Math.min(startIndex + effectiveLimit, totalLines) : totalLines;
-    const slicedContent = lines.slice(startIndex, endIndex).join('\n');
-    const startLine = totalLines === 0 ? 0 : startIndex + 1;
-    const endLine = endIndex;
-
     return NextResponse.json({
       filePath: normalizedPath,
       version,
-      content: slicedContent,
-      totalLines,
-      loadedLines: Math.max(0, endIndex - startIndex),
-      startLine,
-      endLine,
-      truncated: startIndex > 0 || endIndex < totalLines,
+      ...readLineRange(content, requestedOffset, effectiveLimit),
       requestedLimit: requestedLimit || null,
       effectiveLimit: effectiveLimit || null,
       language: getLanguageFromExt(path.extname(normalizedPath).slice(1).toLowerCase()),

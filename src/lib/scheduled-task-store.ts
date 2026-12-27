@@ -82,8 +82,16 @@ async function writeAtomic(snapshot: ScheduledTaskSnapshot): Promise<void> {
   }
 }
 
-export async function loadScheduledTaskSnapshot(): Promise<ScheduledTaskSnapshot> {
-  const read = store.writes.catch(() => {}).then(async () => structuredClone(await readDisk()));
+export function loadScheduledTaskSnapshot(): Promise<ScheduledTaskSnapshot>;
+export function loadScheduledTaskSnapshot(knownSavedAt: number): Promise<ScheduledTaskSnapshot | null>;
+export async function loadScheduledTaskSnapshot(knownSavedAt?: number): Promise<ScheduledTaskSnapshot | null> {
+  const read = store.writes.catch(() => {}).then(async () => {
+    const current = await readDisk();
+    // All writes advance savedAt even within a single millisecond. Compare
+    // under the same write chain before cloning up to 2,000 task histories.
+    if (current.savedAt > 0 && current.savedAt === knownSavedAt) return null;
+    return structuredClone(current);
+  });
   store.writes = read;
   return read;
 }

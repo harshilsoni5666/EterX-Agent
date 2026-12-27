@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import Module from 'node:module';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -13,7 +14,17 @@ import {
   normalizeSubAgentLiveActionText,
   updateAgentLiveAction,
 } from '../src/lib/sub-agent-live-action';
-import { AgentRow, resolveSubAgentRowLiveDetail } from '../src/components/chat/workspace-sub-agents';
+
+const moduleLoader = Module as typeof Module & {
+  _extensions: Record<string, (module: NodeModule, filename: string) => void>;
+};
+const cssModuleStub = { cursorLight: 'cursorLight', cursorDark: 'cursorDark' };
+moduleLoader._extensions['.css'] = module => {
+  module.exports = { __esModule: true, default: cssModuleStub, ...cssModuleStub };
+};
+
+async function main() {
+  const { AgentRow, resolveSubAgentRowLiveDetail } = await import('../src/components/chat/workspace-sub-agents');
 
 // 1. All raw tool identifiers normalize to clean live labels without leaking snake_case or prefixes.
 const expectedToolLabels: Array<[string, string]> = [
@@ -280,3 +291,9 @@ assert.match(sideWorkspaceCss, /:root\[data-theme="light"\]\s+\.eterx-workspace-
 assert.match(sideWorkspaceCss, /\.eterx-workspace-agent-detail-shimmer/);
 
 console.log('sub-agent-panel-activity integration checks passed');
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

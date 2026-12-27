@@ -1,4 +1,6 @@
 import { open } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import type { NativeConversation } from './conversation';
 import path from 'node:path';
 import { normalizeAttachmentMime } from '../attachment-pipeline';
 import { normalizeAdvertisedThinkingLevel, normalizeModelThinkingCapabilities, normalizeThinkingLevelForModel, type MainAgentThinkingLevel, type ModelThinkingParameter } from '../model-routing';
@@ -8,22 +10,61 @@ import type { NativeAttachment } from './types';
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 export const CONTINUE_NATIVE_TASK = 'Continue the current request using the conversation and EterX tool results already available. Finish any remaining work, then answer. Avoid repeating completed actions.';
 
-/** Native clients own their caches. Keep prior turns ahead of changing
- * observations and omit local ledger IDs from the provider's transcript. */
+/** On a cold session render the current user record
+ * exactly as it will appear in replay. A closing JSON array, a turn count or a
+ * "current" heading before it would split the prefix at every follow-up. */
 export function buildNativeTurnPrompt(turn: {
   history?: { role: string; text: string }[];
   runtimeContext?: string;
+  runtimeSections?: Record<string, string>;
   prompt: string;
 }, instructionFallback?: string): string {
-  const history = turn.history?.map(({ role, text }) => ({ role, text }));
+  const record = (role: string, text: string) => JSON.stringify({
+    role: role === 'model' ? 'assistant' : role, text,
+  });
+  // Standalone jobs (titles, compaction, desktop frames) have no transcript.
+  if (!turn.history && !turn.runtimeContext && !turn.runtimeSections) {
+    return [instructionFallback, 'Current request\n' + turn.prompt].filter(Boolean).join('\n\n');
+  }
   return [
     instructionFallback,
-    history?.length ? 'Earlier messages for context\n' + JSON.stringify(history) : '',
-    turn.runtimeContext
-      ? `[RUNTIME CONTEXT UPDATE: run-context - REFERENCE DATA]\n${turn.runtimeContext}\n[END RUNTIME CONTEXT UPDATE: run-context]`
-      : '',
-    'Current request\n' + turn.prompt,
+    [
+      'Conversation in order, one JSON record per line. The last user record is the current request. Earlier messages are context.',
+      ...(turn.history ?? []).map(({ role, text }) => record(role, text)),
+      record('user', turn.prompt),
+    ].join('\n'),
+    ...Object.entries(turn.runtimeSections ?? (turn.runtimeContext ? { 'run-context': turn.runtimeContext } : {}))
+      .map(([name, value]) => `[RUNTIME CONTEXT UPDATE: ${name} - REFERENCE DATA]\n${value}\n[END RUNTIME CONTEXT UPDATE: ${name}]`),
   ].filter(Boolean).join('\n\n');
+}
+
+/** Full context remains available for estimates and cold-start recovery.
+ * A live client already has the prior observations. Send changed sections
+ * and explicit removals, retaining just their digests between turns. */
+export function nativeConversationPrompts(
+  turn: Parameters<typeof buildNativeTurnPrompt>[0], conversation: NativeConversation, instructionFallback?: string,
+) {
+  const previous = conversation.session.observations;
+  const current = new Map<string, string>();
+  const complete: Record<string, string> = {};
+  const updates: Record<string, string> = {};
+  const sections = turn.runtimeSections ?? (turn.runtimeContext ? { 'run-context': turn.runtimeContext } : {});
+  for (const [name, value] of Object.entries(sections)) {
+    if (!value?.trim()) continue;
+    const hash = createHash('sha256').update(value).digest('hex');
+    current.set(name, hash);
+    complete[name] = value;
+    if (previous?.get(name) !== hash) updates[name] = value;
+  }
+  for (const name of previous?.keys() ?? []) {
+    if (!current.has(name)) updates[name] = '(No current observations.)';
+  }
+  conversation.session.observations = current;
+  const fullPrompt = buildNativeTurnPrompt(current.size ? { ...turn, runtimeSections: complete }
+    : { ...turn, runtimeContext: undefined, runtimeSections: undefined }, instructionFallback);
+  const prompt = conversation.reused
+    ? buildNativeTurnPrompt({ prompt: turn.prompt, history: [], runtimeSections: updates }) : fullPrompt;
+  return { fullPrompt, prompt };
 }
 
 export type RawEffortValue = string | { value: string; label?: string };
@@ -60,19 +101,19 @@ export function resolveNativeThinkingValue(
   return model.thinking.wireValues?.[level];
 }
 
-export async function readNativeAttachment(file: NativeAttachment) {
+export async function readNativeAttachment(file: NativeAttachment, maxBytes = MAX_FILE_BYTES) {
   const name = file.name || path.basename(file.path || 'attachment');
   const mimeType = normalizeAttachmentMime(name, file.mimeType);
   const inline = typeof file.inlineData === 'string' ? file.inlineData : file.inlineData?.data;
   const data = (file.data || inline || '').replace(/^data:[^,]+,/, '');
-  if (data && Buffer.byteLength(data, 'base64') <= MAX_FILE_BYTES) {
+  if (data && Buffer.byteLength(data, 'base64') <= maxBytes) {
     return { name, mimeType, bytes: Buffer.from(data, 'base64') };
   }
   if (data || !file.path || !path.isAbsolute(file.path)) throw new Error('Unable to read the attachment ' + name + '.');
   const handle = await open(file.path, 'r');
   try {
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new Error('The attachment ' + name + ' exceeds the input size limit.');
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error('The attachment ' + name + ' exceeds the input size limit.');
     const bytes = Buffer.alloc(stat.size + 1);
     const { bytesRead } = await handle.read(bytes);
     if (bytesRead > stat.size) throw new Error('The attachment ' + name + ' changed while it was read.');

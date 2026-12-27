@@ -153,25 +153,25 @@ export function SpeechModelSettings({ language, modelId, onLanguageChange, onMod
           <Select value={language} onChange={onLanguageChange} options={[{ value: 'auto', label: 'Auto-detect' }, ...languages]} className="w-[230px] max-w-full" />
         </Row>
         <Row title="Speech model" icon={AudioLines} searchTarget="speech-model" description={selected ? `${selected.name} · ${selected.precision} · ${formatSize(selected.bytes)}` : undefined}>
-          <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls="speech-model-manager" className="flex items-center gap-2 rounded-lg bg-[var(--settings-control)] px-4 py-2 text-[13px] font-medium text-[var(--settings-text)] hover:bg-[var(--settings-surface-hover)] aria-expanded:bg-[var(--settings-selected)]">
+          <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded} aria-controls="speech-model-manager" className="flex h-[34px] items-center gap-2 rounded-lg border border-[var(--settings-border-strong)] bg-[var(--settings-control)] px-3.5 text-[13px] font-medium text-[var(--settings-text)] transition-colors hover:bg-[var(--settings-surface-hover)] aria-expanded:bg-[var(--settings-selected)]">
             Manage models <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
           </button>
         </Row>
       </div>
       {languageConflict && <p role="alert" className="mt-2 text-[12px] text-amber-400">The selected speech model does not support this language. Choose a different language or model.</p>}
-      <p className="mt-2 text-[12px] text-[#A7A7A7]">Changes apply the next time you start the microphone. Speech models run locally.</p>
+      <p className="mt-2 px-0.5 text-[12px] text-[var(--settings-muted)]">Changes apply the next time you start the microphone. Speech models run locally.</p>
 
       {expanded && <div id="speech-model-manager" className="eterx-settings-stack mt-4 overflow-hidden">
         <div className="p-4">
-          <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">Local speech models</div>
-          <p className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[#A7A7A7]">Download a model, then select Use to make it the default. Larger models may need more memory and processing time. Q5 and Q8 are smaller downloads.</p>
-          {modelId && <button type="button" onClick={() => onModelChange('')} disabled={Boolean(usingModel)} className="mt-2 text-[12px] text-blue-400 hover:underline disabled:opacity-50">Use app default</button>}
+          <div className="eterx-setting-label text-[13.5px] font-medium text-[var(--settings-text)]">Local speech models</div>
+          <p className="eterx-setting-description mt-1 text-[12px] leading-relaxed text-[var(--settings-muted)]">Download a model, then select Use to make it the default. Larger models may need more memory and processing time. Q5 and Q8 are smaller downloads.</p>
+          {modelId && <button type="button" onClick={() => onModelChange('')} disabled={Boolean(usingModel)} className="mt-2 text-[12px] text-[var(--settings-accent)] hover:underline disabled:opacity-50">Use app default</button>}
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <label className="relative min-w-[160px] flex-1">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#888]" />
-              <input aria-label="Search speech models" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search all speech models…" className="h-9 w-full rounded-lg bg-[var(--settings-control)] pl-9 pr-3 text-[12px] text-[var(--settings-text)] focus-visible:outline-2 focus-visible:outline-[var(--settings-accent)]" />
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-[var(--settings-subtle)]" />
+              <input aria-label="Search speech models" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search all speech models…" className="h-[34px] w-full rounded-lg border border-[var(--settings-border-strong)] bg-[var(--settings-control)] pl-9 pr-3 text-[12.5px] text-[var(--settings-text)] focus-visible:outline-2 focus-visible:outline-[var(--settings-accent)]" />
             </label>
-            <label className="flex items-center gap-2 text-[12px] text-[#A7A7A7]"><input type="checkbox" checked={downloadedOnly} onChange={event => setDownloadedOnly(event.target.checked)} /> Downloaded</label>
+            <label className="flex items-center gap-2 text-[12px] text-[var(--settings-muted)]"><input type="checkbox" checked={downloadedOnly} onChange={event => setDownloadedOnly(event.target.checked)} /> Downloaded</label>
           </div>
         </div>
         {catalogLoading && <p role="status" className="flex items-center gap-2 p-4 text-[12px] text-[#A7A7A7]"><LoaderCircle className="h-4 w-4 animate-spin" /> Loading speech models…</p>}
@@ -184,8 +184,8 @@ export function SpeechModelSettings({ language, modelId, onLanguageChange, onMod
             const incompatible = !supportsLanguage(model, language);
             return <div key={model.id} className="eterx-settings-stack-row flex items-center gap-4">
               <div className="min-w-0 flex-1">
-                <div className="eterx-setting-label text-[13px] font-medium text-[#F1F1F1]">{model.name} <span className="ml-1 text-[11px] font-normal text-[#A7A7A7]">{model.precision}</span></div>
-                <div className="eterx-setting-description mt-1 text-[11px] text-[#A7A7A7]">{formatSize(model.bytes)} · {languageLabel(model)}{model.bundled ? ' · Included with EterX' : ''}</div>
+                <div className="eterx-setting-label text-[13px] font-medium text-[var(--settings-text)]">{model.name} <span className="ml-1 text-[11px] font-normal text-[var(--settings-muted)]">{model.precision}</span></div>
+                <div className="eterx-setting-description mt-1 text-[11.5px] text-[var(--settings-muted)]">{formatSize(model.bytes)} · {languageLabel(model)}{model.bundled ? ' · Included with EterX' : ''}</div>
                 {active && model.status === 'available' && <p className="mt-1 text-[11px] text-blue-400">Default · Downloads on first use</p>}
                 {model.status === 'error' && <p className="mt-1 text-[11px] text-red-400">{model.error}</p>}
                 {incompatible && <p className="mt-1 text-[11px] text-amber-400">Choose a language this model supports to use it.</p>}

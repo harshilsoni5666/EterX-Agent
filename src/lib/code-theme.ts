@@ -1,7 +1,6 @@
-import type { ThemeRegistration } from 'shiki';
 import { getDiffColors, type DiffPalette } from './appearance-preferences';
 
-// Shared by the workspace highlighter, editable files, and Markdown code blocks.
+// Shared by Monaco editable files and diff palette definitions.
 export const codePalettes = {
   dark: {
     background: '#111111', foreground: '#F0F0F0', comment: '#929AA6',
@@ -18,35 +17,6 @@ export const codePalettes = {
     lineNumber: '#69727E', selection: '#BBD7F5', surface: '#F3F4F5', border: '#D9DDE2',
   },
 };
-
-function createShikiTheme(mode: keyof typeof codePalettes): ThemeRegistration {
-  const c = codePalettes[mode];
-  const diff = getDiffColors(mode);
-  return {
-    name: `eterx-${mode}`, type: mode,
-    colors: { 'editor.background': c.background, 'editor.foreground': c.foreground },
-    tokenColors: [
-      { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: c.comment } },
-      { scope: ['string', 'markup.inline.raw'], settings: { foreground: c.string } },
-      { scope: ['constant.numeric', 'constant.language', 'constant.character'], settings: { foreground: c.number } },
-      { scope: ['keyword', 'storage.modifier'], settings: { foreground: c.keyword } },
-      { scope: ['storage.type', 'keyword.declaration'], settings: { foreground: c.declaration } },
-      { scope: ['entity.name.type', 'entity.name.class', 'support.type', 'support.class'], settings: { foreground: c.type } },
-      { scope: ['entity.name.function', 'support.function'], settings: { foreground: c.function } },
-      { scope: ['variable', 'meta.definition.variable', 'support.variable'], settings: { foreground: c.variable } },
-      { scope: ['variable.other.property', 'support.type.property-name', 'entity.other.attribute-name', 'entity.name.tag', 'entity.other.attribute-name.class.css', 'entity.other.attribute-name.id.css'], settings: { foreground: c.property } },
-      { scope: ['punctuation', 'keyword.operator'], settings: { foreground: c.punctuation } },
-      { scope: ['punctuation.definition.string', 'constant.other.color'], settings: { foreground: c.string } },
-      { scope: ['markup.heading'], settings: { foreground: c.property, fontStyle: 'bold' } },
-      { scope: ['markup.bold'], settings: { fontStyle: 'bold' } },
-      { scope: ['markup.italic'], settings: { fontStyle: 'italic' } },
-      { scope: ['markup.inserted'], settings: { foreground: diff.added.text } },
-      { scope: ['markup.deleted'], settings: { foreground: diff.removed.text } },
-    ],
-  };
-}
-
-export const workspaceCodeThemes = [createShikiTheme('light'), createShikiTheme('dark')];
 
 export function createMonacoCodeTheme(mode: keyof typeof codePalettes, palette?: DiffPalette) {
   const c = codePalettes[mode];
@@ -79,26 +49,5 @@ export function createMonacoCodeTheme(mode: keyof typeof codePalettes, palette?:
       'diffEditorOverview.insertedForeground': diff.added.text, 'diffEditorOverview.removedForeground': diff.removed.text,
       'diffEditor.unchangedRegionBackground': c.surface, 'diffEditor.unchangedRegionForeground': c.lineNumber,
     },
-  };
-}
-
-export function createPrismCodeTheme(mode: keyof typeof codePalettes) {
-  const c = codePalettes[mode];
-  return {
-    'code[class*="language-"]': { color: c.foreground, background: 'none', textShadow: 'none' },
-    'pre[class*="language-"]': { color: c.foreground, background: c.background, textShadow: 'none' },
-    comment: { color: c.comment }, prolog: { color: c.comment }, doctype: { color: c.comment }, cdata: { color: c.comment },
-    punctuation: { color: c.punctuation }, operator: { color: c.punctuation },
-    property: { color: c.property }, tag: { color: c.property }, selector: { color: c.property },
-    'attr-name': { color: c.property }, 'attr-value': { color: c.string },
-    string: { color: c.string }, char: { color: c.string }, regex: { color: c.string },
-    number: { color: c.number }, boolean: { color: c.number }, constant: { color: c.number }, symbol: { color: c.number },
-    keyword: { color: c.keyword }, atrule: { color: c.keyword },
-    function: { color: c.function }, 'function-variable': { color: c.function },
-    'class-name': { color: c.type }, builtin: { color: c.type }, variable: { color: c.variable },
-    parameter: { color: c.variable }, entity: { color: c.property }, url: { color: c.property },
-    inserted: { color: 'var(--diff-added)', background: 'var(--diff-added-bg)' },
-    deleted: { color: 'var(--diff-removed)', background: 'var(--diff-removed-bg)' },
-    important: { color: c.keyword, fontWeight: 'bold' }, bold: { fontWeight: 'bold' }, italic: { fontStyle: 'italic' },
   };
 }

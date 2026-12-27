@@ -2220,6 +2220,8 @@ const injectProviderCapsule = (
 
 type CompactInput = {
   chatId: string;
+  /** The journal is generation-specific, while controls belong to the visible chat. */
+  ownerChatId?: string;
   runId?: string;
   kind: 'gemini' | 'provider';
   contents: any[];
@@ -3185,8 +3187,9 @@ const compactContextAtBoundaryImpl = async (input: CompactInput): Promise<{
 
 /** Manual requests share the same transaction and continuity checks as automatic compaction. */
 export const compactContextAtBoundary = async (input: CompactInput) => {
+  const owner = input.ownerChatId || input.chatId;
   const claimRequest = () => input.semanticBoundary === 'unsafe' || input.manualCompaction ? null
-    : claimManualCompaction(input.chatId, input.runId, input.abortSignal);
+    : claimManualCompaction(owner, input.runId, input.abortSignal);
   let request = claimRequest();
   const manual = Boolean(request || input.manualCompaction);
   const onEvent = input.onEvent;
@@ -3197,6 +3200,7 @@ export const compactContextAtBoundary = async (input: CompactInput) => {
       ...(request ? { forceCompaction: true, rawSettings: request.rawSettings ?? input.rawSettings } : {}),
       manualCompaction: manual,
       onEvent: event => {
+        if (owner !== input.chatId) event = { ...event, chatId: owner };
         if (event.type === 'context_usage') measured = event;
         if (event.type === 'context_compaction' && (event.phase === 'compacted' || event.phase === 'failed')) {
           // A manual request may have arrived while an automatic transfer was

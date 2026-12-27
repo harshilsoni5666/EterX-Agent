@@ -7,7 +7,7 @@ import {
   type ChatGptObservedUsage,
 } from '../../lib/chatgpt-subscription-client';
 import { requestAntigravity, useAntigravity } from '../../lib/antigravity-client';
-import { requestNativeProvider, useNativeProviders } from '../../lib/native-provider-client';
+import { refreshClaudeAccountUsage, useNativeProviders } from '../../lib/native-provider-client';
 import {
   NATIVE_PROVIDER_INFO,
   NATIVE_PROVIDERS,
@@ -17,6 +17,7 @@ import {
 import type { AntigravityAccount } from '../../lib/antigravity-contract';
 import type { SubscriptionProvider } from '../../lib/agent/model-selector-store';
 import type { CodexCliUsageSnapshot } from '../../lib/usage/codex-limits';
+import { codexAccountLimits, codexUsageAccountId } from '../../lib/usage/codex-account';
 import {
   clampPercent,
   formatResetClock,
@@ -66,21 +67,6 @@ const connectionLabels: Record<ChatGptAccount['status'], string> = {
 function observedTime(time: number | null | undefined) {
   if (!time || !Number.isFinite(time) || Math.abs(time) > 8.64e15) return null;
   return { iso: new Date(time).toISOString(), label: timestamp.format(time) };
-}
-
-function clientMatchesCodexAccount(
-  account: Pick<ChatGptAccount, 'id' | 'email'>,
-  cli: Pick<CodexCliUsageSnapshot, 'accountId' | 'email'> | null | undefined,
-  totalConnectedAccounts: number,
-): boolean {
-  if (!cli || (!cli.accountId && !cli.email)) return false;
-  const acctId = String(account.id ?? '').trim();
-  const suffix = acctId.includes(':') ? acctId.split(':').pop()?.trim() : '';
-  if (cli.accountId && suffix) return suffix === cli.accountId.trim();
-  const acctEmail = String(account.email ?? '').trim().toLowerCase();
-  const cliEmail = String(cli.email ?? '').trim().toLowerCase();
-  if (acctEmail && cliEmail) return acctEmail === cliEmail;
-  return !acctEmail && !cliEmail && totalConnectedAccounts === 1;
 }
 
 export function QuotaWindowRow({
@@ -538,8 +524,9 @@ function NativeProviderLimits({
                   onClick={() => {
                     setError('');
                     setRefreshingId(account.id);
-                    void requestNativeProvider({ provider, action: 'refresh', accountId: account.id })
-                      .catch(() => setError('Could not refresh Claude Code plan limits.'))
+                    void refreshClaudeAccountUsage(account.id)
+                      .catch(() => false)
+                      .then(ok => { if (!ok) setError(`Could not refresh Claude Code limits for ${account.label}.`); })
                       .finally(() => setRefreshingId(current => (current === account.id ? null : current)));
                   }}
                 >
@@ -589,7 +576,7 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
     try {
       const response = await fetch(force ? '/api/usage/limits?force=1' : '/api/usage/limits', {
         method: force ? 'POST' : 'GET',
-        cache: 'no-store',
+        cache: force ? 'no-store' : 'no-cache',
       });
       if (!response.ok) return;
       const data = (await response.json()) as RemoteLimitsPayload;
@@ -611,49 +598,19 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
       ),
     [state?.accounts, state?.activeAccountId],
   );
-  const connectedAccounts = accounts.filter(account => account.status === 'connected');
-  const connectedCount = connectedAccounts.length;
+  const cliAccountId = codexUsageAccountId(accounts, remote?.codex);
 
   const rows = useMemo(() => {
-    const cli = remote?.codex;
     return accounts.map(account => {
       const active = account.id === state?.activeAccountId;
-      const usage = account.status === 'connected' ? account.usage ?? (active ? state?.usage : null) : null;
-      const matchedCli =
-        account.status === 'connected' && clientMatchesCodexAccount(account, cli, connectedCount)
-          ? cli
-          : null;
-      const headerSnapshot: ProviderUsageLimitsSnapshot | null =
-        usage?.windows && usage.windows.length > 0
-          ? {
-              status: 'ready',
-              checkedAt: usage.observedAt,
-              windows: sortProviderWindows('codex', usage.windows),
-              ...(usage.planLabel ? { planLabel: usage.planLabel } : {}),
-            }
-          : null;
-      const limitsSnapshot =
-        matchedCli?.limits.status === 'ready'
-          ? matchedCli.limits
-          : headerSnapshot ?? matchedCli?.limits ?? null;
-
-      return {
-        account,
-        active,
-        usage,
-        planLabel: matchedCli?.planLabel ?? usage?.planLabel ?? headerSnapshot?.planLabel,
-        limitsSnapshot,
-      };
+      const { usage, planLabel, snapshot } = codexAccountLimits(
+        account, state?.activeAccountId, state?.usage, account.id === cliAccountId ? remote?.codex : null,
+      );
+      return { account, active, usage, planLabel, limitsSnapshot: snapshot };
     });
-  }, [accounts, connectedCount, remote?.codex, state?.activeAccountId, state?.usage]);
+  }, [accounts, cliAccountId, remote?.codex, state?.activeAccountId, state?.usage]);
 
-  const showStandaloneCliRow = useMemo(() => {
-    const cli = remote?.codex;
-    if (!cli || cli.limits.status !== 'ready') return false;
-    return !rows.some(
-      row => row.account.status === 'connected' && clientMatchesCodexAccount(row.account, cli, connectedCount),
-    );
-  }, [connectedCount, remote?.codex, rows]);
+  const showStandaloneCliRow = !cliAccountId && remote?.codex?.limits?.status === 'ready';
 
   const nextTickAt = useMemo(() => {
     const timestamps: number[] = [];
@@ -680,7 +637,7 @@ export function UsageLimits({ onManageSubscription }: { onManageSubscription: (p
   useEffect(() => {
     const hasResetCountdown = Number.isFinite(nextTickAt);
     const delayMs = hasResetCountdown
-      ? Math.min(30_000, Math.max(1_000, nextTickAt - Date.now() + 150))
+      ? Math.min(60_000, Math.max(1_000, nextTickAt - Date.now() + 150))
       : 60_000;
     const timeout = window.setTimeout(() => {
       const time = Date.now();

@@ -16,10 +16,20 @@ async function main() {
   const history = [{ role: 'user', text: 'first request', contextTurnId: 'local-only' },
     { role: 'assistant', text: 'prior result' }];
   const native = buildNativeTurnPrompt({ history, runtimeContext: 'clock one', prompt: 'follow up' });
-  const next = buildNativeTurnPrompt({ history, runtimeContext: 'clock two', prompt: 'another request' });
-  assert.equal(native.slice(0, native.indexOf('clock one')), next.slice(0, next.indexOf('clock two')));
+  const sameTurn = buildNativeTurnPrompt({ history, runtimeContext: 'clock two', prompt: 'follow up' });
+  const replay = buildNativeTurnPrompt({
+    history: [...history, { role: 'user', text: 'follow up' }, { role: 'assistant', text: 'prior answer' }],
+    runtimeContext: 'clock two',
+    prompt: 'another request',
+  });
+  const currentRecord = '{"role":"user","text":"follow up"}';
+  assert.equal(native.slice(0, native.indexOf('clock one')), sameTurn.slice(0, sameTurn.indexOf('clock two')));
+  assert.equal(
+    native.slice(0, native.indexOf(currentRecord) + currentRecord.length),
+    replay.slice(0, replay.indexOf(currentRecord) + currentRecord.length),
+  );
   assert.ok(native.indexOf('prior result') < native.indexOf('clock one'));
-  assert.ok(native.endsWith('Current request\nfollow up'));
+  assert.ok(native.indexOf(currentRecord) < native.indexOf('clock one'));
   assert.ok(!native.includes('local-only'));
   assert.equal(buildNativeTurnPrompt({ prompt: 'question' }, 'fallback'), 'fallback\n\nCurrent request\nquestion');
   assert.equal(isInterruptedProviderStream(new Error('Incomplete JSON segment at the end')), true);

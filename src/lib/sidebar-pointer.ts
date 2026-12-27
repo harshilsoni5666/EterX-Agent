@@ -142,6 +142,24 @@ export function createSidebarListMotion(parent: HTMLElement): SidebarListMotion 
   return { capture, play, cancel };
 }
 
+/** Reveal an element inside its nearest sidebar scroll container without scrolling ancestor panes. */
+export function scrollSidebarItemIntoView(
+  element: HTMLElement | null,
+  containerSelector = '[data-sidebar-chat-scroll]',
+): void {
+  if (!element || element.getClientRects().length === 0) return;
+  const container = element.closest<HTMLElement>(containerSelector);
+  if (!container || container.clientHeight <= 0) return;
+  const itemRect = element.getBoundingClientRect();
+  const containerRect = container.getBoundingClientRect();
+  const top = itemRect.top - containerRect.top + container.scrollTop;
+  const bottom = top + itemRect.height;
+  if (top < container.scrollTop) container.scrollTop = top;
+  else if (bottom > container.scrollTop + container.clientHeight) {
+    container.scrollTop = bottom - container.clientHeight;
+  }
+}
+
 /** Move keyboard focus across navigable sidebar items (rows, section toggles, project folders) with Home/End/Arrow keys. */
 export function handleSidebarTreeKeyDown(
   event: React.KeyboardEvent<HTMLElement>,
@@ -183,7 +201,7 @@ export function handleSidebarTreeKeyDown(
     if (parentGroup && parentGroup !== activeEl) {
       event.preventDefault();
       parentGroup.focus({ preventScroll: true });
-      parentGroup.scrollIntoView({ block: 'nearest' });
+      scrollSidebarItemIntoView(parentGroup);
       return true;
     }
     return false;
@@ -203,7 +221,7 @@ export function handleSidebarTreeKeyDown(
   if (!next) return false;
   event.preventDefault();
   next.focus({ preventScroll: true });
-  next.scrollIntoView({ block: 'nearest' });
+  scrollSidebarItemIntoView(next);
   return true;
 }
 

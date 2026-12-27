@@ -8,7 +8,7 @@ import { safeCopyTextToClipboard } from '../ui/copy-button';
 import { addWorkspaceTab, type WorkspaceTab } from '../../lib/side-workspace-store';
 import { createTerminal, showTerminal } from '../../lib/chat-terminal-store';
 import { watchWorkspaceFolder } from '../../lib/workspace-file-events';
-import { listWorkspaceFolderChildren, type WorkspaceFolderEntry as Entry } from '../../lib/workspace-folder-list';
+import { onlyWorkspaceSubfolder, type WorkspaceFolderEntry as Entry } from '../../lib/workspace-folder-list';
 import { WorkspaceFileIcon } from './workspace-file-icon';
 import { Tooltip } from '../ui/tooltip';
 import { highlightWorkspaceCode, workspaceLanguage, type WorkspaceTokens } from '../../lib/workspace-syntax';
@@ -16,26 +16,30 @@ import { isWithinWorkspace, workspacePathKey, workspaceRootForFile } from '../..
 import { WorkspaceTreePane } from './workspace-tree-pane';
 import { PierreChevron } from './workspace-review-tree';
 import { FileSearchCorner } from './workspace-icons';
-import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
+import { isAppVisible, useAppVisibility } from '../../lib/app-visibility';
+import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { WorkspaceImagePreview } from './workspace-image-preview';
 import { WorkspaceDocumentPreview } from './workspace-document-preview';
 import { WorkspaceMediaPreview } from './workspace-media-preview';
 import { isMarkdownDocument, WorkspaceMarkdownPreview } from './workspace-markdown-preview';
 import { useWorkspaceReadingPosition } from './use-workspace-reading-position';
 import { revealInWorkspaceScroller } from './workspace-scroll';
+import { EditorIcon } from './editor-icons';
+import {
+  getCachedEditors,
+  getFileManagerLabel,
+  loadInstalledEditors,
+  subscribeEditorsCache,
+  type WorkspaceEditor,
+} from '../../lib/editor-open';
+import { getClientPlatform } from '../../lib/platform';
 
 type FlattenedEntry = Entry & {
   terminalPath?: string;
   segments?: { name: string; path: string }[];
 };
 type Document = { content: string; language?: string; totalLines: number; loadedLines: number; endLine: number; truncated: boolean; size: number; version?: string };
-type OpenApp = { id: string; name: string; icon?: string; folders?: boolean };
-function OpenAppIcon({ icon }: { icon?: string }) {
-  const [failedSource, setFailedSource] = useState<string>();
-  return icon && failedSource !== icon
-    ? <img className="eterx-workspace-native-icon" src={icon} alt="" draggable={false} onError={() => setFailedSource(icon)} />
-    : <AppWindow size={16} aria-hidden="true" />;
-}
+type OpenApp = WorkspaceEditor;
 const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path;
 const parentPath = (path: string) => {
   const parent = path.replace(/[\\/][^\\/]+[\\/]?$/, '');
@@ -51,9 +55,8 @@ async function flattenFolder(entry: Entry, showHidden: boolean, signal: AbortSig
   let currentPath = entry.path;
   for (let depth = 0; depth < 8 && !signal.aborted; depth++) {
     try {
-      const children = await listWorkspaceFolderChildren(currentPath, showHidden, signal);
-      if (children.length !== 1 || children[0].type !== 'directory') break;
-      const child = children[0];
+      const child = await onlyWorkspaceSubfolder(currentPath, showHidden, signal);
+      if (!child || signal.aborted) break;
       segments.push({ name: child.name, path: child.path });
       currentPath = child.path;
     } catch {
@@ -63,30 +66,47 @@ async function flattenFolder(entry: Entry, showHidden: boolean, signal: AbortSig
   return segments.length > 1 ? { ...entry, terminalPath: currentPath, segments } : entry;
 }
 
+async function compactEntries(raw: Entry[], showHidden: boolean, signal: AbortSignal) {
+  const entries: FlattenedEntry[] = raw.slice();
+  let cursor = 0;
+  // Large folders used to start a full IPC read for every subdirectory at
+  // once. Keep the ordering from the host and stop queuing when a tab hides.
+  await Promise.all(Array.from({ length: Math.min(8, raw.length) }, async () => {
+    while (!signal.aborted && cursor < raw.length) {
+      const index = cursor++;
+      if (raw[index].type === 'directory') entries[index] = await flattenFolder(raw[index], showHidden, signal);
+    }
+  }));
+  return entries;
+}
+
+function sameEntries(previous: FlattenedEntry[], next: FlattenedEntry[]) {
+  return previous.length === next.length && previous.every((entry, index) => {
+    const item = next[index];
+    return entry.path === item.path && entry.type === item.type && entry.name === item.name &&
+      entry.terminalPath === item.terminalPath;
+  });
+}
+
 function useFolderRevision(paths: string[], enabled = true) {
   const key = JSON.stringify([...new Set(paths.filter(Boolean))]);
   const visible = useContext(FileActivity) && enabled;
-  const active = useRef(visible); active.current = visible;
-  const dirty = useRef(false);
   const [revision, setRevision] = useState(0);
-  useEffect(() => { if (visible && dirty.current) { dirty.current = false; setRevision(value => value + 1); } }, [visible]);
   useEffect(() => {
+    if (!visible) return;
     const directories = JSON.parse(key) as string[];
     if (!directories.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = () => {
-      dirty.current = true;
-      if (!isAppVisible() || !active.current) return;
+      if (!isAppVisible()) return;
       clearTimeout(timer);
-      timer = setTimeout(() => { if (!active.current || !isAppVisible()) return; dirty.current = false; setRevision(value => value + 1); }, 200);
+      timer = setTimeout(() => { if (isAppVisible()) setRevision(value => value + 1); }, 200);
     };
-    const visible = () => { if (isAppVisible() && dirty.current) refresh(); };
     const stops = directories.map(path => watchWorkspaceFolder(path, refresh));
     window.addEventListener('focus', refresh);
-    const unsubscribeVisibility = subscribeAppVisibility(visible);
-    return () => { stops.forEach(stop => stop()); clearTimeout(timer); window.removeEventListener('focus', refresh); unsubscribeVisibility(); };
-  }, [key]);
-  return { revision, key };
+    return () => { stops.forEach(stop => stop()); clearTimeout(timer); window.removeEventListener('focus', refresh); };
+  }, [key, visible]);
+  return { revision, visible };
 }
 
 function usePreviewRevision(path: string, folderRevision: number, active: boolean) {
@@ -118,8 +138,9 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
   // Watch the compacted parents as well as the end of an expanded chain.
   const compactedParents = entries.flatMap(entry => expanded.has(entry.path) && entry.segments
     ? entry.segments.slice(0, -1).map(segment => segment.path) : []);
-  const { revision, key: watchedDirectories } = useFolderRevision([path, ...compactedParents]);
+  const { revision, visible: reading } = useFolderRevision([path, ...compactedParents]);
   useEffect(() => {
+    if (!reading) return;
     let disposed = false;
     const abort = new AbortController();
     setLoading(true);
@@ -128,31 +149,33 @@ function FolderEntries({ path, selected, filter, showHidden, compact = true, onS
       let more = false;
       if (api()?.workspaceFolderList) {
         const collected: Entry[] = [];
-        for (let page = 0; page < pages; page++) {
+        const limit = pages * 300;
+        while (collected.length < limit) {
           if (disposed) return null;
-          const result = await api().workspaceFolderList(path, page * 300, showHidden);
+          const result = await api().workspaceFolderList(path, collected.length, showHidden, limit - collected.length);
+          if (disposed) return null;
           collected.push(...result.entries); more = result.more;
-          if (!more) break;
+          if (!more || !result.entries.length) break;
         }
         raw = collected;
       } else {
-        const response = await fetch('/api/code/files?path=' + encodeURIComponent(path) + '&depth=1', { signal: abort.signal });
+        const response = await fetch('/api/code/files?listing=1&path=' + encodeURIComponent(path), { signal: abort.signal });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Could not open this folder.');
         raw = result.tree || [];
       }
-      const flattened = compact ? await Promise.all(raw.map(entry => flattenFolder(entry, showHidden, abort.signal))) : raw;
+      const flattened = compact ? await compactEntries(raw, showHidden, abort.signal) : raw;
       return { entries: flattened, more };
     };
     void load().then(result => {
       if (!disposed && result) {
         setError('');
-        setEntries(previous => JSON.stringify(previous) === JSON.stringify(result.entries) ? previous : result.entries);
+        setEntries(previous => sameEntries(previous, result.entries) ? previous : result.entries);
         setMore(result.more);
       }
     }).catch(error => { if (!disposed) setError(String(error.message || error)); }).finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; abort.abort(); };
-  }, [path, pages, revision, watchedDirectories, showHidden, compact]);
+  }, [path, pages, revision, reading, showHidden, compact]);
   useEffect(() => {
     if (!selected) return;
     const ancestors = entries.filter(entry => entry.type === 'directory' && isWithinWorkspace(selected, entry.path)).map(entry => entry.path);
@@ -235,10 +258,29 @@ export const WorkspaceCode = memo(function WorkspaceCode({ content, path = '', l
     return () => { active = false; };
   }, [content, path, language]);
   const tokens = highlighted?.content === content ? highlighted.tokens : null;
-  const markText = (text: string, offset: number, rowMatches: SourceMatch[]) => {
+  return <div className="eterx-workspace-code" data-wrap={wrap} style={{ fontSize: size }}>
+    {lines.map((line, index) => <WorkspaceCodeLine key={index} line={line} index={index}
+      tokens={tokens?.[index]} rowMatches={matchesByLine.get(index) || noMatches}
+      activeMatch={matches[activeMatch]?.line === index ? activeMatch : -1} />)}
+  </div>;
+});
+
+// Moving between search results only invalidates the old and new active
+// lines. Keep token spans mounted across navigation, zoom and wrap changes.
+const WorkspaceCodeLine = memo(function WorkspaceCodeLine({ line, index, tokens, rowMatches, activeMatch }: {
+  line: string; index: number; tokens?: WorkspaceTokens[number]; rowMatches: SourceMatch[]; activeMatch: number;
+}) {
+  let matchIndex = 0;
+  const markText = (text: string, offset: number) => {
+    // Tokens and matches are both ordered. A match spanning tokens must
+    // remain available for the next token until its end has passed.
+    while (matchIndex < rowMatches.length && rowMatches[matchIndex].end <= offset) matchIndex++;
+    if (matchIndex >= rowMatches.length || rowMatches[matchIndex].start >= offset + text.length) return text;
     const parts: React.ReactNode[] = [];
     let cursor = 0;
-    for (const match of rowMatches) {
+    for (let i = matchIndex; i < rowMatches.length; i++) {
+      const match = rowMatches[i];
+      if (match.start >= offset + text.length) break;
       const start = Math.max(0, match.start - offset), end = Math.min(text.length, match.end - offset);
       if (end <= start) continue;
       if (start > cursor) parts.push(text.slice(cursor, start));
@@ -248,18 +290,13 @@ export const WorkspaceCode = memo(function WorkspaceCode({ content, path = '', l
     if (cursor < text.length) parts.push(text.slice(cursor));
     return parts;
   };
-  return <div className="eterx-workspace-code" data-wrap={wrap} style={{ fontSize: size }}>
-    {lines.map((line, index) => {
-      const rowMatches = matchesByLine.get(index) || noMatches;
-      let offset = 0;
-      return <div className={'eterx-workspace-code-line ' + (rowMatches.some(match => match.index === activeMatch) ? 'is-match' : '')} data-source-line={index + 1} key={index}>
-        <span className="eterx-workspace-line-number" aria-hidden="true">{index + 1}</span>
-        <code>{tokens?.[index] ? tokens[index].map((token, i) => {
-          const start = offset; offset += token.text.length;
-          return <span key={i} className="eterx-workspace-syntax-token" style={{ '--ws-code-light': token.light, '--ws-code-dark': token.dark } as React.CSSProperties}>{rowMatches.length ? markText(token.text, start, rowMatches) : token.text}</span>;
-        }) : rowMatches.length ? markText(line, 0, rowMatches) : line}{line ? '' : '\u00a0'}</code>
-      </div>;
-    })}
+  let offset = 0;
+  return <div className={'eterx-workspace-code-line ' + (activeMatch >= 0 ? 'is-match' : '')} data-source-line={index + 1}>
+    <span className="eterx-workspace-line-number" aria-hidden="true">{index + 1}</span>
+    <code>{tokens ? tokens.map((token, i) => {
+      const start = offset; offset += token.text.length;
+      return <span key={i} className="eterx-workspace-syntax-token" style={token.light ? { '--ws-code-light': token.light, '--ws-code-dark': token.dark } as React.CSSProperties : undefined}>{rowMatches.length ? markText(token.text, start) : token.text}</span>;
+    }) : rowMatches.length ? markText(line, 0) : line}{line ? '' : '\u00a0'}</code>
   </div>;
 });
 
@@ -303,7 +340,7 @@ export function WorkspaceMenu({ label, trigger, children, onOpen, disabled = fal
   }, [open]);
   return <div ref={node} className="eterx-workspace-menu-anchor" onKeyDown={event => {
     if (disabled) return;
-    if (event.key === 'Escape') { event.preventDefault(); setOpen(false); node.current?.querySelector('button')?.focus(); event.stopPropagation(); }
+    if (event.key === 'Escape' && open) { event.preventDefault(); setOpen(false); node.current?.querySelector('button')?.focus(); event.stopPropagation(); }
     if (event.key === 'Tab') setOpen(false);
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) && (!(event.target instanceof HTMLInputElement) || !['Home', 'End'].includes(event.key))) {
       event.preventDefault();
@@ -349,15 +386,15 @@ function FilesRootFolder({ directory, rootsLength, filter, showHidden, compact =
   const chain = compact ? flattened : undefined;
   const terminalPath = chain?.terminalPath || directory;
   const segments = chain?.segments || [{ name: fileName(directory), path: directory }];
-  const { revision } = useFolderRevision([directory, ...segments.slice(1, -1).map(segment => segment.path)], compact);
+  const { revision, visible: reading } = useFolderRevision([directory, ...segments.slice(1, -1).map(segment => segment.path)], compact);
 
   useEffect(() => {
-    if (!compact) return;
+    if (!reading) return;
     const controller = new AbortController();
     void flattenFolder({ name: fileName(directory), path: directory, type: 'directory' }, showHidden, controller.signal)
-      .then(next => { if (!controller.signal.aborted) setFlattened(next); });
+      .then(next => { if (!controller.signal.aborted) setFlattened(prior => prior?.path === next.path && prior.terminalPath === next.terminalPath ? prior : next); });
     return () => controller.abort();
-  }, [directory, showHidden, compact, revision]);
+  }, [directory, showHidden, reading, revision]);
 
   return (
     <details className="eterx-workspace-root" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
@@ -376,12 +413,22 @@ function FilesRootFolder({ directory, rootsLength, filter, showHidden, compact =
           {rootsLength > 1 && <small>{directory}</small>}
         </span>
       </summary>
-      <FolderEntries key={terminalPath} filter={filter} showHidden={showHidden} compact={compact} selected={selected} path={terminalPath} depth={1} onSelect={path => onOpenFile(path, directory)} />
+      <RootFolderContents open={open}>
+        <FolderEntries key={terminalPath} filter={filter} showHidden={showHidden} compact={compact} selected={selected} path={terminalPath} depth={1} onSelect={path => onOpenFile(path, directory)} />
+      </RootFolderContents>
     </details>
   );
 }
 
+function RootFolderContents({ open, children }: { open: boolean; children: React.ReactNode }) {
+  const active = useContext(FileActivity);
+  return <FileActivity.Provider value={active && open}>{children}</FileActivity.Provider>;
+}
+
 export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roots, rootsLoading, rootError, onAddFolder, onOpenFile }: { owner: string; tab: WorkspaceTab; isActive?: boolean; workspacePath?: string | null; roots: string[]; rootsLoading: boolean; rootError: string; onAddFolder: (path: string) => void; onOpenFile: (path: string, root: string) => void }) {
+  const appVisible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const reading = isActive && appVisible && paneVisible;
   const requestedFolder = !tab.path ? tab.root : undefined;
   const root = requestedFolder && roots.some(candidate => isWithinWorkspace(requestedFolder, candidate))
     ? requestedFolder : workspacePath || workspaceRootForFile(roots, tab.path);
@@ -410,7 +457,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const [binary, setBinary] = useState(false);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [apps, setApps] = useState<OpenApp[]>([]);
+  const [apps, setApps] = useState<OpenApp[]>(() => getCachedEditors());
   const [openingApps, setOpeningApps] = useState(false);
   const [appsError, setAppsError] = useState('');
   const [openingFile, setOpeningFile] = useState(false);
@@ -432,10 +479,10 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
   const knownDocument = isDocumentPreviewFile(selected) || /\.(zip|7z|exe|dll)$/i.test(selected);
   const documentPreview = knownDocument || binary;
   const hasPreview = markdownPreview || media || documentPreview;
-  const { revision } = useFolderRevision(selected ? [parentPath(selected)] : [], isActive);
-  const previewRevision = usePreviewRevision(media || knownDocument ? selected : '', revision, isActive);
+  const { revision } = useFolderRevision(selected ? [parentPath(selected)] : [], reading);
+  const previewRevision = usePreviewRevision(media || knownDocument ? selected : '', revision, reading);
   const request = useRef<AbortController>(undefined);
-  const documents = useRef(new Map<string, { doc: Document | null; binary: boolean }>());
+  const documents = useRef(new Map<string, { doc: Document | null; binary: boolean; version?: string }>());
   const docRef = useRef(doc); docRef.current = doc;
   const saveReadingPosition = useWorkspaceReadingPosition(scroll, selected, markdownPreview ? 'preview' : 'source', Boolean(doc && documents.current.get(selected)?.doc === doc), isActive);
   const openFile = useCallback((path: string, root: string) => { saveReadingPosition(); onOpenFile(path, root); }, [saveReadingPosition, onOpenFile]);
@@ -466,39 +513,46 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, [folderMenu]);
+  const rememberDocument = (doc: Document | null, version?: string) => {
+    docRef.current = doc;
+    setDoc(doc);
+    setBinary(!doc);
+    const cache = documents.current;
+    cache.delete(selected);
+    cache.set(selected, { doc, binary: !doc, version });
+    let characters = 0;
+    for (const item of cache.values()) characters += item.doc?.content.length || 0;
+    while (cache.size > 1 && (cache.size > 12 || characters > 4_000_000)) {
+      const key = cache.keys().next().value!;
+      characters -= cache.get(key)?.doc?.content.length || 0;
+      cache.delete(key);
+    }
+  };
   const readFile = async (append = false) => {
     request.current?.abort();
     const abort = new AbortController(); request.current = abort;
     setLoading(true);
     const previous = docRef.current;
     try {
-      const response = await fetch('/api/code/files', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filePath: selected, knownVersion: append ? undefined : previous?.version, offset: append ? (previous?.endLine || 0) + 1 : 1, limit: append ? 1000 : Math.min(10000, Math.max(markdown ? 10000 : 1000, previous?.loadedLines || 0)) }), signal: abort.signal });
+      const knownVersion = append ? undefined : previous?.version ?? documents.current.get(selected)?.version;
+      const response = await fetch('/api/code/files', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filePath: selected, knownVersion, offset: append ? (previous?.endLine || 0) + 1 : 1, limit: append ? 1000 : Math.min(10000, Math.max(markdown ? 10000 : 1000, previous?.loadedLines || 0)) }), signal: abort.signal });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not read this file.');
       if (abort.signal.aborted) return;
       setError('');
-      if (result.unchanged && previous) return;
+      if (result.unchanged && knownVersion) return;
       // An external edit between pages must replace the preview; appending it
       // would splice two different versions of the file together.
       if (append && previous?.version && result.version && previous.version !== result.version) { void readFile(); return; }
       if (typeof result.content !== 'string') throw new Error('The file could not be decoded as text.');
-      if (result.content.includes('\u0000')) { setBinary(true); setDoc(null); documents.current.set(selected, { doc: null, binary: true }); return; }
-      setBinary(false);
+      if (result.content.includes('\u0000')) { rememberDocument(null, result.version); return; }
       const next = append && previous ? { ...result, content: previous.content + '\n' + result.content, loadedLines: previous.loadedLines + result.loadedLines, truncated: result.endLine < result.totalLines } : previous?.content === result.content && previous?.totalLines === result.totalLines && previous?.size === result.size && previous?.version === result.version ? previous : result;
-      docRef.current = next; setDoc(next);
-      documents.current.delete(selected); documents.current.set(selected, { doc: next, binary: false });
-      // A small, per-tab cache keeps recently viewed files ready without keeping
-      // an unbounded transcript's worth of source text in memory.
-      let characters = [...documents.current.values()].reduce((sum, item) => sum + (item.doc?.content.length || 0), 0);
-      while (documents.current.size > 1 && (documents.current.size > 12 || characters > 4_000_000)) {
-        const key = documents.current.keys().next().value!;
-        characters -= documents.current.get(key)?.doc?.content.length || 0; documents.current.delete(key);
-      }
+      rememberDocument(next, result.version);
     } catch (error) { if (!abort.signal.aborted) setError(String((error as Error).message || error)); }
     finally { if (!abort.signal.aborted) setLoading(false); }
   };
   useLayoutEffect(() => { request.current?.abort(); const saved = documents.current.get(selected); setDoc(saved?.doc || null); docRef.current = saved?.doc || null; setError(''); setBinary(saved?.binary || false); setQuery(''); pendingFind.current = false; setActiveMatch(0); setCopied(false); setFolderMenu(''); if (hasPreview) scroll.current?.scrollTo(0, 0); }, [selected]);
-  useEffect(() => { if (isActive && selected && !media && !knownDocument) void readFile(); else setLoading(false); return () => request.current?.abort(); }, [selected, revision, isActive]);
+  useEffect(() => { if (reading && selected && !media && !knownDocument) void readFile(); else setLoading(false); return () => request.current?.abort(); }, [selected, revision, reading]);
   const chooseFolder = async () => {
     setFolderMenu('');
     try { const next = await api()?.selectFolder(); if (typeof next === 'string' && next) onAddFolder(next); } catch (error) { setActionError(String(error)); }
@@ -507,21 +561,37 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     const desktop = api();
     if (!desktop?.workspaceOpenApps || appsPending.current) return;
     appsPending.current = true;
-    setOpeningApps(true);
+    const hasCached = apps.length > 0;
+    if (refresh && !hasCached) setOpeningApps(true);
     setAppsError('');
-    void Promise.resolve().then(() => desktop.workspaceOpenApps(refresh)).then((items: OpenApp[]) => {
-      if (!Array.isArray(items)) throw new Error('Could not read the installed applications.');
-      const seen = new Set<string>();
-      const detected = items.filter(item => { if (!item || typeof item.id !== 'string' || typeof item.name !== 'string' || seen.has(item.id)) return false; seen.add(item.id); return true; });
-      if (mounted.current) setApps(detected);
-    }).catch((error: unknown) => {
-      if (mounted.current) setAppsError(error instanceof Error ? error.message : 'Could not find installed applications.');
-    }).finally(() => { appsPending.current = false; if (mounted.current) setOpeningApps(false); });
+    void loadInstalledEditors(refresh)
+      .then((detected) => {
+        if (mounted.current) setApps(detected);
+      })
+      .catch((error: unknown) => {
+        if (mounted.current && !hasCached) {
+          setAppsError(error instanceof Error ? error.message : 'Could not find installed applications.');
+        }
+      })
+      .finally(() => {
+        appsPending.current = false;
+        if (mounted.current) setOpeningApps(false);
+      });
   };
-  useEffect(() => { mounted.current = true; loadApps(); return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    const unsubscribe = subscribeEditorsCache(() => {
+      if (mounted.current) setApps(getCachedEditors());
+    });
+    loadApps(false);
+    return () => {
+      mounted.current = false;
+      unsubscribe();
+    };
+  }, []);
   useEffect(() => {
     let saved = ''; try { saved = localStorage.getItem(preferenceKey) || ''; } catch {}
-    const editor = selected && !media && !documentPreview ? apps.find(item => ['code', 'code-insiders', 'cursor', 'antigravity', 'windsurf', 'zed', 'sublime'].includes(item.id))?.id : undefined;
+    const editor = selected && !media && !documentPreview ? apps.find(item => ['cursor', 'trae', 'kiro', 'code', 'code-insiders', 'vscodium', 'zed', 'antigravity', 'windsurf', 'devin', 'sublime'].includes(item.id))?.id : undefined;
     setPreferred(saved === 'default' || apps.some(item => item.id === saved && (selected || item.folders !== false)) ? saved : saved ? 'default' : editor || 'default');
   }, [apps, preferenceKey, selected, media, documentPreview]);
   const openWith = async (application = appChoice?.id || 'default') => {
@@ -584,7 +654,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
     if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); event.stopPropagation(); beginFind(); }
     else if (event.key === 'F3') { event.preventDefault(); event.stopPropagation(); if (markdownPreview || !query) beginFind(); else moveMatch(event.shiftKey ? -1 : 1); }
   }}>
-    <div ref={toolbar} className="eterx-workspace-file-toolbar eterx-workspace-file-navigation" onKeyDown={event => { if (event.key === 'Escape') setFolderMenu(''); }}>
+    <div ref={toolbar} className="eterx-workspace-file-toolbar eterx-workspace-file-navigation" onKeyDown={event => { if (event.key === 'Escape' && folderMenu) { event.preventDefault(); event.stopPropagation(); setFolderMenu(''); } }}>
       <nav className="eterx-workspace-breadcrumb" aria-label="File path" title={selected || root}>
         {!selected && roots.length !== 1 ? <strong>{roots.length ? 'Chat folders' : 'Files'}</strong> : breadcrumbs(root, selected).map((part, index) => <span key={part.path} className="eterx-workspace-path-part">{index > 0 && <ChevronRight size={12} />}<button aria-expanded={folderMenu === part.path} onClick={() => setFolderMenu(value => value === part.path ? '' : part.path)}>{part.label || 'Workspace'}</button></span>)}
         {selected && <><ChevronRight size={12} /><strong>{fileName(selected)}</strong></>}
@@ -596,15 +666,15 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
       </>}
       <Tooltip text={showTree ? 'Hide file tree' : 'Show file tree'}><button className={markdown ? 'eterx-workspace-markdown-action' : undefined} aria-label={showTree ? 'Hide file tree' : 'Show file tree'} aria-expanded={showTree} aria-controls={`workspace-tree-${tab.id}`} onClick={toggleTree}><Folders size={17} /></button></Tooltip>
       <div className="eterx-workspace-open-group">
-        <button aria-label={'Open in ' + (appChoice?.name || 'default app')} disabled={openingFile || (!selected && !root)} onClick={() => void openWith()}>{openingFile ? <Loader2 size={16} className="animate-spin" /> : <OpenAppIcon icon={appChoice?.icon} />}<span>Open</span></button>
-        <WorkspaceMenu label="Open with" trigger={<ChevronDown size={13} />} onOpen={() => loadApps(true)}>
-          {openingApps && <div className="eterx-workspace-tree-status" role="status"><Loader2 size={14} className="animate-spin" /> Finding apps…</div>}
+        <button aria-label={'Open in ' + (appChoice?.name || 'default app')} disabled={openingFile || (!selected && !root)} onClick={() => void openWith()}>{openingFile ? <Loader2 size={16} className="animate-spin" /> : appChoice ? <EditorIcon id={appChoice.id} size={16} /> : <AppWindow size={16} aria-hidden="true" />}<span>Open</span></button>
+        <WorkspaceMenu label="Open with" trigger={<ChevronDown size={13} />} onOpen={() => loadApps(false)}>
+          {openingApps && !availableApps.length && <div className="eterx-workspace-tree-status" role="status"><Loader2 size={14} className="animate-spin" /> Finding apps…</div>}
           {appsError && <div className="eterx-workspace-tree-status" role="alert">{appsError} Reopen this menu to retry.</div>}
           {!openingApps && !appsError && !availableApps.length && <div className="eterx-workspace-tree-status">{api()?.workspaceOpenApps ? 'No compatible editors found.' : 'App discovery is available in the desktop app.'}</div>}
-          {availableApps.map(item => <button role="menuitemradio" aria-checked={appChoice?.id === item.id} disabled={openingFile || (!selected && !root)} key={item.id} onClick={() => void openWith(item.id)}><OpenAppIcon icon={item.icon} /><span>{item.name}</span>{appChoice?.id === item.id && <Check size={13} />}</button>)}
-          <button role="menuitemradio" aria-checked={!appChoice} disabled={openingFile || (!selected && !root)} onClick={() => void openWith('default')}><AppWindow size={16} /><span>Default app</span>{!appChoice && <Check size={13} />}</button>
-          <button role="menuitem" disabled={openingFile || (!selected && !root)} onClick={() => void openWith('terminal')}><TerminalSquare size={16} />Terminal</button>
-          <hr /><button role="menuitem" disabled={openingFile || (!selected && !root) || !api()?.workspaceOpenFile} onClick={() => void openWith('reveal')}><FolderOpen size={16} />Show in folder</button>
+          {availableApps.map(item => <button role="menuitemradio" aria-checked={appChoice?.id === item.id} disabled={openingFile || (!selected && !root)} key={item.id} onClick={() => void openWith(item.id)}><EditorIcon id={item.id} size={15} /><span>{item.name}</span>{appChoice?.id === item.id && <Check size={13} />}</button>)}
+          <button role="menuitemradio" aria-checked={!appChoice} disabled={openingFile || (!selected && !root)} onClick={() => void openWith('default')}><AppWindow size={15} aria-hidden="true" /><span>Default app</span>{!appChoice && <Check size={13} />}</button>
+          <button role="menuitem" disabled={openingFile || (!selected && !root)} onClick={() => void openWith('terminal')}><TerminalSquare size={15} />Terminal</button>
+          <hr /><button role="menuitem" disabled={openingFile || (!selected && !root) || !api()?.workspaceOpenFile} onClick={() => void openWith('reveal')}><FolderOpen size={15} />{getClientPlatform() === 'web' ? 'Show in folder' : `Show in ${getFileManagerLabel()}`}</button>
           <button role="menuitem" disabled={openingFile || !selected || !api()?.workspaceOpenFile} onClick={() => void openWith('save-as')}>Save a copy…</button>
         </WorkspaceMenu>
       </div>
@@ -651,7 +721,7 @@ export function WorkspaceFiles({ owner, tab, isActive = true, workspacePath, roo
         </div>
         {doc && <div className="eterx-workspace-file-status"><span>{markdownPreview ? 'Markdown preview' : doc.language || 'Plain text'}</span><span>{doc.totalLines.toLocaleString()} lines · {(doc.size / 1024).toFixed(1)} KB</span><span>{loading ? 'Updating…' : 'Read only'}</span></div>}
       </div>
-      {treeMounted && <FileActivity.Provider value={isActive && showTree}><WorkspaceTreePane owner={owner} tabId={tab.id} width={tab.treeWidth} hidden={!showTree} full={!selected && roots.length > 0}><div className="eterx-workspace-search"><FileSearchCorner size={14} /><input aria-label="Filter files in expanded folders" placeholder="Filter files…" value={filter} onChange={event => setFilter(event.target.value)} /></div><div ref={treeScroll} className="eterx-workspace-tree-scroll eterx-scrollbar" tabIndex={0} role="region" aria-label="Workspace files" onScroll={event => { if (isActive && showTree) treePosition.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; }}>{roots.map(directory => <FilesRootFolder key={directory} directory={directory} rootsLength={roots.length} filter={filter} showHidden={showHidden} compact={compactFolders} selected={selected || requestedFolder} onOpenFile={openFile} />)}{!roots.length && <p className="eterx-workspace-tree-status">{rootError || (rootsLoading ? 'Finding chat folders…' : 'No folders used in this chat yet.')}</p>}</div></WorkspaceTreePane></FileActivity.Provider>}
+      {treeMounted && <FileActivity.Provider value={reading && showTree}><WorkspaceTreePane owner={owner} tabId={tab.id} width={tab.treeWidth} hidden={!showTree} full={!selected && roots.length > 0}><div className="eterx-workspace-search"><FileSearchCorner size={14} /><input aria-label="Filter files in expanded folders" placeholder="Filter files…" value={filter} onChange={event => setFilter(event.target.value)} /></div><div ref={treeScroll} className="eterx-workspace-tree-scroll eterx-scrollbar" tabIndex={0} role="region" aria-label="Workspace files" onScroll={event => { if (isActive && showTree) treePosition.current = { top: event.currentTarget.scrollTop, left: event.currentTarget.scrollLeft }; }}>{roots.map(directory => <FilesRootFolder key={directory} directory={directory} rootsLength={roots.length} filter={filter} showHidden={showHidden} compact={compactFolders} selected={selected || requestedFolder} onOpenFile={openFile} />)}{!roots.length && <p className="eterx-workspace-tree-status">{rootError || (rootsLoading ? 'Finding chat folders…' : 'No folders used in this chat yet.')}</p>}</div></WorkspaceTreePane></FileActivity.Provider>}
     </div>
   </div></FileActivity.Provider>;
 }

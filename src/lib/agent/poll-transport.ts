@@ -4,6 +4,7 @@ interface PollRequest {
   chatId: string;
   after: number;
   runId?: string;
+  snapshotOnly?: boolean;
 }
 
 interface PollWaiter {
@@ -33,7 +34,7 @@ const MAX_CHANNELS = 2;
 const MAX_BUFFERED_TRACES = 4096;
 const MAX_BUFFERED_CHARS = 4 * 1024 * 1024;
 const abortError = () => new DOMException('Polling request was aborted.', 'AbortError');
-const subscriptionKey = (request: PollRequest) => JSON.stringify([request.chatId, request.runId || '']);
+const subscriptionKey = (request: PollRequest) => JSON.stringify([request.chatId, request.runId || '', !!request.snapshotOnly]);
 
 /**
  * The HTTP connection streams independently addressed records, not one JSON
@@ -44,6 +45,7 @@ const subscriptionKey = (request: PollRequest) => JSON.stringify([request.chatId
  */
 class LivePollChannel {
   readonly subscriptions = new Map<string, Subscription>();
+  constructor(readonly prefersSnapshots: boolean) {}
   private controller: AbortController | null = null;
   private generation = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -98,7 +100,6 @@ class LivePollChannel {
       }
     }
     entry.touchedAt = Date.now();
-    this.scheduleExpiry();
     if (!this.controller) this.scheduleReconnect();
     const subscription = entry;
     return new Promise((resolve, reject) => {
@@ -109,7 +110,9 @@ class LivePollChannel {
         if (!subscription.waiters.size && this.subscriptions.get(key) === subscription) {
           this.clearBufferedTraces(subscription);
           this.subscriptions.delete(key);
-          this.scheduleReconnect();
+          // A one-shot read has no server waiter to detach. Let the other
+          // readers finish without restarting their download.
+          if (!request.snapshotOnly || !this.subscriptions.size) this.scheduleReconnect();
         }
       };
       const waiter: PollWaiter = {
@@ -132,10 +135,20 @@ class LivePollChannel {
 
   private deliver(entry: Subscription) {
     if (!entry.latest || !entry.waiters.size) return;
-    if (entry.version <= entry.deliveredVersion && ![...entry.waiters].some(waiter =>
-      [...entry.traces.keys()].some(index => index > waiter.after || (index === -1 && waiter.after === -1)),
-    )) return;
-    const traces = [...entry.traces].sort(([left], [right]) => left - right);
+    if (entry.version <= entry.deliveredVersion) {
+      let pending = false;
+      for (const waiter of entry.waiters) {
+        for (const index of entry.traces.keys()) {
+          if (index > waiter.after || (index === -1 && waiter.after === -1)) { pending = true; break; }
+        }
+        if (pending) break;
+      }
+      if (!pending) return;
+    }
+    // The usual frame contains one cumulative row. Sort only the keys
+    // for larger replays, which can arrive out of presentation order.
+    const indices = Array.from(entry.traces.keys());
+    if (indices.length > 1) indices.sort((left, right) => left - right);
     for (const waiter of entry.waiters) {
       waiter.cleanup();
       if (entry.latest._pollError) waiter.reject(new Error(entry.latest._pollError));
@@ -143,13 +156,14 @@ class LivePollChannel {
         ...entry.latest,
         // A recovered opening request uses index -1. Preserve it on a full
         // replay even though it does not advance the incremental cursor.
-        traces: traces.filter(([index]) => index > waiter.after || (index === -1 && waiter.after === -1))
-          .map(([, trace]) => trace),
+        traces: indices.filter(index => index > waiter.after || (index === -1 && waiter.after === -1))
+          .map(index => entry.traces.get(index)),
       });
     }
     entry.waiters.clear();
     entry.deliveredVersion = entry.version;
     entry.touchedAt = Date.now();
+    if (!entry.request.snapshotOnly && !entry.latest._pollError) this.scheduleExpiry();
   }
 
   private receive(entry: Subscription, payload: any, wireChars?: number) {
@@ -186,10 +200,18 @@ class LivePollChannel {
       }
     }
     const { traces: _traces, ...metadata } = payload;
+    if (metadata.queueUnchanged === true) {
+      const queue = entry.latest?.queuedFollowUps;
+      if (!Array.isArray(queue) || queue.length !== metadata.pendingFollowUpCount) {
+        throw new Error('Missing follow-up queue snapshot.');
+      }
+      metadata.queuedFollowUps = queue;
+      delete metadata.queueUnchanged;
+    }
     entry.latest = metadata;
     entry.version += 1;
     this.deliver(entry);
-    if (payload._pollError) {
+    if (entry.request.snapshotOnly || payload._pollError) {
       this.clearBufferedTraces(entry);
       this.subscriptions.delete(entry.key);
       return;
@@ -209,15 +231,20 @@ class LivePollChannel {
     this.expiryTimer = setTimeout(() => {
       this.expiryTimer = undefined;
       let changed = false;
+      let pending = false;
+      const now = Date.now();
       for (const [key, entry] of this.subscriptions) {
-        if (!entry.waiters.size && Date.now() - entry.touchedAt >= 2000) {
-          this.clearBufferedTraces(entry);
-          this.subscriptions.delete(key);
-          changed = true;
+        if (entry.waiters.size) continue;
+        if (now - entry.touchedAt < 2000) {
+          pending = true;
+          continue;
         }
+        this.clearBufferedTraces(entry);
+        this.subscriptions.delete(key);
+        changed = true;
       }
       if (changed) this.scheduleReconnect();
-      if (this.subscriptions.size) this.scheduleExpiry();
+      if (pending) this.scheduleExpiry();
     }, 2000);
   }
 
@@ -262,7 +289,7 @@ class LivePollChannel {
       const response = await fetch('/api/agent/poll', {
         method: 'POST', cache: 'no-store', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-        body: JSON.stringify({ requests: entries.map(entry => {
+        body: JSON.stringify({ terminalProxyCountsOnly: true, reuseQueuedFollowUps: true, requests: entries.map(entry => {
           // Buffered records survive a connection replacement. Resume the wire
           // after receipt while still acknowledging only committed UI cursors.
           // Joining/stopping one chat no longer replays every other chat's
@@ -289,7 +316,11 @@ class LivePollChannel {
       if (!response.body) throw new Error('Live poll stream is unavailable.');
       reader = response.body.getReader();
       const decoder = new TextDecoder();
-      let pending = '';
+      // A single history record can span hundreds of network chunks. Scan
+      // each chunk once and join at the delimiter instead of flattening and
+      // re-scanning the entire unfinished JSON string on every read.
+      const fragments: string[] = [];
+      let pendingChars = 0;
       let sliceStartedAt = performance.now();
       while (this.generation === generation && !controller.signal.aborted) {
         const readStartedAt = performance.now();
@@ -297,11 +328,17 @@ class LivePollChannel {
         // Time waiting on a quiet socket is not CPU work. Only a backlog of
         // already-available records needs cooperative processing slices.
         if (performance.now() - readStartedAt >= 1) sliceStartedAt = performance.now();
-        pending += decoder.decode(chunk.value, { stream: !chunk.done });
+        const decoded = decoder.decode(chunk.value, { stream: !chunk.done });
         let newline: number;
         let offset = 0;
-        while ((newline = pending.indexOf('\n', offset)) >= 0) {
-          const line = pending.slice(offset, newline);
+        while ((newline = decoded.indexOf('\n', offset)) >= 0) {
+          let line = decoded.slice(offset, newline);
+          if (fragments.length) {
+            fragments.push(line);
+            line = fragments.join('');
+            fragments.length = 0;
+            pendingChars = 0;
+          }
           offset = newline + 1;
           if (!line.trim()) continue;
           const record = JSON.parse(line);
@@ -314,8 +351,12 @@ class LivePollChannel {
             if (this.generation !== generation || controller.signal.aborted) return;
           }
         }
-        if (offset) pending = pending.slice(offset);
-        if (pending.length > 32 * 1024 * 1024) throw new Error('Live poll record exceeded its buffer limit.');
+        if (offset < decoded.length) {
+          fragments.push(decoded.slice(offset));
+          pendingChars += decoded.length - offset;
+          if (pendingChars > 32 * 1024 * 1024) throw new Error('Live poll record exceeded its buffer limit.');
+        }
+        if (chunk.done && !this.subscriptions.size) return;
         if (chunk.done) throw new Error('Live poll connection ended.');
       }
     } catch (error) {
@@ -325,6 +366,13 @@ class LivePollChannel {
           if (this.subscriptions.get(entry.key) !== entry || entry.epoch !== epochs[index]) continue;
           for (const waiter of entry.waiters) { waiter.cleanup(); waiter.reject(failure); }
           entry.waiters.clear();
+          if (entry.request.snapshotOnly) {
+            this.clearBufferedTraces(entry);
+            this.subscriptions.delete(entry.key);
+          } else {
+            entry.touchedAt = Date.now();
+            this.scheduleExpiry();
+          }
         }
       }
     } finally {
@@ -348,11 +396,15 @@ export function fetchBatchedAgentPoll(request: PollRequest, signal: AbortSignal)
   if (signal.aborted) return Promise.reject(abortError());
   const key = subscriptionKey(request);
   let channel = channels.find(candidate => candidate.subscriptions.has(key));
-  channel ||= channels.find(candidate => candidate.subscriptions.size < MAX_SUBSCRIPTIONS);
+  // Rehydrating many chats must not tear down the live token stream.
+  // Both pools can still borrow the other channel at capacity.
+  const snapshotOnly = !!request.snapshotOnly;
+  channel ||= channels.find(candidate => candidate.prefersSnapshots === snapshotOnly && candidate.subscriptions.size < MAX_SUBSCRIPTIONS);
   if (!channel && channels.length < MAX_CHANNELS) {
-    channel = new LivePollChannel();
+    channel = new LivePollChannel(snapshotOnly);
     channels.push(channel);
   }
+  channel ||= channels.find(candidate => candidate.subscriptions.size < MAX_SUBSCRIPTIONS);
   if (!channel) return Promise.reject(new Error('Live subscription capacity reached.'));
   return channel.request(request, signal);
 }

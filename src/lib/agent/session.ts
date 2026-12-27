@@ -207,6 +207,12 @@ export class SessionStateManager {
       }
 
       if (!oldestChatId) break;
+      const pendingTimer = this._chatSaveTimers.get(oldestChatId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this._chatSaveTimers.delete(oldestChatId);
+        void this.saveForChat(oldestChatId).catch(() => {});
+      }
       this.activeChatSessions.delete(oldestChatId);
     }
   }
@@ -317,6 +323,9 @@ export class SessionStateManager {
         messageCount: data.messageCount || 0,
         boundChatId: data._projectId || '',
         toolResultDigest: Array.isArray(data.toolResultDigest) ? data.toolResultDigest : [],
+        longTaskMode: Boolean(data.longTaskMode),
+        lastExtendedAt: typeof data.lastExtendedAt === 'number' ? data.lastExtendedAt : undefined,
+        extensionCount: typeof data.extensionCount === 'number' ? data.extensionCount : undefined,
       };
       this.trimStateForRetention();
       this.loaded = true;
@@ -364,9 +373,10 @@ export class SessionStateManager {
           throw new Error(`Session ownership mismatch for ${projectId}`);
         }
         
-        // Check expiration
+        // Check expiration (respect long-task mode timeout)
         const elapsed = Date.now() - (data.lastActivityAt || 0);
-        if (elapsed > SESSION_TIMEOUT_MS) {
+        const effectiveTimeout = data.longTaskMode ? LONG_TASK_TIMEOUT_MS : SESSION_TIMEOUT_MS;
+        if (elapsed > effectiveTimeout) {
           console.log(`[Session] ⏰ Chat session ${projectId} expired (${(elapsed / 60000).toFixed(1)} min idle). Starting fresh.`);
           this.state = { ...EMPTY_STATE, createdAt: Date.now(), lastActivityAt: Date.now(), boundChatId: projectId, messageCount: 0 };
           this.currentProjectId = projectId;
@@ -375,7 +385,7 @@ export class SessionStateManager {
         }
         
         const absoluteAge = Date.now() - (data.createdAt || 0);
-        if (absoluteAge > MAX_SESSION_AGE_MS) {
+        if (!data.longTaskMode && absoluteAge > MAX_SESSION_AGE_MS) {
           console.log(`[Session] Chat session ${projectId} too old (${(absoluteAge / 60000).toFixed(1)} min). Starting fresh.`);
           this.state = { ...EMPTY_STATE, createdAt: Date.now(), lastActivityAt: Date.now(), boundChatId: projectId, messageCount: 0 };
           this.currentProjectId = projectId;
@@ -400,6 +410,9 @@ export class SessionStateManager {
           messageCount: data.messageCount || 0,
           boundChatId: projectId,
           toolResultDigest: Array.isArray(data.toolResultDigest) ? data.toolResultDigest : [],
+          longTaskMode: Boolean(data.longTaskMode),
+          lastExtendedAt: typeof data.lastExtendedAt === 'number' ? data.lastExtendedAt : undefined,
+          extensionCount: typeof data.extensionCount === 'number' ? data.extensionCount : undefined,
         };
         this.trimStateForRetention();
         this.currentProjectId = projectId;
@@ -464,17 +477,10 @@ export class SessionStateManager {
       if (chatId) {
         this.trimStateForRetention();
         this.rememberActiveSession(chatId);
-      }
-
-      const statesToWrite = new Map<string, SessionState>();
-      for (const [id, cachedState] of this.activeChatSessions.entries()) {
-        if (!id) continue;
-        statesToWrite.set(id, this.cloneState(cachedState));
-      }
-
-      for (const [id, state] of statesToWrite.entries()) {
+        // Write only the active chat being saved instead of overwriting all cached chats.
+        const state = this.cloneState(this.state);
         this.trimStateForRetention(state);
-        writes.push(writeJsonAtomic(this.getStateFilePath(id), { ...state, boundChatId: id, _projectId: id }));
+        writes.push(writeJsonAtomic(this.getStateFilePath(chatId), { ...state, boundChatId: chatId, _projectId: chatId }));
       }
       
       // Also save to legacy file for backward compatibility, but never let
@@ -724,11 +730,11 @@ export class SessionStateManager {
 
   /** Update loop state for a SPECIFIC chat */
   public updateFromLoopForChat(chatId: string, partial: {
-    callHistory: Set<string>;
-    writtenFiles: Set<string>;
-    loadedSkills: Set<string>;
-    taskDecomposerUsed: boolean;
-    toolCallCounts: Map<string, number>;
+    callHistory?: Set<string>;
+    writtenFiles?: Set<string>;
+    loadedSkills?: Set<string>;
+    taskDecomposerUsed?: boolean;
+    toolCallCounts?: Map<string, number>;
     toolResultDigest?: Array<{ tool: string; args: string; result: string; iteration: number }>;
   }): void {
     const state = this.getOrCreateStateForChat(chatId);
@@ -1015,6 +1021,11 @@ export class SessionStateManager {
           : path.resolve(process.cwd(), record.filename);
 
         if (await fs.pathExists(fullPath)) {
+          const info = await fs.stat(fullPath);
+          if (info.size > 512 * 1024) {
+            reviews.push(`[skipped large file] ${record.filename} (${record.action}, ${(info.size / 1024).toFixed(1)}KB)`);
+            continue;
+          }
           const content = await fs.readFile(fullPath, 'utf-8');
           const lines = content.split('\n');
           const lineCount = lines.length;
@@ -1225,6 +1236,13 @@ export class SessionStateManager {
     // Check in-memory cache first (instant swap)
     const cached = this.activeChatSessions.get(chatId);
     if (cached) {
+      const elapsed = Date.now() - (cached.lastActivityAt || 0);
+      const effectiveTimeout = cached.longTaskMode ? LONG_TASK_TIMEOUT_MS : SESSION_TIMEOUT_MS;
+      const absoluteAge = Date.now() - (cached.createdAt || 0);
+      if (elapsed > effectiveTimeout || (!cached.longTaskMode && absoluteAge > MAX_SESSION_AGE_MS)) {
+        this.activeChatSessions.delete(chatId);
+        return this.loadForProject(chatId);
+      }
       // Save current state before swapping
       if (this.currentProjectId && this.currentProjectId !== chatId) {
         this.rememberActiveSession(this.currentProjectId);
@@ -1416,6 +1434,8 @@ export class SessionStateManager {
           const age = Date.now() - stat.mtimeMs;
           
           if (age > STALE_CLEANUP_MS) {
+            const payload = await fs.readJson(filePath).catch(() => null);
+            if (payload?.longTaskMode && age <= LONG_TASK_TIMEOUT_MS) continue;
             await fs.remove(filePath);
             cleaned++;
           }

@@ -5,7 +5,7 @@ const { createHash, randomUUID } = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { workspaceRoot, dataRoot } = require('./storage-layout');
-const { isAbsoluteHostPath } = require('./workspace-layout');
+const { chatWorkspacePaths, isAbsoluteHostPath } = require('./workspace-layout');
 
 const git = promisify(execFile);
 const DAY = 86400000;
@@ -59,7 +59,11 @@ function isAlive(pid) {
 
 function lock(id) {
   assertOwned(id);
-  const file = path.join(baseFor(id), 'access.lock');
+  return lockDirectory(baseFor(id));
+}
+
+function lockDirectory(base) {
+  const file = path.join(base, 'access.lock');
   let handle;
   try { handle = fs.openSync(file, 'wx'); }
   catch (error) {
@@ -76,9 +80,13 @@ function lock(id) {
 }
 
 function hasLeases(id) {
-  const leases = path.join(baseFor(id), 'leases');
+  return hasDirectoryLeases(baseFor(id));
+}
+
+function hasDirectoryLeases(base) {
+  const leases = path.join(base, 'leases');
   if (!fs.existsSync(leases)) return false;
-  if (fs.lstatSync(leases).isSymbolicLink() || !inside(fs.realpathSync(leases), fs.realpathSync(baseFor(id)))) throw new Error('Invalid workspace lease directory.');
+  if (fs.lstatSync(leases).isSymbolicLink() || !inside(fs.realpathSync(leases), fs.realpathSync(base))) throw new Error('Invalid workspace lease directory.');
   for (const name of fs.readdirSync(leases)) {
     const file = path.join(leases, name);
     try {
@@ -99,14 +107,62 @@ function findByPath(directory) {
   return read(id);
 }
 
-function acquireWorkspaceLease(directory) {
+// Private chat folders have no managed-workspace record. Their terminals
+// still need to participate in the same cross-process lease protocol.
+function privateChatBase(directory) {
+  const storage = workspaceRoot();
+  if (!isAbsoluteHostPath(directory) || !inside(directory, storage)) return null;
+  const [user, projects, chat, working] = path.relative(storage, directory).split(path.sep);
+  if (user !== 'default' || projects !== 'projects' || !chat || working !== 'working') return null;
+  const base = path.join(storage, user, projects, chat);
+  const expected = path.join(fs.realpathSync(storage), user, projects, chat, working);
+  if (key(fs.realpathSync(path.join(base, working))) !== key(expected)) throw new Error('The chat workspace has moved.');
+  return base;
+}
+
+// Keep the existing access lock until the restore and transcript write have
+// both finished. No terminal, agent or expiry job can acquire a new lease.
+function acquireRestoreLock(directory, chatId) {
+  const base = privateChatBase(directory);
+  if (base) {
+    const owned = chatWorkspacePaths(workspaceRoot(), 'default', chatId);
+    if (key(owned.workspace) !== key(path.resolve(directory))) throw new Error('Select the original chat workspace first.');
+    const unlock = lockDirectory(base);
+    try {
+      if (hasDirectoryLeases(base)) throw new Error('Close active terminals and tasks in this workspace before restoring files.');
+      return unlock;
+    } catch (error) {
+      unlock();
+      throw error;
+    }
+  }
   const entry = findByPath(directory);
-  if (!entry) return () => {};
+  if (!entry || key(entry.path) !== key(path.resolve(directory))) throw new Error('Select the original workspace first.');
   const unlock = lock(entry.id);
   try {
     const current = read(entry.id);
-    if (current.status !== 'ready' || !fs.existsSync(current.path)) throw new Error('This workspace has expired or was removed. Create a new workspace from Start in.');
-    const leases = path.join(baseFor(entry.id), 'leases');
+    if (current.chatId !== owner(chatId) || current.status !== 'ready' || !fs.existsSync(current.path)) {
+      throw new Error('This chat no longer owns the workspace.');
+    }
+    if (hasLeases(entry.id)) throw new Error('Close active terminals and tasks in this workspace before restoring files.');
+    return unlock;
+  } catch (error) {
+    unlock();
+    throw error;
+  }
+}
+
+function acquireWorkspaceLease(directory) {
+  const entry = findByPath(directory);
+  const base = entry ? baseFor(entry.id) : privateChatBase(directory);
+  if (!base) return () => {};
+  const unlock = entry ? lock(entry.id) : lockDirectory(base);
+  try {
+    if (entry) {
+      const current = read(entry.id);
+      if (current.status !== 'ready' || !fs.existsSync(current.path)) throw new Error('This workspace has expired or was removed. Create a new workspace from Start in.');
+    }
+    const leases = path.join(base, 'leases');
     fs.mkdirSync(leases, { recursive: true });
     if (fs.lstatSync(leases).isSymbolicLink()) throw new Error('Invalid workspace lease directory.');
     const file = path.join(leases, `${process.pid}-${randomUUID()}.json`);
@@ -294,4 +350,4 @@ function startWorkspaceCleanup() {
   void cleanupExpiredWorkspaces();
 }
 
-module.exports = { create, inspect, list, update, findByPath, acquireWorkspaceLease, cleanupExpiredWorkspaces, startWorkspaceCleanup, retentionDays };
+module.exports = { create, inspect, list, update, findByPath, acquireWorkspaceLease, acquireRestoreLock, cleanupExpiredWorkspaces, startWorkspaceCleanup, retentionDays };

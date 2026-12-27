@@ -52,6 +52,29 @@ const proxyControlGlobal = globalThis as typeof globalThis & {
 };
 const controlListeners = proxyControlGlobal.__eterxProxyControlListeners
   || (proxyControlGlobal.__eterxProxyControlListeners = new Map<string, Set<(state: ProxyControlState) => void>>());
+type PendingTaskCountCacheEntry = { signature: string; count: number };
+const pendingTaskCountCache = new Map<string, PendingTaskCountCacheEntry>();
+type ControlStateCacheEntry = { signature: string; state: ProxyControlState };
+const controlStateCache = new Map<string, ControlStateCacheEntry>();
+const MAX_CONTROL_CACHE_ENTRIES = 256;
+
+const cloneProxyControlState = (state: ProxyControlState): ProxyControlState => ({
+  ...state,
+  dormantDirectives: state.dormantDirectives.map(item => ({ ...item })),
+  taskQueue: state.taskQueue.map(task => ({ ...task })),
+});
+
+const rememberProxyControlCache = (
+  chatId: string,
+  signature: string,
+  state: ProxyControlState,
+): void => {
+  if (controlStateCache.size >= MAX_CONTROL_CACHE_ENTRIES) {
+    const oldest = controlStateCache.keys().next().value;
+    if (oldest !== undefined) controlStateCache.delete(oldest);
+  }
+  controlStateCache.set(chatId, { signature, state: cloneProxyControlState(state) });
+};
 export function subscribeProxyControl(chatId: string, listener: (state: ProxyControlState) => void): () => void {
   const listeners = controlListeners.get(chatId) || new Set();
   listeners.add(listener);
@@ -89,28 +112,49 @@ export function readProxyControl(chatId: string): ProxyControlState {
   const target = controlPath(chatId);
   for (const source of [target, `${target}.backup`]) {
     try {
-      if (!fs.existsSync(source)) continue;
+      let signature = '';
+      if (source === target) {
+        const stat = fs.statSync(source);
+        signature = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+        const cached = controlStateCache.get(chatId);
+        if (cached && cached.signature === signature) {
+          return cloneProxyControlState(cached.state);
+        }
+      } else if (!fs.existsSync(source)) {
+        continue;
+      }
       const saved = fs.readJsonSync(source);
       if (isSavedProxyControl(saved, chatId)) {
-        return {
-        version: 1,
-        chatId,
-        // Autonomy is strictly opt-in. Older or partially-written control
-        // records without an explicit boolean must never reactivate Proxy.
-        enabled: saved.enabled === true,
-        paused: saved.enabled === true && saved.paused === true,
-        intervention: ['minimal', 'normal', 'high'].includes(saved.intervention) ? saved.intervention : 'normal',
-        modelSelection: compact(saved.modelSelection, 320) || 'auto',
-        followChatModel: saved.followChatModel !== false,
-        dormantDirectives: Array.isArray(saved.dormantDirectives) ? saved.dormantDirectives.filter((item: any) => item && typeof item.message === 'string' && (!item.expiresAt || item.expiresAt > Date.now())) : [],
-        taskQueue: retainTaskQueue(readSavedTaskQueue(saved)),
-        stopGeneration: Number(saved.stopGeneration || 0),
-        revision: typeof saved.revision === 'number' && Number.isFinite(saved.revision) ? Math.max(0, saved.revision) : 1,
-        updatedAt: Number(saved.updatedAt || Date.now()),
+        const parsed: ProxyControlState = {
+          version: 1,
+          chatId,
+          // Autonomy is strictly opt-in. Older or partially-written control
+          // records without an explicit boolean must never reactivate Proxy.
+          enabled: saved.enabled === true,
+          paused: saved.enabled === true && saved.paused === true,
+          intervention: ['minimal', 'normal', 'high'].includes(saved.intervention) ? saved.intervention : 'normal',
+          modelSelection: compact(saved.modelSelection, 320) || 'auto',
+          followChatModel: saved.followChatModel !== false,
+          dormantDirectives: Array.isArray(saved.dormantDirectives) ? saved.dormantDirectives.filter((item: any) => item && typeof item.message === 'string' && (!item.expiresAt || item.expiresAt > Date.now())) : [],
+          taskQueue: retainTaskQueue(readSavedTaskQueue(saved)),
+          stopGeneration: Number(saved.stopGeneration || 0),
+          revision: typeof saved.revision === 'number' && Number.isFinite(saved.revision) ? Math.max(0, saved.revision) : 1,
+          updatedAt: Number(saved.updatedAt || Date.now()),
         };
+        if (source === target && signature) {
+          rememberProxyControlCache(chatId, signature, parsed);
+        }
+        return parsed;
       }
-    } catch {
-      if (source === target) try { fs.renameSync(target, `${target}.corrupt-${Date.now()}`); } catch { }
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') {
+        if (source === target) controlStateCache.delete(chatId);
+        continue;
+      }
+      if (source === target) {
+        controlStateCache.delete(chatId);
+        try { fs.renameSync(target, `${target}.corrupt-${Date.now()}`); } catch { }
+      }
     }
   }
   return {
@@ -145,6 +189,19 @@ function writeProxyControl(state: ProxyControlState): void {
     fs.renameSync(temporary, target);
   } finally {
     if (fs.existsSync(temporary)) fs.removeSync(temporary);
+  }
+  try {
+    const stat = fs.statSync(target);
+    const signature = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const retained = retainTaskQueue(state.taskQueue);
+    pendingTaskCountCache.set(state.chatId, {
+      signature,
+      count: countPendingProxyTasks(retained),
+    });
+    rememberProxyControlCache(state.chatId, signature, { ...state, taskQueue: retained });
+  } catch {
+    pendingTaskCountCache.delete(state.chatId);
+    controlStateCache.delete(state.chatId);
   }
 }
 
@@ -320,8 +377,29 @@ export async function readPendingProxyTaskCount(chatId: string, signal: AbortSig
   const options = { encoding: 'utf8', signal };
   for (const source of [target, `${target}.backup`]) {
     if (signal.aborted) break;
-    // The live poll only needs a count. Leave file repair to the control
-    // reader because a concurrent write may replace a bad file during this read.
+    const stat = await fs.stat(source).catch(() => null);
+    if (!stat) {
+      if (source === target) pendingTaskCountCache.delete(chatId);
+      continue;
+    }
+    if (source === target) {
+      const signature = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const cached = pendingTaskCountCache.get(chatId);
+      if (cached && cached.signature === signature) return cached.count;
+      // The live poll only needs a count. Leave file repair to the control
+      // reader because a concurrent write may replace a bad file during this read.
+      const saved = await fs.readJson(source, options).catch(() => null);
+      if (isSavedProxyControl(saved, chatId)) {
+        const count = countPendingProxyTasks(readSavedTaskQueue(saved));
+        if (pendingTaskCountCache.size >= 256) {
+          const oldest = pendingTaskCountCache.keys().next().value;
+          if (oldest !== undefined) pendingTaskCountCache.delete(oldest);
+        }
+        pendingTaskCountCache.set(chatId, { signature, count });
+        return count;
+      }
+      continue;
+    }
     const saved = await fs.readJson(source, options).catch(() => null);
     if (isSavedProxyControl(saved, chatId)) return countPendingProxyTasks(readSavedTaskQueue(saved));
   }

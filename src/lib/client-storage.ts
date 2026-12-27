@@ -88,13 +88,14 @@ const saveStoredValues = async (values: StorageValues, remove: string[]): Promis
     return;
   }
 
+  const body = JSON.stringify({ values, remove });
   const response = await requestJson(PREFERENCES_ENDPOINT, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ values, remove }),
+    body,
     // Browser keepalive requests share a 64 KiB body budget. Larger settings
     // must use a normal request instead of failing every retry immediately.
-    keepalive: new Blob([JSON.stringify({ values, remove })]).size < 60_000,
+    keepalive: new Blob([body]).size < 60_000,
   });
   if (!response.ok) throw new Error(`Preference write failed: ${response.status}`);
 };

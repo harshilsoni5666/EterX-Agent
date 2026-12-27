@@ -4,7 +4,7 @@ import type { ProviderUsageWindowKind } from './usage/provider-limits';
 export const NATIVE_PROVIDERS = ['cursor', 'grok-build', 'claude-code'] as const;
 export type NativeProvider = typeof NATIVE_PROVIDERS[number];
 export type NativeCliProvider = Exclude<NativeProvider, 'cursor'>;
-export type SubscriptionCliProvider = 'antigravity' | NativeCliProvider;
+export type SubscriptionCliProvider = 'antigravity' | 'codex' | NativeCliProvider;
 
 export const NATIVE_PROVIDER_INFO = {
   cursor: { name: 'Cursor', auth: 'Cursor', setupUrl: 'https://cursor.com/docs/sdk/typescript',
@@ -74,6 +74,8 @@ export type NativeLimitObservation = NativeLimitSignal & { observedAt: number };
 export type NativeProviderAccount = {
   id: string;
   label: string;
+  email?: string | null;
+  planLabel?: string | null;
   connected: boolean;
   method: 'browser' | 'api-key';
   linkedCli?: boolean;
@@ -84,11 +86,13 @@ export type NativeProviderAccount = {
   limit?: NativeLimitObservation;
 };
 
-export const NATIVE_PROVIDER_ACTIONS = ['watch', 'detect', 'install', 'refresh', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'clear'] as const;
+export const NATIVE_PROVIDER_ACTIONS = ['watch', 'detect', 'install', 'refresh', 'refresh-usage', 'binary', 'sign-in', 'link-cli', 'switch', 'cancel', 'sign-out', 'remove', 'clear'] as const;
 export type NativeProviderAction = typeof NATIVE_PROVIDER_ACTIONS[number];
 export type NativeProviderRequest = {
   action: NativeProviderAction;
-  provider?: NativeProvider;
+  refreshCatalog?: boolean;
+  provider?: NativeProvider | 'codex';
+  codexMode?: 'auto' | 'http';
   accountId?: string;
   label?: string;
   apiKey?: string;
@@ -100,18 +104,33 @@ export type NativeProviderStatus = {
   accounts: NativeProviderAccount[];
   activeAccountId: string | null;
   models: NativeProviderModel[];
+  catalogPending?: boolean;
   version: string | null;
   binaryPath: string;
   cliChecked: boolean;
   canInstallCli: boolean;
   cliUpdateVersion: string | null;
-  activity: 'checking-cli' | 'installing' | 'refresh' | 'sign-in' | 'sign-out' | 'clear' | null;
+  activity: 'checking-cli' | 'installing' | 'refresh' | 'sign-in' | 'sign-out' | 'remove' | 'clear' | null;
   authorizationUrl?: string;
   deviceCode?: string;
   error?: string;
 };
 
+export type CodexCliStatus = {
+  mode: 'auto' | 'http';
+  binaryPath: string;
+  version: string | null;
+  cliChecked: boolean;
+  canInstallCli: boolean;
+  cliUpdateVersion: string | null;
+  activity: 'checking-cli' | 'installing' | null;
+  download?: import('./antigravity-contract').AntigravityDownloadProgress;
+  error?: string;
+  runningTurns: number;
+};
+
 export type NativeProviderSnapshot = {
+  codexCli?: CodexCliStatus;
   revision: string;
   usageRevision: number;
   providers: Record<NativeProvider, NativeProviderStatus>;
