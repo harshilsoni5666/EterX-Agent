@@ -524,7 +524,7 @@ function resolveAntigravityMcpToolName(call: any, tools: ReadonlyMap<string, Nat
   if (server === ANTIGRAVITY_AGENT && typeof rawTool === 'string' && rawTool.trim()) {
     return rawTool.trim();
   }
-  const titleMcpMatch = /^(?:Run(?:ning)?|Call(?:ing)?)\s+mcp_eterx_([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)\??$/i.exec(title)
+  const titleMcpMatch = /^(?:Run(?:ning)?|Call(?:ing)?|MCP Tool(?::|\s)+)\s*mcp_eterx_([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)\??$/i.exec(title)
     ?? /^(?:Run(?:ning)?|Call(?:ing)?|MCP Tool(?::|\s)+)\s*eterx[/:]([a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)\??$/i.exec(title);
   if (titleMcpMatch?.[1]) {
     return titleMcpMatch[1];

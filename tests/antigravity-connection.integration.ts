@@ -653,7 +653,6 @@ async function main() {
         const insert = quotaDb.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
         insert.run(1, 15, Buffer.from('planner', 'utf8'));
         insert.run(2, 17, Buffer.from('QUOTA_EXHAUSTED quotaResetTimeStamp: 2026-12-06T20:00:00Z', 'utf8'));
-        insert.run(3, 99, Buffer.from('trailing-row', 'utf8'));
       } finally {
         quotaDb.close();
       }
@@ -665,6 +664,13 @@ async function main() {
         antigravityTurnFailure(undefined, quotaOutcome.errorPayload, quotaOutcome),
         'The active Google account reached its Antigravity quota (resets at 2026-12-06T20:00:00Z).',
       );
+      const recoveredQuotaDb = new DatabaseSync(quotaDbPath);
+      try {
+        recoveredQuotaDb.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(3, 99, Buffer.from('trailing-row', 'utf8'));
+      } finally {
+        recoveredQuotaDb.close();
+      }
+      assert.equal(readAntigravityTurnOutcome(quotaDbPath, 0)?.errorPayload, undefined);
       assert.equal(readAntigravityTurnOutcome(quotaDbPath, 3)?.errorPayload, undefined);
 
       const safeValidation = parseAntigravityDiagnostic('VALIDATION_REQUIRED please visit https://accounts.google.com/v3/signin/confirm');
@@ -1089,13 +1095,21 @@ async function main() {
         readAntigravityToolSchema(schemaDir, { path: path.join(schemaDir, 'tool_call.json') }, fullTools)?.content.includes('"tool_call"'),
       );
 
-      // Varied MCP permission shapes (trailing args in title, camelCase metadata, toolCallId, fallback option kinds).
+      // Varied MCP permission shapes: anchored title with fallback option kinds and camelCase metadata are allowed;
+      // trailing title text and untrusted toolCallId-only requests are denied.
+      assert.deepEqual(
+        antigravityPermission(
+          { options: fallbackOptions, toolCall: { title: 'Run mcp_eterx_workspace_run_command?' } },
+          schemaDir, fullTools, AbortSignal.timeout(1000), scope,
+        ),
+        { outcome: { outcome: 'selected', optionId: 'allow-any' } },
+      );
       assert.deepEqual(
         antigravityPermission(
           { options: fallbackOptions, toolCall: { title: 'Run mcp_eterx_workspace_run_command (mode=inspect).' } },
           schemaDir, fullTools, AbortSignal.timeout(1000), scope,
         ),
-        { outcome: { outcome: 'selected', optionId: 'allow-any' } },
+        { outcome: { outcome: 'selected', optionId: 'deny-any' } },
       );
       assert.deepEqual(
         antigravityPermission(
@@ -1109,7 +1123,7 @@ async function main() {
           { options, toolCall: { toolCallId: 'call_mcp_eterx_workspace_edit_file-xyz123', title: 'Tool request' } },
           schemaDir, fullTools, AbortSignal.timeout(1000), scope,
         ),
-        { outcome: { outcome: 'selected', optionId: 'allow' } },
+        { outcome: { outcome: 'selected', optionId: 'deny' } },
       );
 
       // Client read/search tools with TargetFile, file:// URI, and workspace-defaulted search are allowed inside allowedRoots,

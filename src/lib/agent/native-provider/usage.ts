@@ -43,7 +43,11 @@ export function acpTokenCounts(raw: any, legacyAntigravity = false): NativeCount
     } else if (legacyAntigravity && raw.inputTokens != null) {
       // Some newer servers also return an inclusive legacy count. When a
       // complete total disambiguates the two, use the provider's arithmetic.
-      prompt = output !== undefined && total === input + output ? input : input + (read ?? 0);
+      prompt = output !== undefined && total === input + output
+        ? input
+        : output !== undefined && total === input + (read ?? 0) + output
+          ? input + (read ?? 0)
+          : input + (read ?? 0) + (write ?? 0);
     }
   }
   if (prompt === undefined && total !== undefined && output !== undefined && total >= output) prompt = total - output;

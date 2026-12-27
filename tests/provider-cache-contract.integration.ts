@@ -74,7 +74,7 @@ async function main() {
   for await (const chunk of stream) assert.equal(chunk.choices[0].delta.content, 'ok');
   assert.equal(bodies.length, 2);
   assert.equal(bodies[1].prompt_cache_retention, undefined);
-  assert.equal(bodies[1].prompt_cache_key, undefined);
+  assert.equal(bodies[1].prompt_cache_key, 'key');
   assert.deepEqual(bodies[1].tools, params.tools);
   assert.equal(bodies[1].reasoning_effort, 'high');
   assert.equal(params.prompt_cache_key, 'key', 'do not mutate the next request');
@@ -106,7 +106,7 @@ async function main() {
     const client: any = { responses: { create: (body: any) => ({
       async withResponse() {
         requests.push(body);
-        if (rejectHint && body.prompt_cache_key) {
+        if (rejectHint && body.prompt_cache_options) {
           throw Object.assign(new Error('unsupported prompt_cache_options'), { status: 400 });
         }
         throw Object.assign(new Error('rate limit'), { status: 429 });
@@ -139,7 +139,9 @@ async function main() {
     await run();
     await run();
     assert.equal(requests.length, 7, 'only the first rejected hint needs a fallback');
-    assert.doesNotMatch(JSON.stringify(requests.slice(5)), /prompt_cache/);
+    assert.doesNotMatch(JSON.stringify(requests.slice(5)), /prompt_cache_options|prompt_cache_breakpoint/);
+    assert.equal(requests[5].prompt_cache_key, requests[0].prompt_cache_key);
+    assert.equal(requests[6].prompt_cache_key, requests[0].prompt_cache_key);
   } finally {
     for (const [name, value] of Object.entries({ ETERX_DISABLE_CONTEXT_CACHE: savedCache,
       ETERX_APP_UPDATES_ENABLED: savedUpdates, ETERX_TELEMETRY_ENABLED: savedTelemetry })) {

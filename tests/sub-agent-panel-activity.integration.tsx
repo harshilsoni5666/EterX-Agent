@@ -219,7 +219,7 @@ for (const status of ['closed', 'cancelled', 'stopped', 'completed', 'done', 'pa
 assert.equal(resolveSubAgentRowLiveDetail({ status: 'working', currentAction: 'workspace_run_command' }), 'Running command');
 assert.equal(resolveSubAgentRowLiveDetail({ status: 'running', currentAction: 'Thinking' }), 'Thinking');
 
-// 7. Rendered AgentRow HTML uses ActivityShimmer for active actions and omits detail row when idle/stopped.
+// 7. Rendered AgentRow HTML marks active actions as live and omits detail row when idle/stopped.
 const activeThinkingDetail = resolveSubAgentRowLiveDetail({ status: 'working', currentAction: 'Thinking' });
 const activeThinkingHtml = renderToStaticMarkup(
   <AgentRow
@@ -232,7 +232,7 @@ const activeThinkingHtml = renderToStaticMarkup(
     onSelect={() => {}}
   />,
 );
-assert.match(activeThinkingHtml, /eterx-activity-shimmer/);
+assert.match(activeThinkingHtml, /eterx-workspace-agent-detail-live/);
 assert.match(activeThinkingHtml, />Thinking</);
 
 const activeCommandDetail = resolveSubAgentRowLiveDetail({ status: 'working', currentAction: 'workspace_run_command' });
@@ -247,7 +247,7 @@ const activeCommandHtml = renderToStaticMarkup(
     onSelect={() => {}}
   />,
 );
-assert.match(activeCommandHtml, /eterx-activity-shimmer/);
+assert.match(activeCommandHtml, /eterx-workspace-agent-detail-live/);
 assert.match(activeCommandHtml, />Running command</);
 assert.doesNotMatch(activeCommandHtml, /workspace_run_command/);
 
@@ -264,10 +264,10 @@ const stoppedHtml = renderToStaticMarkup(
   />,
 );
 assert.doesNotMatch(stoppedHtml, /eterx-workspace-agent-detail/);
-assert.doesNotMatch(stoppedHtml, /eterx-activity-shimmer/);
+assert.doesNotMatch(stoppedHtml, /eterx-workspace-agent-detail-live/);
 assert.doesNotMatch(stoppedHtml, /workspace_run_command/);
 
-// Main chat row stays static without shimmer.
+// Main chat row stays static without live detail styling.
 const mainChatHtml = renderToStaticMarkup(
   <AgentRow
     name="Main chat"
@@ -281,14 +281,13 @@ const mainChatHtml = renderToStaticMarkup(
 );
 assert.match(mainChatHtml, /eterx-workspace-agent-detail/);
 assert.match(mainChatHtml, />Code Review Discussion</);
-assert.doesNotMatch(mainChatHtml, /eterx-activity-shimmer/);
+assert.doesNotMatch(mainChatHtml, /eterx-workspace-agent-detail-live/);
 
-// 8. CSS defines matching chat-feed live shimmer theme variables and ellipsis class.
+// 8. CSS defines dark and light theme live agent detail variables and class.
 const sideWorkspaceCss = fs.readFileSync(path.join(process.cwd(), 'src/app/side-workspace.css'), 'utf8');
-assert.match(sideWorkspaceCss, /--activity-live-ink:\s*#a7a8a4/);
-assert.match(sideWorkspaceCss, /--activity-live-highlight:\s*#e8e9e6/);
+assert.match(sideWorkspaceCss, /--agent-live-text:/);
 assert.match(sideWorkspaceCss, /:root\[data-theme="light"\]\s+\.eterx-workspace-agents/);
-assert.match(sideWorkspaceCss, /\.eterx-workspace-agent-detail-shimmer/);
+assert.match(sideWorkspaceCss, /\.eterx-workspace-agent-detail-live/);
 
 console.log('sub-agent-panel-activity integration checks passed');
 }
