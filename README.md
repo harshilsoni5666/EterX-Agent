@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Status-Under%20Development-orange" alt="Status">
+  <img src="https://img.shields.io/badge/Status-Active%20Development-orange" alt="Status">
   <img src="https://img.shields.io/badge/Developer-Harshil%20Soni-blue" alt="Developer">
 </p>
 
@@ -21,7 +21,7 @@
 
 EterX brings conversations, tools, files, terminals, browsers, and collaborating agents into one desktop application. Choose a model and an agent, describe the outcome you want, and follow the work as it happens. You can steer an active task, inspect each delegated agent in its own tab, review file changes, or enable a proxy agent to supervise longer workflows.
 
-You can also bring your ChatGPT, Claude, Cursor, Antigravity, and Grok subsciption into EterX.
+You can also bring your ChatGPT, Claude, Cursor, Antigravity, and Grok subscription into EterX.
 
 <p align="center">
   <a href="https://youtu.be/hg3WTv2qFnE?si=Dg7uS76cZ5l-Ethj">Watch demo</a> ·
