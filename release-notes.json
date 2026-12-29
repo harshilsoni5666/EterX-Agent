@@ -1,26 +1,22 @@
 {
   "$schema": "./docs/release-notes.schema.json",
-  "version": "0.1.64",
-  "summary": "Redesigned the Git side panel with a full-panel GitHub-style review experience, added automatic chat naming and silent model discovery, and expanded chat tools with rewind, fork, find, citations, prompt stash, and Mermaid diagrams. Improved voice dictation, workspace responsiveness, provider recovery, and sidebar navigation.",
+  "version": "0.1.65",
+  "summary": "Redesigned EterX Live Computer Use with a compact floating bar, audio-reactive logo, shared voice and text connection, and separate remembered permissions. Added multi-machine delegation controls, adjusted the default side panel split to 53% chat / 47% side panel, and shipped a cross-platform performance pass across Windows, macOS, and Linux.",
   "sections": [
     {
       "kind": "new",
       "items": [
         {
-          "title": "GitHub-style Git review panel",
-          "description": "Added full-panel views for commits, files, branches, stashes, issues, and pull requests with back-arrow scroll and filter restoration, syntax-highlighted diffs, line numbers, word highlighting, raw output, searchable changed-file navigation, Viewed tracking, newer/older commit controls, an expanded commit editor, staging controls, and clearer action menus."
+          "title": "Live Computer Use redesign",
+          "description": "Added the cropped Computer Use logo above Usage and on the floating bar, a compact typing bar with an animated audio-reactive logo while listening and working, live task titles, and instant Stop controls. Model selection stays hidden until the bar is closed and reopened, and voice and typed follow-ups now share the same live connection."
         },
         {
-          "title": "Automatic chat naming",
-          "description": "New chats now generate a title from the first message, keep a fallback title if generation fails, and preserve manual renames."
+          "title": "Remembered input permissions",
+          "description": "Added Allow and remember to skip future input approvals, including sensitive-input prompts, and removed repetitive Ctrl+Shift+Enter confirmations. Floating-bar and agent permissions are stored separately and can be reset in Settings."
         },
         {
-          "title": "Silent model discovery",
-          "description": "Previously discovered models appear immediately while fresh lists load in the background across API providers and subscriptions. New models are discovered automatically with retries after connection failures, and manual model entries, dummy models, and hardcoded fallback lists have been removed."
-        },
-        {
-          "title": "Chat productivity and workspace tools",
-          "description": "Added chat rewind, chat fork, in-chat find, text citations, prompt stashing, Mermaid diagram rendering, a floating Computer Use bar, and an integrated Device panel."
+          "title": "Connected machines and delegation",
+          "description": "Added Machine settings, Work Panel machine views, and task delegation across connected machines with DPoP authentication, replay protection, and permission gates."
         }
       ]
     },
@@ -28,16 +24,16 @@
       "kind": "improved",
       "items": [
         {
-          "title": "Faster voice dictation and permission dialog",
-          "description": "Improved transcription across Windows, macOS, and Linux with earlier previews, pause detection, reduced CPU overhead, progressive word animations, cursor-aware insertion, preserved manual edits, and a modern permission dialog with platform-specific instructions."
+          "title": "Balanced default workspace split",
+          "description": "Updated the default side panel layout from 35% chat feed / 65% side panel to 53% chat feed / 47% side panel. Double-clicking the resize handle resets to the new ratio."
         },
         {
-          "title": "More responsive workspace and chat feed",
-          "description": "Removed opening, closing, and restoration animations, restored each chat's saved panel width immediately, prevented animated scroll catch-up when the feed resizes, reduced rendering of inactive workspace tabs, and optimized divider dragging and tab scrolling."
+          "title": "Cleaner top bar and inline provider icons",
+          "description": "Removed the Usage limit button from the main app top bar and rendered core provider brand marks as crisp inline vectors that follow light and dark theme contrast."
         },
         {
-          "title": "Clearer live activity headers",
-          "description": "Live tools now show their current action with shimmer, reuse the latest thinking heading between actions, display Thinking with shimmer for paragraph-only turns, and reserve past-tense summaries like Ran commands until a group finishes."
+          "title": "Cross-platform performance pass",
+          "description": "Reduced redundant polling, background rendering, and repeated processing; improved agent lifecycle, idle session cleanup, and helper termination; added V8 compile caching and deferred maintenance; moved to asynchronous rotating logs, smaller runtime packaging, and stale installer cleanup; introduced lazy tool schemas and shared multi-agent processing; cached connector credential reads with retry backoff; and added improved process cleanup with a five-second exit watchdog."
         }
       ]
     },
@@ -45,16 +41,12 @@
       "kind": "fixed",
       "items": [
         {
-          "title": "Provider recovery and Work Panel accuracy",
-          "description": "Fixed loading, fast-chat-switch, and live-update bugs across Codex, Antigravity, and Claude Code in the Work Panel usage pipeline, along with Codex lock-out recovery, Electron safeStorage, IPC and migration hardening, shared durable JSON storage, and Antigravity, Cursor, Grok Build, and Claude Code reliability."
+          "title": "Live Computer Use reliability",
+          "description": "Improved reconnection handling, microphone failure recovery, and repeated-task performance during Live Computer Use sessions."
         },
         {
-          "title": "Sidebar scrolling and inline rename",
-          "description": "Prevented sidebar scroll jumps when opening chats, stopped projects above the viewport from collapsing when switching chats, scoped focus and scroll calls to the sidebar list, improved inline chat rename handling, and fixed Focus-mode chevron rotation and duplicate focus rings."
-        },
-        {
-          "title": "Dictation interruption handling",
-          "description": "Improved reliability when cancelling dictation, disconnecting microphones, switching chats, or sending a message before transcription finishes."
+          "title": "Provider usage, cache, and shutdown stability",
+          "description": "Fixed Antigravity legacy cache-write token accounting and MCP permission matching, tightened single-hint cache fallback handling, and improved detached chat window shutdown state updates."
         }
       ]
     }
