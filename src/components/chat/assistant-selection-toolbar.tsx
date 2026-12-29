@@ -14,13 +14,75 @@ import {
 import {
   isSelectionRectVisible,
   observeSelectionActions,
+  resolveSelectionAnchorRects,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
 } from '../../lib/chat-citations/selection-actions';
 
 export interface AssistantSelectionToolbarProps {
   readonly viewport: HTMLElement | null;
-  readonly onCite: (sourceId: string, selector: AssistantTextSelector) => boolean;
+  readonly onCite: (
+    sourceId: string,
+    selector: AssistantTextSelector,
+    sourceLabel?: string,
+  ) => boolean;
+}
+
+type RectLike = { left: number; top: number; right: number; bottom: number };
+
+function collectVisibleSelectionLines(
+  range: Range,
+  viewport: HTMLElement,
+  viewportRect: DOMRect,
+): { lines: RectLike[]; clips: RectLike[] } {
+  const lines: RectLike[] = [];
+  const allClips: RectLike[] = [viewportRect];
+  const common = range.commonAncestorContainer;
+  const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
+  let node = common.nodeType === Node.TEXT_NODE ? common : walker.nextNode();
+
+  for (; node; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    if (node.parentElement && getComputedStyle(node.parentElement).userSelect === 'none') {
+      continue;
+    }
+    const fragment = document.createRange();
+    fragment.selectNodeContents(node);
+    if (node === range.startContainer) {
+      fragment.setStart(node, range.startOffset);
+    }
+    if (node === range.endContainer) {
+      fragment.setEnd(node, range.endOffset);
+    }
+    if (!fragment.toString().trim()) continue;
+    const nodeClips: RectLike[] = [viewportRect];
+    for (
+      let element = node.parentElement;
+      element && element !== viewport;
+      element = element.parentElement
+    ) {
+      const style = getComputedStyle(element);
+      const clipX = style.overflowX !== 'visible';
+      const clipY = style.overflowY !== 'visible';
+      if (!clipX && !clipY) continue;
+      const bounds = element.getBoundingClientRect();
+      const left = bounds.left + element.clientLeft;
+      const top = bounds.top + element.clientTop;
+      nodeClips.push({
+        left: clipX ? left : -Infinity,
+        right: clipX ? left + element.clientWidth : Infinity,
+        top: clipY ? top : -Infinity,
+        bottom: clipY ? top + element.clientHeight : Infinity,
+      });
+    }
+    for (const raw of fragment.getClientRects()) {
+      if (raw.width < 0.5 || raw.height < 0.5) continue;
+      if (isSelectionRectVisible(raw, nodeClips)) {
+        lines.push({ left: raw.left, top: raw.top, right: raw.right, bottom: raw.bottom });
+      }
+    }
+  }
+  return { lines, clips: allClips };
 }
 
 export function AssistantSelectionToolbar({
@@ -29,11 +91,14 @@ export function AssistantSelectionToolbar({
 }: AssistantSelectionToolbarProps) {
   const [selection, setSelection] = useState<{
     sourceId: string;
+    sourceLabel?: string;
     selector: AssistantTextSelector;
     placement: {
-      bounds: DOMRect;
-      selection: DOMRect;
+      bounds: RectLike;
+      selection: { top: number; bottom: number };
       anchorLeft: number;
+      anchorCenterX: number;
+      belowSelection: { bottom: number; centerX: number };
     };
   } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -52,8 +117,9 @@ export function AssistantSelectionToolbar({
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport: screen,
     });
-    toolbar.style.left = `${position.x}px`;
-    toolbar.style.top = `${position.y}px`;
+    toolbar.style.left = `${Math.round(position.x)}px`;
+    toolbar.style.top = `${Math.round(position.y)}px`;
+    toolbar.dataset.placement = position.placement;
   });
 
   useEffect(() => () => {
@@ -74,67 +140,25 @@ export function AssistantSelectionToolbar({
         clear();
         return;
       }
-      const rect = captured.range.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
-      if (!isSelectionRectVisible(rect, [viewportRect])) {
+      const { lines, clips } = collectVisibleSelectionLines(captured.range, viewport, viewportRect);
+      const anchor = resolveSelectionAnchorRects(lines, clips);
+      if (!anchor) {
         clear();
         return;
       }
-      // Verify at least one selected text fragment is visible inside clipping ancestors.
-      const common = captured.range.commonAncestorContainer;
-      const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
-      let node = common.nodeType === Node.TEXT_NODE ? common : walker.nextNode();
-      let visible = false;
-      for (; node && !visible; node = walker.nextNode()) {
-        if (!captured.range.intersectsNode(node)) continue;
-        if (node.parentElement && getComputedStyle(node.parentElement).userSelect === 'none') {
-          continue;
-        }
-        const fragment = document.createRange();
-        fragment.selectNodeContents(node);
-        if (node === captured.range.startContainer) {
-          fragment.setStart(node, captured.range.startOffset);
-        }
-        if (node === captured.range.endContainer) {
-          fragment.setEnd(node, captured.range.endOffset);
-        }
-        if (!fragment.toString().trim()) continue;
-        const lines = Array.from(fragment.getClientRects());
-        if (!lines.some((line) => isSelectionRectVisible(line, [viewportRect]))) continue;
-        const clips: Array<{ left: number; right: number; top: number; bottom: number }> = [viewportRect];
-        for (
-          let element = node.parentElement;
-          element && element !== viewport;
-          element = element.parentElement
-        ) {
-          const style = getComputedStyle(element);
-          const clipX = style.overflowX !== 'visible';
-          const clipY = style.overflowY !== 'visible';
-          if (!clipX && !clipY) continue;
-          const bounds = element.getBoundingClientRect();
-          const left = bounds.left + element.clientLeft;
-          const top = bounds.top + element.clientTop;
-          clips.push({
-            left: clipX ? left : -Infinity,
-            right: clipX ? left + element.clientWidth : Infinity,
-            top: clipY ? top : -Infinity,
-            bottom: clipY ? top + element.clientHeight : Infinity,
-          });
-        }
-        visible = lines.some((line) => isSelectionRectVisible(line, clips));
-      }
-      if (!visible) {
-        clear();
-        return;
-      }
+      const sourceLabel = captured.source.dataset.assistantCitationLabel?.trim() || undefined;
       setCopied(false);
       setSelection({
         sourceId,
+        sourceLabel,
         selector: captured.selector,
         placement: {
           bounds: viewportRect,
-          selection: rect,
-          anchorLeft: captured.source.getBoundingClientRect().left,
+          selection: { top: anchor.firstLine.top, bottom: anchor.lastLine.bottom },
+          anchorLeft: anchor.firstLine.left,
+          anchorCenterX: anchor.firstCenterX,
+          belowSelection: { bottom: anchor.lastLine.bottom, centerX: anchor.lastCenterX },
         },
       });
     };
@@ -193,7 +217,7 @@ export function AssistantSelectionToolbar({
 
   const handleCite = () => {
     if (tooLong) return;
-    if (!onCite(selection.sourceId, selection.selector)) return;
+    if (!onCite(selection.sourceId, selection.selector, selection.sourceLabel)) return;
     window.getSelection()?.removeAllRanges();
     dismiss();
   };
@@ -205,7 +229,7 @@ export function AssistantSelectionToolbar({
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = window.setTimeout(() => {
         dismiss();
-      }, 450);
+      }, 420);
     }
   };
 
@@ -227,14 +251,15 @@ export function AssistantSelectionToolbar({
     >
       <button
         type="button"
-        className="eterx-selection-toolbar-btn is-primary"
+        className="eterx-selection-toolbar-btn"
         disabled={tooLong}
         aria-label={tooLong ? 'Selection is too long to quote' : 'Quote selection in composer'}
         onClick={handleCite}
       >
-        <Quote className="h-3.5 w-3.5" aria-hidden="true" />
+        <Quote className="h-[13px] w-[13px] shrink-0" strokeWidth={2} aria-hidden="true" />
         <span>{tooLong ? 'Shorten selection' : 'Quote'}</span>
       </button>
+      <span className="eterx-selection-toolbar-divider" aria-hidden="true" />
       <button
         type="button"
         className="eterx-selection-toolbar-btn"
@@ -242,9 +267,9 @@ export function AssistantSelectionToolbar({
         onClick={() => void handleCopy()}
       >
         {copied ? (
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          <Check className="h-[13px] w-[13px] shrink-0" strokeWidth={2.2} aria-hidden="true" />
         ) : (
-          <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+          <Copy className="h-[13px] w-[13px] shrink-0" strokeWidth={1.9} aria-hidden="true" />
         )}
         <span>{copied ? 'Copied' : 'Copy'}</span>
       </button>

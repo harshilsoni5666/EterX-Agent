@@ -45,7 +45,7 @@ export type SearchProviderMeta = {
 export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = {
   tavily: {
     label: 'Tavily',
-    description: 'Agent-focused search, extraction, crawling, mapping, and research.',
+    description: 'Web search, page reading, crawling, and native research.',
     requiresKey: true,
     supportsExtraction: true,
     capabilities: ['search', 'read', 'crawl', 'map'],
@@ -54,7 +54,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   brave: {
     label: 'Brave Search',
-    description: 'Independent web index with fast, structured search results.',
+    description: 'Fast, independent web index with structured results.',
     requiresKey: true,
     supportsExtraction: false,
     capabilities: ['search'],
@@ -63,7 +63,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   exa: {
     label: 'Exa',
-    description: 'Semantic web search with optional text and highlight extraction.',
+    description: 'Semantic search with text and highlight extraction.',
     requiresKey: true,
     supportsExtraction: true,
     capabilities: ['search', 'read'],
@@ -72,7 +72,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   firecrawl: {
     label: 'Firecrawl',
-    description: 'Search with page scraping and markdown-ready source content.',
+    description: 'Search, scraping, crawling, and markdown extraction.',
     requiresKey: true,
     supportsExtraction: true,
     capabilities: ['search', 'read', 'crawl', 'map'],
@@ -80,11 +80,11 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
     defaultBaseURL: 'https://api.firecrawl.dev/v2',
   },
   firecrawl_selfhosted: {
-    label: 'Firecrawl self-hosted',
-    description: 'Your own Firecrawl instance for search, source reading, and crawling.',
+    label: 'Firecrawl (self-hosted)',
+    description: 'Connect your own Firecrawl instance for search and crawling.',
     requiresKey: false,
     credentialLabel: 'Optional Firecrawl API key',
-    credentialDescription: 'Leave empty for an instance without authentication, or add up to three keys if your instance requires Bearer authentication.',
+    credentialDescription: 'Leave empty if authentication is off, or add up to three Bearer keys.',
     supportsExtraction: true,
     capabilities: ['search', 'read', 'crawl', 'map'],
     deepResearch: 'orchestrated',
@@ -93,7 +93,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   parallel: {
     label: 'Parallel',
-    description: 'Natural-language search with ranked pages and LLM-ready excerpts.',
+    description: 'Natural-language search with LLM-ready excerpts.',
     requiresKey: true,
     supportsExtraction: true,
     capabilities: ['search', 'read'],
@@ -102,7 +102,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   searxng: {
     label: 'SearXNG',
-    description: 'Self-hosted metasearch through your configured instance.',
+    description: 'Self-hosted metasearch using your own instance.',
     requiresKey: false,
     supportsExtraction: false,
     capabilities: ['search'],
@@ -112,7 +112,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   duckduckgo: {
     label: 'DuckDuckGo',
-    description: 'Privacy-respecting HTML search with no credential required.',
+    description: 'Zero-config HTML search with no API key required.',
     requiresKey: false,
     supportsExtraction: false,
     capabilities: ['search'],
@@ -121,7 +121,7 @@ export const SEARCH_PROVIDER_META: Record<SearchProvider, SearchProviderMeta> = 
   },
   xai: {
     label: 'xAI Web Search',
-    description: 'Real-time web search through xAI’s Responses API.',
+    description: 'Real-time web search via xAI.',
     requiresKey: true,
     supportsExtraction: false,
     capabilities: ['search'],

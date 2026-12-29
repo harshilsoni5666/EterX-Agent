@@ -23,14 +23,15 @@ import { ProviderIconAsset } from '../ui/provider-icon';
 import { formatSubscriptionAccountLabel } from '../../lib/subscription-account-label';
 import { CHATGPT_USAGE_URL } from '../../lib/usage/provider-limits';
 import { codexAccountLimits, codexUsageAccountId } from '../../lib/usage/codex-account';
+import settingsPanelStyles from './settings-panel.module.css';
 import styles from './subscription-providers.module.css';
 
 const bodyText = styles.bodyText;
 const secondary = styles.button;
 const primary = styles.primary;
-const menuContentClass = 'z-[100100] min-w-44 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-1.5 text-[var(--foreground)] shadow-xl shadow-black/20';
-const menuItem = 'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] font-medium outline-hidden transition-colors data-[highlighted]:bg-[var(--muted)] data-[highlighted]:text-[var(--foreground)]';
-const warning = 'text-amber-800 dark:text-amber-200';
+const menuContentClass = settingsPanelStyles.selectMenuPortal;
+const menuItem = `flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--settings-text)] outline-none transition-colors data-[highlighted]:bg-[var(--settings-surface-hover)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50`;
+const warning = 'text-[var(--settings-warning)]';
 const accountLabels = {
   connected: 'Signed in',
   disconnected: 'Signed out',
@@ -95,7 +96,7 @@ function getDialogCopy(dialog: AccountDialog) {
 function ChatGptSignInButton({ disabled, onClick }: { disabled?: boolean; onClick: () => void }) {
   return (
     <button type="button" className={primary} disabled={disabled} onClick={onClick}>
-      <span aria-hidden="true" className="size-4 shrink-0 bg-current [mask:url(/icons/providers/openai.svg)_center/contain_no_repeat]" />
+      <ProviderIconAsset provider="codex" color="currentColor" className="size-4" />
       Continue with ChatGPT
     </button>
   );
@@ -134,13 +135,13 @@ function DisconnectedAccountRow({
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12} className={menuContentClass}>
+            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12} data-settings-select-menu="true" className={`${menuContentClass} min-w-44`}>
               {hasSession ? (
                 <DropdownMenu.Item className={menuItem} onSelect={() => onAction('disconnect')}>
                   <LogOut className="size-3.5" aria-hidden="true" /> Sign out
                 </DropdownMenu.Item>
               ) : (
-                <DropdownMenu.Item className={`${menuItem} text-red-700 dark:text-red-300`} onSelect={() => onAction('remove')}>
+                <DropdownMenu.Item className={`${menuItem} text-[var(--settings-danger)]`} onSelect={() => onAction('remove')}>
                   <Trash2 className="size-3.5" aria-hidden="true" /> Remove account
                 </DropdownMenu.Item>
               )}
@@ -198,9 +199,9 @@ function CodexRuntimeSettings() {
             : 'Auto uses Codex CLI when available and falls back to the direct ChatGPT connection.'}</p>
       </div>
       <div className={styles.runtimeSegment} role="group" aria-label="Codex agent runtime">
-        <button type="button" disabled={busy} aria-pressed={!direct} className={styles.runtimeSegmentButton}
+        <button type="button" disabled={busy} aria-pressed={!direct} data-settings-shadow={!direct ? 'true' : undefined} className={styles.runtimeSegmentButton}
           onClick={() => void perform({ action: 'switch', codexMode: 'auto' })}>Auto</button>
-        <button type="button" disabled={busy} aria-pressed={direct} className={styles.runtimeSegmentButton}
+        <button type="button" disabled={busy} aria-pressed={direct} data-settings-shadow={direct ? 'true' : undefined} className={styles.runtimeSegmentButton}
           onClick={() => void perform({ action: 'switch', codexMode: 'http' })}>Direct</button>
       </div>
     </div>
@@ -345,7 +346,15 @@ export function SubscriptionSettings() {
             <ProviderIconAsset provider="codex" className="size-5" />
           </span>
           <div className={styles.sectionCopy}>
-            <h4 className={styles.sectionTitle}>Codex accounts</h4>
+            <div className={styles.usageTitleRow}>
+              <h4 className={styles.sectionTitle}>Codex accounts</h4>
+              {available && (
+                <span className={styles.sectionStatusPill} data-tone={connectedAccounts.length > 0 ? 'success' : 'neutral'}>
+                  {connectedAccounts.length > 0 && <span className={styles.statusDot} aria-hidden="true" />}
+                  {connectedAccounts.length > 0 ? 'Connected' : 'Not connected'}
+                </span>
+              )}
+            </div>
             <p className={styles.sectionDescription}>
               {connectedAccounts.length > 0
                 ? `${connectedAccounts.length} ${connectedAccounts.length === 1 ? 'account' : 'accounts'} connected`
@@ -479,7 +488,7 @@ export function SubscriptionSettings() {
                 <li key={model.id} className={styles.modelGridItem}>
                   <ProviderIconAsset provider="codex" className="size-4 shrink-0" />
                   <div className={styles.modelGridCopy}>
-                    <span className={styles.rowTitle}>{model.label}</span>
+                    <span className={styles.rowTitle} title={model.label}>{model.label}</span>
                     {model.id !== model.label && <span className={styles.modelId} title={model.id}>{model.id}</span>}
                   </div>
                 </li>
@@ -500,7 +509,7 @@ export function SubscriptionSettings() {
         <Dialog.Root open onOpenChange={open => { if (!open) closeDialog(); }}>
           <Dialog.Portal>
             <Dialog.Overlay className="fixed inset-0 z-[100101] bg-black/45 backdrop-blur-[2px]" />
-            <Dialog.Content data-subscription-dialog className="fixed top-1/2 left-1/2 z-[100102] w-[calc(100%_-_2rem)] max-w-[450px] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-5 text-[var(--foreground)] shadow-xl">
+            <Dialog.Content data-subscription-dialog data-settings-floating="true" className="fixed top-1/2 left-1/2 z-[100102] w-[calc(100%_-_2rem)] max-w-[450px] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-[var(--settings-border-strong)] bg-[var(--settings-menu)] p-5 text-[var(--settings-text)] shadow-[var(--settings-menu-shadow)]">
               <Dialog.Title className="text-[15px] font-semibold">{dialogCopy.title}</Dialog.Title>
               <Dialog.Description className={`mt-2 break-words ${bodyText}`}>{switchTargetValid ? dialogCopy.description : 'The account selection changed. Close this dialog and review the active account.'}</Dialog.Description>
               <div className="mt-5 flex flex-wrap justify-end gap-2">
@@ -509,11 +518,11 @@ export function SubscriptionSettings() {
                 )}
                 {!switchTargetValid ? null : shownDialog.kind === 'change' ? (
                   <>
-                    <button type="button" className={`${secondary} text-red-700 dark:text-red-300`} disabled={busy} onClick={() => setDialog({ ...shownDialog, kind: 'stop' })}>Stop all and switch…</button>
+                    <button type="button" className={`${secondary} text-[var(--settings-danger)]`} disabled={busy} onClick={() => setDialog({ ...shownDialog, kind: 'stop' })}>Stop all and switch…</button>
                     <button type="button" className={primary} disabled={busy} onClick={confirmDialog}>Change &amp; Resume</button>
                   </>
                 ) : shownDialog.kind === 'stop' ? (
-                  <button type="button" className={`${secondary} text-red-700 dark:text-red-300`} disabled={busy} onClick={confirmDialog}>Stop all and switch</button>
+                  <button type="button" className={`${secondary} text-[var(--settings-danger)]`} disabled={busy} onClick={confirmDialog}>Stop all and switch</button>
                 ) : isSignInDialog ? (
                   <ChatGptSignInButton disabled={busy} onClick={confirmDialog} />
                 ) : (

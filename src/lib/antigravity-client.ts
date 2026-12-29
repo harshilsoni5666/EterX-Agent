@@ -61,13 +61,16 @@ export function watchAntigravity() {
   if (!desktopAntigravity()) return;
   let active = true;
   let timer: number | undefined;
+  let failures = 0;
   const follow = async () => {
     if (!active) return;
-    let delay = 50;
+    let available = false;
     try {
       const state = await requestAntigravity('watch', { revision: snapshot?.revision });
-      if (!state) delay = 2_000;
-    } catch { delay = 2_000; }
+      available = Boolean(state);
+    } catch { /* An offline runtime can recover on a later watch. */ }
+    const delay = available ? 50 : Math.min(30_000, 2_000 * 2 ** failures);
+    failures = available ? 0 : Math.min(4, failures + 1);
     if (active) timer = window.setTimeout(follow, delay);
   };
   void follow();

@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowUp, Check, CircleAlert, LoaderCircle, Monitor, Settings2, Square, X } from 'lucide-react';
+import { ArrowUp, Check, CircleAlert, LoaderCircle, Settings2, Square, X } from 'lucide-react';
+import { ComputerUseLogo } from '../ui/computer-use-logo';
 import { appStorage } from '../../lib/client-storage';
 import { normalizeComputerControl, type ComputerTaskEvent } from '../../lib/computer-control';
 import { stopComputerTask, streamComputerTask, type ActiveComputerTask } from '../../lib/computer-task-stream';
@@ -27,6 +28,7 @@ export default function ComputerUseDialog({ close, openSettings }: {
   const [event, setEvent] = useState<ComputerTaskEvent>();
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
+  const [started, setStarted] = useState(false);
   const active = useRef<ActiveComputerTask | null>(null);
   const text = useRef('');
   const updateText = (value: string) => {
@@ -60,6 +62,7 @@ export default function ComputerUseDialog({ close, openSettings }: {
     if (!canStart || active.current) return;
     const task = { id: crypto.randomUUID(), controller: new AbortController() };
     active.current = task;
+    setStarted(true);
     setRunning(true);
     setError('');
     setEvent({ type: 'progress', message: 'Preparing desktop access…', steps: 0, frames: 0 });
@@ -77,8 +80,7 @@ export default function ComputerUseDialog({ close, openSettings }: {
   function stop() {
     stopTask();
     setRunning(false);
-    setEvent(previous => ({ type: 'result', success: false, message: 'Stopped. Review the last action before continuing.',
-      frames: previous?.frames || 0, steps: previous?.steps || 0 }));
+    setEvent(undefined);
   }
   const setup = !connection.native?.ready ? 'computer'
     : connection.input === 'video' || connection.input === 'realtime' ? 'live-convo' : 'api';
@@ -90,7 +92,7 @@ export default function ComputerUseDialog({ close, openSettings }: {
         onPointerDownOutside={e => { if (running) e.preventDefault(); }}
         onEscapeKeyDown={e => { if (running) { e.preventDefault(); stop(); } }}>
         <header className={styles.header}>
-          <div className={styles.mark}><Monitor size={19} aria-hidden="true" /></div>
+          <div className={styles.mark}><ComputerUseLogo size={24} /></div>
           <Dialog.Title>EterX Computer Use</Dialog.Title>
           <button type="button" disabled={running} aria-label="Computer Use settings" onClick={() => openSettings('computer')}><Settings2 size={17} /></button>
           <Dialog.Close aria-label={running ? 'Stop and close' : 'Close'}><X size={18} /></Dialog.Close>
@@ -111,8 +113,8 @@ export default function ComputerUseDialog({ close, openSettings }: {
               : <button type="button" className={styles.start} disabled={!canStart} onClick={() => void start()}>Start<ArrowUp size={15} /></button>}
           </div>
         </div>
-        <ComputerModelPicker connection={connection} disabled={running}
-          onChange={value => { setSelection(value); setEvent(undefined); setError(''); }} />
+        {!started && <ComputerModelPicker connection={connection}
+          onChange={value => { setSelection(value); setEvent(undefined); setError(''); }} />}
         {event && <div role="status" className={styles.result} data-error={event.type === 'result' && !event.success}>
           {event.type === 'progress' ? <LoaderCircle className={styles.spin} size={16} /> : event.success ? <Check size={16} /> : <CircleAlert size={16} />}
           <div>{event.message}
@@ -126,7 +128,7 @@ export default function ComputerUseDialog({ close, openSettings }: {
           {connection.native?.ready && setup !== 'api' && <button type="button" onClick={() => openSettings('api')}>API & local models</button>}
           {connection.native?.ready && <button type="button" onClick={() => openSettings('subscription')}>Subscriptions</button>}
         </div>}
-        <p className={styles.notice}>This choice applies to this task. Sharing starts after approval. Press <kbd>Esc</kbd> to stop.</p>
+        <p className={styles.notice}>Close and reopen to change the model. Press <kbd>Esc</kbd> to stop.</p>
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

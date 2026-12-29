@@ -486,6 +486,7 @@ function sendBridgeError(response, error) {
 }
 
 function createChatGptSubscription({
+  machineRequest,
   directory, safeStorage, canEncrypt, getStorageBackend = () => null, openBrowser, onChange, fetchRemote = fetch, log = () => {}, callbackAssets, requestHandoff,
   canRefreshCatalog = () => true, platform = process.platform,
 }) {
@@ -1804,6 +1805,10 @@ function createChatGptSubscription({
         bridge = http.createServer((request, response) => {
           if (!equalSecret(request.headers['x-eterx-codex-bridge'], key)) {
             response.writeHead(404).end();
+            return;
+          }
+          if (machineRequest && request.method === 'POST' && request.url === '/v1/machine-tasks') {
+            void require('./machine-client').handleAgentRequest(request, response, machineRequest);
             return;
           }
           if (request.method === 'GET' && request.url === '/v1/models') {

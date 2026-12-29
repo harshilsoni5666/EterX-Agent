@@ -1,20 +1,20 @@
-.overlay { position: fixed; inset: 0; z-index: 15000; background: #0009; backdrop-filter: blur(4px); }
+.overlay { position: fixed; inset: 0; z-index: 100010; background: #0009; backdrop-filter: blur(4px); }
 .panel {
-  --connector-text: var(--foreground);
-  --connector-muted: var(--sidebar-muted-text);
-  --connector-bg: var(--dropdown-bg, #181818);
+  --connector-text: var(--settings-text, var(--foreground));
+  --connector-muted: var(--settings-muted, var(--sidebar-muted-text));
+  --connector-bg: var(--settings-menu, var(--dropdown-bg, #18181b));
   --connector-surface: color-mix(in srgb, var(--connector-text) 5%, var(--connector-bg));
   --connector-hover: color-mix(in srgb, var(--connector-text) 10%, var(--connector-bg));
-  --connector-border: var(--border);
+  --connector-border: var(--settings-border-strong, var(--border));
   --connector-good: #61ba88;
   --connector-danger: #e88c91;
   --connector-warning: #d2ad78;
-  position: fixed; top: 50%; left: 50%; z-index: 15001;
+  position: fixed; top: 50%; left: 50%; z-index: 100011;
   transform: translate(-50%, -50%);
   width: min(800px, calc(100vw - 32px)); max-height: min(720px, calc(100dvh - 34px));
   display: flex; flex-direction: column;
-  overflow: hidden; border: 1px solid var(--connector-border); border-radius: 15px;
-  background: var(--connector-bg); color: var(--connector-text); box-shadow: 0 24px 64px #0005;
+  overflow: hidden; border: 1px solid var(--connector-border); border-radius: 14px;
+  background: var(--connector-bg); color: var(--connector-text); box-shadow: 0 24px 64px #0007;
   font-size: 13px;
 }
 
@@ -31,7 +31,7 @@
 .header p { color: var(--connector-muted); font-size: 12px; margin-top: 3px; }
 .icon { display: inline-grid; place-items: center; flex: 0 0 auto; width: 31px; height: 31px; border-radius: 7px; color: var(--connector-muted); }
 .icon:hover { color: var(--connector-text); background: var(--connector-hover); }
-.panel :is(button, input):focus-visible { outline: 2px solid var(--ring, var(--connector-text)); outline-offset: -1px; }
+.panel :is(button, input):focus-visible { outline: 1.5px solid color-mix(in srgb, var(--connector-text) 32%, transparent); outline-offset: -1px; }
 .panel :is(button, input):disabled { opacity: .49; }
 .catalog, .detail { min-height: 0; overflow: auto; padding: 13px 18px 18px; }
 .search { display: flex; align-items: center; gap: 7px; color: var(--connector-muted); padding: 0 9px; background: var(--connector-surface); border: 1px solid var(--connector-border); border-radius: 8px; }
@@ -45,8 +45,8 @@
 .card, .detailCard { display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; padding: 9px; background: var(--connector-surface); border: 1px solid var(--connector-border); border-radius: 9px; }
 .card:hover { background: var(--connector-hover); }
 .card > svg { color: var(--connector-muted); flex: 0 0 auto; }
-.logo { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; border-radius: 8px; background: #f7f7f7; }
-.logo img { width: 21px; height: 21px; }
+.logo { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 auto; border: 1px solid var(--connector-border); border-radius: 8px; background: var(--connector-surface); }
+.logo img { width: 21px; height: 21px; object-fit: contain; }
 .cardLabel, .detailCard > span:nth-child(2) { display: grid; flex: 1; min-width: 0; gap: 3px; }
 .cardLabel strong, .detailCard strong { font-weight: 620; }
 .cardLabel > small, .detailCard > span > small { color: var(--connector-muted); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

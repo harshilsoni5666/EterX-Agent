@@ -1,7 +1,7 @@
 /* Apply the saved split in one layout. Interpolating either width rewraps
    the entire transcript and resizes embedded previews on every frame. */
 .eterx-main-panel[data-workspace-open="true"] {
-  --eterx-side-pane-split: var(--eterx-side-pane-drag-width, clamp(min(260px, 45%), var(--eterx-side-workspace-width, 65%), calc(100% - min(320px, 45%))));
+  --eterx-side-pane-split: var(--eterx-side-pane-drag-width, clamp(min(260px, 45%), var(--eterx-side-workspace-width, 47%), calc(100% - min(320px, 45%))));
 }
 .eterx-main-panel[data-workspace-open="true"] > .eterx-main-header,
 .eterx-chat-column[data-terminal-placement="right"] {

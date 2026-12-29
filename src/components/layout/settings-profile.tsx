@@ -243,7 +243,7 @@ export function SettingsProfile({ name, onNameChange, stats, loading, error }: {
       </dl>
     </section>
 
-    {!loading && tooltip && createPortal(<div id={tooltipId} role="tooltip" className={`${styles.root} ${styles.tooltip}`}
+    {!loading && tooltip && createPortal(<div id={tooltipId} role="tooltip" data-settings-floating="true" className={`${styles.root} ${styles.tooltip}`}
       style={{ left: tooltip.x, top: tooltip.y, transform: `translate(-50%, ${tooltip.below ? '0' : '-100%'})` }}>
       <span>{mode === 'weekly' ? `${tooltipDate(tooltip.cell.date)} – ${tooltipDate(tooltip.cell.end)}` : `${mode === 'cumulative' ? 'Through ' : ''}${tooltipDate(tooltip.cell.date)}`}</span>
       <strong>{new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(tooltip.cell.value)} {mode === 'cumulative' ? 'total tokens' : 'tokens'}</strong>

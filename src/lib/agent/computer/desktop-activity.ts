@@ -8,6 +8,11 @@ export type ComputerFrame = { data: string; width: number; height: number };
 export type ComputerTask = {
   standalone: boolean; goal: string; live: boolean; model: string;
   review: boolean;
+  voice?: boolean;
+  interactive?: boolean;
+  controlId?: string;
+  onControl?: (packet: unknown) => void;
+  guide?: boolean;
   textOnly?: boolean;
   shareResult?: boolean;
   checkAccess: () => void;
@@ -18,7 +23,7 @@ export type DesktopActivity = {
   signal?: AbortSignal;
   assertActive: () => Promise<void>;
   openTarget?: (kind: 'url' | 'path', target: string) => Promise<unknown>;
-  frame?: (step?: object, signal?: AbortSignal) => Promise<ComputerFrame>;
+  frame?: (step?: object, signal?: AbortSignal, viewOnly?: boolean) => Promise<ComputerFrame>;
   finish: () => Promise<void>;
 };
 
@@ -49,10 +54,17 @@ export async function beginDesktopActivity(context: any, task?: ComputerTask, st
   const leaseId = randomUUID();
   const request = async (action: string, timeout = 2000, extra: Record<string, unknown> = {}, signal?: AbortSignal) => {
     const response = await fetch(`http://127.0.0.1:${descriptor.port}/${action}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${descriptor.token}` },
+      method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${descriptor.token}` },
       body: JSON.stringify({ ...extra, runKey, leaseId }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     });
+    if (response.ok && response.headers.get('content-type') === 'image/jpeg') {
+      const width = Number(response.headers.get('x-frame-width'));
+      const height = Number(response.headers.get('x-frame-height'));
+      const fingerprint = response.headers.get('x-frame-id') || undefined;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return { width, height, fingerprint, data: bytes.toString('base64') };
+    }
     const result = await response.json();
     if (!response.ok && !result.stopped) throw new Error(result.error || 'Desktop stop controls are unavailable.');
     return result;
@@ -65,6 +77,7 @@ export async function beginDesktopActivity(context: any, task?: ComputerTask, st
   let pulsePending: Promise<void> | undefined;
   let lastPulseAt = Date.now();
   let connectionGraceMs = 6000;
+  let lastFrame: (ComputerFrame & { fingerprint: string }) | undefined;
   const finish = async () => {
     if (finished) return ending;
     // Invalidate pending replies BEFORE ending the lease. A late timeout or
@@ -87,6 +100,42 @@ export async function beginDesktopActivity(context: any, task?: ComputerTask, st
     void finish();
   };
   const onUpstreamAbort = () => stop('task_ended', 'The task ended its desktop session.');
+  async function connectControls(onControl: (packet: unknown) => void) {
+    const openingTimer = new AbortController();
+    const timeout = setTimeout(() => openingTimer.abort(), 5000);
+    const response = await fetch(`http://127.0.0.1:${descriptor.port}/controls`, {
+      method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${descriptor.token}` },
+      body: JSON.stringify({ runKey, leaseId }),
+      signal: AbortSignal.any([openingTimer.signal, heartbeatController.signal, ...(opening ? [opening] : [])]),
+    }).finally(() => clearTimeout(timeout));
+    if (!response.ok || !response.body) throw Error('Could not open floating controls. Restart the updated EterX desktop app.');
+    const reader = response.body.getReader();
+    void (async () => {
+      let pending = '';
+      const decoder = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (finished) return;
+        if (done) throw Error('Controls closed.');
+        const lines = (pending + decoder.decode(value, { stream: true })).split('\n');
+        pending = lines.pop() || '';
+        if (pending.length > 16384) throw Error('Control packet too large.');
+        for (const line of lines) {
+          if (!line) continue;
+          if (line.length > 16384) throw Error('Control packet too large.');
+          const packet = JSON.parse(line);
+          if (packet.stopped) {
+            stop(packet.reason === 'user_escape' ? 'user_escape' : 'controls_ended',
+              typeof packet.message === 'string' ? packet.message : 'Computer Use stopped.');
+            return;
+          }
+          onControl(packet);
+        }
+      }
+    })().catch(() => {
+      if (!finished) stop('controls_lost', 'The floating controls disconnected. No input was retried.');
+    }).finally(() => reader.cancel().catch(() => {}));
+  }
   const checkStop = (result: any) => {
     if (finished) return;
     if (result.stopped) stop(String(result.reason || 'connection_unavailable'), result.message || 'Desktop control connection is unavailable.');
@@ -117,9 +166,14 @@ export async function beginDesktopActivity(context: any, task?: ComputerTask, st
   };
   try {
     task?.checkAccess();
-    const initial = await request('begin', task ? 90_000 : 25_000, task ? { task } : {}, opening);
+    const initial = await request('begin', task ? 90_000 : 25_000, task ? { task: { ...task, binaryFrames: true } } : {}, opening);
     checkStop(initial);
     if (task && !initial.supportsFrames) throw new Error('Restart the updated EterX desktop app before using live control.');
+    if (task?.onControl) {
+      if (!initial.supportsConversation) throw new Error('Restart the updated desktop app to use the floating controls.');
+      await connectControls(task.onControl);
+      controller.signal.throwIfAborted();
+    }
     opening?.throwIfAborted();
     task?.checkAccess();
     connectionGraceMs = Math.max(1000, Math.min(6000, Number(initial.leaseTimeoutMs || 15_000) / 2));
@@ -140,16 +194,19 @@ export async function beginDesktopActivity(context: any, task?: ComputerTask, st
   }
   return {
     visible: true,
-    frame: task ? async (step, signal) => {
+    frame: task ? async (step, signal, viewOnly) => {
       task.checkAccess();
       upstream?.throwIfAborted();
       controller.signal.throwIfAborted();
       if (finished) throw desktopError('Desktop activity has ended.');
-      const result = await request(step ? 'input' : 'frame', step ? 65_000 : 10_000, { step },
+      const result = await request(step ? 'input' : 'frame', step ? 65_000 : 10_000, { step, viewOnly, knownFrame: !step ? lastFrame?.fingerprint : undefined },
         signal ? AbortSignal.any([signal, controller.signal]) : controller.signal);
       checkStop(result);
+      if (result.paused && task.interactive) throw Object.assign(Error('You took control of the desktop.'), { name: 'DesktopTakeover' });
       task.checkAccess();
+      if (!finished && !step && result.unchanged && lastFrame && lastFrame.fingerprint === result.fingerprint) return lastFrame;
       if (finished || !result.data || !result.width || !result.height) throw desktopError('No desktop image is available.');
+      if (task.live && result.fingerprint) lastFrame = result;
       return result;
     } : undefined,
     signal: upstream ? AbortSignal.any([upstream, controller.signal]) : controller.signal,

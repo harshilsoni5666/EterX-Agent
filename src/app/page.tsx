@@ -134,7 +134,7 @@ import {
   parseModelEntryKey,
   type ModelSelectorEntry,
 } from '../lib/agent/model-selector-store';
-import { readAvailableModelEntries } from '../lib/model-catalog-client';
+import { readAvailableModelEntries, refreshSavedModelCatalog } from '../lib/model-catalog-client';
 import {
   createCustomToolActionLog,
   createCustomToolResultLogs,
@@ -148,10 +148,10 @@ import { isLiveUserVisibleTrace } from '../lib/agent/trace-visibility';
 import { getToolDisplayLabel, normalizeToolTraceName, normalizeToolTraceText } from '../lib/agent/tool-trace';
 import { clearAgentLiveAction, syncAgentLiveActionWithStatus, updateAgentLiveAction } from '../lib/sub-agent-live-action';
 import { canonicalizeThoughtStreamLogs, closeThoughtStreamsForBoundary, mergeThoughtStreamTrace } from '../lib/thought-stream-lifecycle';
-import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
+import { AGENT_POLL_TIMEOUT_MESSAGES, agentIdentitiesOverlap, areLikelySameFeedActionLifecycle, createStoppedRunTrace, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isConclusiveSettledAnswerTrace, isContextTurnBoundary, isExplicitFinalAnswerTrace, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeFeedTraceHistories, mergeUserTurnBoundaries, orderFeedTimelineLogs, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles } from '../lib/chat-feed-lifecycle';
 import { resolveChatSendTarget } from '../lib/chat-send-lifecycle';
 import { reconcileChatSnapshot } from '../lib/chat-snapshot-sync';
-import { projectSteeringDelivery, sameUserAdmission, steeringMessageIds, upsertQueuedSteering, settledQueueAdmissionIds, normalizeAdmissionId, queuedFollowUpKey } from '../lib/steering-delivery';
+import { hasRunnableSuccessor, projectSteeringDelivery, sameUserAdmission, steeringMessageIds, upsertQueuedSteering, settledQueueAdmissionIds, normalizeAdmissionId, queuedFollowUpKey } from '../lib/steering-delivery';
 import { mergeUserAttachments } from '../lib/chat-user-payload';
 import { mergeContextCompactionSnapshot, upsertContextUsageSnapshot } from '../lib/context-usage-snapshot';
 import { readChatContextUsage } from '../lib/chat-context-usage';
@@ -207,6 +207,9 @@ import {
 } from '../lib/agent/sub-agent-settings';
 import { PollingConcurrencyGate } from '../lib/agent/polling-coordinator';
 import { LiveChatLedger, projectChatMetadata } from '../lib/live-chat-ledger';
+import { LiveFeedFrame } from '../lib/live-feed-frame';
+import { StoppingQuestions } from '../lib/stopping-questions';
+import { StoppingQuestionsContext } from '../components/chat/ask-user-prompt';
 import { mergeChatFocusDisposition, readFocusTrace, type ChatFocusDisposition, type ChatFocusUpdate, type ChatFocusMutation, type FocusGroup, type FocusQuestionTarget } from '../lib/chat-focus';
 import { canSnoozeChat } from '../lib/sidebar-snooze';
 import { readPersistedFocusGroup, useDesktopSidebar, writePersistedFocusGroup } from '../lib/sidebar-triage';
@@ -380,19 +383,6 @@ const MUTABLE_POLL_SNAPSHOT_TYPES = new Set([
 ]);
 
 const TERMINAL_SUB_AGENT_STATUSES = new Set(['completed', 'failed', 'error', 'closed', 'cancelled', 'blocked']);
-
-const isExplicitFinalAnswerTrace = (log: any): boolean => Boolean(
-  log?.type === 'answer' &&
-  isSettledAnswerTrace(log) &&
-  (
-    log.final === true ||
-    log.done === true ||
-    log.mainTurnTerminal === true ||
-    ['completed', 'complete', 'done', 'success'].includes(
-      String(log.status || '').trim().toLowerCase(),
-    )
-  )
-);
 
 const isOpenWorkNoteTrace = (log: any): boolean => {
   if (!log || log.type !== 'work_note' || log._streamingCancelled === true) return false;
@@ -708,6 +698,15 @@ const CLEAN_CHAT_CACHE_LIMIT = 8;
 
 // Discovery keeps finished runs visible for five minutes. A queue-only
 // change, late trace, or replacement run must still trigger recovery.
+let agentDiscovery: Promise<Array<{ chatId: string; runId?: string; status?: string; completedAt?: number; traceRevision?: number; settling?: boolean }>> | undefined;
+function discoverAgents() {
+  // Recovery, visibility and native resume can all arrive together. Share
+  // only the in-flight read, never a snapshot from an earlier turn.
+  return agentDiscovery ??= fetch('/api/agent/active?summary=1', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+    .then(async response => response.ok ? (await response.json()).agents ?? [] : [])
+    .finally(() => { agentDiscovery = undefined; });
+}
+
 function settledPollKey(chatId: string, state: {
   runId?: string; status?: string; completedAt?: number; traceRevision?: number; settling?: boolean;
 }) {
@@ -1572,12 +1571,31 @@ export default function DeepWorkUIWrapper() {
         code?: string;
       } | null) => Promise<unknown>;
     };
-    desktop.eterxRemoteSidebar = change => {
+    desktop.eterxRemoteSidebar = async change => {
+      await appStorageReady;
+      if (!isAppStorageLoaded()) throw new Error('Desktop preferences are unavailable.');
       if (change) setSidebarEntries(change.field, [change.id], change.enabled ? '1' : null);
       const { pinnedChats, archivedChats } = readSidebarPreferences();
       return { pinned: [...pinnedChats], archived: [...archivedChats] };
     };
-    desktop.eterxRemoteCatalog = () => {
+    let nextProviderWake = 0;
+    desktop.eterxRemoteCatalog = async () => {
+      await appStorageReady;
+      if (!isAppStorageLoaded()) return null;
+      if (performance.now() >= nextProviderWake) {
+        nextProviderWake = performance.now() + 15_000;
+        // Publish saved models immediately while due catalogs refresh. A
+        // cold account snapshot can be read without waiting for a revision.
+        void refreshSavedModelCatalog().catch(() => undefined);
+        if (navigator.onLine !== false) {
+          const cold = !readNativeProviders() || !readAntigravityState();
+          const update = Promise.allSettled([
+            requestNativeProvider({ action: 'watch' }),
+            requestAntigravity('watch'),
+          ]);
+          if (cold && !readRuntimeModelEntries().length) await update;
+        }
+      }
       const selected = readRuntimeChatModelSelection();
       const models = readRuntimeModelEntries().map(({ provider, modelId }) => {
         const key = modelEntryKey(provider, modelId);
@@ -2398,6 +2416,7 @@ function DeepWorkUI() {
   const scheduledTaskOperationsRef = useRef(new Set<string>());
   const runStartReadinessRef = useRef<Map<string, Promise<void>>>(new Map());
   const stopRequestsRef = useRef<Map<string, Promise<boolean>>>(new Map());
+  const [stoppingQuestions] = useState(() => new StoppingQuestions());
   const steeringAdmissionsRef = useRef<Set<string>>(new Set());
   const [queueHeldByChat, setQueueHeldByChat] = useState<Map<string, { held: boolean; reason?: string }>>(() => new Map());
   const [executionPhaseByChat, setExecutionPhaseByChat] = useState<Map<string, {
@@ -2455,7 +2474,7 @@ function DeepWorkUI() {
     if (typeof queueHeld === 'boolean') {
       setQueueHeldByChat(previous => {
         const prior = previous.get(chatId);
-        if (prior?.held === queueHeld && prior?.reason === queueHeldReason) return previous;
+        if (!queueHeld ? !prior : prior?.held && prior.reason === queueHeldReason) return previous;
         const next = new Map(previous);
         if (queueHeld) next.set(chatId, { held: true, ...(queueHeldReason ? { reason: queueHeldReason } : {}) });
         else next.delete(chatId);
@@ -2537,7 +2556,15 @@ function DeepWorkUI() {
   // poller and detached-poller recovery. Deduplicate them by chat, run, and
   // terminal status without suppressing a later run in the same chat.
   const handledTerminalAnnouncementsRef = useRef<Map<string, Set<string>>>(new Map());
-  const [traceLogs, setTraceLogsState] = useState<any[]>([]);
+  const [feedFrame, setFeedFrame] = useState(() => new LiveFeedFrame([]));
+  const traceLogs = feedFrame.logs;
+  const feedFrameRef = useRef(feedFrame);
+  const setTraceLogsState = useCallback((logs: any[]) => {
+    if (feedFrameRef.current.logs === logs && feedFrameRef.current.getSnapshot() === logs.at(-1)) return;
+    const frame = new LiveFeedFrame(logs);
+    feedFrameRef.current = frame;
+    setFeedFrame(frame);
+  }, []);
   const traceLogsRef = useRef<any[]>([]);
   const normalizedChatLogs = useRef(new WeakMap<any[], string>());
   // The selected transcript is a second view of the per-chat ledger. Resolve
@@ -2553,7 +2580,7 @@ function DeepWorkUI() {
       : next;
     traceLogsRef.current = resolved;
     setTraceLogsState(resolved);
-  }, []);
+  }, [setTraceLogsState]);
   const [greeting, setGreeting] = useState("What can I help you with?");
   const [startupPreferencesReady, setStartupPreferencesReady] = useState(false);
   const [startupVisualsReady, setStartupVisualsReady] = useState(false);
@@ -3575,7 +3602,7 @@ function DeepWorkUI() {
     if (activeView === 'chat' && isAppVisible()) {
       setTraceLogsState(traceLogsRef.current);
     }
-  }, [activeView]);
+  }, [activeView, setTraceLogsState]);
   useEffect(() => {
     runningChatsRef.current = runningChats;
   }, [runningChats]);
@@ -6865,6 +6892,7 @@ function DeepWorkUI() {
           });
 
           const firstRestore = !chatSnapshotReadyRef.current;
+          const addedChats = !firstRestore && normalizedChats.some(chat => !storedChatIdsRef.current.has(chat.id));
           const hasLocalChatsBeforeRestore = chatsRef.current.length > 0;
           const { chats: reconciled, restored, removedIds } = reconcileChatSnapshot({
             localChats: chatsRef.current,
@@ -6894,6 +6922,7 @@ function DeepWorkUI() {
           const activeId = activeChatIdRef.current;
           const previousActive = liveChatLedger.getChat(activeId ?? '');
           setChats(restoredChats);
+          if (addedChats) window.dispatchEvent(new Event('eterx-chats-restored'));
           if (activeId && removedIds.has(activeId)) createNewChat();
           const restoredActive = restoredChats.find(chat => chat.id === activeChatIdRef.current);
           if (restoredActive) {
@@ -6949,7 +6978,8 @@ function DeepWorkUI() {
 
     requestChatRestoreRef.current = restoreChats;
     const refreshWhenVisible = () => {
-      if (isAppVisible() && restoreRetryTimer === null && performance.now() - lastRestoreAt >= refreshInterval) {
+      const remoteChanges = pendingChatRestoreRevisionRef.current > chatStoreRevisionRef.current;
+      if (isAppVisible() && (remoteChanges || (restoreRetryTimer === null && performance.now() - lastRestoreAt >= refreshInterval))) {
         void restoreChats();
       }
     };
@@ -6967,6 +6997,14 @@ function DeepWorkUI() {
     const restoreImportedRevision = (event: Event) => {
       restoreRevision(Number((event as CustomEvent).detail?.savedAt || 0));
     };
+    const stopRemoteSync = (window as any).electronAPI?.onDesktopWorkChanged?.((kind: string, revision: number) => {
+      if (kind !== 'chats' || cancelled || !Number.isFinite(revision) || revision <= chatStoreRevisionRef.current) return;
+      if (!isAppVisible() && chatSnapshotReadyRef.current) {
+        pendingChatRestoreRevisionRef.current = Math.max(pendingChatRestoreRevisionRef.current, revision);
+        return;
+      }
+      restoreRevision(revision);
+    });
     window.addEventListener(IMPORT_UPDATED_EVENT, restoreImportedRevision);
     let chatChannel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
@@ -6983,6 +7021,7 @@ function DeepWorkUI() {
       cancelled = true;
       restoreController.abort();
       clearRetryTimer();
+      stopRemoteSync?.();
       unsubscribeVisibility();
       window.removeEventListener('focus', refreshWhenVisible);
       window.removeEventListener('online', refreshOnReconnect);
@@ -7007,10 +7046,16 @@ function DeepWorkUI() {
   const catchUpPollersRef = useRef<Map<string, () => void>>(new Map());
 
   useEffect(() => {
+    let lastReconnect = -Infinity;
     const resume = () => {
       // A socket held over sleep can look connected until its timeout. Reopen
       // it from committed cursors and publish the already-received ledger now.
-      reconnectAgentPollStreams();
+      const now = performance.now();
+      const reconnect = now - lastReconnect > 250;
+      if (reconnect) {
+        lastReconnect = now;
+        reconnectAgentPollStreams();
+      }
       flushBackgroundChatUpdates();
       if (isAppVisible()) {
         liveChatLedger.replace(chatsRef.current);
@@ -7018,7 +7063,7 @@ function DeepWorkUI() {
         const visible = liveChatLedger.getChat(activeChatIdRef.current ?? '');
         if (visible) setTraceLogs(visible.traceLogs || []);
       }
-      for (const catchUpPoll of catchUpPollersRef.current.values()) catchUpPoll();
+      if (reconnect) for (const catchUpPoll of catchUpPollersRef.current.values()) catchUpPoll();
       window.dispatchEvent(new Event('eterx-agent-resume'));
     };
     const handleVisibilityChange = () => {
@@ -8036,6 +8081,7 @@ function DeepWorkUI() {
   };
 
   const removeRunningChat = (chatId: string) => {
+    updateExecutionPhase(chatId, { status: 'idle' });
     // Mark as stopping so reconcileDetachedPollers won't re-add during the cleanup race window
     window.clearTimeout(stoppingChatsRef.current.get(chatId));
     stoppingChatsRef.current.set(chatId, window.setTimeout(() => stoppingChatsRef.current.delete(chatId), 4000));
@@ -10425,7 +10471,9 @@ function DeepWorkUI() {
             // chat's scheduled snapshot into the newly selected conversation.
             if (selectedFeedRenderOwnerRef.current !== activeChatIdRef.current || !activeChatIdRef.current || !isChatCurrentlyVisible(activeChatIdRef.current)) return;
             const snapshot = traceLogsRef.current;
-            setTraceLogsState(snapshot);
+            // The mounted message can repaint ordinary text extensions by
+            // itself. Never bypass the shell for a new row, owner or status.
+            if (!feedFrameRef.current.paint(snapshot)) setTraceLogsState(snapshot);
           });
         }
       }
@@ -10463,10 +10511,15 @@ function DeepWorkUI() {
       ]);
       return chatsSaved && scheduledTasksSaved;
     });
-    const saveBeforeQuit = async (options: { stoppedChatIds?: string[] }) => {
+    type CloseOptions = { stoppedChatIds?: string[]; keepRunning?: boolean };
+    const saveBeforeQuit = async (options: CloseOptions) => {
       if (Array.isArray(options.stoppedChatIds)) {
-        await Promise.allSettled(options.stoppedChatIds.map(async chatId => {
-          if (!chatsRef.current.some(chat => chat.id === chatId)) return;
+        const finalChats = new Set(options.stoppedChatIds);
+        // A completion may have reached the server just before Stop. Include
+        // unobserved results without fetching every old chat in the registry.
+        if (!options.keepRunning) for (const id of runningChatsRef.current) finalChats.add(id);
+        await Promise.allSettled(Array.from(finalChats, async chatId => {
+          if (!liveChatLedger.getChat(chatId)) return;
           const snapshot = await fetchAgentPoll(chatId, -1, 5000);
           flushBackgroundChatUpdates(chatId);
           setChatLogsById(chatId, previous => mergeAgentPollSnapshot(previous, snapshot, chatId));
@@ -10482,7 +10535,7 @@ function DeepWorkUI() {
       return durableStateSaved && preferencesSaved;
     };
     let pendingQuitFlush = Promise.resolve(true);
-    const unsubscribe = desktopApi.onPrepareForQuit((options: { stoppedChatIds?: string[] } = {}) => {
+    const unsubscribe = desktopApi.onPrepareForQuit((options: CloseOptions = {}) => {
       const save = () => saveBeforeQuit(options);
       pendingQuitFlush = pendingQuitFlush.then(save, save);
       return pendingQuitFlush;
@@ -10744,8 +10797,6 @@ function DeepWorkUI() {
           // The request may have been replaced while awaiting the response.
           if (!ownsPollGeneration()) return;
           reconcileServerQueuedFollowUps(chatId, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
-          updateExecutionPhase(chatId, data);
-
           // Reset error backoff on successful fetch
           errorBackoff = 0;
 
@@ -10808,13 +10859,19 @@ function DeepWorkUI() {
             return;
           }
 
+          // A delayed status from the predecessor must not restore its
+          // waiting/steering indicator on the current generation.
+          updateExecutionPhase(chatId, data);
+
           // A valid live response also repairs renderer liveness. A poller
           // can survive a missed startup update or a queued-run handoff.
           if (data.status === 'running') {
             observedRun = true;
             pendingStartAt = Date.now();
-            runningChatsRef.current = new Set(runningChatsRef.current).add(chatId);
-            setRunningChats(previous => previous.has(chatId) ? previous : new Set(previous).add(chatId));
+            if (!runningChatsRef.current.has(chatId)) {
+              runningChatsRef.current = new Set(runningChatsRef.current).add(chatId);
+              setRunningChats(previous => previous.has(chatId) ? previous : new Set(previous).add(chatId));
+            }
           }
 
           // If the producer restarted or compacted its in-memory buffer, its
@@ -11597,10 +11654,7 @@ function DeepWorkUI() {
             );
             return;
           }
-          const hasQueuedSuccessor = Boolean(
-            Number(data.pendingProxyTaskCount || 0) > 0 ||
-            Number(data.pendingFollowUpCount || 0) > 0
-          );
+          const hasQueuedSuccessor = hasRunnableSuccessor(data);
           if (
             hasQueuedSuccessor &&
             isTerminalPollStatus
@@ -11807,18 +11861,35 @@ function DeepWorkUI() {
       const ids = new Set<string>();
       // Read the live ref inside the interval. Capturing `runningChats` here
       // leaves newly started background chats outside the recovery safety net.
-        runningChatsRef.current.forEach(id => {
-          if (!directChatRunsRef.current.has(id)) ids.add(id);
-        });
+      runningChatsRef.current.forEach(id => {
+        if (!directChatRunsRef.current.has(id)) ids.add(id);
+      });
       // A run can be admitted just before runningChats state commits. Keep
       // that narrow startup recovery path without probing an ordinary idle
       // active chat forever.
-      if (activeChatId && pollRunIdRef.current.has(activeChatId)) ids.add(activeChatId);
+      const selected = activeChatIdRef.current;
+      if (selected && pollRunIdRef.current.has(selected)) ids.add(selected);
       return ids;
     };
 
     let cancelled = false;
     let reconcileInFlight = false;
+    let discoveryQueued = false;
+    let runtimeEvents = false;
+    let recoveryTimer: number | undefined;
+    const desktop = (window as any).electronAPI;
+    const detached = Boolean(desktop && new URLSearchParams(window.location.search).has('chat'));
+    const scheduleRecovery = (recentChange = false) => {
+      window.clearTimeout(recoveryTimer);
+      if (cancelled) return;
+      const active = runningChatsRef.current.size > 0 || pollRunIdRef.current.size > 0;
+      recoveryTimer = window.setTimeout(() => {
+        if (detached && !isAppVisible()) {
+          if (runningChatsRef.current.size) void reconcileDetachedPollers();
+        } else void reconcileDetachedPollers(true);
+        scheduleRecovery();
+      }, runtimeEvents && !active && !recentChange ? 60_000 : 8000);
+    };
     const reconcileDetachedPollers = async (discover = false) => {
       if (cancelled || reconcileInFlight) return;
       const ids = getWatchedChatIds();
@@ -11826,17 +11897,15 @@ function DeepWorkUI() {
       try {
         if (discover) {
           try {
-            const response = await fetch('/api/agent/active', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-            if (response.ok) {
-              const snapshot = await response.json();
-              for (const agent of snapshot.agents || []) {
-                if (ids.has(agent.chatId)) continue;
-                const chat = liveChatLedger.getChat(agent.chatId);
-                if (!chat) continue;
-                const key = settledPollKey(chat.id, agent);
-                if (key && recoveredTerminalLogs.current.get(chat.traceLogs) === key) continue;
-                ids.add(chat.id);
-              }
+            const agents = await discoverAgents();
+            if (cancelled) return;
+            for (const agent of agents) {
+              if (ids.has(agent.chatId)) continue;
+              const chat = liveChatLedger.getChat(agent.chatId);
+              if (!chat) continue;
+              const key = settledPollKey(chat.id, agent);
+              if (key && recoveredTerminalLogs.current.get(chat.traceLogs) === key) continue;
+              ids.add(chat.id);
             }
           } catch { /* The regular per-chat recovery remains available offline. */ }
         }
@@ -11910,21 +11979,38 @@ function DeepWorkUI() {
         }));
       } finally {
         reconcileInFlight = false;
+        if (discoveryQueued && !cancelled) {
+          discoveryQueued = false;
+          void reconcileDetachedPollers(true);
+        }
       }
     };
 
-    const resume = () => { void reconcileDetachedPollers(true); };
+    const resume = () => {
+      if (cancelled) return;
+      if (reconcileInFlight) discoveryQueued = true;
+      else void reconcileDetachedPollers(true);
+      scheduleRecovery(true);
+    };
+    const unsubscribeWork = desktop?.onDesktopWorkChanged?.((kind: string) => {
+      if (kind === 'agents' && (!detached || isAppVisible() || runningChatsRef.current.size)) resume();
+    });
+    if (unsubscribeWork && desktop.getDesktopDispatch) {
+      void desktop.getDesktopDispatch().then((state: { runtimeEvents?: boolean }) => {
+        runtimeEvents = state?.runtimeEvents === true;
+      }).catch(() => {});
+    }
     resume();
     window.addEventListener('eterx-agent-resume', resume);
-    // Repeat discovery after hydration and for runs started outside this
-    // renderer; neither is guaranteed to be present during the first probe.
-    const interval = window.setInterval(() => void reconcileDetachedPollers(true), 8000);
+    window.addEventListener('eterx-chats-restored', resume);
     return () => {
       cancelled = true;
+      unsubscribeWork?.();
+      window.removeEventListener('eterx-chats-restored', resume);
       window.removeEventListener('eterx-agent-resume', resume);
-      window.clearInterval(interval);
+      window.clearTimeout(recoveryTimer);
     };
-  }, [activeChatId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const clearManualCompaction = (chatId: string, job: Promise<void>) => {
     if (manualCompactionJobsRef.current.get(chatId)?.job !== job) return;
@@ -12176,6 +12262,8 @@ function DeepWorkUI() {
       }
     })();
     stopRequestsRef.current.set(chatId, stopRequest);
+    stoppingQuestions.track(chatId, stopRunId, liveChatLedger.getChat(chatId)?.traceLogs || [], stopRequest,
+      (text, id) => queueFollowUpForChat(chatId, text, [], id, false));
     return stopRequest;
   };
 
@@ -12559,7 +12647,8 @@ function DeepWorkUI() {
         : payload?.item;
       const queuedRunId = String(acceptedItem?.runId || '').trim();
       const stillQueued = payload?.items?.some((item: any) => item.id === queuedId);
-      if (queuedRunId && (stillQueued || payload?.handoffPending === true) &&
+      if (queuedRunId && payload?.queueHeld !== true &&
+        (stillQueued || payload?.status === 'starting' || payload?.handoffPending === true) &&
         !activePollersRef.current.has(targetChatId) && !stopRequestsRef.current.has(targetChatId)) {
         // The predecessor can finish before the queue receipt arrives. Follow
         // the current owner until promotion, including any earlier queued runs.
@@ -13597,7 +13686,7 @@ function DeepWorkUI() {
       !stopRequestsRef.current.has(targetChatIdAtSend) &&
       (runOptionsOverride?.followUpBehavior || readFollowUpBehavior()) === 'steer'
       ? currentDirectRun : undefined;
-    if (targetRunIsActive && !directSteeringFrom) {
+    if ((targetRunIsActive || stopRequestsRef.current.has(targetChatIdAtSend)) && !directSteeringFrom) {
       if (runOptionsOverride?.planImplementation) return false;
       // A stale renderer flag or a second submit can reach this handler even
       // though the chat already owns a real backend execution. Deliver it as
@@ -14057,11 +14146,18 @@ function DeepWorkUI() {
               streamAnswerText = mergeAnswerText(answerId === streamAnswerId ? streamAnswerText : '', trace);
               streamAnswerId = answerId;
             }
-            setChatLogsById(
-              chatIdToUse!,
-              previousLogs => processServerTraces([trace], previousLogs, chatIdToUse!),
-              { touchUpdatedAt: true },
-            );
+            if (['answer', 'thought_stream', 'work_note'].includes(trace.type) && isFeedTraceOpen(trace)) {
+              // Admission and completion already update recency. Reconcile
+              // prose against the current run without sorting the sidebar.
+              queueBackgroundChatUpdate(chatIdToUse!, previousLogs =>
+                mergeServerRunLogs(previousLogs, [trace], { chatId: chatIdToUse!, runId: clientRunId }));
+            } else {
+              setChatLogsById(
+                chatIdToUse!,
+                previousLogs => processServerTraces([trace], previousLogs, chatIdToUse!),
+                { touchUpdatedAt: true },
+              );
+            }
           } else if (event.type === 'error') {
             const streamError = new Error(formatAgentErrorDetail(event.error, 'Chat stream failed.')) as Error & { limitDetails?: unknown };
             if (event.limitDetails && typeof event.limitDetails === 'object') {
@@ -15188,6 +15284,10 @@ function DeepWorkUI() {
       if (Array.isArray(payload.items)) {
         reconcileServerQueuedFollowUps(targetChatId, payload.items, payload.queueRevision, payload.queueHeld, payload.queueHeldReason);
       }
+      if (!held && response.ok && payload.success && !payload.queueHeld && payload.items?.length &&
+        canRecoverAgentPoll(targetChatId) && !stopRequestsRef.current.has(targetChatId)) {
+        startPolling(targetChatId, -1);
+      }
       return response.ok && payload.success === true;
     } catch {
       return false;
@@ -15669,7 +15769,7 @@ function DeepWorkUI() {
   // policies, memory, and monitor surface as user-created work.
   useEffect(() => {
     const desktopApi = (window as any).electronAPI;
-    if (!desktopApi?.onGatewayInput) return;
+    if (!desktopApi?.onGatewayInput || !desktopApi?.getGatewayDispatch) return;
 
     // Preserve message order within one conversation, but never let a slow
     // terminal command in one gateway chat block unrelated conversations.
@@ -15680,6 +15780,13 @@ function DeepWorkUI() {
     let botsAvailable = false;
     let botReconciliationInFlight = false;
     let botReconciliationTimer: number | undefined;
+    let reconciliationTimer: number | undefined;
+    let dispatchConfig: any;
+    let dispatchRevision = 0;
+    let dispatchRetry: number | undefined;
+    let dispatchFailures = 0;
+    let unsubscribe: (() => void) | undefined;
+    let unsubscribeBotStatus: (() => void) | undefined;
     let receivedBotStatus = false;
     const updateBotAvailability = (status: any) => {
       if (disposed) return;
@@ -15691,10 +15798,6 @@ function DeepWorkUI() {
       window.clearInterval(botReconciliationTimer);
       if (botsAvailable) botReconciliationTimer = window.setInterval(() => void reconcileBots(), 5000);
     };
-    const unsubscribeBotStatus = desktopApi.onGatewayStatus?.(updateBotAvailability);
-    void desktopApi.getGatewayState?.().then((state: any) => {
-      if (!receivedBotStatus) updateBotAvailability(state?.status);
-    }).catch(() => undefined);
     const processGatewayInput = async (input: any) => {
       if (disposed || !input?.id || !input?.conversationId) return;
       try {
@@ -15704,10 +15807,9 @@ function DeepWorkUI() {
           if (!response.ok) console.warn('[EterX Bots] Message retained for retry.');
           return;
         }
-        const gatewayState = await desktopApi.getGatewayState?.();
-        if (disposed || !canDispatchChannel(gatewayState?.config, input)) return;
+        if (disposed || !canDispatchChannel(dispatchConfig, input)) return;
 
-        const channelAgentConfig = gatewayState?.config?.channelAgent;
+        const channelAgentConfig = dispatchConfig?.channelAgent;
         if (channelAgentConfig?.enabled !== true) return;
         const selectedChannelProfile: any = selectChannelProfile(channelAgentConfig, input.platform);
         // A connected transport may keep receiving in the background, but a
@@ -15771,7 +15873,7 @@ function DeepWorkUI() {
         void persistChats();
         const accepted = await handleSendLatestRef.current(prompt, [], gatewayChatId, {
           backgroundChat: true,
-          followUpBehavior: gatewayState.config.busyInputMode === 'steer' ? 'steer' : 'queue',
+          followUpBehavior: dispatchConfig.busyInputMode === 'steer' ? 'steer' : 'queue',
           // Keep gateway conversations pinned to their own device/workspace
           // even when the visible UI has switched to another chat.
           workspacePath: session.workspacePath,
@@ -15815,13 +15917,9 @@ function DeepWorkUI() {
         });
       dispatchChains.set(key, next);
     };
-    const unsubscribe = desktopApi.onGatewayInput(enqueue);
     const claimPending = () => void desktopApi.claimGatewayInputs?.(50).then((pending: any[]) => {
       for (const input of Array.isArray(pending) ? pending : []) enqueue(input);
     }).catch(() => undefined);
-    claimPending();
-    const onGatewaySettingsChanged = () => { if (!disposed) claimPending(); };
-    window.addEventListener('eterx-background-settings-updated', onGatewaySettingsChanged);
     const reconcileBots = async () => {
       if (disposed || !botsAvailable || botReconciliationInFlight) return;
       botReconciliationInFlight = true;
@@ -15844,9 +15942,23 @@ function DeepWorkUI() {
     // durable if an IPC event is missed while the window is hidden or waking.
     // The selected profile interval is respected without injecting its full
     // operating prompt into every chat.
-    let lastReconciliationAt = 0;
-    const reconciliationTimer = window.setInterval(() => {
-      void desktopApi.getGatewayState?.().then((state: any) => {
+    const reloadDispatch = () => {
+      if (disposed) return;
+      window.clearTimeout(dispatchRetry);
+      const revision = ++dispatchRevision;
+      void desktopApi.getGatewayDispatch().then((state: any) => {
+        if (disposed || revision !== dispatchRevision || !state) return;
+        if (!state.config) throw new Error('Desktop channels are still starting.');
+        dispatchFailures = 0;
+        // Only the primary desktop renderer owns channel dispatch. Pending
+        // inputs cover messages received during startup or a renderer reload.
+        unsubscribe ??= desktopApi.onGatewayInput(enqueue);
+        unsubscribeBotStatus ??= desktopApi.onGatewayStatus?.(updateBotAvailability);
+        if (!receivedBotStatus) updateBotAvailability(state.status);
+        dispatchConfig = state.config;
+        window.clearInterval(reconciliationTimer);
+        reconciliationTimer = undefined;
+        claimPending();
         const config = state?.config;
         const channelAgent = config?.channelAgent;
         const activeProfiles = Array.isArray(channelAgent?.profiles)
@@ -15854,18 +15966,29 @@ function DeepWorkUI() {
           : [];
         if (config?.autoDispatch !== true || channelAgent?.enabled !== true || activeProfiles.length === 0) return;
         const intervalMinutes = Math.max(1, Math.min(...activeProfiles.map((profile: any) => Number(profile?.pollIntervalMinutes) || 5)));
-        const now = Date.now();
-        if (now - lastReconciliationAt < intervalMinutes * 60_000) return;
-        lastReconciliationAt = now;
-        claimPending();
-      }).catch(() => undefined);
-    }, 60_000);
+        reconciliationTimer = window.setInterval(claimPending, intervalMinutes * 60_000);
+      }).catch(() => {
+        if (!disposed && revision === dispatchRevision) {
+          dispatchRetry = window.setTimeout(reloadDispatch, Math.min(30_000, 1000 * 2 ** Math.min(dispatchFailures++, 5)));
+        }
+      });
+    };
+    const onResume = () => {
+      if (!dispatchConfig) return reloadDispatch();
+      if (reconciliationTimer !== undefined) claimPending();
+      if (botsAvailable) void reconcileBots();
+    };
+    const offDispatchChange = desktopApi.onGatewayDispatchChange?.(reloadDispatch);
+    window.addEventListener('eterx-agent-resume', onResume);
+    reloadDispatch();
 
     return () => {
       disposed = true;
+      window.clearTimeout(dispatchRetry);
       window.clearInterval(reconciliationTimer);
       window.clearInterval(botReconciliationTimer);
-      window.removeEventListener('eterx-background-settings-updated', onGatewaySettingsChanged);
+      window.removeEventListener('eterx-agent-resume', onResume);
+      offDispatchChange?.();
       unsubscribeBotStatus?.();
       unsubscribe?.();
     };
@@ -16051,11 +16174,41 @@ function DeepWorkUI() {
     let refreshing = false;
     let nextDueTimer: number | undefined;
     const operations = scheduledTaskOperationsRef.current;
-    const canDispatch = () => !disposed && chatSnapshotReadyRef.current &&
-      (isAppVisible() || appStorage.getItem('eterx_background_scheduled_tasks') === 'true');
+    const desktop = (window as any).electronAPI;
+    const nativeDispatch = typeof desktop?.getDesktopDispatch === 'function';
+    let owner = !nativeDispatch;
+    let allowedByWindow = owner && isAppVisible();
+    let interval: number | undefined;
+    let intervalMs = 0;
+    let runtimeEvents = false;
+    let refreshQueued = false;
+    let dispatchRevision = 0;
+    let dispatchRetry: number | undefined;
+    let dispatchFailures = 0;
+    const canDispatch = () => !disposed && owner && allowedByWindow && chatSnapshotReadyRef.current;
+
+    function updateTimer(retrySoon = false) {
+      // Finished or paused schedules need no polling when dispatch is off.
+      // Preserve reconciliation for a run that was already in progress.
+      const tasks = readPublishedScheduledTasks();
+      const now = Date.now();
+      const busy = tasks?.some(task => task.status === 'running' ||
+        (allowedByWindow && (task.runNowRequestedAt || isScheduledTaskDue(task, now))));
+      const needed = owner && !disposed && (allowedByWindow || busy);
+      // The packaged server pushes durable writes. Keep the fast retry
+      // cadence when a run is due or active, and on transports without IPC.
+      const idle = runtimeEvents && tasks && !busy && !retrySoon && chatSnapshotReadyRef.current;
+      const period = needed ? (idle ? 60_000 : 5000) : 0;
+      if (!period) window.clearTimeout(nextDueTimer);
+      if (intervalMs === period) return;
+      window.clearInterval(interval);
+      intervalMs = period;
+      interval = period ? window.setInterval(refresh, period) : undefined;
+    }
 
     const scan = (tasks: readonly ScheduledTaskRecord[]) => {
-      if (disposed || !chatSnapshotReadyRef.current) return;
+      if (!owner || disposed || !chatSnapshotReadyRef.current) return;
+      updateTimer();
       const now = Date.now();
       const allowed = canDispatch();
       window.clearTimeout(nextDueTimer);
@@ -16091,51 +16244,78 @@ function DeepWorkUI() {
           console.warn('[Scheduled tasks] The next refresh will retry reconciliation:', error);
         }).finally(() => operations.delete(task.id));
       }
-      if (next - now < 5000) nextDueTimer = window.setTimeout(refresh, next - now);
+      if (next - now < intervalMs) nextDueTimer = window.setTimeout(refresh, next - now);
     };
 
     async function refresh() {
-      if (disposed || refreshing) return;
+      if (!owner || disposed || refreshing) return;
       refreshing = true;
       try {
         scan(await refreshScheduledTasks());
       } catch {
-        // Use only a durable snapshot for dispatch. The next refresh can retry.
+        updateTimer(true);
       } finally {
         refreshing = false;
+        if (refreshQueued && !disposed && owner && interval !== undefined) {
+          refreshQueued = false;
+          void refresh();
+        }
       }
     }
 
     const wake = () => {
+      if (!owner || disposed) return;
       const tasks = readPublishedScheduledTasks();
       if (tasks) scan(tasks);
       else void refresh();
     };
 
-    void (async () => {
-      try {
-        const state = await (window as any).electronAPI?.getGatewayState?.();
-        if (!disposed && state?.config) {
-          appStorage.setItem('eterx_background_active_chats', String(Boolean(state.config.enabled && state.config.keepActiveChatsOnClose !== false)));
-          appStorage.setItem('eterx_background_scheduled_tasks', String(Boolean(state.config.enabled && state.config.runScheduledTasksInBackground !== false)));
+    const offWork = desktop?.onDesktopWorkChanged?.((kind: string) => {
+      if (kind !== 'schedules' || !owner || disposed || interval === undefined) return;
+      if (refreshing) refreshQueued = true;
+      else void refresh();
+    });
+    const setDispatch = (state: { owner: boolean; canSchedule: boolean; runtimeEvents?: boolean }) => {
+      if (disposed) return;
+      window.clearTimeout(dispatchRetry);
+      dispatchFailures = 0;
+      dispatchRevision++;
+      owner = state.owner;
+      allowedByWindow = state.canSchedule;
+      runtimeEvents = Boolean(offWork && state.runtimeEvents);
+      updateTimer();
+      if (owner && (allowedByWindow || interval !== undefined)) void refresh();
+    };
+    const resume = () => {
+      if (disposed) return;
+      window.clearTimeout(dispatchRetry);
+      if (!nativeDispatch) {
+        setDispatch({ owner: true, canSchedule: isAppVisible() });
+        return;
+      }
+      const revision = ++dispatchRevision;
+      void desktop.getDesktopDispatch().then((state: { owner: boolean; canSchedule: boolean }) => {
+        if (revision === dispatchRevision) setDispatch(state);
+      }).catch(() => {
+        if (!disposed && revision === dispatchRevision) {
+          dispatchRetry = window.setTimeout(resume, Math.min(30_000, 1000 * 2 ** Math.min(dispatchFailures++, 5)));
         }
-      } catch { }
-      await refresh();
-    })();
-
-    const interval = window.setInterval(refresh, 5000);
-    const unsubscribeVisibility = subscribeAppVisibility(refresh);
-    window.addEventListener('focus', refresh);
+      });
+    };
+    const unsubscribeVisibility = nativeDispatch
+      ? desktop.onDesktopDispatchChange?.(setDispatch) : subscribeAppVisibility(resume);
+    resume();
+    window.addEventListener('eterx-agent-resume', resume);
     window.addEventListener(SCHEDULED_TASKS_WAKE_EVENT, wake);
-    window.addEventListener('eterx-background-settings-updated', refresh);
     return () => {
       disposed = true;
+      window.clearTimeout(dispatchRetry);
       window.clearInterval(interval);
       window.clearTimeout(nextDueTimer);
-      unsubscribeVisibility();
-      window.removeEventListener('focus', refresh);
+      unsubscribeVisibility?.();
+      offWork?.();
+      window.removeEventListener('eterx-agent-resume', resume);
       window.removeEventListener(SCHEDULED_TASKS_WAKE_EVENT, wake);
-      window.removeEventListener('eterx-background-settings-updated', refresh);
     };
   }, [dispatchScheduledTask, reconcileScheduledRun]);
 
@@ -16160,14 +16340,12 @@ function DeepWorkUI() {
         // Reading saved work must preserve recency; new queries touch it when sent.
         const liveChatIds = new Set<string>();
         try {
-          const response = await fetch('/api/agent/active', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-          if (response.ok) {
-            const live = await response.json();
-            for (const agent of live.agents || []) liveChatIds.add(String(agent.chatId));
-          }
+          for (const agent of await discoverAgents()) liveChatIds.add(agent.chatId);
         } catch { /* Saved task recovery still works without a live registry. */ }
         if (cancelled) return;
-        const recoveryChats = savedChats.filter((chat, index) => index < 100 || liveChatIds.has(chat.id));
+        const detachedChat = (window as any).electronAPI && new URLSearchParams(window.location.search).get('chat');
+        const recoveryChats = savedChats.filter((chat, index) =>
+          (detachedChat ? chat.id === detachedChat : index < 100) || liveChatIds.has(chat.id));
         // The shared gate is the only concurrency authority. Artificial
         // batches made chat nine wait for the first eight long polls even
         // when the browser and server had free capacity.
@@ -16176,13 +16354,14 @@ function DeepWorkUI() {
           const generation = pollGenerationRef.current.get(chat.id) || 0;
           try {
             const data = await fetchAgentPoll(chat.id, -1, 5000);
-            if (cancelled || !canRecoverAgentPoll(chat.id, generation) || !chatsRef.current.some(current => current.id === chat.id)) return;
+            if (cancelled || !canRecoverAgentPoll(chat.id, generation) || !liveChatLedger.getChat(chat.id)) return;
             reconcileServerQueuedFollowUps(chat.id, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
 
             if ((data.traces && data.traces.length > 0) || isTerminalAgentStatus(data.status)) {
               setChatLogsById(
                 chat.id,
                 previousLogs => mergeAgentPollSnapshot(previousLogs, data, chat.id),
+                { recoveredKey: settledPollKey(chat.id, data) },
               );
             }
 
@@ -16536,6 +16715,14 @@ function DeepWorkUI() {
         : findLatestAgentKeyByName(name, turnScope) || getSubAgentIdentity(log, name));
       const hasSubAgentIdentity = Boolean(log.subAgentChatId || log.subAgentId || log.subAgent);
 
+      // Inbox history can outlive the worker. It describes unread messages,
+      // never a spawn, resume or change of execution status.
+      if (log.type === 'inter_agent_message' || log.type === 'inter_agent_comm') {
+        const agent = agentMap.get(agentIdentity);
+        if (agent && log.unreadCount != null) agent.unreadCount = Number(log.unreadCount);
+        continue;
+      }
+
       if (!agentMap.has(agentIdentity) && (
         /^sub_agent_(?:spawn|action|answer|result|complete|error|pause|resume|close)$/.test(String(log.type || '')) ||
         hasSubAgentIdentity
@@ -16635,7 +16822,7 @@ function DeepWorkUI() {
         settleSubAgentState(a, log, log.agentStatus === 'blocked' ? 'blocked' : 'error');
       } else if (log.type === 'sub_agent_pause') {
         const a = agentMap.get(agentIdentity);
-        if (a) {
+        if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status)) {
           a.status = 'paused';
           clearAgentLiveAction(a);
           touchAgentActivity(a, getTraceEventTime(log));
@@ -16655,7 +16842,7 @@ function DeepWorkUI() {
         settleSubAgentState(a, log, 'closed');
       } else if (String(log.agentStatus || '').trim().toLowerCase() === 'paused') {
         const a = agentMap.get(agentIdentity);
-        if (a) {
+        if (a && !TERMINAL_SUB_AGENT_STATUSES.has(a.status)) {
           a.status = 'paused';
           clearAgentLiveAction(a);
           touchAgentActivity(a, getTraceEventTime(log));
@@ -17232,6 +17419,12 @@ function DeepWorkUI() {
     return () => { observer.disconnect(); window.removeEventListener('resize', measure); };
   }, [workPanelOpen, showProxyChat, proxyAgentSelected, proxyChatWindow, activeChatId, workspaceControls.open]);
   const effectiveDisplayLogs = activeSubAgentTab && !autonomousSelected ? subAgentDisplayLogs : displayTraceLogs;
+  // These surfaces read live prose outside the main message group. Catch up
+  // before paint when opening one in the middle of a streamed paragraph.
+  const separateTextConsumer = Boolean(activeSubAgentTab || isLiveSessionActive || petWidgetOpen);
+  useLayoutEffect(() => {
+    if (separateTextConsumer) setTraceLogsState(traceLogsRef.current);
+  }, [separateTextConsumer, setTraceLogsState]);
   const mainTurnWorkActive = useMemo(() => {
     let latestBoundaryIndex = -1;
     for (let index = displayTraceLogs.length - 1; index >= 0; index -= 1) {
@@ -17777,19 +17970,6 @@ function DeepWorkUI() {
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
           </div>
-
-          {/* Usage limit replaces Updates in the top bar. */}
-          <button type="button"
-            data-active={isUsageOpen ? 'true' : undefined}
-            aria-pressed={isUsageOpen}
-            aria-controls={isUsageOpen ? 'eterx-usage-dashboard' : undefined}
-            onClick={toggleUsage}
-            aria-label="Usage limit"
-            title="Usage limit"
-            className="eterx-topbar-btn eterx-topbar-usage px-[10px] h-full text-[13px] font-normal tracking-[0.01em] cursor-pointer select-none outline-hidden bg-transparent border-0 transition-colors duration-150"
-            style={{ color: 'var(--eterx-topbar-text, #9A9590)' }}>
-            Usage limit
-          </button>
         </div>
         <div className="flex-1 pointer-events-none" />
       </div>
@@ -17887,6 +18067,7 @@ function DeepWorkUI() {
             <UsageDashboard onManageSubscription={provider => openSettingsWindow('subscription', provider)} />
           </div>
         )}
+        <StoppingQuestionsContext.Provider value={stoppingQuestions}>
         <WorkspacePaneVisibleContext.Provider value={!isUsageOpen}>
           <div inert={isUsageOpen} aria-hidden={isUsageOpen || undefined} data-usage-covered={isUsageOpen || undefined}
             data-workspace-open={sideWorkspaceOpen}
@@ -18429,6 +18610,7 @@ function DeepWorkUI() {
                         onSelectWorkspace={path => handleWorkspaceChange(path, 'local', path, { owner: terminalChatId, path: activeWorkspacePath, runLocation: activeRunLocation })}
                         onSelectAgent={handleOpenAgentTeam}
                         onViewScheduledTask={openFocusTask}
+                        onManageMachines={() => openSettingsWindow('machines')}
                         onClose={closeWorkPanel}
                       />}
                     </AnimatePresence>
@@ -18482,6 +18664,7 @@ function DeepWorkUI() {
                       workspacePath={activeWorkspacePath}
                       chatId={activeChatId}
                       traceLogs={effectiveDisplayLogs}
+                      liveFrame={separateTextConsumer ? undefined : feedFrame}
                       arrivingComposerRunId={visibleComposerSend?.followUp ? undefined : visibleComposerSend?.runId}
                       arrivingFollowUpId={arrivingFollowUpId}
                       isThinking={effectiveIsThinking}
@@ -18751,6 +18934,7 @@ function DeepWorkUI() {
             />}
           </div>
         </WorkspacePaneVisibleContext.Provider>
+        </StoppingQuestionsContext.Provider>
       </div>
 
       <WorkspaceNavigation

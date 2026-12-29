@@ -4,6 +4,7 @@ import { isOpenAIRealtimeModel } from './live/live-provider';
 /** Shared by the renderer, settings store and agent. No provider credentials. */
 export type ComputerControl = {
   standalone: boolean;
+  instructions: string;
   mode: 'screenshots' | 'live' | 'auto';
   screenshotDriver: 'native' | 'cua';
   review: boolean;
@@ -46,9 +47,10 @@ export function parseDesktopModel(value: unknown): DesktopModel | undefined {
 export function normalizeComputerControl(value?: Partial<ComputerControl> | null): ComputerControl {
   return {
     standalone: value?.standalone === true,
+    instructions: typeof value?.instructions === 'string' ? value.instructions.slice(0, 1000) : '',
     mode: value?.mode === 'live' || value?.mode === 'auto' ? value.mode : 'screenshots',
     screenshotDriver: value?.screenshotDriver === 'native' ? 'native' : 'cua',
-    review: value?.review !== false,
+    review: value?.review === true,
     // Keep an unavailable selection inert. A corrupt or removed model must
     // never silently direct a user's desktop to a different provider.
     liveModel: value?.liveModel == null ? 'auto'
@@ -64,11 +66,45 @@ export function preferredDesktopModel(models: string[]) {
 
 export type ComputerTaskStatus = {
   ready: boolean;
+  barAccess?: boolean;
+  agentAccess?: boolean;
   accessibility?: boolean;
   recording?: boolean;
   message: string;
 };
 
+// An explicit request to explain or point gets an extra input lock. This
+// conservative hint never grants a permission or authorizes an operation.
+export function asksForDesktopGuidance(text: string): boolean {
+  const request = text.split('\n\nEarlier exchange for reference only.')[0].trim().toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, ' ');
+  return /\b(?:do not|don't|never|without) (?:click|type|change|touch|edit|act|take control|move the mouse)\b/.test(request)
+    || /\b(?:where's|what's this|which (?:one|button|option|setting)|how (?:to|does)|can you see|what do you see)\b/.test(request)
+    || /\b(?:show me (?:where|how|which)|point (?:out|to|at)|walk me through|guide me|teach me|where (?:is|are|can|do|should)|how (?:can|do|would|should) i|what (?:am i|does|is|are|should i|went wrong)|what's (?:this|that|wrong|on)|why (?:is|are|did|does)|help me understand)\b/.test(request)
+    || /^(?:hey |please |(?:can|could|would) you )*(?:explain|describe|summari[sz]e|read|review|inspect|diagnose|identify|show me|highlight|circle|draw an arrow|tell me|look at|check (?:if|whether))\b/.test(request)
+    || /\b(?:kahan hai|kaise karu|samjhao|dikhao|ye kya hai)\b|कहाँ|समझाओ|दिखाओ|怎么|在哪|解释|expl[ií]came|d[oó]nde est[aá]|montre[- ]moi|erkläre mir/.test(request);
+}
+
+export function refersToLastDesktopTurn(text: string): boolean {
+  return /\b(?:that|it|them|those|same|instead|again|now do|next step|what next|continue|go ahead|previous|you (?:said|showed|mentioned)|do so|usko|wahi)\b/i.test(text);
+}
+
 export type ComputerTaskEvent =
   | { type: 'progress'; message: string; steps: number; frames: number }
-  | { type: 'result'; message: string; steps: number; frames: number; success: boolean };
+  | { type: 'result'; message: string; steps: number; frames: number; success: boolean; stopped?: boolean };
+
+/** Ephemeral media and controls stay out of progress, chat and usage records. */
+export type ComputerSessionUpdate =
+  | { kind: 'ready'; rate?: 16000 | 24000 }
+  | { kind: 'paused' | 'interrupted' | 'listening' | 'working' | 'clear' }
+  | { kind: 'caption'; speaker: 'user' | 'assistant'; text: string }
+  | { kind: 'audio'; data: string; rate: number; item?: string };
+
+export type ComputerSessionEvent = { type: 'session' } & ComputerSessionUpdate;
+
+export type ComputerCommand =
+  | { kind: 'text'; text: string }
+  | { kind: 'audio'; data: string }
+  | { kind: 'truncate'; item: string; milliseconds: number }
+  | { kind: 'mute' }
+  | { kind: 'pause' }
+  | { kind: 'resume'; text: string };

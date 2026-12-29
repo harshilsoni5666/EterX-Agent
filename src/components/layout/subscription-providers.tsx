@@ -190,7 +190,15 @@ function AntigravitySettings() {
           <ProviderIconAsset provider="antigravity" className="size-5" />
         </span>
         <div className={styles.sectionCopy}>
-          <h4 className={styles.sectionTitle}>Antigravity accounts</h4>
+          <div className={styles.usageTitleRow}>
+            <h4 className={styles.sectionTitle}>Antigravity accounts</h4>
+            {available && state?.supported && (
+              <span className={styles.sectionStatusPill} data-tone={connected.length > 0 ? 'success' : state?.cliChecked && !state?.version ? 'warning' : 'neutral'}>
+                {connected.length > 0 && <span className={styles.statusDot} aria-hidden="true" />}
+                {connected.length > 0 ? 'Connected' : state?.cliChecked && !state?.version ? 'CLI required' : 'Not connected'}
+              </span>
+            )}
+          </div>
           <p className={styles.sectionDescription}>{connected.length ? connected.length + (connected.length === 1 ? ' account connected' : ' accounts connected')
             : 'Sign in to Antigravity with your Google account.'}</p>
         </div>
@@ -332,7 +340,7 @@ function AntigravitySettings() {
         {state.models.map(model => <li className={styles.modelGridItem} key={model.id}>
           <ProviderIconAsset provider="antigravity" className="size-4 shrink-0" />
           <div className={styles.modelGridCopy}>
-            <span className={styles.rowTitle}>{model.label}</span>
+            <span className={styles.rowTitle} title={model.label}>{model.label}</span>
           </div>
         </li>)}
       </ul> : <p className={`${styles.sectionBody} ${body}`}>{state?.catalogPending ? 'Loading models…' : active ? 'Refresh models to load this account’s catalog.' : 'Choose a connected account to see its models.'}</p>}
@@ -458,6 +466,7 @@ export function SubscriptionProviders({ provider, onSelect }: { provider: Subscr
       <div ref={trackRef} className={styles.providerTrack} role="tablist" aria-label="Subscription providers">
         <span
           aria-hidden="true"
+          data-settings-shadow="true"
           className={styles.providerIndicator}
           data-animated={animated}
           style={{

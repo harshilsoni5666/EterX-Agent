@@ -15,29 +15,77 @@ type PromptCacheIdentityInput = {
   tools: unknown[];
 };
 
-function stableSerialize(value: unknown): string {
+type SchemaVariant = 'portable' | 'gemini' | 'runner' | 'runner-ui';
+const compiledSchemas = new WeakMap<object, Partial<Record<SchemaVariant, any>>>();
+const immutableSchemas = new WeakSet<object>();
+const serializedSchemas = new WeakMap<object, string>();
+const schemaLengths = new WeakMap<object, number>();
+
+function canonical(value: any, freeze = false): any {
+  if (!value || typeof value !== 'object' || immutableSchemas.has(value)) return value;
+  const result = Array.isArray(value)
+    ? value.map(child => canonical(child, freeze))
+    : Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key], freeze)]));
+  return freeze ? Object.freeze(result) : result;
+}
+
+/** Only call for the registry's Zod-derived input schemas. Dynamic profile
+ * declarations, availability rules and model descriptions remain per turn. */
+export function compiledToolSchema(source: object, variant: SchemaVariant, compile: () => any) {
+  let variants = compiledSchemas.get(source);
+  if (!variants) {
+    variants = {};
+    compiledSchemas.set(source, variants);
+  }
+  if (!Object.hasOwn(variants, variant)) {
+    const schema = canonical(compile(), true);
+    if (schema && typeof schema === 'object') immutableSchemas.add(schema);
+    variants[variant] = schema;
+  }
+  return variants[variant];
+}
+
+export function stableSerialize(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     const encoded = JSON.stringify(value);
     return encoded === undefined ? String(value) : encoded;
   }
   if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
+  const cached = serializedSchemas.get(value);
+  if (cached !== undefined) return cached;
   const entries = Object.entries(value as Record<string, unknown>)
     .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
     .map(([key, item]) => `${JSON.stringify(key)}:${stableSerialize(item)}`);
-  return `{${entries.join(',')}}`;
+  const serialized = `{${entries.join(',')}}`;
+  if (immutableSchemas.has(value)) serializedSchemas.set(value, serialized);
+  return serialized;
+}
+
+// Request accounting and diagnostics both need the JSON length. Count
+// frozen registry schemas once, while still measuring the actual provider
+// wrappers, dynamic descriptions, cache controls and custom tools each time.
+export function serializedToolLength(tools: unknown[]): number {
+  if (!tools.length) return 2;
+  let adjustment = 0;
+  const envelope = JSON.stringify(tools, (_key, value) => {
+    if (!value || typeof value !== 'object' || !immutableSchemas.has(value)) return value;
+    let size = schemaLengths.get(value);
+    if (size === undefined) {
+      size = JSON.stringify(value).length;
+      schemaLengths.set(value, size);
+    }
+    adjustment += size - 4; // Replace the four characters of JSON null.
+    return null;
+  });
+  return envelope.length + adjustment;
 }
 
 const signature = (value: unknown) => createHash('sha256').update(stableSerialize(value)).digest('hex');
 
 /** Stabilize the actual wire payload, not just the local cache fingerprint. */
 export function canonicalizeToolDeclarations<T>(tools: T[]): T[] {
-  const canonical = (value: any): any => {
-    if (Array.isArray(value)) return value.map(canonical);
-    if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
-  };
   const name = (tool: any) => String(tool?.name || tool?.function?.name || tool?.type || '');
-  return [...tools].sort((a, b) => name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0).map(canonical);
+  return [...tools].sort((a, b) => name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0).map(tool => canonical(tool));
 }
 
 export function buildPromptCacheIdentity(input: PromptCacheIdentityInput): string {

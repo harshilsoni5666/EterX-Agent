@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { subscribeVisibleInterval } from '../../lib/app-visibility';
 import * as Select from '@radix-ui/react-select';
 import {
   ArrowUpRight,
@@ -41,7 +42,7 @@ import settingsPanelStyles from './settings-panel.module.css';
 import styles from './subscription-providers.module.css';
 
 const SETTINGS_DROPDOWN_OPEN_EVENT = 'eterx-settings-dropdown-open';
-const menuItem = 'flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] font-medium outline-hidden transition-colors data-[highlighted]:bg-[var(--muted)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
+const menuItem = 'flex min-h-8 cursor-pointer items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--settings-text)] outline-none transition-colors data-[highlighted]:bg-[var(--settings-surface-hover)] data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50';
 const timestampFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 export type ScopedLimitsProvider = 'codex' | 'antigravity' | 'claude-code';
@@ -119,9 +120,9 @@ export function useSubscriptionLimitsData(
   }, [provider, revisionKey, fetchLimits]);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+    if (!provider) return;
+    return subscribeVisibleInterval(() => setNow(Date.now()), 30_000);
+  }, [provider]);
 
   return { remote, loading, now, refreshCodex: provider === 'codex' ? () => fetchLimits(provider, true) : undefined };
 }
@@ -264,9 +265,9 @@ export function SubscriptionAccountControls({
             </button>
           </DropdownMenu.Trigger>
           <DropdownMenu.Portal>
-            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12}
-              className="z-[100100] min-w-44 max-w-[min(320px,calc(100vw-24px))] rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-1.5 text-[var(--foreground)] shadow-xl shadow-black/20">
-              <DropdownMenu.Label className="px-2.5 py-1.5 text-xs text-[var(--muted-foreground)]">
+            <DropdownMenu.Content align="end" sideOffset={6} collisionPadding={12} data-settings-select-menu="true"
+              className={`${settingsPanelStyles.selectMenuPortal} min-w-44 max-w-[min(320px,calc(100vw-24px))]`}>
+              <DropdownMenu.Label className="px-2.5 py-1.5 text-xs text-[var(--settings-muted)]">
                 <span className="block truncate">{viewed?.label}</span>
                 {viewedInUse && <span className="mt-1 block">Available when this account’s turns finish</span>}
               </DropdownMenu.Label>
@@ -499,6 +500,7 @@ function CompactQuotaCard({
         <div className={styles.usageFill} style={{ width: `${left}%` }} />
         {pace && pace.expectedRemainingPercent > 0 && pace.expectedRemainingPercent < 100 && (
           <span
+            data-settings-shadow="true"
             className={styles.usagePaceTick}
             style={{ left: `${pace.expectedRemainingPercent}%` }}
             aria-hidden="true"

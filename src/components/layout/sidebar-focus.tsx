@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { FocusDropVerb } from './desktop-focus-list';
 import { appStorage, appStorageReady } from '../../lib/client-storage';
+import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import { isDeviceMachineKind, normalizeDeviceName, type DeviceMachineKind } from '../../lib/device-identity-shared';
 import { parseModelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { parseScheduledTaskCache, readScheduledTaskCache, subscribeScheduledTasks, updateScheduledTaskFocus } from '../../lib/scheduled-task-sync';
@@ -492,16 +493,23 @@ export function useSidebarFocus<T extends FocusChat>({
   const { nextDeadline } = focusState;
   React.useEffect(() => {
     if (!enabled) return;
-    const refresh = () => setClockTick(Date.now());
-    const timer = nextDeadline === null ? undefined : window.setTimeout(
-      refresh, Math.min(2_147_483_647, Math.max(40, nextDeadline - Date.now())),
-    );
+    const refresh = () => { if (isAppVisible()) setClockTick(Date.now()); };
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!isAppVisible() || nextDeadline === null) return;
+      timer = window.setTimeout(refresh, Math.min(2_147_483_647, Math.max(40, nextDeadline - Date.now())));
+    };
+    const stopVisibility = subscribeAppVisibility(() => {
+      schedule();
+      refresh();
+    });
+    schedule();
     window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', refresh);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', refresh);
+      stopVisibility();
     };
   }, [enabled, nextDeadline]);
   React.useEffect(() => {

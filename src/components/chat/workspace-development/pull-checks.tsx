@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleDot, Clock3, RefreshCw, Terminal, XCircle } from 'lucide-react';
 import { useDevelopmentRead } from '../../../lib/development/client';
+import { subscribeVisibleInterval } from '../../../lib/app-visibility';
 import type { CheckMutation, CheckState, DevelopmentContext, DevelopmentScope, ItemPage, PullCheck, PullChecks, PullLog, PullRequest } from '../../../lib/development/types';
 import { ProviderLink, ReadError, useConfirmedAction } from './shared';
 import { CheckJobsSkeleton, JobLogSkeleton, PullChecksSkeleton } from './skeletons';
@@ -33,8 +34,7 @@ export function PullChecksSection({ scope, context, pull, active, version, onUpd
   const autoRefresh = active && (pull.state === 'open' || pull.state === 'draft');
   useEffect(() => {
     if (!autoRefresh) return;
-    const timer = window.setInterval(result.refresh, 45_000);
-    return () => window.clearInterval(timer);
+    return subscribeVisibleInterval(result.refresh, 45_000);
   }, [autoRefresh, result.refresh]);
   const data = result.data;
   if (!pull.headSha) return <ReadError>The provider hasn’t reported a commit for this request.</ReadError>;

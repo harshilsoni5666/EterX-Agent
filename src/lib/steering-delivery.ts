@@ -200,3 +200,11 @@ export function settledQueueAdmissionIds(logs: any[]): ReadonlySet<string> {
   settledQueueAdmissionsCache.set(logs, ids);
   return ids;
 }
+
+/** A held queue is still visible, but the registry won't start either lane. */
+export function hasRunnableSuccessor(snapshot: {
+  queueHeld?: boolean; pendingProxyTaskCount?: number; pendingFollowUpCount?: number;
+}) {
+  return snapshot.queueHeld !== true &&
+    (Number(snapshot.pendingProxyTaskCount) > 0 || Number(snapshot.pendingFollowUpCount) > 0);
+}

@@ -25,6 +25,7 @@ type SettingsTab =
   | 'computer'
   | 'updates'
   | 'remote'
+  | 'machines'
   | 'archives';
 
 const TAB_ALIASES: Record<string, SettingsTab> = {
@@ -56,6 +57,7 @@ const VALID_TABS = new Set<SettingsTab>([
   'computer',
   'updates',
   'remote',
+  'machines',
   'archives',
 ]);
 

@@ -12,6 +12,8 @@ import {
   WRITE_METHODS,
 } from '../../../connectors/runtime';
 import {
+  getConnectorRecord,
+  getMcpServerRecord,
   listConnectorRecords,
   removeConnectorRecord,
   removeMcpServerRecord,
@@ -125,9 +127,10 @@ export const connectorMcpTool: ToolDefinition = {
           tokenPrefix: input.token_prefix,
           credentials,
         };
+        const previous = getConnectorRecord(record.id);
         const verification = await testConnectorRecord(record, signal);
         signal?.throwIfAborted();
-        const saved = saveConnectorRecord({ ...record, connected: verification.ok, connectedAt: verification.ok ? Date.now() : undefined, lastCheckedAt: Date.now(), lastError: verification.ok ? undefined : verification.message });
+        const saved = saveConnectorRecord({ ...record, connected: verification.ok, connectedAt: verification.ok ? Date.now() : undefined, lastCheckedAt: Date.now(), lastError: verification.ok ? undefined : verification.message }, previous);
         if (!verification.ok) return { success: false, status: `Connector ${input.connector_id} was not connected: ${verification.message}`, results: { connector_id: saved.id, connected: false } };
         return { success: true, status: `Connector ${input.connector_id} verified and registered.`, results: { connector_id: saved.id, connected: true } };
       }
@@ -139,17 +142,19 @@ export const connectorMcpTool: ToolDefinition = {
         const serverId = String(input.server_id || input.name || '').trim().toLowerCase().replace(/[^a-z0-9_.-]+/g, '-');
         if (!serverId || !input.name) return { success: false, status: 'name and server_id (or a name) are required.' };
         const server: McpServerRecord = { id: serverId, name: input.name, transport: input.transport || 'streamable-http', endpoint: input.endpoint, command: input.command, args: input.args, headers: input.headers, env: input.env, enabled: true, connectedAt: Date.now() };
+        const previous = getMcpServerRecord(serverId);
+        let tools: unknown;
         try {
-          const tools = await listMcpServerTools(server, signal);
-          signal?.throwIfAborted();
-          saveMcpServerRecord({ ...server, lastCheckedAt: Date.now(), lastError: undefined });
-          return { success: true, status: `MCP server ${server.name} verified and registered.`, results: { server_id: serverId, tools } };
+          tools = await listMcpServerTools(server, signal);
         } catch (error) {
           signal?.throwIfAborted();
           const message = error instanceof Error ? error.message : String(error);
-          saveMcpServerRecord({ ...server, enabled: false, lastCheckedAt: Date.now(), lastError: message });
+          saveMcpServerRecord({ ...server, enabled: false, lastCheckedAt: Date.now(), lastError: message }, previous);
           return { success: false, status: `MCP server ${server.name} was not connected: ${message}`, results: { server_id: serverId, connected: false } };
         }
+        signal?.throwIfAborted();
+        saveMcpServerRecord({ ...server, lastCheckedAt: Date.now(), lastError: undefined }, previous);
+        return { success: true, status: `MCP server ${server.name} verified and registered.`, results: { server_id: serverId, tools } };
       }
       if (input.action === 'disconnect_mcp_server') {
         if (!input.server_id) return { success: false, status: 'server_id is required.' };

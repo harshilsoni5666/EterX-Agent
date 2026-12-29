@@ -13,6 +13,7 @@ import {
   isExcludedRuntimeArtifact,
   isPublicAssetAllowedForOs,
   pruneTargetDependencies,
+  runtimePackagePlan,
   targetDirectoryName,
 } from './runtime-target-utils.mjs';
 
@@ -123,6 +124,7 @@ const repositoryPackage = JSON.parse(
 const lockfile = JSON.parse(
   fs.readFileSync(path.join(repositoryRoot, 'package-lock.json'), 'utf8'),
 );
+const packagePlan = runtimePackagePlan([standaloneRoot, applicationRoot], lockfile);
 // Validate all top-level dependencies are locked before staging any target.
 for (const name of Object.keys(repositoryPackage.dependencies || {})) {
   const lockedPackage = lockfile.packages?.[`node_modules/${name}`];
@@ -164,6 +166,11 @@ const serverLauncherSource = `'use strict';\n`
   + `const fs = require('fs');\n`
   + `const path = require('path');\n`
   + `const Module = require('module');\n`
+  + `const cacheRoot = process.env.ETERX_DESKTOP_COMPILE_CACHE;\n`
+  + `delete process.env.ETERX_DESKTOP_COMPILE_CACHE;\n`
+  + `if (cacheRoot && !process.env.NODE_DISABLE_COMPILE_CACHE && !process.env.NODE_COMPILE_CACHE) {\n`
+  + `  try { Module.enableCompileCache?.(cacheRoot); } catch { /* compile normally */ }\n`
+  + `}\n`
   + `globalThis.__eterxPostHogRelease = ${JSON.stringify(postHogRelease)};\n`
   + `// Next joins cwd with a relative application path. Across Windows drives,\n`
   + `// path.relative returns an absolute path, which path.join corrupts. Use\n`
@@ -179,12 +186,14 @@ const serverLauncherSource = `'use strict';\n`
   + `// Never leave the agent runtime alive after its desktop owner exits.\n`
   + `const desktopParentPid = Number(process.env.ETERX_DESKTOP_PARENT_PID);\n`
   + `if (Number.isInteger(desktopParentPid) && desktopParentPid > 0) {\n`
-  + `  process.once('disconnect', () => process.exit(0));\n`
-  + `  const ownerTimer = setInterval(() => {\n`
-  + `    try { process.kill(desktopParentPid, 0); }\n`
-  + `    catch (error) { if (error.code === 'ESRCH') process.exit(0); }\n`
-  + `  }, 1000);\n`
-  + `  ownerTimer.unref();\n`
+  + `  if (process.connected && !process.parentPort) process.once('disconnect', () => process.exit(0));\n`
+  + `  else {\n`
+  + `    const ownerTimer = setInterval(() => {\n`
+  + `      try { process.kill(desktopParentPid, 0); }\n`
+  + `      catch (error) { if (error.code === 'ESRCH') process.exit(0); }\n`
+  + `    }, 1000);\n`
+  + `    ownerTimer.unref();\n`
+  + `  }\n`
   + `}\n`
   + `const configuredModulesRoot = String(process.env.ETERX_RUNTIME_MODULES || '').trim();\n`
   + `const packagedModulesRoot = process.resourcesPath\n`
@@ -434,11 +443,13 @@ try {
 
     const pruneStarted = performance.now();
     moveOrCopy(installedModules, stagedModules, dependencyCopyOptions);
-    const pruneStats = pruneTargetDependencies(stagedModules, ptyOs, ptyCpu);
+    const pruneStats = pruneTargetDependencies(stagedModules, ptyOs, ptyCpu, packagePlan);
     logTiming(
       `Pruned dependencies for ${targetLabel} (`
       + `${pruneStats.removedPackages} foreign/unused pkgs, `
       + `${pruneStats.removedPrebuilds} foreign prebuilds, `
+      + `${pruneStats.removedRendererPackages} bundled UI packages, `
+      + `${pruneStats.removedDevelopmentFiles} development files, `
       + `${pruneStats.removedDebugFiles} map/pdb/dSYM files)`,
       pruneStarted,
     );

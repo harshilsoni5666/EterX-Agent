@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useState, type ReactNode } from 'react';
-import { FolderOpen, LoaderCircle, Search, Terminal } from 'lucide-react';
+import { ChevronRight, FolderOpen, LoaderCircle, Search, Terminal } from 'lucide-react';
 import type { AntigravityDownloadProgress } from '../../lib/antigravity-contract';
 import styles from './subscription-providers.module.css';
 
@@ -113,7 +113,10 @@ export function SubscriptionCliSetup({
       </div>
     </div>}
     <details className={styles.cliDetails}>
-      <summary>Executable path</summary>
+      <summary className={styles.cliSummary}>
+        <ChevronRight size={13} className={styles.cliSummaryChevron} aria-hidden="true" />
+        <span>Executable path</span>
+      </summary>
       <form className={styles.cliForm} onSubmit={event => {
         event.preventDefault();
         setPickerError(false);
@@ -127,7 +130,7 @@ export function SubscriptionCliSetup({
         </button>}
         <button type="submit" className={styles.button} disabled={disabled || choosing || !path.trim()}>Use path</button>
       </form>
-      {pickerError && <p role="alert" className={styles.bodyText}>Could not open the file picker. Enter the executable path above.</p>}
+      {pickerError && <p role="alert" className={styles.bodyText} style={{ color: 'var(--settings-danger)' }}>Could not open the file picker. Enter the executable path above.</p>}
     </details>
   </div>;
 }

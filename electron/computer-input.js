@@ -343,7 +343,9 @@ function linuxX11(xdotool, xprintidle) {
       return expected - curr.idleMs > 180;
     },
     move(p) {
-      run(["mousemove", "--sync", String(Math.round(p.x)), String(Math.round(p.y))]);
+      // --sync can block on a stationary pointer. The task verifies its
+      // position after motion before sending a click.
+      run(["mousemove", String(Math.round(p.x)), String(Math.round(p.y))]);
     },
     drag(p, phase) {
       if (phase === "move") this.move(p);

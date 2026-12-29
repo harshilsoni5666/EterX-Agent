@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Quote } from 'lucide-react';
+import { ArrowUpRight, Quote } from 'lucide-react';
 import {
   parseUserMessageRichSegments,
   type SerializedAssistantQuote,
@@ -71,6 +71,22 @@ export const UserMessageText = React.memo(({
                 const { quote } = segment;
                 const preview = compactQuotePreview(quote.text);
                 const canJump = Boolean(onJumpToCitation && quote.sourceId);
+                const sourceLabel = quote.sourceLabel || 'Reply';
+                const cardBody = (
+                  <>
+                    <span className="eterx-user-citation-accent" aria-hidden="true" />
+                    <span className="eterx-user-citation-body">
+                      <span className="eterx-user-citation-meta">
+                        <Quote className="eterx-user-citation-icon" strokeWidth={2} aria-hidden="true" />
+                        <span className="eterx-user-citation-source">{sourceLabel}</span>
+                        {canJump && (
+                          <ArrowUpRight className="eterx-user-citation-jump" strokeWidth={2} aria-hidden="true" />
+                        )}
+                      </span>
+                      <span className="eterx-user-citation-text">{preview}</span>
+                    </span>
+                  </>
+                );
                 return (
                   <div
                     key={index}
@@ -81,19 +97,17 @@ export const UserMessageText = React.memo(({
                       <button
                         type="button"
                         className="eterx-user-citation-card-btn"
-                        aria-label="Jump to quoted passage"
+                        aria-label={`Jump to quoted ${sourceLabel.toLowerCase()}`}
                         onClick={(event) => {
                           event.stopPropagation();
                           onJumpToCitation?.(quote);
                         }}
                       >
-                        <Quote className="eterx-user-citation-icon" aria-hidden="true" />
-                        <span className="eterx-user-citation-text">{preview}</span>
+                        {cardBody}
                       </button>
                     ) : (
                       <div className="eterx-user-citation-card-inner">
-                        <Quote className="eterx-user-citation-icon" aria-hidden="true" />
-                        <span className="eterx-user-citation-text">{preview}</span>
+                        {cardBody}
                       </div>
                     )}
                   </div>

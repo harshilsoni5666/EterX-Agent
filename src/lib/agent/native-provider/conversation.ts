@@ -35,6 +35,7 @@ type Session = {
   mcp?: NativeMcp;
   totals?: NativeCounts;
   observations?: Map<string, string>;
+  closing?: Promise<void>;
 };
 type Idle = { session: Session; transcripts: string[]; expires: number; timer: ReturnType<typeof setTimeout> };
 
@@ -44,12 +45,16 @@ const IDLE_MS = 5 * 60_000;
 type Owner = { chat: string; provider: string; accountId: string };
 const globals = globalThis as typeof globalThis & {
   __eterxNativeConversations?: { idle: Map<string, Idle>; owners: Map<string, Owner> };
+  __eterxActiveNativeConversations?: Set<Session>;
+  __eterxClosingNativeConversations?: Set<Promise<void>>;
 };
 // Server routes for account settings, chat deletion and turns can be bundled
 // separately. They must see the same idle clients and invalidations.
 const { idle, owners } = globals.__eterxNativeConversations ??= {
   idle: new Map<string, Idle>(), owners: new Map<string, Owner>(),
 };
+const active = globals.__eterxActiveNativeConversations ??= new Set<Session>();
+const closing = globals.__eterxClosingNativeConversations ??= new Set<Promise<void>>();
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 function transcript(history: Message[], hash = createHash('sha256')) {
@@ -59,10 +64,38 @@ function transcript(history: Message[], hash = createHash('sha256')) {
   return hash;
 }
 
-async function close(session: Session) {
-  session.lifetime.abort();
-  try { await session.connection?.dispose(); } catch { /* The CLI may already have exited. */ }
-  await session.workspace?.dispose().catch(() => undefined);
+function close(session: Session) {
+  if (session.closing) return session.closing;
+  const cleanup = Promise.resolve().then(async () => {
+    session.lifetime.abort();
+    try { await session.connection?.dispose(); } catch { /* The CLI may already have exited. */ }
+    await session.workspace?.dispose().catch(() => undefined);
+  }).finally(() => { closing.delete(cleanup); });
+  closing.add(cleanup);
+  session.closing = cleanup;
+  return cleanup;
+}
+
+/** A tray close leaves ongoing channels/schedules alone. On full exit, let
+ * providers finish their own cancellation and release the working directory
+ * before Electron stops the bundled server. */
+export async function releaseDesktopProviders(fullQuit: boolean) {
+  for (const key of idle.keys()) evict(key);
+  if (!fullQuit) return;
+  owners.clear();
+  const pending = Array.from(active);
+  for (const session of pending) session.lifetime.abort();
+  for (const session of pending) {
+    if (session.connection) void close(session);
+  }
+  if (!closing.size) return;
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled([...closing]),
+      new Promise<void>(resolve => { deadline = setTimeout(resolve, 2500); deadline.unref?.(); }),
+    ]);
+  } finally { clearTimeout(deadline); }
 }
 
 function evict(key: string) {
@@ -142,6 +175,7 @@ export function beginNativeConversation(
   const session: Session = reused ? entry!.session : {
     provider, accountId, chat, fingerprint, lifetime: new AbortController(),
   };
+  active.add(session);
   // The caller's turn controller also fires during normal cleanup. Detach
   // it before parking, and attach only the new owner's signal next time.
   const abort = () => session.lifetime.abort(signal.reason);
@@ -168,6 +202,7 @@ export function beginNativeConversation(
       ], history.copy()).digest('hex'));
     },
     async release() {
+      active.delete(session);
       signal.removeEventListener('abort', abort);
       session.mcp?.detach();
       const owned = key !== undefined && owners.get(key) === owner;

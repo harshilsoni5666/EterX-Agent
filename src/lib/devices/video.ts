@@ -46,7 +46,9 @@ export async function video(hub: Hub, device: MobileDevice, signal: AbortSignal)
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      const socket = hubSocket(hub, vendor(device) + '/ws?device=' + id + '&frame-meta=1');
+      let socket: ReturnType<typeof hubSocket>;
+      try { socket = hubSocket(hub, vendor(device) + '/ws?device=' + id + '&frame-meta=1'); }
+      catch (error) { done(); throw error; }
       const reset = () => socket.send(JSON.stringify({ type: 'reset-video' }));
       const close = () => { if (!lifetime.aborted) { controller.close(); done(); } };
       lifetime.addEventListener('abort', () => {
@@ -65,6 +67,7 @@ export async function video(hub: Hub, device: MobileDevice, signal: AbortSignal)
             reset();
           }
         } else if (event.data instanceof ArrayBuffer) {
+          if (event.data.byteLength > MAX_FRAME) return close();
           controller.enqueue(framePacket(frameTags.android, event.data));
         }
       };

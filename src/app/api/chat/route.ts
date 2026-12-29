@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { agentRegistry } from '../../../lib/agent/agent-registry';
+import { isDesktopRemoteRequest } from '../../../lib/agent/desktop-runtime-events';
 import { loadConversationScope } from '../../../lib/chat-store';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
 import { withTelemetryScope } from '../../../lib/telemetry/runtime';
@@ -58,6 +59,7 @@ import '../../../lib/agent/tools/index';
  * This is the bridge between old SSE-based UI and new registry-based backend.
  */
 export async function POST(req: NextRequest) {
+  const remoteOrigin = isDesktopRemoteRequest(req);
   const desktopAdmissionEpoch = agentRegistry.getDesktopAdmissionEpoch();
   hydrateServerRuntimeSettings();
   let session: ReturnType<typeof getOrCreateAgentApiSession> | null = null;
@@ -271,6 +273,8 @@ export async function POST(req: NextRequest) {
     let batch: ReturnType<typeof agentRegistry.getTraces> | undefined;
     let traceIndex = 0;
     let version = 0;
+    const heartbeat = remoteOrigin ? encoder.encode(': keep-alive\n\n') : null;
+    let lastWriteAt = Date.now();
     let finish: () => void;
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -287,6 +291,7 @@ export async function POST(req: NextRequest) {
       async pull(controller) {
         const send = (event: unknown) => {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          if (heartbeat) lastWriteAt = Date.now();
         };
         try {
           while (!lifetime.signal.aborted) {
@@ -304,6 +309,13 @@ export async function POST(req: NextRequest) {
             batch = undefined;
             if (result.maxIndex >= 0) lastIndex = result.maxIndex;
             if (result.status === 'running') {
+              // Keep a quiet model turn or an approval wait connected through
+              // the remote tunnel. SSE comments do not advance the trace cursor.
+              if (heartbeat && Date.now() - lastWriteAt >= 15_000) {
+                controller.enqueue(heartbeat.slice());
+                lastWriteAt = Date.now();
+                if ((controller.desiredSize ?? 0) <= 0) return;
+              }
               await agentRegistry.waitForTraceChange(
                 chatId, lastIndex, 7000, lifetime.signal, startResult.runId,
                 result.status, result.successorRunId, version,

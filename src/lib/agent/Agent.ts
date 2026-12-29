@@ -22,6 +22,9 @@ import { antiHallucination } from './anti-hallucination';
 import { GoogleGenAI, Type } from '@google/genai';
 import { Anthropic, OpenAI } from './model-clients';
 import { globalToolRegistry, getToolInputJsonSchema, schemaUsageDescription } from './tools/registry';
+import { withDeclarationSettings } from './builtin-agent-tool-policy';
+import { hasWorkerSchemaLoader, loadWorkerToolSchemas, workerToolSchemas, WORKER_SCHEMA_TOOL } from './worker-tool-schemas';
+import { isDeepStrictEqual } from 'node:util';
 import './tools/index'; // Bootstrap all tools!
 import { normalizeRegistryToolName } from './tools/registry';
 import { getRecoverableToolArgumentGaps, normalizeRegistryToolArgs, validateRegistryToolArgs } from './tools/tool-args';
@@ -120,6 +123,7 @@ import {
   applyOpenAIPromptCachePolicy,
   applyAnthropicPromptCachePolicy,
   canonicalizeToolDeclarations,
+  compiledToolSchema,
   buildOpenAISystemPromptContent,
   buildProviderConversationCacheId,
   buildPromptCacheIdentity,
@@ -261,6 +265,27 @@ const USER_PROXY_TOOLS = new Set([
   ...PROXY_MANAGER_READ_ONLY_TOOLS,
   'spawn_sub_agent',
 ]);
+
+const telegramHiddenTools = new Set(['spawn_sub_agent', 'task_decomposer', 'task_checkpoint', 'get_skill_guidelines']);
+const telegramFastTools = new Set<string>([
+  'web_search', 'workspace_edit_file', 'workspace_run_command', 'image_generator', 'video_generator',
+  'terminal_access', ...PREVIEW_TOOL_NAMES, 'screen_agent', 'screenshot_capture', 'scheduled_tasks',
+]);
+
+function promptClock(now: Date, seconds = false) {
+  const offset = now.getTimezoneOffset();
+  const hours = Math.floor(Math.abs(offset) / 60);
+  const minutes = Math.abs(offset % 60);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown';
+  return {
+    dateText: now.toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' }),
+    timeText: now.toLocaleTimeString('en-IN', {
+      hour: '2-digit', minute: '2-digit', ...(seconds ? { second: '2-digit' as const } : {}), hour12: true,
+    }),
+    timezoneText: `UTC${offset <= 0 ? '+' : '-'}${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')} (${zone})`,
+    isoDate: now.toISOString(),
+  };
+}
 
 function isRunCancelled(context: any): boolean {
   return context?.abortSignal?.aborted === true || isCancelled(context?.projectId || context?.chatId);
@@ -1662,8 +1687,8 @@ ${ message.text }
         });
       }
 
-      const urgent = interAgentMailbox.getInterruptingMessages(projectId, agentName, 4, agentId);
-      const routine = interAgentMailbox.getDeferredMessages(projectId, agentName, 6, agentId);
+      const urgent = interAgentMailbox.getInterruptingMessages(projectId, agentName, 4, agentId, context.runId);
+      const routine = interAgentMailbox.getDeferredMessages(projectId, agentName, 6, agentId, context.runId);
       const byId = new Map<string, any>();
       for (const message of [...urgent, ...routine]) byId.set(message.id, message);
       const messages = Array.from(byId.values()).slice(
@@ -2343,6 +2368,10 @@ ${ message.text }
       return { success: false, executed: false, error: `Tool ${canonicalName} requires a JSON object for its arguments.` };
     }
 
+    if (canonicalName === WORKER_SCHEMA_TOOL && hasWorkerSchemaLoader(context)) {
+      await awaitAgentControlBoundary(context);
+      return loadWorkerToolSchemas(context, args);
+    }
     if (canonicalName === 'get_skill_guidelines') {
       const decision = evaluateSkillLoad(currentRequest, args?.skill_name, loadedSkills);
       args.skill_name = decision.skillId;
@@ -2871,7 +2900,8 @@ ${ message.text }
       prepareTurn: (agentContext, emit) => {
         this.refreshWorkingModes(agentContext);
         const declarations = this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(agentContext), agentContext);
-        const prompt = this.buildUniversalPromptParts(agentContext, infra.dynamicContextParts, infra.runtimeProfileContext);
+        const prompt = this.buildUniversalPromptParts(agentContext, infra.dynamicContextParts, infra.runtimeProfileContext,
+          declarations.map(tool => tool.name));
         const workingSet = infra.contextFabric.compileWorkingSet(
           currentRequest, isCodingAgentProfile((agentContext as any).agentProfile) ? 12_000 : 4_000,
         );
@@ -2981,14 +3011,15 @@ ${ message.text }
     }
     let client = usesCodexSubscription ? createCodexSubscriptionClient()
       : this.createMistralClientWithKey(keyInfo.apiKey, conversationScopeId);
+    const tools = this.buildMistralTools(isBuilder, context, message);
     const promptParts = this.buildUniversalPromptParts(
       context,
       dynamicContextParts,
       runtimeProfileContext,
+      tools.map(tool => tool.function.name),
     );
     let staticSystemPrompt = promptParts.staticPrompt;
     const dynamicSystemSuffix = promptParts.dynamicPrompt;
-    const tools = this.buildMistralTools(isBuilder, context, message);
     let modelWireCapabilities = Array.isArray((context as any).modelWireCapabilities)
       ? (context as any).modelWireCapabilities.map((value: unknown) => String(value || '').trim()).filter(Boolean)
       : [];
@@ -3263,10 +3294,10 @@ ${ message.text }
       // Settings may change while a tool is running. Rebuild declarations and
       // generated guidance at each model boundary, preserving conversation state.
       const refreshedTools = this.buildMistralTools(isBuilder, context, message);
-      if (JSON.stringify(refreshedTools) !== JSON.stringify(tools)) {
+      if (!isDeepStrictEqual(refreshedTools, tools)) {
         const previousStaticPrompt = staticSystemPrompt;
         tools.splice(0, tools.length, ...refreshedTools);
-        staticSystemPrompt = this.buildUniversalPromptParts(context, '', runtimeProfileContext).staticPrompt;
+        staticSystemPrompt = this.buildUniversalStaticPrompt(context, tools.map(tool => tool.function.name));
         for (const entry of messages) {
           if (entry.role !== 'system') continue;
           if (typeof entry.content === 'string') entry.content = entry.content.replace(previousStaticPrompt, staticSystemPrompt);
@@ -4028,6 +4059,7 @@ ${ message.text }
       context,
       dynamicContextParts,
       runtimeProfileContext,
+      tools.map(tool => tool.name),
     );
     let staticSystemPrompt = promptParts.staticPrompt;
     const dynamicSystemSuffix = promptParts.dynamicPrompt;
@@ -4280,9 +4312,9 @@ ${ message.text }
         ? [systemBlocks[0], { type: 'text', text: pinnedInstructions.prompt }, ...systemBlocks.slice(1)]
         : systemBlocks;
       const refreshedTools = this.buildAnthropicTools(isBuilder, context, message);
-      if (JSON.stringify(refreshedTools) !== JSON.stringify(tools)) {
+      if (!isDeepStrictEqual(refreshedTools, tools)) {
         tools.splice(0, tools.length, ...refreshedTools);
-        staticSystemPrompt = this.buildUniversalPromptParts(context, '', runtimeProfileContext).staticPrompt;
+        staticSystemPrompt = this.buildUniversalStaticPrompt(context, tools.map(tool => tool.name));
         systemBlocks[0].text = staticSystemPrompt;
       }
       const requestTokenBudget = estimateRequestTokenBudget({
@@ -5005,24 +5037,10 @@ ${ message.text }
    * Build function declarations for Gemini from our tool registry.
    */
   public buildFunctionDeclarations(isBuilder: boolean = false, context: any = null, taskText = ''): any[] {
-    const telegramHiddenTools = new Set([
-      'spawn_sub_agent',
-      'task_decomposer',
-      'task_checkpoint',
-      'get_skill_guidelines',
-    ]);
-    const telegramFastTools = new Set([
-      'web_search',
-      'workspace_edit_file',
-      'workspace_run_command',
-      'image_generator',
-      'video_generator',
-      'terminal_access',
-      ...PREVIEW_TOOL_NAMES,
-      'screen_agent',
-      'screenshot_capture',
-      'scheduled_tasks',
-    ]);
+    return withDeclarationSettings(() => this.collectFunctionDeclarations(isBuilder, context, taskText));
+  }
+
+  private collectFunctionDeclarations(isBuilder: boolean, context: any, taskText: string): any[] {
     const telegramMode = context?.source === 'telegram';
     const codingMode = !context?.isUserProxy && isCodingAgentProfile(context?.agentProfile);
     const customAgentToolSet = isCustomAgentRuntimeContext(context) && context?._customAgentProfile
@@ -5042,7 +5060,7 @@ ${ message.text }
         if (context?.disableSubAgents && tool.name === 'spawn_sub_agent') {
           return false;
         }
-        if ((context as any).isUserProxy) {
+        if (context?.isUserProxy) {
           if ((context as any).isProxyManager) {
             if (!PROXY_MANAGER_READ_ONLY_TOOLS.has(tool.name)) return false;
           } else if (Number((context as any).proxyInvestigationBudget) <= 0) {
@@ -5062,19 +5080,22 @@ ${ message.text }
         }
         return true;
       });
-    // Keep the complete eligible surface directly callable for every wording.
-    // Token efficiency comes from a byte-stable schema prefix and provider
-    // caching, never from guessing the user's intent or hiding capabilities.
-    void taskText;
-    const routedTools = [...eligibleTools];
-    const declarations = routedTools
+    // Scope deferred schemas to ordinary delegated API workers. Native
+    // sessions manage their own discovery protocol and persistent tools.
+    const planning = planModeForContext(context);
+    const worker = context?.isSubAgent && !context.isUserProxy && !isBuilder && !customAgentToolSet &&
+      !telegramMode && !planning && this.activeProvider !== 'codex' && !isNativeSessionProvider(this.activeProvider)
+      ? workerToolSchemas(context, eligibleTools, String(context.workingContextRequest?.visibleText ?? taskText),
+          codingMode, context.triggerSource === 'gateway')
+      : undefined;
+    const declarations = (worker?.direct ?? eligibleTools)
       .map(tool => {
         const rawSchema = getToolInputJsonSchema(tool);
         // Gemini's restricted declaration format must not erase JSON Schema
         // unions, maps, constraints, or optionality for other providers.
         const cleaned = this.activeProvider === 'gemini'
-          ? this.cleanSchemaStructure(rawSchema)
-          : rawSchema;
+          ? compiledToolSchema(rawSchema, 'gemini', () => this.cleanSchemaStructure(rawSchema))
+          : compiledToolSchema(rawSchema, 'portable', () => rawSchema);
 
         // Coding and General share canonical runtime-derived labels/icons.
         // Presentation-only fields must not make otherwise valid calls fail.
@@ -5114,7 +5135,8 @@ ${ message.text }
       }
     }
 
-    return canonicalizeToolDeclarations(planModeForContext(context) ? planningDeclarations(declarations) : declarations);
+    if (worker) declarations.push(worker.declaration);
+    return canonicalizeToolDeclarations(planning ? planningDeclarations(declarations) : declarations);
   }
 
   /**
@@ -5464,7 +5486,7 @@ ${ message.text }
    * stable placeholder text; the real values are injected per-request via
    * buildDynamicSystemSuffix().
    */
-  public generateCacheableSystemPrompt(context?: ProjectContext): string {
+  public generateCacheableSystemPrompt(context?: ProjectContext, declaredTools?: ReadonlySet<string>): string {
     const blankCtx: any = {
       ...this.getDefaultDesktopToolPolicyContext(),
       projectId: '__cached__',
@@ -5494,7 +5516,7 @@ ${ message.text }
       preferencesContext: '',
       errorContext: '',
       dynamicContext: '',
-    })
+    }, declaredTools)
       .replace(
         /TIME\n[^\n]+\nUse this for current dates; never substitute training-data dates\./,
         'TIME\nUse the date/time supplied with the current request for time-sensitive work.',
@@ -5515,18 +5537,8 @@ ${ message.text }
    * dynamicContext string built in runReActLoop().
    */
   public buildTemporalContext(context: ProjectContext): string {
-    const now = new Date();
-    const dateStr = now.toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-    const tzOffset = now.getTimezoneOffset();
-    const tzHours = Math.abs(Math.floor(tzOffset / 60));
-    const tzMinutes = Math.abs(tzOffset % 60);
-    const tzSign = tzOffset <= 0 ? '+' : '-';
-    const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown';
-    const tzLabel = `UTC${ tzSign }${ String(tzHours).padStart(2, '0') }:${ String(tzMinutes).padStart(2, '0') } (${ tzName })`;
-    const isoDate = now.toISOString();
-
-    return `Current time: ${dateStr}, ${timeStr}, ${tzLabel} (${isoDate}).`;
+    const { dateText, timeText, timezoneText, isoDate } = promptClock(new Date());
+    return `Current time: ${dateText}, ${timeText}, ${timezoneText} (${isoDate}).`;
   }
 
   public buildDynamicSystemSuffix(context: ProjectContext, dynamicContext: string, includeObservations = true): string {
@@ -5656,7 +5668,7 @@ ${ message.text }
     }
   }
 
-  private buildProviderStaticSystemPrompt(context: ProjectContext): string {
+  private buildProviderStaticSystemPrompt(context: ProjectContext, declaredTools: Set<string>): string {
     let basePrompt: string;
     if (
       isCodingAgentProfile((context as any).agentProfile) ||
@@ -5667,13 +5679,12 @@ ${ message.text }
         uploadedFiles: [],
         userPreferences: {},
         errorHistory: [],
-      } as ProjectContext, '', true);
+      } as ProjectContext, '', true, declaredTools);
     } else {
       // Builder/custom identity is added as stable system policy by
       // buildUniversalPromptParts, after this common base.
-      basePrompt = this.generateCacheableSystemPrompt(context);
+      basePrompt = this.generateCacheableSystemPrompt(context, declaredTools);
     }
-    const declaredTools = new Set(this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(context), context).map(tool => tool.name));
     const skillPathways = declaredTools.has('get_skill_guidelines')
       ? '\n\n' + getSkillPathwaysPrompt((context as any).workspacePath || (context as any).workspaceRoot, declaredTools)
       : '';
@@ -5683,10 +5694,27 @@ ${ message.text }
     return basePrompt + '\n\n' + CONTEXT_CONTINUITY_OPERATING_POLICY + skillPathways;
   }
 
+  // Derive policy and guidance from the declarations going on the wire.
+  // Rebuilding here used to repeat schema work and lose a child's loaded
+  // tools when the cacheable prompt was built with a fresh context object.
+  private buildUniversalStaticPrompt(context: ProjectContext, toolNames: string[]): string {
+    const base = this.buildProviderStaticSystemPrompt(context, new Set(toolNames));
+    return [
+      base,
+      RUNTIME_CONTEXT_POLICY,
+      isAgentBuilderRuntimeContext(context) ? buildAgentBuilderRuntimePrompt((context as any).agentId || context.projectId, (context as any).agentName) : '',
+      isCustomAgentRuntimeContext(context) && (context as any)._customAgentProfile
+        ? buildCustomAgentRuntimePrompt((context as any)._customAgentProfile) : '',
+      'IMAGE PRESENTATION: New image_generator results appear in the chat gallery. Use the returned paths for file links. When asked to embed or show an earlier image, use ![description](displayUrl) with the exact chat attachment catalogue link, a real absolute local path, or an actual HTTPS image URL. To inspect pixels, use native image input. For prior attachments use recalled original media and stable IDs.',
+      buildToolAvailabilityPrompt(toolNames, false, base),
+    ].filter(Boolean).join('\n\n');
+  }
+
   private buildUniversalPromptParts(
     context: ProjectContext,
     dynamicContext: string | string[],
-    runtimeProfileContext = '',
+    runtimeProfileContext: string | undefined,
+    toolNames: string[],
   ): {
     staticPrompt: string;
     dynamicPrompt: string;
@@ -5694,15 +5722,7 @@ ${ message.text }
     runtimeContext: string;
     runtimeSections: Record<string, string>;
   } {
-    const staticPrompt = [
-      this.buildProviderStaticSystemPrompt(context),
-      RUNTIME_CONTEXT_POLICY,
-      isAgentBuilderRuntimeContext(context) ? buildAgentBuilderRuntimePrompt((context as any).agentId || context.projectId, (context as any).agentName) : '',
-      isCustomAgentRuntimeContext(context) && (context as any)._customAgentProfile
-        ? buildCustomAgentRuntimePrompt((context as any)._customAgentProfile) : '',
-      'IMAGE PRESENTATION: New image_generator results appear in the chat gallery. Use the returned paths for file links. When asked to embed or show an earlier image, use ![description](displayUrl) with the exact chat attachment catalogue link, a real absolute local path, or an actual HTTPS image URL. To inspect pixels, use native image input. For prior attachments use recalled original media and stable IDs.',
-      buildToolAvailabilityPrompt(this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(context), context).map(tool => tool.name)),
-    ].filter(Boolean).join('\n\n');
+    const staticPrompt = this.buildUniversalStaticPrompt(context, toolNames);
     // Policy, identity and workspace constraints retain system authority.
     // Changing observations go after history, so they do not invalidate it.
     const dynamicPrompt = [this.buildDynamicSystemSuffix({
@@ -5716,7 +5736,7 @@ ${ message.text }
       'run-context:host': `Current host environment (supplied automatically; no setup call needed): ${JSON.stringify(host)}`,
       'run-context:processes': `Managed processes: ${JSON.stringify(managedProcesses)}`,
       'run-context:setup': String((context as any).importedSetupContext || ''),
-      'run-context:routes': runtimeProfileContext,
+      'run-context:routes': runtimeProfileContext ?? '',
       'run-context:media': String((context as any).chatMediaContext || ''),
       'run-context:files': context.uploadedFiles?.length ? `Current uploaded files: ${context.uploadedFiles.join(', ')}` : '',
       'run-context:deliveries': buildTelegramDeliveryContext(context),
@@ -5744,14 +5764,14 @@ ${ message.text }
     preferencesContext: string;
     errorContext: string;
     dynamicContext: string;
-  }): string {
+  }, declaredTools?: ReadonlySet<string>): string {
     const {
       context, userNameText, dateText, timeText, timezoneText, isoDate,
       directMainAgentMode, preferencesContext, errorContext,
       dynamicContext,
     } = options;
     const runtimePlatformPrompt = buildRuntimePlatformPrompt((context as any).terminalShell || 'auto');
-    const enabledToolNames = new Set(this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(context), context).map(tool => tool.name));
+    const enabledToolNames = declaredTools ?? new Set<string>(this.buildFunctionDeclarations(isAgentBuilderRuntimeContext(context), context).map(tool => tool.name));
     const scratchRoot = String((context as any).scratchRoot || '').trim();
     const workspaceRoot = String((context as any).workspacePath || (context as any).workspaceRoot || '').trim();
     const defaultArtifactRoot = (context as any).isFocusedWorkspace && workspaceRoot
@@ -5800,7 +5820,7 @@ Files: ${(context.uploadedFiles || []).slice(-20).join(', ') || 'None'}${workspa
   /**
    * Generates the dynamic system instruction prompt.
    */
-  public generateSystemPrompt(context: ProjectContext, dynamicContext: string = '', cacheable = false): string {
+  public generateSystemPrompt(context: ProjectContext, dynamicContext: string = '', cacheable = false, declaredTools?: ReadonlySet<string>): string {
     const prefsContext = context.userPreferences && Object.keys(context.userPreferences).length > 0
       ? `\nLearned Preferences:\n${ Object.entries(context.userPreferences).map(([k, v]) => `- ${ k }: ${ JSON.stringify(v) }`).join('\n') }`
       : '';
@@ -5811,20 +5831,6 @@ Files: ${(context.uploadedFiles || []).slice(-20).join(', ') || 'None'}${workspa
     const errorContext = context.errorHistory && context.errorHistory.length > 0
       ? `\nRecent Errors (avoid repeating):\n${ context.errorHistory.map(e => `âš ï¸ ${ e }`).join('\n') }`
       : '';
-
-    // â”€â”€ Real-time temporal context â”€â”€
-    const now = new Date();
-    const dateStr = now.toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    const timeStr = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
-    const tzOffset = now.getTimezoneOffset();
-    const tzHours = Math.abs(Math.floor(tzOffset / 60));
-    const tzMinutes = Math.abs(tzOffset % 60);
-    const tzSign = tzOffset <= 0 ? '+' : '-';
-    const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown';
-    const tzLabel = `UTC${ tzSign }${ String(tzHours).padStart(2, '0') }:${ String(tzMinutes).padStart(2, '0') } (${ tzName })`;
-    const isoDate = now.toISOString();
-    const year = now.getFullYear();
-    const locale = Intl.DateTimeFormat().resolvedOptions().locale || 'en-IN';
 
     const userNameTxt = context.userName && context.userName !== 'Developer' && context.userName !== 'User'
       ? `\nPRIORITY IDENTITY\nIMPORTANT: The person you are currently serving is "${ context.userName }".\nYou MUST address them as "${ context.userName }" and NO other name.\nThe operating-system account name might show another name - IGNORE THAT. It is only the system account. The user-provided name is ${ context.userName }.\nIf they ask "who am I?", answer "${ context.userName }". NEVER use tools (whoami, shell, etc.) to look up a name.\n`
@@ -5865,17 +5871,14 @@ OUTPUT CONTRACT
     }
 
     if (isCodingAgentProfile((context as any).agentProfile)) {
-      const codingTools = this.buildFunctionDeclarations(false, context);
+      const codingTools = declaredTools ? [...declaredTools] : this.buildFunctionDeclarations(false, context).map(tool => tool.name);
       return buildCodingAgentRootPrompt({
         cacheable,
         context,
         userNameText: userNameTxt,
-        dateText: dateStr,
-        timeText: timeStr,
-        timezoneText: tzLabel,
-        isoDate,
+        ...(cacheable ? { dateText: '', timeText: '', timezoneText: '', isoDate: '' } : promptClock(new Date(), true)),
         toolCount: codingTools.length,
-        toolNames: codingTools.map(tool => tool.name).join(', '),
+        toolNames: codingTools.join(', '),
         directMainAgentMode,
         preferencesContext: prefsContext,
         errorContext,
@@ -5886,15 +5889,12 @@ OUTPUT CONTRACT
     return this.buildCompactGeneralSystemPrompt({
       context,
       userNameText: userNameTxt,
-      dateText: dateStr,
-      timeText: timeStr,
-      timezoneText: tzLabel,
-      isoDate,
+      ...promptClock(new Date(), true),
       directMainAgentMode,
       preferencesContext: prefsContext,
       errorContext,
       dynamicContext,
-    });
+    }, declaredTools);
 
   }
   /**
@@ -6946,16 +6946,16 @@ OUTPUT CONTRACT
       sourcesDropped: federatedDynamicContext.sourcesDropped,
     });
     const dynamicContext = federatedDynamicContext.parts.filter(Boolean);
+    const _runtimeToolDecls = this.buildFunctionDeclarations(isBuilder, context, message);
     const universalPromptParts = this.buildUniversalPromptParts(
       context,
       dynamicContext,
       runtimeProfileContext,
+      _runtimeToolDecls.map(tool => tool.name),
     );
 
     // Cache the stable prompt plus the complete eligible tool bundle. Dynamic
     // task context stays outside the reusable prefix.
-    const _runtimeToolDecls = this.buildFunctionDeclarations(isBuilder, context, message);
-    let liveToolSignature = JSON.stringify(_runtimeToolDecls);
     assertProviderToolsSupported(
       'gemini',
       this.modelName,
@@ -7225,11 +7225,10 @@ OUTPUT CONTRACT
 
       this.refreshWorkingModes(context);
       const updatedDeclarations = this.buildFunctionDeclarations(isBuilder, context, message);
-      const updatedSignature = JSON.stringify(updatedDeclarations);
-      if (updatedSignature !== liveToolSignature) {
-        liveToolSignature = updatedSignature;
+      if (!isDeepStrictEqual(updatedDeclarations, _runtimeToolDecls)) {
         _runtimeToolDecls.splice(0, _runtimeToolDecls.length, ...updatedDeclarations);
-        Object.assign(universalPromptParts, this.buildUniversalPromptParts(context, dynamicContext, runtimeProfileContext));
+        Object.assign(universalPromptParts, this.buildUniversalPromptParts(context, dynamicContext, runtimeProfileContext,
+          _runtimeToolDecls.map(tool => tool.name)));
       }
 
       // A new iteration means the previous completion attempt was rejected by
@@ -8260,6 +8259,15 @@ OUTPUT CONTRACT
 
         }
 
+        if (call.name === WORKER_SCHEMA_TOOL && hasWorkerSchemaLoader(context)) {
+          return {
+            functionResponse: {
+              name: call.name,
+              response: { output: loadWorkerToolSchemas(context, args) },
+              ...(call.id ? { id: call.id } : {}),
+            },
+          };
+        }
         const failureWarning = cognitiveSession.checkToolFailureWarning(call.name, args);
         if (failureWarning) {
           console.warn(`[CognitiveCore] Injected failure warning for ${ call.name }: ${ failureWarning }`);

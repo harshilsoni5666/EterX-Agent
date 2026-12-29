@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import path from 'path';
 import { getEterxWorkspaceDir } from './storage-paths';
+import { serializedToolLength } from './provider-prompt-cache';
 
 const DEFAULT_MAX_TRACE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_TRACE_ARCHIVES = 3;
@@ -12,21 +13,31 @@ type TraceWriter = {
   chars: number;
   active: boolean;
   dropped: number;
+  sizes?: Map<string, { bytes: number; refreshAt: number }>;
 };
 // Keep file rotation and appends serialized across API bundles and reloads.
 const traceGlobal = globalThis as typeof globalThis & { __eterxTraceWriter?: TraceWriter };
 const writer: TraceWriter = traceGlobal.__eterxTraceWriter ??= {
   pending: [], chars: 0, active: false, dropped: 0,
 };
+const sizes = writer.sizes ??= new Map<string, { bytes: number; refreshAt: number }>();
 
 async function appendTraceBatch(target: string, body: string): Promise<void> {
-  await rotateTraceIfNeeded(target, Buffer.byteLength(body));
+  const incoming = Buffer.byteLength(body);
+  const state = await rotateTraceIfNeeded(target, incoming);
   try {
-    await fs.appendFile(target, body, 'utf8');
-  } catch (error: any) {
-    if (error?.code !== 'ENOENT') throw error;
-    await fs.ensureDir(path.dirname(target));
-    await fs.appendFile(target, body, 'utf8');
+    try {
+      await fs.appendFile(target, body, 'utf8');
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+      await fs.ensureDir(path.dirname(target));
+      await fs.appendFile(target, body, 'utf8');
+      state.bytes = 0;
+    }
+    state.bytes += incoming;
+  } catch (error) {
+    sizes.delete(target);
+    throw error;
   }
 }
 
@@ -57,7 +68,7 @@ async function drainTraceWrites(): Promise<void> {
       try {
         await appendTraceBatch(first.target, json.join(''));
         if (readable.length) {
-          const readableTarget = first.target.replace(/\.jsonl$/i, '-readable.md');
+          const readableTarget = first.target.replace(/(?:\.jsonl)?$/i, '-readable.md');
           await appendTraceBatch(readableTarget, readable.join(''));
         }
       } catch { /* Diagnostics must never block agent execution or its durable transcript. */ }
@@ -177,15 +188,15 @@ function requestStats(value: unknown) {
   return totals;
 }
 
-function estimateJsonChars(value: unknown): number {
+function estimateJsonChars(value: unknown[]): number {
   try {
-    return JSON.stringify(value).length;
+    return serializedToolLength(value);
   } catch {
     return 0;
   }
 }
 
-async function rotateTraceIfNeeded(target: string, incomingBytes: number): Promise<void> {
+async function rotateTraceIfNeeded(target: string, incomingBytes: number) {
   const configuredMax = Number(process.env.ETERX_TRACE_MAX_BYTES);
   const maxBytes = Number.isFinite(configuredMax)
     ? Math.max(1024 * 1024, Math.floor(configuredMax))
@@ -194,16 +205,32 @@ async function rotateTraceIfNeeded(target: string, incomingBytes: number): Promi
   const archiveCount = Number.isFinite(configuredArchives)
     ? Math.max(1, Math.min(10, Math.floor(configuredArchives)))
     : DEFAULT_TRACE_ARCHIVES;
-  const currentSize = (await fs.stat(target).catch(() => null))?.size || 0;
-  if (currentSize + incomingBytes <= maxBytes) return;
-
-  await fs.remove(`${target}.${archiveCount}`).catch(() => undefined);
-  for (let index = archiveCount - 1; index >= 1; index--) {
-    const from = `${target}.${index}`;
-    const to = `${target}.${index + 1}`;
-    if (await fs.pathExists(from)) await fs.move(from, to, { overwrite: true });
+  // The shared writer serializes appends. Refresh our byte count only to
+  // detect external changes or confirm rotation at the size boundary.
+  const now = performance.now();
+  const cached = sizes.get(target);
+  if (cached && cached.refreshAt > now && cached.bytes + incomingBytes <= maxBytes) return cached;
+  const current = await fs.stat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  const state = { bytes: current?.size ?? 0, refreshAt: now + 10_000 };
+  if (state.bytes && state.bytes + incomingBytes > maxBytes) {
+    // Same-directory renames replace old archives without a copy or a
+    // recursive removal if an unrelated directory occupies an archive name.
+    for (let index = archiveCount - 1; index >= 0; index--) {
+      const from = index ? `${target}.${index}` : target;
+      const entry = await fs.lstat(from).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (entry?.isFile()) await fs.rename(from, `${target}.${index + 1}`);
+    }
+    state.bytes = 0;
   }
-  if (await fs.pathExists(target)) await fs.move(target, `${target}.1`, { overwrite: true });
+  if (sizes.size >= 4) sizes.delete(sizes.keys().next().value!);
+  sizes.set(target, state);
+  return state;
 }
 
 function formatReadableRecord(record: Record<string, any>): string {

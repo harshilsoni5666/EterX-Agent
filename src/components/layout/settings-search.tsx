@@ -131,7 +131,7 @@ export function SettingsSearch({ tabs, activeTab, onSelect }: {
         }}><X size={14} aria-hidden="true" /></button> : <kbd className={styles.shortcut} aria-hidden="true">/</kbd>}
       </div>
       {expanded && (
-        <div ref={dropdownRef} className={`${settingsPanelStyles.menuSurface} ${styles.dropdown} eterx-scrollbar`}>
+        <div ref={dropdownRef} data-settings-floating="true" className={`${settingsPanelStyles.menuSurface} ${styles.dropdown} eterx-scrollbar`}>
           <ul className={styles.list} id={listId} role="listbox" aria-label="Matching settings">
             {results.map((result, position) => {
               const tab = tabs.find(tab => tab.id === result.tab)!;
@@ -141,8 +141,9 @@ export function SettingsSearch({ tabs, activeTab, onSelect }: {
                   key={`${result.tab}:${result.target}`}
                   id={`${listId}-${position}`}
                   role="option"
-                  aria-selected={position === activeIndex}
+                  aria-selected={position === activeIndex || (activeIndex === -1 && position === 0)}
                   className={styles.option}
+                  onMouseEnter={() => setActiveIndex(position)}
                   onMouseDown={event => event.preventDefault()}
                   onClick={() => select(result)}
                 >

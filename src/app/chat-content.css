@@ -461,86 +461,138 @@
   cursor: default;
 }
 
-/* Highlight-to-Quote selection toolbar, composer chips, sent cards, and flash highlight. */
+/* Selection Quote toolbar, composer quote chips, sent quote cards, and flash highlight. */
 ::highlight(eterx-citation-flash) {
-  background-color: rgba(245, 158, 11, 0.38);
+  background-color: rgba(59, 130, 246, 0.28);
   color: inherit;
 }
 
 :root[data-theme="light"] ::highlight(eterx-citation-flash) {
-  background-color: rgba(245, 158, 11, 0.44);
+  background-color: rgba(37, 99, 235, 0.17);
   color: inherit;
 }
 
 .eterx-selection-toolbar {
   position: fixed;
-  z-index: 80;
+  z-index: 95;
   display: inline-flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(28, 27, 26, 0.97);
-  color: #f0eee9;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
-  backdrop-filter: blur(14px);
+  gap: 1px;
+  height: 36px;
+  padding: 3px;
+  border-radius: 11px;
+  border: 1px solid var(--eterx-menu-line, rgba(255, 255, 255, 0.12));
+  background: var(--eterx-menu-surface, rgba(24, 24, 25, 0.96));
+  color: var(--foreground, #f2f0ec);
+  box-shadow: var(--eterx-menu-shadow, 0 12px 32px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05));
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  backdrop-filter: blur(22px) saturate(145%);
+  transform-origin: center bottom;
 }
 
-:root[data-theme="light"] .eterx-selection-toolbar {
-  border-color: rgba(31, 31, 29, 0.14);
-  background: rgba(255, 255, 255, 0.98);
-  color: #1f1f1d;
-  box-shadow: 0 10px 24px rgba(31, 31, 29, 0.14);
+.eterx-selection-toolbar[data-placement="below"] {
+  transform-origin: center top;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .eterx-selection-toolbar {
+    animation: eterx-selection-toolbar-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes eterx-selection-toolbar-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.eterx-selection-toolbar-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--eterx-menu-line, rgba(255, 255, 255, 0.1));
+  flex-shrink: 0;
 }
 
 .eterx-selection-toolbar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: inherit;
+  font-family: var(--font-sans), sans-serif;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease, opacity 120ms ease;
+  opacity: 0.88;
+  transition: background-color 110ms ease, opacity 110ms ease, color 110ms ease;
 }
 
 .eterx-selection-toolbar-btn:hover:not(:disabled),
 .eterx-selection-toolbar-btn:focus-visible:not(:disabled) {
-  background: rgba(255, 255, 255, 0.11);
+  background: var(--eterx-menu-hover, rgba(255, 255, 255, 0.08));
+  opacity: 1;
   outline: none;
 }
 
-:root[data-theme="light"] .eterx-selection-toolbar-btn:hover:not(:disabled),
+.eterx-selection-toolbar-btn:focus-visible:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.24);
+}
+
 :root[data-theme="light"] .eterx-selection-toolbar-btn:focus-visible:not(:disabled) {
-  background: rgba(31, 31, 29, 0.08);
+  box-shadow: inset 0 0 0 1.5px rgba(0, 0, 0, 0.22);
 }
 
 .eterx-selection-toolbar-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
 .eterx-composer-quote-chip {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  max-width: 260px;
+  gap: 2px;
+  max-width: 280px;
+  min-height: 26px;
   flex-shrink: 0;
   border-radius: 9px;
-  border: 1px solid rgba(245, 158, 11, 0.28);
-  background: rgba(245, 158, 11, 0.1);
-  padding: 2px 6px 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.048);
+  padding: 2px 4px 2px 8px;
   font-size: 11.5px;
   line-height: 1.2;
   color: var(--foreground, #eceae4);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.eterx-composer-quote-chip:hover,
+.eterx-composer-quote-chip:focus-within {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme="light"] .eterx-composer-quote-chip {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.038);
+  color: #1f1f1d;
+}
+
+:root[data-theme="light"] .eterx-composer-quote-chip:hover,
+:root[data-theme="light"] .eterx-composer-quote-chip:focus-within {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.062);
 }
 
 .eterx-composer-quote-chip-main {
@@ -548,94 +600,171 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 2px 0;
+  padding: 2px 2px 2px 0;
   border: 0;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  border-radius: 5px;
-  opacity: 0.9;
+  border-radius: 6px;
 }
 
-.eterx-composer-quote-chip-main:hover,
 .eterx-composer-quote-chip-main:focus-visible {
-  opacity: 1;
-  background: transparent;
-  outline: none;
+  outline: 1.5px solid rgba(255, 255, 255, 0.3);
+  outline-offset: 2px;
 }
 
-:root[data-theme="light"] .eterx-composer-quote-chip {
-  background: rgba(245, 158, 11, 0.09);
-  border-color: rgba(217, 119, 6, 0.28);
+:root[data-theme="light"] .eterx-composer-quote-chip-main:focus-visible {
+  outline-color: rgba(15, 23, 42, 0.28);
 }
 
-.eterx-composer-quote-chip button {
+.eterx-composer-quote-chip-icon {
+  opacity: 0.56;
+}
+
+.eterx-composer-quote-chip-source {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted-foreground, rgba(236, 234, 228, 0.62));
+  white-space: nowrap;
+}
+
+.eterx-composer-quote-chip-remove {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border: 0;
   border-radius: 999px;
-  padding: 2px;
-  opacity: 0.65;
+  background: transparent;
+  color: inherit;
+  opacity: 0.52;
+  cursor: pointer;
+  transition: opacity 110ms ease, background-color 110ms ease;
 }
 
-.eterx-composer-quote-chip button:hover {
+.eterx-composer-quote-chip-remove:hover,
+.eterx-composer-quote-chip-remove:focus-visible {
   opacity: 1;
   background: rgba(255, 255, 255, 0.12);
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-composer-quote-chip-remove:hover,
+:root[data-theme="light"] .eterx-composer-quote-chip-remove:focus-visible {
+  background: rgba(15, 23, 42, 0.09);
 }
 
 .eterx-user-citation-card {
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-left: 2.5px solid rgba(245, 158, 11, 0.72);
-  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.045);
   overflow: hidden;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.eterx-user-citation-card:hover {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.068);
 }
 
 :root[data-theme="light"] .eterx-user-citation-card {
-  border-color: rgba(0, 0, 0, 0.1);
-  border-left-color: rgba(217, 119, 6, 0.75);
-  background: rgba(0, 0, 0, 0.03);
+  border-color: rgba(15, 23, 42, 0.09);
+  background: rgba(15, 23, 42, 0.04);
+}
+
+:root[data-theme="light"] .eterx-user-citation-card:hover {
+  border-color: rgba(15, 23, 42, 0.15);
+  background: rgba(15, 23, 42, 0.06);
 }
 
 .eterx-user-citation-card-btn,
 .eterx-user-citation-card-inner {
   display: flex;
-  align-items: flex-start;
-  gap: 7px;
+  align-items: stretch;
+  gap: 9px;
   width: 100%;
-  padding: 7px 10px;
+  padding: 7px 10px 7px 9px;
   text-align: left;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.42;
   color: inherit;
-  opacity: 0.85;
 }
 
 .eterx-user-citation-card-btn {
   border: 0;
   background: transparent;
   cursor: pointer;
-  transition: background-color 120ms ease, opacity 120ms ease;
 }
 
-.eterx-user-citation-card-btn:hover,
 .eterx-user-citation-card-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.06);
-  opacity: 1;
-  outline: none;
+  outline: 1.5px solid rgba(255, 255, 255, 0.3);
+  outline-offset: -1.5px;
+  border-radius: 9px;
 }
 
-:root[data-theme="light"] .eterx-user-citation-card-btn:hover,
 :root[data-theme="light"] .eterx-user-citation-card-btn:focus-visible {
-  background: rgba(0, 0, 0, 0.045);
+  outline-color: rgba(15, 23, 42, 0.28);
+}
+
+.eterx-user-citation-accent {
+  flex: 0 0 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  margin: 2px 0;
+}
+
+:root[data-theme="light"] .eterx-user-citation-accent {
+  background: rgba(15, 23, 42, 0.24);
+}
+
+.eterx-user-citation-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.eterx-user-citation-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.2;
+  color: rgba(236, 234, 228, 0.56);
+}
+
+:root[data-theme="light"] .eterx-user-citation-meta {
+  color: rgba(31, 31, 29, 0.56);
 }
 
 .eterx-user-citation-icon {
   flex: 0 0 auto;
-  width: 12px;
-  height: 12px;
-  margin-top: 2px;
-  opacity: 0.65;
+  width: 10px;
+  height: 10px;
+  opacity: 0.72;
+}
+
+.eterx-user-citation-source {
+  white-space: nowrap;
+}
+
+.eterx-user-citation-jump {
+  margin-inline-start: auto;
+  width: 11px;
+  height: 11px;
+  opacity: 0.35;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.eterx-user-citation-card-btn:hover .eterx-user-citation-jump,
+.eterx-user-citation-card-btn:focus-visible .eterx-user-citation-jump {
+  opacity: 0.85;
+  transform: translate(1px, -1px);
 }
 
 .eterx-user-citation-text {
@@ -644,6 +773,11 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
   word-break: break-word;
+  color: rgba(236, 234, 228, 0.8);
+}
+
+:root[data-theme="light"] .eterx-user-citation-text {
+  color: rgba(31, 31, 29, 0.78);
 }
 
 /* Forked conversation origin banner */
@@ -700,13 +834,13 @@
   opacity: 0.72;
 }
 
-/* Composer Prompt Stash controls & popover */
+/* Composer Prompt Stash — outward top-left shoulder tab tucked seamlessly behind the composer card. */
 .eterx-composer-context-bar {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 2px 4px 0;
+  padding: 2px 0 6px;
 }
 
 .eterx-composer-context-bar .eterx-composer-review-chips {
@@ -714,105 +848,167 @@
   min-width: 0;
 }
 
-.eterx-stash-controls {
+.eterx-stash-shoulder-dock {
+  position: relative;
+  z-index: 0;
   display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-inline-start: auto;
-  flex-shrink: 0;
-  padding: 4px 2px 2px;
+  align-items: flex-end;
+  gap: 6px;
+  padding-inline-start: 22px;
+  padding-inline-end: 16px;
+  margin-bottom: -16px;
+  pointer-events: none;
+  transition: opacity 140ms ease;
 }
 
-.eterx-stash-status {
-  font-size: 11px;
-  color: rgba(236, 234, 228, 0.65);
-  white-space: nowrap;
+.eterx-stash-shoulder-dock.is-receded {
+  opacity: 0;
 }
 
-:root[data-theme="light"] .eterx-stash-status {
-  color: rgba(31, 31, 29, 0.65);
+.eterx-stash-shoulder-dock.is-receded > * {
+  pointer-events: none !important;
 }
 
-.eterx-stash-status.is-error {
-  color: #f26d6d;
-}
-
-:root[data-theme="light"] .eterx-stash-status.is-error {
-  color: #c42b49;
-}
-
-.eterx-stash-action,
-.eterx-stash-badge {
+.eterx-stash-shoulder-tab,
+.eterx-stash-shoulder-save {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  background: rgba(255, 255, 255, 0.045);
-  color: rgba(236, 234, 228, 0.78);
-  font-size: 11px;
-  font-weight: 550;
+  gap: 7px;
+  height: 46px;
+  padding: 0 13px 16px 11px;
+  border-radius: 13px 13px 0 0;
+  border: 1px solid var(--composer-input-outline, rgba(255, 255, 255, 0.09));
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--composer-input-surface, #161618) 88%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(112%);
+  backdrop-filter: blur(18px) saturate(112%);
+  color: rgba(236, 234, 228, 0.74);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  pointer-events: auto;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 15px), transparent calc(100% - 15px));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 15px), transparent calc(100% - 15px));
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, opacity 140ms ease;
 }
 
-:root[data-theme="light"] .eterx-stash-action,
-:root[data-theme="light"] .eterx-stash-badge {
-  border-color: rgba(31, 31, 29, 0.13);
-  background: rgba(31, 31, 29, 0.04);
-  color: rgba(31, 31, 29, 0.78);
+.eterx-stash-shoulder-save {
+  height: 44px;
+  gap: 5px;
+  padding: 0 11px 16px 9px;
+  background: color-mix(in srgb, var(--composer-input-surface, #161618) 70%, transparent);
+  border-color: var(--composer-input-outline, rgba(255, 255, 255, 0.075));
+  color: rgba(236, 234, 228, 0.58);
+  font-size: 11.5px;
 }
 
-.eterx-stash-action:hover,
-.eterx-stash-action:focus-visible,
-.eterx-stash-badge:hover,
-.eterx-stash-badge:focus-visible,
-.eterx-stash-badge[aria-expanded="true"] {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: rgba(255, 255, 255, 0.2);
-  color: var(--foreground, #eceae4);
+:root[data-theme="light"] .eterx-stash-shoulder-tab {
+  background: color-mix(in srgb, var(--composer-input-surface, #ffffff) 86%, transparent);
+  border-color: var(--composer-input-outline, rgba(0, 0, 0, 0.085));
+  color: rgba(31, 31, 29, 0.72);
+}
+
+:root[data-theme="light"] .eterx-stash-shoulder-save {
+  background: color-mix(in srgb, var(--composer-input-surface, #ffffff) 68%, transparent);
+  border-color: var(--composer-input-outline, rgba(0, 0, 0, 0.075));
+  color: rgba(31, 31, 29, 0.58);
+}
+
+.eterx-stash-shoulder-tab:hover,
+.eterx-stash-shoulder-tab:focus-visible,
+.eterx-stash-shoulder-tab.is-open {
+  background: color-mix(in srgb, var(--composer-input-surface, #121212) 96%, #ffffff 4%);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--foreground, #f2f0ec);
   outline: none;
 }
 
-:root[data-theme="light"] .eterx-stash-action:hover,
-:root[data-theme="light"] .eterx-stash-action:focus-visible,
-:root[data-theme="light"] .eterx-stash-badge:hover,
-:root[data-theme="light"] .eterx-stash-badge:focus-visible,
-:root[data-theme="light"] .eterx-stash-badge[aria-expanded="true"] {
-  background: rgba(31, 31, 29, 0.09);
-  border-color: rgba(31, 31, 29, 0.22);
+.eterx-stash-shoulder-save:hover,
+.eterx-stash-shoulder-save:focus-visible {
+  background: color-mix(in srgb, var(--composer-input-surface, #121212) 92%, #ffffff 4%);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: var(--foreground, #f2f0ec);
+  outline: none;
+}
+
+:root[data-theme="light"] .eterx-stash-shoulder-tab:hover,
+:root[data-theme="light"] .eterx-stash-shoulder-tab:focus-visible,
+:root[data-theme="light"] .eterx-stash-shoulder-tab.is-open,
+:root[data-theme="light"] .eterx-stash-shoulder-save:hover,
+:root[data-theme="light"] .eterx-stash-shoulder-save:focus-visible {
+  background: color-mix(in srgb, var(--composer-input-surface, #ffffff) 96%, #000000 3%);
+  border-color: rgba(15, 23, 42, 0.15);
   color: #1f1f1d;
 }
 
-.eterx-stash-badge {
+.eterx-stash-shoulder-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  font-size: 11.5px;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
+  color: rgba(236, 234, 228, 0.56);
+}
+
+:root[data-theme="light"] .eterx-stash-shoulder-count {
+  color: rgba(31, 31, 29, 0.54);
+}
+
+.eterx-stash-shoulder-status {
+  padding-bottom: 22px;
+  font-size: 11px;
+  color: rgba(236, 234, 228, 0.62);
+  white-space: nowrap;
+}
+
+:root[data-theme="light"] .eterx-stash-shoulder-status {
+  color: rgba(31, 31, 29, 0.62);
+}
+
+.eterx-stash-shoulder-status.is-error {
+  color: #f26d6d;
+}
+
+:root[data-theme="light"] .eterx-stash-shoulder-status.is-error {
+  color: #c42b49;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .eterx-stash-badge.is-pulsing {
+  .eterx-stash-shoulder-tab.is-pulsing {
     animation: eterx-stash-pulse 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .eterx-stash-shoulder-count.is-pulsing {
+    animation: eterx-stash-count-pop 220ms ease-out;
   }
 }
 
 @keyframes eterx-stash-pulse {
-  0% { transform: scale(0.92); }
-  55% { transform: scale(1.08); }
-  100% { transform: scale(1); }
+  0% { transform: translateY(2px); }
+  55% { transform: translateY(-2px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes eterx-stash-count-pop {
+  0% { opacity: 0.25; transform: translateY(2px); }
+  100% { opacity: 1; transform: translateY(0); }
 }
 
 .eterx-stash-popover {
   position: absolute;
-  right: 2px;
+  left: 20px;
   bottom: calc(100% + 8px);
-  z-index: 80;
-  width: min(360px, calc(100vw - 28px));
+  z-index: 86;
+  width: min(360px, calc(100vw - 36px));
   max-height: min(320px, 48vh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  pointer-events: auto;
   border-radius: 14px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(24, 23, 22, 0.98);
@@ -945,7 +1141,7 @@
 }
 
 .eterx-stash-restore:focus-visible {
-  outline: 1.5px solid rgba(245, 158, 11, 0.55);
+  outline: 1.5px solid var(--composer-focus, rgba(255, 255, 255, 0.34));
   outline-offset: -1.5px;
 }
 
@@ -984,13 +1180,13 @@
 }
 
 .eterx-stash-tag.is-quote {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fbbf24;
+  background: rgba(255, 255, 255, 0.09);
+  color: rgba(236, 234, 228, 0.88);
 }
 
 :root[data-theme="light"] .eterx-stash-tag.is-quote {
-  background: rgba(245, 158, 11, 0.16);
-  color: #92400e;
+  background: rgba(15, 23, 42, 0.075);
+  color: #27272a;
 }
 
 .eterx-stash-tag.is-comment {

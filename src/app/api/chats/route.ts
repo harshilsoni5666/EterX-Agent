@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { commitChatChanges, copyStoredChat, forkStoredChat, prepareStoredChat, loadChatDetail, openChatHistory, sliceChatTraceWindow } from '../../../lib/chat-store';
 import { chatJsonBlocks, readChatBody } from '../../../lib/chat-json';
+import { isDesktopRemoteRequest, notifyDesktopWork } from '../../../lib/agent/desktop-runtime-events';
 import { attachAgentApiSessionCookie, getOrCreateAgentApiSession, isSafeChatId, rejectCrossOrigin, requireChatOwner } from '../agent/_shared';
 import { telemetryClientContext } from '../../../lib/telemetry/client-context';
 import { observeLocalInstallation, withTelemetryScope } from '../../../lib/telemetry/runtime';
@@ -9,6 +10,14 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const noStoreHeaders = { 'Cache-Control': 'no-cache, no-store, must-revalidate' };
+
+// Phones do not share the desktop's BroadcastChannel. Only send the
+// committed revision so the desktop can request its normal history delta.
+function publishRemoteRevision(req: NextRequest, revision: unknown) {
+  if (typeof revision === 'number' && Number.isFinite(revision) && revision > 0 && isDesktopRemoteRequest(req)) {
+    notifyDesktopWork('chats', revision);
+  }
+}
 
 // Retain the existing JSON API. NextResponse.json would stringify the entire
 // result before writing a byte, even when the database was read row by row.
@@ -56,6 +65,7 @@ export async function POST(req: NextRequest) {
       try {
         const { rewindChat } = await import('./rewind');
         const result = await rewindChat(body);
+        if ('savedAt' in result) publishRemoteRevision(req, result.savedAt);
         return attachAgentApiSessionCookie(chatResponse(result), session);
       } catch (error: any) {
         const message = error?.code ? 'Could not access the saved chat or files. Reopen the chat and try again.'
@@ -88,6 +98,7 @@ export async function POST(req: NextRequest) {
           () => forkStoredChat(body.id, { mode, key: targetKey }, body.chat, body.requestId),
           telemetryClientContext(req),
         );
+        publishRemoteRevision(req, result.savedAt);
         return attachAgentApiSessionCookie(chatResponse(result), session);
       } catch (error: any) {
         return attachAgentApiSessionCookie(
@@ -108,6 +119,7 @@ export async function POST(req: NextRequest) {
     const result = await withTelemetryScope({}, () => body.action === 'copy'
       ? copyStoredChat(body.id, body.chat, body.requestId)
       : prepareStoredChat(body.id, body.chat), telemetryClientContext(req));
+    publishRemoteRevision(req, result.savedAt);
     return chatResponse(result);
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Unable to save this conversation.' }, { status: 500, headers: noStoreHeaders });
@@ -197,6 +209,7 @@ export async function PUT(req: NextRequest) {
       chats: body.chats, savedAt, mutationId, requestBytes: Number(req.headers.get('content-length')),
       ...(body.partial === true ? { chatIds: body.chatIds, deletedChatIds: body.deletedChatIds, baseRevision } : {}),
     }), telemetryClientContext(req));
+    if (receipt.applied) publishRemoteRevision(req, receipt.savedAt);
     return NextResponse.json({ ok: true, ...receipt }, { headers: noStoreHeaders });
   } catch (error: any) {
     return NextResponse.json({ error: error?.message || 'Unable to save chats' }, { status: 500, headers: noStoreHeaders });

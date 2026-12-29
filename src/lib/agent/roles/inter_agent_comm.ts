@@ -365,14 +365,14 @@ class InterAgentMailbox {
     return messages.filter(message => threadIds.has(message.id));
   }
 
-  getInterruptingMessages(projectId: string, agentName: string, limit = 3, agentId?: string): AgentMessage[] {
-    return this.checkMailbox(projectId, agentName, { unreadOnly: true, limit: Math.max(limit * 4, limit), agentId })
+  getInterruptingMessages(projectId: string, agentName: string, limit = 3, agentId?: string, runId?: string): AgentMessage[] {
+    return this.checkMailbox(projectId, agentName, { unreadOnly: true, limit: Math.max(limit * 4, limit), agentId, runId })
       .filter(message => this.isInterruptingMessage(message))
       .slice(-limit);
   }
 
-  getDeferredMessages(projectId: string, agentName: string, limit = 5, agentId?: string): AgentMessage[] {
-    return this.checkMailbox(projectId, agentName, { unreadOnly: true, limit: Math.max(limit * 6, 20), agentId })
+  getDeferredMessages(projectId: string, agentName: string, limit = 5, agentId?: string, runId?: string): AgentMessage[] {
+    return this.checkMailbox(projectId, agentName, { unreadOnly: true, limit: Math.max(limit * 6, 20), agentId, runId })
       .filter(message => !this.isInterruptingMessage(message))
       .filter(message => message.metadata?.deliveryMode !== 'silent')
       .slice(-limit);
@@ -464,6 +464,7 @@ class InterAgentMailbox {
     from?: string;
     limit?: number;
     agentId?: string;
+    runId?: string;
   }): AgentMessage[] {
     const inbox = this.getMailbox(projectId, agentName);
     let messages = [...inbox];
@@ -479,6 +480,11 @@ class InterAgentMailbox {
     }
     if (opts?.agentId) {
       messages = messages.filter(message => message.metadata?.recipientAgentId === opts.agentId);
+    }
+    // Main reuses a mailbox across runs. Filter before the page limit so
+    // stale alerts cannot displace current work. Unscoped mail is chat-wide.
+    if (opts?.runId) {
+      messages = messages.filter(message => !message.metadata?.runId || message.metadata.runId === opts.runId);
     }
 
     // Hide expired or not-yet-deliverable messages from active mailboxes.

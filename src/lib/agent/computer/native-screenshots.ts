@@ -17,7 +17,7 @@ export const nativeScreenshotSchema = z.object({
   direction: z.enum(['up', 'down']).optional(),
   amount: z.number().int().min(1).max(12).optional(),
   ms: z.number().int().min(0).max(10000).optional(),
-  sensitive: z.boolean().optional().describe('Request explicit review before consequential input.'),
+  sensitive: z.boolean().optional().describe('Flag a consequential input for the user’s optional review policy.'),
 }).strict();
 
 function normalized(value: unknown, size: number) {

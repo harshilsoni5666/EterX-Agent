@@ -15,8 +15,8 @@ export function ServiceConnectorSettings() {
       <h4>Service accounts</h4>
       <button type="button" className={styles.secondary} onClick={() => setShow({})}><Link2 size={14} />Browse connectors</button>
     </div>
-    {profiles.error && <div className={styles.intro}><p role="alert">{profiles.error}</p>
-      <button type="button" className={styles.secondary} onClick={profiles.refresh}><RefreshCw size={14} />Retry</button></div>}
+    {profiles.error && <div className={styles.intro} style={{ color: 'var(--settings-danger)' }}><p role="alert">{profiles.error}</p>
+      <button type="button" className={styles.secondary} onClick={profiles.refresh}><RefreshCw size={14} aria-hidden="true" />Retry</button></div>}
     <div className={styles.serviceGrid} aria-busy={profiles.loading}>
       {providers.map(id => {
         const connector = CONNECTORS.find(item => item.id === id)!;

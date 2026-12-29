@@ -8,6 +8,7 @@ import {
   SlidersHorizontal, Smartphone, Square, Sun, Type, Video, X, type LucideIcon,
 } from 'lucide-react';
 import type { DeviceCommand } from '../../../lib/devices/commands';
+import { subscribeVisibleInterval, useAppVisibility } from '../../../lib/app-visibility';
 import { deviceRequest, type ScreenCommand } from '../../../lib/devices/client';
 import type { DeviceElement, DeviceSession } from '../../../lib/devices/contracts';
 import { playDevice, type FeedState } from '../../../lib/devices/player';
@@ -97,6 +98,10 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
   const [lng, setLng] = useState('');
   const [powerConfirm, setPowerConfirm] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [floatingActive, setFloatingActive] = useState(false);
+  const visible = useAppVisibility();
+  const [suspended, setSuspended] = useState(false);
+  const streamNeeded = visible || recording || floatingActive || !suspended;
   const [recordSeconds, setRecordSeconds] = useState(0);
   const recorder = useRef<MediaRecorder | null>(null);
   const floating = useRef<HTMLVideoElement | null>(null);
@@ -137,27 +142,50 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
 
   useEffect(() => {
     if (!recording) return;
-    const timer = setInterval(() => setRecordSeconds(s => s + 1), 1000);
-    return () => clearInterval(timer);
+    const startedAt = performance.now();
+    return subscribeVisibleInterval(() => setRecordSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
   }, [recording]);
 
-  useEffect(() => playDevice(
-    chat,
-    sessionId,
-    canvas.current!,
-    (state, reason) => {
-      setFeed(state);
-      setDetail(reason || '');
-    },
-    (width, height) => {
-      setSize({ width, height });
-      setElements([]);
-      setHoveredAx(null);
-    },
-    () => {
-      viewer3d.current?.frameUpdated();
-    },
-  ), [chat, sessionId, attempt]);
+  useEffect(() => {
+    if (visible) {
+      setSuspended(false);
+      return;
+    }
+    // Keep the decoder warm for quick window switches.
+    const timer = window.setTimeout(() => setSuspended(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [visible]);
+
+  useEffect(() => {
+    if (!streamNeeded) {
+      // Pin only the existing session while hidden. The server stops capture
+      // when playDevice is disposed. Active agent operations are independent.
+      const controller = new AbortController();
+      const keep = async () => {
+        try {
+          const result = await deviceRequest(chat, { action: 'status', sessionId },
+            AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]));
+          await result.body?.cancel();
+        } catch { /* Status is reconciled on restore. */ }
+      };
+      const timer = window.setInterval(keep, 60_000);
+      void keep();
+      return () => { window.clearInterval(timer); controller.abort(); };
+    }
+    return playDevice(
+      chat, sessionId, canvas.current!,
+      (state, reason) => {
+        setFeed(state);
+        setDetail(reason || '');
+      },
+      (width, height) => {
+        setSize({ width, height });
+        setElements([]);
+        setHoveredAx(null);
+      },
+      () => viewer3d.current?.frameUpdated(),
+    );
+  }, [chat, sessionId, attempt, streamNeeded]);
 
   const send = useCallback((command: ScreenCommand) => {
     const signal = controller.current?.signal;
@@ -254,13 +282,17 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
       player.pause();
       (player.srcObject as MediaStream | null)?.getTracks().forEach(track => track.stop());
       player.srcObject = null;
-      if (floating.current === player) floating.current = null;
+      if (floating.current === player) {
+        floating.current = null;
+        setFloatingActive(false);
+      }
     };
     try {
       player.muted = true;
       player.srcObject = canvas.current!.captureStream(30);
       player.addEventListener('leavepictureinpicture', release, { once: true });
       floating.current = player;
+      setFloatingActive(true);
       await player.play();
       await player.requestPictureInPicture();
     } catch (cause) {

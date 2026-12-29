@@ -23,6 +23,7 @@ import {
 import type { ComputerControl } from '../../lib/computer-control';
 import { ComputerModelPicker } from './computer-model-picker';
 import { useComputerConnections } from './use-computer-connections';
+import settingsPanelStyles from './settings-panel.module.css';
 import styles from './computer-use-settings.module.css';
 
 type AccessSetting = 'browserAccess' | 'computerUse';
@@ -90,6 +91,7 @@ function ModernSettingsSelect({
           sideOffset={6}
           collisionPadding={12}
           align="end"
+          data-settings-select-menu="true"
           className={styles.selectMenu}
         >
           <Select.Viewport className={styles.selectViewport}>
@@ -160,10 +162,10 @@ function AccessRow({
         aria-checked={enabled}
         aria-label={title}
         aria-describedby={`${id}-description`}
-        className={styles.toggle}
+        className={settingsPanelStyles.toggle}
         onClick={() => onChange(!enabled)}
       >
-        <span className={styles.toggleThumb} />
+        <span aria-hidden="true" className={settingsPanelStyles.toggleThumb} />
       </button>
     </div>
   );
@@ -185,6 +187,17 @@ export function ComputerUseSettings({
   const showCua = showScreenshots && !builtIn;
   const connection = useComputerConnections(true, control.liveModel);
   const native = connection.native;
+  const [resetError, setResetError] = useState('');
+  const resetAccess = async (kind: 'bar' | 'agent') => {
+    const api = (window as Window & { electronAPI?: { forgetComputerAccess?: (scope: 'bar' | 'agent') => Promise<boolean> } }).electronAPI;
+    try {
+      if (!await api?.forgetComputerAccess?.(kind)) throw Error();
+      setResetError('');
+      await connection.permissions();
+    } catch {
+      setResetError('Could not reset access on this device. Try again after reopening EterX.');
+    }
+  };
   const modelState = !usesDesktopModel ? 'Optional'
     : !native || connection.loading ? 'Checking…'
     : !native.ready ? 'Needs setup'
@@ -406,6 +419,35 @@ export function ComputerUseSettings({
         </div>
       </section>
 
+      <section className={styles.section} aria-labelledby="computer-bar-heading">
+        <div className={styles.sectionHeader}>
+          <h4 id="computer-bar-heading">Floating bar</h4>
+        </div>
+        <div className={styles.card}>
+          <div className={styles.rowStack}>
+            <span className={styles.label}>Ask about your screen</span>
+            <p className={styles.description}>Ask EterX to explain an error, point to a setting or make a change. Choose Allow and remember on first use to skip future access prompts on this device.</p>
+          </div>
+          <div className={styles.rowStack} data-settings-search-target="computer-voice" tabIndex={-1}>
+            <span className={styles.label}>Voice and screen sharing</span>
+            <p className={styles.description}>Use the microphone to talk with Gemini Live or OpenAI Realtime. Gemini receives changing screen frames. OpenAI receives a screenshot with each request and after actions. Other models use dictation.</p>
+            <p className={styles.hint}>Click Listening to mute and type in the same session. Click the task title to pause and give new directions. Press Escape to stop. Choose devices in Voice and a reply voice in Live Convo.</p>
+          </div>
+
+          <div className={styles.rowStack} data-settings-search-target="computer-instructions" tabIndex={-1}>
+            <label className={styles.label} htmlFor="computer-preferences">Custom instructions</label>
+            <textarea id="computer-preferences" className={styles.instructions} rows={3} maxLength={1000}
+              placeholder="Use short directions. Prefer keyboard shortcuts when possible."
+              key={control.instructions} defaultValue={control.instructions}
+              onBlur={event => {
+                const instructions = event.target.value.trim();
+                if (instructions !== control.instructions) onControlChange({ ...control, instructions });
+              }} />
+            <p className={styles.hint}>Shared with the selected model on each floating bar task. Leave out passwords and other private information.</p>
+          </div>
+        </div>
+      </section>
+
       <section className={styles.section} aria-labelledby="computer-live-heading" data-settings-search-target="computer-model" tabIndex={-1}>
         <div className={styles.sectionHeader}>
           <h4 id="computer-live-heading">Computer Use model</h4>
@@ -419,7 +461,7 @@ export function ComputerUseSettings({
         </div>
         <div className={`${styles.card} ${styles.cardOverflow}`}>
           <div className={styles.rowStack}>
-            <p className={styles.description}>Choose the default for delegated and standalone tasks. Connect models in API, Subscription or Live Convo settings. You can override this choice for one standalone task.</p>
+            <p className={styles.description}>Choose the default for the agent and floating bar. Connect models in API, Subscription or Live Convo settings. To override just the bar, open its model picker before starting a task. Close and reopen the bar to change it again.</p>
             <ComputerModelPicker connection={connection} liveSelection={liveSelection}
               onChange={liveModel => onControlChange({ ...control, liveModel })} />
             {control.mode === 'auto' && connection.input === 'text' && <p className={styles.hint}>
@@ -529,21 +571,36 @@ export function ComputerUseSettings({
       </section>}
 
       <section className={styles.section} aria-labelledby="computer-permissions-heading">
-        <div className={styles.sectionHeader}>
+        <div className={styles.sectionHeader} data-settings-search-target="computer-access">
           <h4 id="computer-permissions-heading">Safety & permissions</h4>
         </div>
         <div className={styles.card}>
-          <AccessRow
+          {!native?.agentAccess && <AccessRow
             id="computer-permission-review"
-            title="Permission review"
-            description="Ask before EterX presses Enter or a save shortcut in built-in and delegated sessions. Sensitive inputs still require review."
+            title="Review inputs when allowing once"
+            description="Ask before a chat agent presses Enter, saves or uses a sensitive input during a one-time native session."
             enabled={control.review}
             onChange={review => onControlChange({ ...control, review })}
-          />
+          />}
+          {native?.barAccess && <div className={styles.rowStack}>
+            <span className={styles.label}>Floating bar access</span>
+            <p className={styles.description}>This device remembers access for tasks you start from the bar. Resetting stops the current bar session.</p>
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={() => void resetAccess('bar')}>Reset bar access</button>
+            </div>
+          </div>}
+          {native?.agentAccess && <div className={styles.rowStack}>
+            <span className={styles.label}>Chat agent access</span>
+            <p className={styles.description}>Enabled agents can use the built-in desktop controls without additional prompts. Resetting stops the active agent on this desktop.</p>
+            <div className={styles.actions}>
+              <button type="button" className={styles.button} onClick={() => void resetAccess('agent')}>Reset agent access</button>
+            </div>
+          </div>}
+          {resetError && <p role="alert" className={styles.notice}>{resetError}</p>}
           <div className={styles.permissionRow}>
             <p className={styles.permissionNote}>
               <LockKeyhole size={13} aria-hidden="true" />
-              <span>The blue border marks active control. Press Escape to stop. Delegated and standalone tasks always ask before sharing and let you review each input. Browser access is separate.</span>
+              <span>The blue border marks screen sharing. Press Escape to stop. Access for the bar and chat agents is separate. Allow and remember skips all further input prompts for that choice on this device.</span>
             </p>
           </div>
         </div>

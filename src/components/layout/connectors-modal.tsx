@@ -223,7 +223,7 @@ export function ConnectorsModal({ open, onClose, initialConnectorId }: { open: b
   return <Dialog.Root open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className={styles.overlay} />
-      <Dialog.Content className={styles.panel}>
+      <Dialog.Content data-connectors-dialog data-settings-floating="true" className={styles.panel}>
         <header className={styles.header}>
           {connector && <button type="button" className={styles.icon} aria-label="Back to connectors" onClick={() => setSelected('')}><ArrowLeft size={18} /></button>}
           <div><Dialog.Title>{connector ? connector.name : 'Connectors'}</Dialog.Title>

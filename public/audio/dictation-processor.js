@@ -1,14 +1,14 @@
 /* global AudioWorkletProcessor, registerProcessor, sampleRate */
 
-const OUTPUT_RATE = 16000;
-const PACKET_SAMPLES = 1024;
-const INTEGER_RATIO = sampleRate % OUTPUT_RATE === 0 ? sampleRate / OUTPUT_RATE : 0;
-
 class DictationProcessor extends AudioWorkletProcessor {
   constructor({ processorOptions }) {
     super();
     this.revision = processorOptions.revision;
-    this.packet = new Int16Array(PACKET_SAMPLES);
+    this.rate = processorOptions.liveRate === 24000 ? 24000 : 16000;
+    // 40 ms of PCM per live packet. Offline dictation keeps its original batching.
+    this.packetSize = processorOptions.liveRate ? this.rate / 25 : 1024;
+    this.ratio = sampleRate % this.rate === 0 ? sampleRate / this.rate : 0;
+    this.packet = new Int16Array(this.packetSize);
     this.length = 0;
     this.energy = 0;
     this.weight = 0;
@@ -34,15 +34,15 @@ class DictationProcessor extends AudioWorkletProcessor {
     const sample = Math.max(-1, Math.min(1, value));
     this.energy += sample * sample;
     this.packet[this.length++] = Math.round(sample * (sample < 0 ? 32768 : 32767));
-    if (this.length === PACKET_SAMPLES) this.sendPacket();
+    if (this.length === this.packetSize) this.sendPacket();
   }
 
   sendPacket() {
     if (this.length === 0) return;
-    const pcm = this.length === PACKET_SAMPLES ? this.packet : this.packet.slice(0, this.length);
+    const pcm = this.length === this.packetSize ? this.packet : this.packet.slice(0, this.length);
     const rms = Math.sqrt(this.energy / this.length);
     this.port.postMessage({ type: 'audio', revision: this.revision, pcm: pcm.buffer, rms }, [pcm.buffer]);
-    if (!this.finishing) this.packet = new Int16Array(PACKET_SAMPLES);
+    if (!this.finishing) this.packet = new Int16Array(this.packetSize);
     this.length = 0;
     this.energy = 0;
   }
@@ -52,12 +52,12 @@ class DictationProcessor extends AudioWorkletProcessor {
     const channel = inputs[0]?.[0];
     if (!channel) return true;
 
-    // At 48 kHz each output is exactly three inputs, even across render quanta.
-    if (INTEGER_RATIO) {
+    // Keep integral ratios fast even across render quanta.
+    if (this.ratio) {
       for (let i = 0; i < channel.length; i++) {
         this.sum += channel[i];
-        if (++this.weight === INTEGER_RATIO) {
-          this.writeSample(this.sum / INTEGER_RATIO);
+        if (++this.weight === this.ratio) {
+          this.writeSample(this.sum / this.ratio);
           this.sum = 0;
           this.weight = 0;
         }
@@ -68,7 +68,7 @@ class DictationProcessor extends AudioWorkletProcessor {
     // Carry fractional input weights across packets for rates such as 44.1 kHz.
     for (let i = 0; i < channel.length; i++) {
       const value = channel[i];
-      let remaining = OUTPUT_RATE;
+      let remaining = this.rate;
       while (remaining > 0) {
         const portion = Math.min(remaining, sampleRate - this.weight);
         this.sum += value * portion;

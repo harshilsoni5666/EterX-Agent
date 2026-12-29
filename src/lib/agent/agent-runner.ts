@@ -59,7 +59,9 @@ import { buildRuntimePlatformPrompt } from './runtime/platform-context';
 import { getRuntimeEnvironment } from './runtime/environment';
 import { AGENT_EXECUTION_POLICY } from './execution-operating-policy';
 import { createToolExecutionContext, isToolCancellationError } from './cancellation';
-import { canonicalizeToolDeclarations, mergeProviderUsageSnapshots, normalizeProviderCacheUsage, providerCacheKeyIndex, rememberProviderCacheRoute, resolveProviderPromptCacheMode } from './provider-prompt-cache';
+import { canonicalizeToolDeclarations, compiledToolSchema, mergeProviderUsageSnapshots, normalizeProviderCacheUsage, providerCacheKeyIndex, rememberProviderCacheRoute, resolveProviderPromptCacheMode } from './provider-prompt-cache';
+import { withDeclarationSettings } from './builtin-agent-tool-policy';
+import { isDeepStrictEqual } from 'node:util';
 import { appendRuntimeContext, buildRuntimeContextSections, RUNTIME_CONTEXT_POLICY } from './runtime-prompt-context';
 import { prepareGeminiPromptCache, handleAgentCacheNotFound, type GeminiPromptCache } from './agent-cache';
 import { beginPromptCacheDiagnostics } from './prompt-cache-diagnostics';
@@ -438,6 +440,10 @@ Current date/time and per-run evidence are supplied with the latest request.`);
 
   /** Build Gemini function declarations from resolved tools */
   private buildFunctionDeclarations(taskText = '', planMode = false): any[] {
+    return withDeclarationSettings(() => this.collectFunctionDeclarations(taskText, planMode));
+  }
+
+  private collectFunctionDeclarations(taskText: string, planMode: boolean): any[] {
     const declarations: any[] = [];
 
     for (const tool of this.resolveToolsForTask(taskText)) {
@@ -450,16 +456,19 @@ Current date/time and per-run evidence are supplied with the latest request.`);
           description: registryTool?.modelDescription || (tool.description || '').substring(0, 420),
         };
 
+        const includeTrace = this.runtimeKind !== 'agent_builder' && !['task_decomposer', 'task_checkpoint'].includes(tool.name);
         // Priority 1: Registry tool with Zod inputSchema → convert via zodToJsonSchema
         if (registryTool?.inputSchema) {
           try {
             const { getToolInputJsonSchema } = require('./tools/registry');
             const rawSchema = getToolInputJsonSchema(registryTool);
             if (rawSchema && typeof rawSchema === 'object') {
-              const cleaned = cleanSchemaForGemini(rawSchema);
-              if (cleaned && cleaned.properties && Object.keys(cleaned.properties).length > 0) {
-                decl.parameters = cleaned;
-              }
+              const schema = compiledToolSchema(rawSchema, includeTrace ? 'runner-ui' : 'runner', () => {
+                const cleaned = cleanSchemaForGemini(rawSchema);
+                const parameters = cleaned?.properties && Object.keys(cleaned.properties).length ? cleaned : undefined;
+                return includeTrace ? addUiTraceFieldsToSchema(parameters) : parameters;
+              });
+              if (schema) decl.parameters = schema;
             }
           } catch (error) {
             // Never publish a parameterless version of an argument-taking tool.
@@ -479,7 +488,7 @@ Current date/time and per-run evidence are supplied with the latest request.`);
         // Builder and plan actions have deterministic, runtime-owned presentation.
         // Keeping UI-only arguments out of this schema saves tokens and avoids
         // raw or inconsistent labels from weaker models.
-        if (this.runtimeKind !== 'agent_builder' && !['task_decomposer', 'task_checkpoint'].includes(tool.name)) {
+        if (includeTrace && !registryTool?.inputSchema) {
           decl.parameters = addUiTraceFieldsToSchema(decl.parameters);
         }
         declarations.push(decl);
@@ -841,7 +850,6 @@ Current date/time and per-run evidence are supplied with the latest request.`);
       const currentRequest = resolveWorkingContextRequest(config.pinnedContext, runtimeCurrentRequest);
       let systemInstruction = this.buildSystemInstruction(currentRequest, config);
       let funcDecls = this.buildFunctionDeclarations(currentRequest, isRuntimePlanMode(modeScope, config.pinnedContext.planMode === true));
-      let resolvedToolSurfaceSignature = JSON.stringify(funcDecls);
       const runtimeNow = new Date();
       const runtimeChatId = config.chatId || 'custom-agent-' + config.agentId;
       const workspace = resolveChatWorkspaceContext(runtimeChatId, 'default', config.pinnedContext);
@@ -1065,19 +1073,15 @@ Current date/time and per-run evidence are supplied with the latest request.`);
             agentName = this.profile.name || agentName;
             const nextSystemInstruction = this.buildSystemInstruction(currentRequest, config);
             const nextFuncDecls = this.buildFunctionDeclarations(currentRequest, planEnabled);
-            const nextSurfaceSignature = `${nextSystemInstruction}\0${JSON.stringify(nextFuncDecls)}`;
-            const currentSurfaceSignature = `${systemInstruction}\0${JSON.stringify(funcDecls)}`;
-            if (nextSurfaceSignature !== currentSurfaceSignature) {
+            if (nextSystemInstruction !== systemInstruction || !isDeepStrictEqual(nextFuncDecls, funcDecls)) {
               systemInstruction = nextSystemInstruction;
               funcDecls = nextFuncDecls;
             }
           } else {
             const nextFuncDecls = this.buildFunctionDeclarations(currentRequest, planEnabled);
-            const nextSurfaceSignature = JSON.stringify(nextFuncDecls);
-            if (nextSurfaceSignature !== resolvedToolSurfaceSignature) {
+            if (!isDeepStrictEqual(nextFuncDecls, funcDecls)) {
               systemInstruction = this.buildSystemInstruction(currentRequest, config);
               funcDecls = nextFuncDecls;
-              resolvedToolSurfaceSignature = nextSurfaceSignature;
             }
           }
           const workingSet = contextFabric.compileWorkingSet(currentRequest, 8_000);

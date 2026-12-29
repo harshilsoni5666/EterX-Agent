@@ -2,6 +2,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   remoteAccess: (input) => ipcRenderer.invoke('remote-access', input),
+  machines: input => ipcRenderer.invoke('machines', input),
+  onMachinesChanged: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('machines-changed', listener);
+    return () => ipcRenderer.removeListener('machines-changed', listener);
+  },
   openChatWindow: (chatId) => ipcRenderer.invoke('chat-window-open', chatId),
   terminalTransfer: (from, to) => ipcRenderer.invoke('chat-terminal-transfer', from, to),
   workspaceFolderRoot: (options) => ipcRenderer.invoke('workspace-folder-root', options),
@@ -74,13 +80,36 @@ contextBridge.exposeInMainWorld('electronAPI', {
   readClipboardText: () => ipcRenderer.invoke('clipboard-read-text'),
   readClipboardImage: () => ipcRenderer.invoke('clipboard-read-image'),
   computerTaskStatus: panel => ipcRenderer.invoke('computer-task-status', panel),
+  armComputerBarTask: id => ipcRenderer.invoke('computer-bar-arm', id),
+  forgetComputerAccess: kind => ipcRenderer.invoke('computer-access-forget', kind),
   openComputerBar: () => ipcRenderer.invoke('computer-bar-open'),
   closeComputerBar: () => ipcRenderer.invoke('computer-bar-close'),
   getComputerBarState: () => ipcRenderer.invoke('computer-bar-state'),
   focusMainFromComputerBar: (tab) => ipcRenderer.invoke('computer-bar-focus-main', tab),
   resizeComputerBar: (options) => ipcRenderer.send('computer-bar-resize', options),
   moveComputerBar: (pos) => ipcRenderer.send('computer-bar-move', pos),
-  setComputerBarRunning: (running) => ipcRenderer.send('computer-bar-set-running', Boolean(running)),
+  setComputerBarRunning: (running, focus) => ipcRenderer.send('computer-bar-set-running', Boolean(running), Boolean(focus)),
+  stopComputerBarTask: (id) => ipcRenderer.send('computer-bar-stop', id),
+  stopComputerBarAgent: id => ipcRenderer.send('computer-bar-agent-stop', id),
+  onComputerBarAgent: callback => {
+    const listener = (_event, task) => callback(task);
+    ipcRenderer.on('computer-bar-agent', listener);
+    ipcRenderer.send('computer-bar-agent-ready');
+    return () => ipcRenderer.removeListener('computer-bar-agent', listener);
+  },
+  clearComputerMarks: () => ipcRenderer.send('computer-bar-clear-marks'),
+  computerBarInteraction: () => ipcRenderer.send('computer-bar-interaction'),
+  sendComputerBarControl: (id, sequence, input) => ipcRenderer.send('computer-bar-control', id, sequence, input),
+  onComputerBarShortcut: (callback) => {
+    const listener = (_event, key) => callback(key);
+    ipcRenderer.on('computer-bar-shortcut', listener);
+    return () => ipcRenderer.removeListener('computer-bar-shortcut', listener);
+  },
+  onComputerBarPause: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('computer-bar-pause', listener);
+    return () => ipcRenderer.removeListener('computer-bar-pause', listener);
+  },
   onComputerBarVisibility: (callback) => {
     const listener = (_event, visible) => callback(Boolean(visible));
     ipcRenderer.on('computer-bar-visibility', listener);
@@ -158,6 +187,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
   getGatewayState: () => ipcRenderer.invoke('gateway-get-state'),
+  getGatewayActivity: () => ipcRenderer.invoke('gateway-activity-get'),
+  getGatewayDispatch: () => ipcRenderer.invoke('gateway-dispatch-get'),
+  onGatewayDispatchChange: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('gateway-dispatch-changed', listener);
+    return () => ipcRenderer.removeListener('gateway-dispatch-changed', listener);
+  },
+  getDesktopDispatch: () => ipcRenderer.invoke('desktop-dispatch-get'),
+  onDesktopWorkChanged: callback => {
+    const listener = (_event, kind, revision) => callback(kind, revision);
+    ipcRenderer.on('desktop-work-changed', listener);
+    return () => ipcRenderer.removeListener('desktop-work-changed', listener);
+  },
+  onDesktopDispatchChange: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('desktop-dispatch-changed', listener);
+    return () => ipcRenderer.removeListener('desktop-dispatch-changed', listener);
+  },
+  getBackgroundSettings: () => ipcRenderer.invoke('desktop-background-get'),
+  setBackgroundMode: (mode, value) => ipcRenderer.invoke('desktop-background-set', mode, value),
+  onBackgroundSettingsChange: callback => {
+    const listener = (_event, policy) => callback(policy);
+    ipcRenderer.on('desktop-background-changed', listener);
+    return () => ipcRenderer.removeListener('desktop-background-changed', listener);
+  },
   saveTelegramBot: (bot) => ipcRenderer.invoke('telegram-bot-save', bot),
   removeTelegramBot: (id) => ipcRenderer.invoke('telegram-bot-remove', id),
   pairTelegramBot: (id) => ipcRenderer.invoke('telegram-bot-pair', id),

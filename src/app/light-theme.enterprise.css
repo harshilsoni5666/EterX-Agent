@@ -2242,24 +2242,24 @@
   color: #8A857D !important;
 }
 
-:root[data-theme="light"] [data-radix-popper-content-wrapper] > div,
-:root[data-theme="light"] [role="menu"],
-:root[data-theme="light"] [role="listbox"] {
+:root[data-theme="light"] [data-radix-popper-content-wrapper] > div:not([data-settings-select-menu="true"]):not([data-settings-floating="true"]),
+:root[data-theme="light"] [role="menu"]:not([data-settings-select-menu="true"]):not([data-settings-floating="true"]),
+:root[data-theme="light"] [role="listbox"]:not([data-settings-select-menu="true"]):not([data-settings-select-menu="true"] [role="listbox"]) {
   background-color: #FFFFFF !important;
   border-color: rgba(0, 0, 0, 0.08) !important;
   color: #1F1F1D !important;
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04) !important;
 }
 
-:root[data-theme="light"] [role="menuitem"],
-:root[data-theme="light"] [role="option"] {
+:root[data-theme="light"] [role="menuitem"]:not([data-settings-select-menu="true"] [role="menuitem"]):not([data-settings-floating="true"] [role="menuitem"]),
+:root[data-theme="light"] [role="option"]:not([data-settings-select-menu="true"] [role="option"]):not([data-settings-floating="true"] [role="option"]) {
   color: #1F1F1D !important;
 }
 
-:root[data-theme="light"] [role="menuitem"]:hover,
-:root[data-theme="light"] [role="menuitem"][data-highlighted],
-:root[data-theme="light"] [role="option"]:hover,
-:root[data-theme="light"] [role="option"][data-highlighted] {
+:root[data-theme="light"] [role="menuitem"]:not([data-settings-select-menu="true"] [role="menuitem"]):not([data-settings-floating="true"] [role="menuitem"]):hover,
+:root[data-theme="light"] [role="menuitem"]:not([data-settings-select-menu="true"] [role="menuitem"]):not([data-settings-floating="true"] [role="menuitem"])[data-highlighted],
+:root[data-theme="light"] [role="option"]:not([data-settings-select-menu="true"] [role="option"]):not([data-settings-floating="true"] [role="option"]):hover,
+:root[data-theme="light"] [role="option"]:not([data-settings-select-menu="true"] [role="option"]):not([data-settings-floating="true"] [role="option"])[data-highlighted] {
   background-color: rgba(0, 0, 0, 0.04) !important;
   color: #1F1F1D !important;
 }

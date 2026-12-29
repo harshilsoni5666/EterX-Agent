@@ -31,6 +31,7 @@ import { getEterxWorkspaceDir } from './storage-paths';
 import { delegationTelemetryFromTrace } from './delegation-evidence';
 import { filterLiveUserVisibleTraces, isLiveUserVisibleTrace } from './trace-visibility';
 import { registerSnoozableThreadRun, waitForThreadResume } from './thread-snooze';
+import { notifyDesktopWork } from './desktop-runtime-events';
 import { areLikelySameFeedActionLifecycle, createStoppedRunTrace, getFeedActionSingletonIdentity, getFeedTraceWorkerScope, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary } from '../chat-feed-lifecycle';
 import { getContextFabricForChat } from './context-fabric';
 import { formatUnknownError } from './error-format';
@@ -390,6 +391,7 @@ class AgentRegistry {
   private lastProcessMemoryMB = 0;
   private desktopClosePolicy: { keepScheduled?: boolean; keepChannels?: boolean } | null = null;
   private desktopAdmissionEpoch = 0;
+  private deferredDesktopQueues = new Set<string>();
   private userFollowUpQueues: Map<string, QueuedUserFollowUp[]> = new Map();
   private userFollowUpReceipts: Map<string, Map<string, QueuedUserFollowUpSummary>> = new Map();
   private cancelledFollowUpAdmissions: Map<string, Set<string>> = new Map();
@@ -1733,8 +1735,7 @@ class AgentRegistry {
       (this.desktopClosePolicy.keepScheduled && (source === 'scheduled_task' || pinnedContext?.scheduledTaskId)) ||
       (this.desktopClosePolicy.keepChannels && source === 'gateway')
     ));
-    if (!allowedBackgroundStart && (this.desktopClosePolicy ||
-      (desktopAdmissionEpoch !== undefined && desktopAdmissionEpoch !== this.getDesktopAdmissionEpoch()))) {
+    if (!allowedBackgroundStart && this.isDesktopHumanAdmissionBlocked(desktopAdmissionEpoch)) {
       return { status: 'cancelled', chatId, runId: requestedRunId, message: 'This request was stopped when the app window closed.' };
     }
 
@@ -1931,6 +1932,7 @@ class AgentRegistry {
     // opening user_action as stale and drops it from the live feed.
     if (existing?.settled) this.archiveExecution(existing);
     this.executions.set(chatId, execution);
+    notifyDesktopWork('agents');
 
     let terminalPersistence: Promise<void> = Promise.resolve();
     let completedScheduledWorker = false;
@@ -2708,6 +2710,7 @@ class AgentRegistry {
         execution.completedAt = execution.completedAt || Date.now();
         this.resolveSettledWaiters(execution);
         this.notifyTraceWaiters(chatId);
+        notifyDesktopWork('agents');
         // Stop clears everything that was queued before cancellation (unless
         // holdQueue was requested). A fresh message accepted while the stopped
         // run is still unwinding is a real successor and must start right away.
@@ -3854,11 +3857,11 @@ class AgentRegistry {
         message: 'Follow-up was already accepted.',
       };
     }
+    const execution = this.executions.get(chatId);
     if (this.isDesktopHumanAdmissionBlocked(desktopAdmissionEpoch)) {
       if (requestedId) this.removeQueuedFollowUp(chatId, requestedId);
       return { accepted: false, status: 'cancelled', message: 'This queued request was stopped when the app window closed.' };
     }
-    const execution = this.executions.get(chatId);
     const hasExistingQueue = Boolean(this.userFollowUpQueues.get(chatId)?.length);
     if (!execution && !hasExistingQueue) {
       return { accepted: false, status: 'not_found', message: 'No agent run exists for this chat.' };
@@ -4214,6 +4217,10 @@ class AgentRegistry {
     const ordered = orderQueuedFollowUps(queue);
     const next = ordered[0];
     if (next) {
+      if (this.shouldDeferDesktopQueue(current)) {
+        this.deferredDesktopQueues.add(chatId);
+        return;
+      }
       const runtimeSettings = next.runtimeOverride?.runtimeSettings
         || buildScopedRuntimeSettings();
       const history = current ? [...current.launchSpec.history] : [];
@@ -4347,6 +4354,10 @@ class AgentRegistry {
     if (compaction) {
       await compaction.catch(() => undefined);
       return this.startNextQueuedWork(chatId);
+    }
+    if (this.shouldDeferDesktopQueue(current)) {
+      this.deferredDesktopQueues.add(chatId);
+      return;
     }
     const task = claimNextProxyTask(chatId);
     if (!task) return;
@@ -4534,9 +4545,23 @@ class AgentRegistry {
     return { accepted: true, status: saved.status, id: saved.id };
   }
 
-  /**
-   * Get status of all active executions.
-   */
+  /** Reconnection only needs identity and settlement. Avoid constructing
+   * telemetry, queue and timing records for every chat on each discovery. */
+  public getDiscoveryStatus() {
+    const cutoff = Date.now() - 300_000;
+    const agents = [];
+    for (const [chatId, execution] of this.executions) {
+      if (execution.status !== 'running' && execution.completedAt && execution.completedAt <= cutoff) continue;
+      agents.push({
+        chatId, runId: execution.runId, status: execution.status, completedAt: execution.completedAt,
+        traceRevision: this.getTraceChangeVersion(chatId),
+        settling: execution.status !== 'running' && !execution.settled,
+      });
+    }
+    return agents;
+  }
+
+  /** Get status of all active executions. */
   public getAllStatus(): Array<{
     chatId: string;
     runId: string;
@@ -4697,19 +4722,29 @@ class AgentRegistry {
     }
   }
 
-  /**
-   * Emergency stop all agents (app shutdown).
-   */
-  public getDesktopAdmissionEpoch(): number { return this.desktopAdmissionEpoch || 0; }
+  public getDesktopAdmissionEpoch(): number {
+    return this.desktopAdmissionEpoch || 0;
+  }
 
   public isDesktopHumanAdmissionBlocked(epoch?: number): boolean {
     return Boolean(this.desktopClosePolicy || (epoch !== undefined && epoch !== this.getDesktopAdmissionEpoch()));
+  }
+
+  private shouldDeferDesktopQueue(current?: AgentExecution | null): boolean {
+    return Boolean(this.desktopClosePolicy &&
+      !(this.desktopClosePolicy.keepChannels && current?.launchSpec?.pinnedContext?.triggerSource === 'gateway'));
   }
 
   public resumeDesktopRuns(): void {
     if (!this.desktopClosePolicy) return;
     this.desktopClosePolicy = null;
     this.desktopAdmissionEpoch = this.getDesktopAdmissionEpoch() + 1;
+    for (const id of this.deferredDesktopQueues) {
+      if (this.executions.has(id) || this.userFollowUpQueues.has(id)) {
+        queueMicrotask(() => void this.startNextQueuedWork(id));
+      }
+    }
+    this.deferredDesktopQueues.clear();
   }
 
   public stopForDesktopClose(options: { keepScheduled?: boolean; keepChannels?: boolean } = {}): string[] {
@@ -4718,12 +4753,16 @@ class AgentRegistry {
     const chatIds: string[] = [];
     let stoppedSessionCount = 0;
     for (const [chatId, execution] of this.executions) {
+      // The renderer also reconciles chats it still believes are running.
+      // A finished execution has no work to cancel and may contain a large
+      // transcript already saved and published long before the window closed.
+      if (execution.status !== 'running') continue;
       const context = execution.launchSpec?.pinnedContext;
       const source = String(context?.triggerSource || '').trim();
       if (options.keepScheduled && (source === 'scheduled_task' || context?.scheduledTaskId)) continue;
       if (options.keepChannels && source === 'gateway') continue;
       chatIds.push(chatId);
-      const sessionActive = execution.status === 'running' && execution.telemetrySessionActive?.();
+      const sessionActive = execution.telemetrySessionActive?.();
       // Stop owns queue cancellation and child/proxy cleanup, while retaining
       // an already completed answer if completion won the close race.
       if (this.stopAgent(chatId, 'Stopped when the app window closed.', undefined, execution.runId) && sessionActive) {

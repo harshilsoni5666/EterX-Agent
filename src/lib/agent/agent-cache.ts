@@ -17,7 +17,7 @@
  */
 
 import * as crypto from 'crypto';
-import { canonicalizeToolDeclarations, normalizeProviderCacheUsage } from './provider-prompt-cache';
+import { canonicalizeToolDeclarations, normalizeProviderCacheUsage, stableSerialize } from './provider-prompt-cache';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -98,18 +98,6 @@ export function isGeminiExplicitCacheSupported(modelName: string): boolean {
 
 function cacheOwnerKey(apiKey: string, modelName: string): string {
   return `${apiKeyId(apiKey)}:${modelName}`;
-}
-
-function stableSerialize(value: unknown): string {
-  if (value === null || typeof value !== 'object') {
-    const encoded = JSON.stringify(value);
-    return encoded === undefined ? String(value) : encoded;
-  }
-  if (Array.isArray(value)) return `[${value.map(stableSerialize).join(',')}]`;
-  return `{${Object.entries(value as Record<string, unknown>)
-    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-    .map(([key, item]) => `${JSON.stringify(key)}:${stableSerialize(item)}`)
-    .join(',')}}`;
 }
 
 function normalizeGeminiCacheToolDeclarations(toolDeclarations: any[]): any[] {

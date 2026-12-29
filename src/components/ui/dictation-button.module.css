@@ -8,7 +8,7 @@
 }
 
 .control:not([data-dictation-phase="idle"]) {
-  height: 34px;
+  height: 32px;
   gap: 6px;
   padding: 2px;
   border: 1px solid color-mix(in srgb, currentColor 13%, transparent);

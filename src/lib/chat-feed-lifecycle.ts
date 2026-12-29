@@ -1221,6 +1221,32 @@ export const isConclusiveSettledAnswerTrace = (
   return true;
 };
 
+export const isExplicitFinalAnswerTrace = (log: any): boolean => Boolean(
+  log?.type === 'answer' &&
+  isSettledAnswerTrace(log) &&
+  (
+    log.final === true ||
+    log.done === true ||
+    log.mainTurnTerminal === true ||
+    ['completed', 'complete', 'done', 'success'].includes(
+      String(log.status || '').trim().toLowerCase(),
+    )
+  )
+);
+
+/** A quiet transport alone cannot end a turn. A closed answer can release
+ * the handoff latch even if late inbox / status records follow it. */
+export function hasSettledFeedAnswer(logs: any[], transportActive: boolean): boolean {
+  const index = logs.findLastIndex(log => log?.type === 'answer');
+  if (index < 0) return false;
+  const answer = logs[index];
+  if (isExplicitFinalAnswerTrace(answer)) return true;
+  if (transportActive || !isFeedTraceExplicitlySettled(answer)) return false;
+  if (logs.slice(index + 1).some(log => log?.type === 'tool_call' ||
+    (log?.type === 'thought_stream' && isFeedTraceOpen(log)))) return false;
+  return isConclusiveSettledAnswerTrace(answer, index, logs);
+}
+
 /**
  * A provider can stream ordinary text before revealing a function call. That
  * text starts life as a provisional answer, then answer_cancel + work_note

@@ -42,6 +42,7 @@ import {
 } from '../../lib/bluetooth-settings';
 import { captureMicrophone, microphoneIssue, requireMicrophonePermission, type MicrophoneIssue } from '../../lib/microphone';
 import { MicrophoneHelpDialog } from '../ui/microphone-help-dialog';
+import settingsPanelStyles from './settings-panel.module.css';
 import styles from './voice-audio-settings.module.css';
 
 type VoiceBridge = {
@@ -780,9 +781,9 @@ export function VoiceAudioSettings({ microphoneId, outputId, onMicrophoneChange,
                   aria-label="Bluetooth power"
                   disabled={powerBusy || Boolean(busyId)}
                   onClick={() => void toggleBluetoothPower()}
-                  className={styles.toggle}
+                  className={settingsPanelStyles.toggle}
                 >
-                  <span aria-hidden="true" className={styles.toggleThumb} />
+                  <span aria-hidden="true" className={settingsPanelStyles.toggleThumb} />
                 </button>
               )}
             </div>

@@ -1,6 +1,6 @@
 .shimmer {
-  --usage-base: #2c2c2d;
-  --usage-glow: #444447;
+  --usage-base: color-mix(in srgb, var(--settings-text, #f3f3f4) 8%, transparent);
+  --usage-glow: color-mix(in srgb, var(--settings-text, #f3f3f4) 16%, transparent);
   position: absolute;
   inset: 0;
   display: block;
@@ -8,8 +8,8 @@
 }
 
 :global(:root[data-theme='light']) .shimmer {
-  --usage-base: #e2e3e3;
-  --usage-glow: #eff0ef;
+  --usage-base: color-mix(in srgb, var(--settings-text, #18181b) 7%, transparent);
+  --usage-glow: color-mix(in srgb, var(--settings-text, #18181b) 13%, transparent);
 }
 
 .base { fill: var(--usage-base); }

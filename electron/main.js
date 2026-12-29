@@ -2,21 +2,18 @@ const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const crypto = require('crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { spawn } = require('child_process');
 const { fileURLToPath, pathToFileURL } = require('url');
 
-function logToFile(msg) {
-  try {
-    const logPath = path.join(app.getPath('userData'), 'eterx-desktop.log');
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${msg}\n`, 'utf8');
-  } catch (e) { }
-}
-
 const http = require('http');
 const https = require('https');
-const { app, BrowserWindow, ipcMain, dialog, shell, screen, desktopCapturer, Menu, nativeImage, nativeTheme, safeStorage, systemPreferences, Tray, clipboard, utilityProcess, powerMonitor, net: electronNet } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen, desktopCapturer, Menu, nativeImage, nativeTheme, safeStorage, systemPreferences, Tray, clipboard, utilityProcess, powerMonitor, Notification, net: electronNet } = require('electron');
 const { installedProfileRoot, workspaceRoot } = require('./storage-layout');
+const { backgroundPolicy, changeBackgroundMode, createTransitionQueue } = require('./desktop-background');
 const { windowsUpdateInProgress } = require('./update-installers');
+const desktopLog = require('./desktop-log').createDesktopLog(() => app.getPath('userData'));
+const logToFile = desktopLog.write;
 
 // A shortcut can reopen the old executable while NSIS is replacing files.
 // Leave the single relaunch to the installer before loading packaged modules.
@@ -24,6 +21,19 @@ if (app.isPackaged && process.platform === 'win32' &&
     windowsUpdateInProgress(process.execPath, path.join(installedProfileRoot(), 'update-install.log'))) {
   app.exit(0);
   return;
+}
+
+// Node partitions its cache by runtime and validates each source file.
+// Keep packaged bytecode outside user data and respect host overrides.
+let desktopCompileCache;
+if (app.isPackaged && !process.env.NODE_DISABLE_COMPILE_CACHE && !process.env.NODE_COMPILE_CACHE) {
+  try {
+    const modules = require('node:module');
+    if (typeof modules.enableCompileCache === 'function') {
+      desktopCompileCache = path.join(installedProfileRoot(), 'cache', 'bytecode', process.arch);
+      modules.enableCompileCache(path.join(desktopCompileCache, 'main'));
+    }
+  } catch { /* Cold compilation remains available on read-only systems. */ }
 }
 
 // The gateway daemon is loaded by Electron's main process before the packaged
@@ -141,11 +151,6 @@ app.setPath('sessionData', path.join(ACTIVE_USER_DATA_PATH, 'session'));
 try {
   app.setPath('cache', path.join(ACTIVE_USER_DATA_PATH, 'cache'));
 } catch { }
-try {
-  fs.mkdirSync(ACTIVE_USER_DATA_PATH, { recursive: true });
-  fs.mkdirSync(path.join(ACTIVE_USER_DATA_PATH, 'cache'), { recursive: true });
-} catch { }
-
 if (IS_DESKTOP_DEVELOPMENT) {
   console.log(`[EterX] Using isolated local desktop profile: ${ACTIVE_USER_DATA_PATH}`);
 }
@@ -160,6 +165,7 @@ const hasSingleInstanceLock = IS_DESKTOP_DEVELOPMENT
   : app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) {
   app.quit();
+  return;
 }
 
 function getEterxDataRoot() {
@@ -403,8 +409,10 @@ function getWorkspaceWindow(event) {
 }
 require('./chat-terminal').registerChatTerminals({ ipcMain, app, getWindow: getWorkspaceWindow, onTelemetry: desktopTelemetry.record });
 require('./managed-workspaces').startWorkspaceCleanup();
+let remoteCatalogDemandUntil = 0;
 const remoteAccess = require('./remote-access')({
   getWindow: getWorkspaceWindow,
+  onHostChanged: finishHiddenClose,
   async channels(platform, enabled) {
     if (!gatewayDaemon) throw new Error('Channels are still starting.');
     if (platform) {
@@ -436,6 +444,7 @@ const remoteAccess = require('./remote-access')({
       throw new Error('Reload the desktop workspace to establish a session.');
     }
     const sender = mainWindow.webContents;
+    let catalogRead;
     return {
       origin: url.origin, cookie: name + '=' + cookie.value,
       sidebar: change => {
@@ -444,7 +453,13 @@ const remoteAccess = require('./remote-access')({
       },
       readCatalog: async () => {
         if (sender.isDestroyed() || !isTrustedRenderer(sender)) throw new Error('Desktop closed');
-        const catalog = await sender.executeJavaScript('window.eterxRemoteCatalog?.()');
+        // Only a request from the authenticated gateway reaches this point.
+        // Let provider watches refresh a due catalog while the picker is in
+        // use. This deadline has no effect on sessions or run admission.
+        remoteCatalogDemandUntil = performance.now() + 30_000;
+        chatGptSubscription?.refreshModelsIfDue();
+        const catalog = await (catalogRead ??= sender.executeJavaScript('window.eterxRemoteCatalog?.()')
+          .finally(() => { catalogRead = undefined; }));
         if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.models)) return catalog;
         const sub = chatGptSubscription?.state?.();
         if (!sub || typeof sub !== 'object') return catalog;
@@ -495,6 +510,61 @@ const remoteAccess = require('./remote-access')({
     };
   },
 });
+const { createMachineClient, encryptedStore } = require('./machine-client');
+let machineNotification;
+const machines = createMachineClient({
+  store: encryptedStore(path.join(app.getPath('userData'), 'machines.bin'), safeStorage),
+  localId: remoteAccess.machineId,
+  notify() {
+    if (machineNotification || isQuitting) return;
+    machineNotification = setTimeout(() => {
+      machineNotification = undefined;
+      if (isQuitting) return;
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (win.isDestroyed() || win.webContents.isDestroyed() || !isTrustedRenderer(win.webContents)) continue;
+        try { win.webContents.send('machines-changed'); } catch { /* Closing window. */ }
+      }
+    }, 25);
+    machineNotification.unref?.();
+  },
+  async confirmDelegate({ name, origin, verificationCode, dpop, prompt, workspacePath, model, signal }) {
+    if (!mainWindow || mainWindow.isDestroyed() || !isTrustedRenderer(mainWindow.webContents)) return false;
+    const identityLine = verificationCode
+      ? `${origin} · ${dpop ? 'DPoP ' : ''}${verificationCode}`
+      : origin;
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question', title: 'Machine delegation', message: 'Send this task to ' + name + '?',
+      detail: [identityLine, model, workspacePath || 'Default workspace', '', prompt].join('\n'),
+      buttons: ['Cancel', 'Delegate task'], cancelId: 0, defaultId: 0, signal,
+    });
+    return result.response === 1;
+  },
+  onTaskEvent({ type, task, machine }) {
+    try {
+      if (!Notification || !Notification.isSupported()) return;
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused() && type === 'completed') return;
+      const label = machine?.name || 'Remote machine';
+      const title = type === 'needs-input'
+        ? `${label} needs your input`
+        : type === 'failed'
+          ? `Task failed on ${label}`
+          : `Task completed on ${label}`;
+      const note = new Notification({ title, body: String(task?.title || '').slice(0, 140) });
+      note.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      note.show();
+    } catch {}
+  },
+});
+ipcMain.handle('machines', (event, input) => {
+  if (!getWorkspaceWindow(event)) throw new Error('Open the desktop app to manage machines.');
+  return machines.dispatch(input);
+});
 require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: getWorkspaceWindow });
 let petWindow;
 let petWindowReadyPromise = null;
@@ -527,6 +597,7 @@ let packagedServerLaunchMode = null;
 let resolvedDevAppTarget = null;
 let packagedServerStopPromise = null;
 let isQuitting = false;
+let quitSaving = false;
 let desktopRestartPending = false;
 let desktopAutoUpdater = null;
 let desktopUpdateCheckPromise = null;
@@ -613,10 +684,14 @@ let desktopUpdateState = {
   updateAvailableUnread: false,
   lastInstall: null,
 };
-const launchInBackground = process.argv.includes('--background');
+let launchInBackground = process.argv.includes('--background');
+let desktopWindowReady = false;
+let foregroundRequested = false;
+let mainClosedToBackground = false;
+let pendingBackgroundSave = null;
 
-app.on('second-instance', () => {
-  if (!isQuitting) showMainWindow();
+app.on('second-instance', (_event, argv) => {
+  if (!isQuitting && !argv?.includes('--background')) showMainWindow();
 });
 
 const APP_ICON_PNG = app.isPackaged
@@ -825,6 +900,10 @@ const NATIVE_FRAME_HEIGHT = 36;
 const nativeThemedWindows = new Set();
 
 function publishDesktopUpdateState(patch = {}) {
+  const prior = desktopUpdateState;
+  if (Object.keys(patch).every(key => isDeepStrictEqual(patch[key], prior[key]))) {
+    return prior;
+  }
   desktopUpdateRevision += 1;
   desktopUpdateState = {
     ...desktopUpdateState,
@@ -840,7 +919,10 @@ function publishDesktopUpdateState(patch = {}) {
       logToFile(`[update] Could not publish state to window ${window.id}: ${error?.message || error}`);
     }
   }
-  logToFile(`[update] ${desktopUpdateState.status}: ${desktopUpdateState.message || ''}`);
+  if (prior.status !== desktopUpdateState.status || prior.checkError !== desktopUpdateState.checkError ||
+      (prior.message !== desktopUpdateState.message && desktopUpdateState.status !== 'downloading')) {
+    logToFile(`[update] ${desktopUpdateState.status}: ${desktopUpdateState.message || ''}`);
+  }
   return desktopUpdateState;
 }
 
@@ -987,12 +1069,17 @@ function stopAutomaticDesktopUpdateChecks() {
 }
 
 function scheduleAutomaticDesktopUpdateCheck() {
-  stopAutomaticDesktopUpdateChecks();
-  if (!desktopAutoUpdater || !desktopUpdateChecksAreActive()) return;
-  if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise || desktopUpdateInstallPromise || desktopUpdateState.downloadReady ||
-    ['downloading', 'ready', 'installing'].includes(desktopUpdateState.status)) return;
+  if (!desktopAutoUpdater || !desktopUpdateChecksAreActive() || desktopUpdateCheckPromise ||
+    desktopUpdateDownloadPromise || desktopUpdateInstallPromise || desktopUpdateState.downloadReady ||
+    ['downloading', 'ready', 'installing'].includes(desktopUpdateState.status)) {
+    stopAutomaticDesktopUpdateChecks();
+    return;
+  }
   if (!desktopUpdateNextCheckAt) desktopUpdateNextCheckAt = Date.now() + 1_000;
-  publishDesktopUpdateState({ nextCheckAt: new Date(desktopUpdateNextCheckAt).toISOString() });
+  const nextCheckAt = new Date(desktopUpdateNextCheckAt).toISOString();
+  if (desktopUpdateCheckTimer && desktopUpdateState.nextCheckAt === nextCheckAt) return;
+  if (desktopUpdateCheckTimer) clearTimeout(desktopUpdateCheckTimer);
+  publishDesktopUpdateState({ nextCheckAt });
   desktopUpdateCheckTimer = setTimeout(() => {
     desktopUpdateCheckTimer = null;
     if (!desktopUpdateChecksAreActive()) return;
@@ -1155,7 +1242,7 @@ async function requestRendererDurableFlush(timeoutMs = 8000, attempts = 1, optio
   const { targetWindow, ...flushOptions } = options;
   const windows = (targetWindow ? [targetWindow] : [mainWindow, ...chatWindows])
     .filter(window => window && !window.isDestroyed() && !window.webContents.isDestroyed() &&
-      !window.webContents.getURL().startsWith('file:'));
+      !window.webContents.isCrashed?.() && /^https?:/i.test(window.webContents.getURL()));
   if (windows.length === 0) return Promise.resolve(true);
 
   const requestWindowFlush = (targetWindow) => {
@@ -1187,14 +1274,13 @@ async function requestRendererDurableFlush(timeoutMs = 8000, attempts = 1, optio
   };
 
   for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
-    let savedCount = 0;
+    let saved = true;
     // Each renderer reserves its snapshot timestamp when asked to flush.
     // Serial requests avoid racing two windows' final durable revisions.
     for (const window of windows.filter(window => !window.isDestroyed())) {
-      if (!await requestWindowFlush(window)) break;
-      savedCount += 1;
+      if (!await requestWindowFlush(window)) saved = false;
     }
-    if (savedCount === windows.length) return true;
+    if (saved) return true;
     if (attempt < attempts - 1) {
       logToFile(`[shutdown] Renderer durable flush attempt ${attempt + 1}/${attempts} did not confirm every AppData write; retrying while the app remains connected.`);
       await delay(350 * (attempt + 1));
@@ -1208,16 +1294,13 @@ function desktopBackgroundPolicy() {
   // that restart must use the saved choice, not the daemon's previous config.
   // Keep the last successfully saved value in memory so this synchronous
   // close decision does not depend on Electron's async secure-storage API.
-  const config = savedGatewaySettings;
-  const keepRuntime = Boolean(config.enabled && config.keepRunningOnClose);
-  return {
-    keepRuntime,
-    keepActive: keepRuntime && config.keepActiveChatsOnClose !== false,
-    keepScheduled: keepRuntime && config.runScheduledTasksInBackground !== false,
-  };
+  return backgroundPolicy(savedGatewaySettings);
 }
 
 async function stopDesktopRunsForClose({ keepScheduled = false, keepChannels = false, stopTerminals = false, resume = false } = {}) {
+  // An unexpected server exit clears its URL before Electron receives
+  // before-quit. Never send shutdown commands to the default dev port.
+  if (app.isPackaged && (!packagedServer || !packagedServerUrl)) return null;
   try {
     const target = new URL('/api/agent/stop', getAppTarget());
     const payload = JSON.stringify({ all: true, confirm: 'STOP_ALL_AGENTS', desktopClose: !resume, desktopResume: resume, keepScheduled, keepChannels, stopTerminals });
@@ -1293,47 +1376,112 @@ function requestDesktopSubscription(route, body, timeout, fallbackMessage) {
   });
 }
 
-let desktopClosePending = null;
-let desktopResumePending = null;
-async function prepareDesktopClose(background = false, { requireSave = false } = {}) {
-  if (desktopClosePending) await desktopClosePending;
-  if (requireSave && desktopResumePending) await desktopResumePending;
+const runDesktopTransition = createTransitionQueue();
+let desktopAdmissionNeedsResume = IS_DESKTOP_DEVELOPMENT;
+let desktopResumeRetry;
+let desktopResumeFailures = 0;
+
+function shouldResumeDesktopRuns() {
   const policy = desktopBackgroundPolicy();
-  const operation = (async () => {
+  return !isQuitting && (isMainWindowVisible() || chatWindows.size > 0 ||
+    (mainClosedToBackground && policy.keepRuntime && (policy.keepActive || remoteAccess.isConfigured())));
+}
+
+async function restoreDesktopAdmission() {
+  if (!desktopAdmissionNeedsResume || !shouldResumeDesktopRuns()) return;
+  clearTimeout(desktopResumeRetry);
+  const resumed = await stopDesktopRunsForClose({ resume: true });
+  desktopAdmissionNeedsResume = resumed === null;
+  if (desktopAdmissionNeedsResume && shouldResumeDesktopRuns()) {
+    const backoff = Math.min(30_000, 1000 * 2 ** Math.min(desktopResumeFailures++, 5));
+    desktopResumeRetry = setTimeout(() => {
+      if (desktopAdmissionNeedsResume && shouldResumeDesktopRuns()) void notifyDesktopResume();
+    }, backoff);
+    desktopResumeRetry.unref?.();
+  } else desktopResumeFailures = 0;
+  publishDispatchState();
+}
+
+function prepareDesktopClose(background = false, { requireSave = false } = {}) {
+  return runDesktopTransition(background ? 'hide' : requireSave ? 'restart' : 'quit', async () => {
+    if (background && (!mainClosedToBackground || isQuitting || chatWindows.size)) return true;
+    // A paired device can attach to any run after the last window closes,
+    // including one with no current viewer. Never interrupt admission or
+    // queued work for a configured host when the desktop UI goes away.
+    const remoteHost = background && desktopBackgroundPolicy().keepRuntime && await remoteAccess.backgroundEnabled();
+    if (background && (!mainClosedToBackground || isQuitting || chatWindows.size)) return true;
+    const policy = desktopBackgroundPolicy();
     const closeOptions = {
       keepScheduled: background && policy.keepScheduled,
-      keepChannels: background && policy.keepRuntime,
+      keepChannels: background && policy.keepRuntime && savedGatewaySettings.enabled,
       stopTerminals: !background,
     };
-    let stoppedChatIds = !background || !policy.keepActive ? await stopDesktopRunsForClose(closeOptions) : [];
-    if (requireSave && stoppedChatIds === null) {
-      await delay(350);
+    let stoppedChatIds = [];
+    if (!background || !(policy.keepActive || (policy.keepRuntime && remoteHost))) {
+      // A lost reply can still mean the server has blocked new requests.
+      clearTimeout(desktopResumeRetry);
+      desktopAdmissionNeedsResume = true;
       stoppedChatIds = await stopDesktopRunsForClose(closeOptions);
-      if (stoppedChatIds === null) return false;
+      if (requireSave && stoppedChatIds === null) {
+        await delay(350);
+        stoppedChatIds = await stopDesktopRunsForClose(closeOptions);
+        if (stoppedChatIds === null) return false;
+      }
+      if (background && stoppedChatIds === null && mainClosedToBackground && !isQuitting) {
+        // The window can close before the bundled server finishes booting.
+        // Re-evaluate the saved policy on retry, including any intervening show.
+        const backoff = Math.min(30_000, 1000 * 2 ** Math.min(desktopResumeFailures++, 5));
+        desktopResumeRetry = setTimeout(finishHiddenClose, backoff);
+        desktopResumeRetry.unref?.();
+      } else desktopResumeFailures = 0;
+    } else {
+      await restoreDesktopAdmission();
     }
-    return requestRendererDurableFlush(requireSave ? 60_000 : 8000, 1, { stoppedChatIds: stoppedChatIds ?? [] });
-  })();
-  desktopClosePending = operation;
-  try { return await operation; }
-  finally { if (desktopClosePending === operation) desktopClosePending = null; }
+    return requestRendererDurableFlush(requireSave ? 60_000 : 8000, 1, {
+      stoppedChatIds: stoppedChatIds ?? [], keepRunning: background,
+    });
+  });
 }
 
 function notifyDesktopResume() {
   if (isQuitting || desktopUpdateState.status === 'installing') return Promise.resolve();
   startAutomaticDesktopUpdateChecks({ immediate: true });
-  if (desktopResumePending) return desktopResumePending;
-  desktopResumePending = Promise.resolve().then(async () => {
-    if (desktopClosePending) await desktopClosePending;
+  return runDesktopTransition('resume', async () => {
     if (isQuitting || desktopUpdateState.status === 'installing') return;
-    // Clear the close admission fence before rearming renderer work. This is
-    // independent of whether an old live socket still appears connected.
-    if (mainWindow?.isVisible()) await stopDesktopRunsForClose({ resume: true });
+    await restoreDesktopAdmission();
     if (!isQuitting && desktopUpdateState.status !== 'installing' && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('desktop-resume');
     }
-  }).catch(error => logToFile(`[shutdown] Could not notify the renderer to resume: ${error?.message || error}`))
-    .finally(() => { desktopResumePending = null; });
-  return desktopResumePending;
+  }).catch(error => logToFile(`[shutdown] Could not notify the renderer to resume: ${error?.message || error}`));
+}
+
+function finishHiddenClose() {
+  if (isQuitting || !mainClosedToBackground || chatWindows.size || pendingBackgroundSave) return;
+  if (!desktopBackgroundPolicy().keepRuntime) {
+    app.quit();
+    return;
+  }
+  ensureBackgroundTray();
+  void prepareDesktopClose(true).catch(error => logToFile(`[shutdown] Background save failed: ${error?.message || error}`));
+}
+
+function closeMainWindow(event) {
+  if (quitSaving) return event.preventDefault();
+  if (isQuitting) return;
+  event.preventDefault();
+  if (mainClosedToBackground) return;
+  mainClosedToBackground = true;
+  mainWindowWantsVisible = false;
+  // The primary renderer owns the scheduler and channel dispatch. Keep it
+  // mounted until the last detached chat closes, then apply the saved choice.
+  if (chatWindows.size || pendingBackgroundSave || desktopBackgroundPolicy().keepRuntime) mainWindow.hide();
+  if (chatWindows.size) {
+    const targetWindow = mainWindow;
+    void runDesktopTransition('hide-main', () => requestRendererDurableFlush(15000, 2, { targetWindow }))
+      .catch(error => logToFile(`[shutdown] Main window save failed: ${error?.message || error}`));
+    return;
+  }
+  finishHiddenClose();
 }
 
 function getRunningMacApplicationBundle() {
@@ -1432,13 +1580,35 @@ function isMainWindowVisible() {
 }
 
 function canRefreshModelCatalogs() {
-  return !isQuitting && electronNet.isOnline() && (isMainWindowVisible() ||
+  return !isQuitting && electronNet.isOnline() && (performance.now() < remoteCatalogDemandUntil || isMainWindowVisible() ||
     [...chatWindows].some(window => !window.isDestroyed() && window.isVisible() && !window.isMinimized()));
 }
 
 let lastPublishedMainWindowVisibility;
+let lastDispatchState;
+function desktopDispatchState(sender) {
+  const owner = sender === mainWindow?.webContents;
+  const foreground = isMainWindowVisible() || [...chatWindows].some(window =>
+    !window.isDestroyed() && window.isVisible() && !window.isMinimized());
+  return {
+    owner, canSchedule: owner && ((foreground && !desktopAdmissionNeedsResume) || desktopBackgroundPolicy().keepScheduled),
+    runtimeEvents: Boolean(app.isPackaged && packagedServer),
+  };
+}
+
+function publishDispatchState() {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+  const state = desktopDispatchState(mainWindow.webContents);
+  if (state.canSchedule === lastDispatchState) return;
+  lastDispatchState = state.canSchedule;
+  mainWindow.webContents.send('desktop-dispatch-changed', state);
+}
+
+ipcMain.handle('desktop-dispatch-get', event => desktopDispatchState(event.sender));
+
 function publishMainWindowVisibility() {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+  publishDispatchState();
   const visible = isMainWindowVisible();
   if (visible === lastPublishedMainWindowVisibility) return;
   lastPublishedMainWindowVisibility = visible;
@@ -2159,7 +2329,18 @@ async function writeGatewaySettings(raw) {
     }
     if (fs.existsSync(target)) fs.copyFileSync(target, `${target}.backup`);
     replaceFileWithRetrySync(temporary, target);
+    const previous = desktopBackgroundPolicy();
     savedGatewaySettings = settings;
+    const current = desktopBackgroundPolicy();
+    if (Object.keys(current).some(key => current[key] !== previous[key])) {
+      if (current.keepRuntime) ensureBackgroundTray();
+      else if (backgroundTray) {
+        try { backgroundTray.destroy(); } catch { }
+        backgroundTray = null;
+      }
+      publishGatewayEvent('desktop-background-changed', current);
+      publishDispatchState();
+    }
     return { ok: true, settings };
   } catch (error) {
     try { fs.rmSync(temporary, { force: true }); } catch { }
@@ -2169,12 +2350,16 @@ async function writeGatewaySettings(raw) {
 
 function publishGatewayEvent(channel, payload) {
   for (const window of BrowserWindow.getAllWindows()) {
-    if (!window.isDestroyed()) window.webContents.send(channel, payload);
+    if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
+    try { window.webContents.send(channel, payload); } catch { /* A closing renderer no longer needs this event. */ }
   }
 }
 
 function showMainWindow() {
   if (isQuitting) return;
+  foregroundRequested = true;
+  if (!desktopWindowReady) return;
+  mainClosedToBackground = false;
   if (process.platform === 'darwin' && app.dock && typeof app.dock.show === 'function') {
     app.dock.show();
   }
@@ -2209,7 +2394,8 @@ function setGatewayLaunchAtLogin(enabled) {
   if (process.platform === 'linux') {
     // Respect XDG_CONFIG_HOME (used by many Linux desktop environments and
     // portable installations) instead of always writing to ~/.config.
-    const configHome = String(process.env.XDG_CONFIG_HOME || '').trim() || path.join(app.getPath('home'), '.config');
+    const configured = String(process.env.XDG_CONFIG_HOME || '').trim();
+    const configHome = path.isAbsolute(configured) ? configured : path.join(app.getPath('home'), '.config');
     const directory = path.join(configHome, 'autostart');
     const target = path.join(directory, 'eterx-background.desktop');
     try {
@@ -2218,10 +2404,20 @@ function setGatewayLaunchAtLogin(enabled) {
         return { ok: true };
       }
       fs.mkdirSync(directory, { recursive: true });
-      const quoteDesktopArg = (value) => `"${String(value).replace(/(["`$\\])/g, '\\$1')}"`;
-      const command = [process.execPath, ...(!app.isPackaged ? [app.getAppPath()] : []), '--background'].map(quoteDesktopArg).join(' ');
+      const quoteDesktopArg = (value) => {
+        const argument = String(value);
+        if (/[\r\n]/.test(argument)) throw new Error('The EterX launcher path cannot contain a line break.');
+        return `"${argument.replace(/%/g, '%%').replace(/(["`$\\])/g, '\\$1').replace(/\\/g, '\\\\')}"`;
+      };
+      // AppImage's mounted executable vanishes after quit. Register the
+      // original launcher so the next login still works after a reboot.
+      const executable = path.isAbsolute(process.env.APPIMAGE || '') ? process.env.APPIMAGE : process.execPath;
+      const command = [executable, ...(!app.isPackaged ? [app.getAppPath()] : []), '--background'].map(quoteDesktopArg).join(' ');
       const entry = `[Desktop Entry]\nType=Application\nName=EterX Background Companion\nComment=Run EterX channels and scheduled tasks in the background\nExec=${command}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n`;
-      fs.writeFileSync(target, entry, { encoding: 'utf8', mode: 0o600 });
+      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (existing?.isFile() && existing.size === Buffer.byteLength(entry) &&
+          fs.readFileSync(target, 'utf8') === entry) return { ok: true };
+      writeBufferAtomicallySync(target, Buffer.from(entry, 'utf8'));
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error?.message || 'Could not update Linux autostart.' };
@@ -2247,7 +2443,7 @@ async function initializeGatewayDaemon(config) {
     },
     onStatus: (status) => publishGatewayEvent('gateway-status', status),
   });
-  if (gatewayDaemon.config.launchAtLogin) setGatewayLaunchAtLogin(true);
+  if (desktopBackgroundPolicy().launchAtLogin) setGatewayLaunchAtLogin(true);
   if (gatewayDaemon.config.keepRunningOnClose) ensureBackgroundTray();
   if (gatewayDaemon.config.enabled) {
     try { await gatewayDaemon.start(); }
@@ -2480,7 +2676,7 @@ function removeDesktopRuntimeSettingEnvironment(env) {
   return env;
 }
 
-function migrateLegacyUserData() {
+async function migrateLegacyUserData() {
   // A development launch starts from its own profile and must never read or
   // copy durable data from an installed EterX profile.
   if (IS_DESKTOP_DEVELOPMENT) return;
@@ -2518,8 +2714,8 @@ function migrateLegacyUserData() {
     const dataSource = path.join(legacyRoot, 'data');
     if (path.resolve(dataSource) !== path.resolve(dataRoot) && fs.existsSync(dataSource)) {
       try {
-        if (fs.statSync(dataSource).isDirectory() && fs.existsSync(dataRoot)) copyMissingUserData(dataSource, dataRoot);
-        else if (!fs.existsSync(dataRoot)) fs.cpSync(dataSource, dataRoot, { recursive: true, force: false, dereference: true });
+        const { importLegacyDirectory } = require('./desktop-maintenance');
+        await importLegacyDirectory(dataSource, dataRoot, path.join(settingsRoot, '.migrations'));
       } catch (error) {
         console.warn('[EterX] Could not migrate legacy data:', error?.message || error);
       }
@@ -2699,7 +2895,24 @@ function nativeThemeColors(theme) {
   };
 }
 
+function settingsThemeColors(theme) {
+  const safeTheme = normalizeNativeTheme(theme);
+  if (safeTheme === 'dark') {
+    return {
+      background: '#040405',
+      titleBar: '#040405',
+      titleSymbol: '#d4d4d8',
+    };
+  }
+  return {
+    background: '#f9f9fa',
+    titleBar: '#f9f9fa',
+    titleSymbol: '#3f3f46',
+  };
+}
+
 const splashBackdropWindows = new WeakSet();
+const settingsWindows = new WeakSet();
 
 function clearSplashBackdrop(targetWindow) {
   if (!splashBackdropWindows.has(targetWindow)) return;
@@ -2712,8 +2925,11 @@ function applyNativeThemeToWindow(targetWindow, colors) {
   if (!targetWindow || targetWindow.isDestroyed()) return;
 
   try {
+    const resolvedColors = settingsWindows.has(targetWindow)
+      ? settingsThemeColors(colors.background === '#000000' || colors.background === '#0b0b0c' || colors.background === '#040405' ? 'dark' : 'light')
+      : colors;
     clearSplashBackdrop(targetWindow);
-    targetWindow.setBackgroundColor(colors.background);
+    targetWindow.setBackgroundColor(resolvedColors.background);
     // macOS takes the icon from the signed application bundle. setIcon is
     // intended for Windows/Linux and is unsupported for AppKit windows.
     if (process.platform !== 'darwin' && typeof targetWindow.setIcon === 'function') {
@@ -2721,8 +2937,8 @@ function applyNativeThemeToWindow(targetWindow, colors) {
     }
     if (process.platform !== 'darwin' && typeof targetWindow.setTitleBarOverlay === 'function') {
       targetWindow.setTitleBarOverlay({
-        color: colors.titleBar,
-        symbolColor: colors.titleSymbol,
+        color: resolvedColors.titleBar,
+        symbolColor: resolvedColors.titleSymbol,
         height: NATIVE_FRAME_HEIGHT,
       });
     }
@@ -3167,43 +3383,28 @@ function preparePackagedRuntime() {
   return runtimeRoot;
 }
 
-function migrateOldPackagedRuntimeData() {
-  if (!app.isPackaged) return;
-  const legacyRuntimeRoot = path.join(app.getPath('userData'), 'runtime');
-  const legacySourceRoot = path.join(app.getPath('userData'), 'source');
-  const dataRoot = getEterxDataRoot();
-  if (!fs.existsSync(legacyRuntimeRoot) && !fs.existsSync(legacySourceRoot)) return;
-  try {
-    if (fs.existsSync(legacyRuntimeRoot)) {
-      for (const versionEntry of fs.readdirSync(legacyRuntimeRoot, { withFileTypes: true })) {
-        if (!versionEntry.isDirectory()) continue;
-        const versionRoot = path.join(legacyRuntimeRoot, versionEntry.name);
-        for (const stateName of ['.workspaces', '.temp']) {
-          const legacyState = path.join(versionRoot, stateName);
-          if (!fs.existsSync(legacyState)) continue;
-          const state = fs.lstatSync(legacyState);
-          if (!state.isSymbolicLink()) {
-            fs.mkdirSync(path.join(dataRoot, stateName), { recursive: true });
-            fs.cpSync(legacyState, path.join(dataRoot, stateName), {
-              recursive: true,
-              force: false,
-              errorOnExist: false,
-            });
-          }
-        }
-      }
-      // Missing-only migration intentionally leaves collisions untouched.
-      // Deleting the originals here would silently lose the older files.
-      logToFile('[runtime] Legacy runtime data imported; original folders retained for recovery.');
+let maintenanceScheduled = false;
+function scheduleDesktopMaintenance() {
+  if (maintenanceScheduled || !app.isPackaged || isQuitting) return;
+  maintenanceScheduled = true;
+  const profile = app.getPath('userData');
+  const { importRuntimeState, retireInstallerDownloads, retireStagedArchives } = require('./desktop-maintenance');
+  void importRuntimeState(profile, getEterxDataRoot(), () => isQuitting)
+    .catch(error => logToFile(`[runtime] Legacy import deferred: ${error.message || error}`));
+  // Keep housekeeping out of first paint and away from active installers.
+  const timer = setTimeout(() => {
+    if (isQuitting || desktopUpdateInstallPromise || desktopUpdateDownloadPromise) return;
+    const busy = () => isQuitting || Boolean(desktopUpdateInstallPromise || desktopUpdateDownloadPromise);
+    const home = app.getPath('home');
+    const version = app.getVersion();
+    void retireInstallerDownloads(profile, home, version, busy)
+      .catch(error => logToFile(`[runtime] Installer cache cleanup deferred: ${error.message || error}`));
+    for (const location of new Set([profile, LEGACY_USER_DATA_PATH])) {
+      void retireStagedArchives(location, home, version, busy)
+        .catch(error => logToFile(`[runtime] Staged archive cleanup deferred: ${error.message || error}`));
     }
-    if (fs.existsSync(legacySourceRoot)) {
-      // Old source installs allowed arbitrary user-created projects here.
-      // A source directory name alone is not proof its contents are disposable.
-      logToFile('[runtime] Legacy source retained for recovery; the app runs only from installed resources.');
-    }
-  } catch (error) {
-    logToFile(`[runtime] Old-version cleanup skipped: ${error.message || error}`);
-  }
+  }, 60_000);
+  timer.unref?.();
 }
 
 async function startPackagedServer() {
@@ -3236,6 +3437,8 @@ async function startPackagedServer() {
     NODE_PATH: runtimeModules,
   });
   const connectorSecret = await connectorStoreSecret();
+  if (isQuitting) return null;
+  if (desktopCompileCache) env.ETERX_DESKTOP_COMPILE_CACHE = path.join(desktopCompileCache, 'server');
   if (connectorSecret) env.ETERX_CONNECTOR_SECRET = connectorSecret;
   Object.assign(env, secureRuntimeSettingsEnvironment(secureSettings));
   delete env.ETERX_CODEX_BRIDGE_ADDRESS;
@@ -3292,6 +3495,37 @@ async function startPackagedServer() {
   }
 
   const launchedServer = packagedServer;
+  // The child process (Windows/Linux) and the utility process (macOS)
+  // publish the same hints. Collapse simultaneous agent starts and
+  // finishes into one refresh rather than waking every window per trace.
+  const changes = new Map();
+  let changeTimer;
+  launchedServer.on('message', message => {
+    if (isQuitting || packagedServer !== launchedServer) return;
+    if (message === 'eterx:changed:schedules') changes.set('schedules', 0);
+    else if (message === 'eterx:changed:agents') changes.set('agents', 0);
+    else if (typeof message === 'string' && message.startsWith('eterx:changed:chats:')) {
+      const revision = Number(message.slice('eterx:changed:chats:'.length));
+      if (!Number.isFinite(revision) || revision <= 0) return;
+      changes.set('chats', Math.max(changes.get('chats') || 0, revision));
+    }
+    else return;
+    if (changeTimer) return;
+    changeTimer = setTimeout(() => {
+      changeTimer = undefined;
+      if (isQuitting || packagedServer !== launchedServer) return;
+      for (const window of [mainWindow, ...chatWindows]) {
+        if (!window || window.isDestroyed() || window.webContents.isDestroyed()) continue;
+        for (const [kind, revision] of changes) {
+          if (kind === 'schedules' && window !== mainWindow) continue;
+          try { window.webContents.send('desktop-work-changed', kind, revision); } catch { /* Closing window. */ }
+        }
+      }
+      changes.clear();
+    }, 75);
+    changeTimer.unref?.();
+  });
+  launchedServer.once('exit', () => clearTimeout(changeTimer));
   packagedServer.stdout?.on('data', (chunk) => {
     const message = String(chunk).trim();
     console.log(`[EterX server] ${message}`);
@@ -3311,7 +3545,10 @@ async function startPackagedServer() {
       .join(' at ') || 'unknown process error';
     console.error('[EterX] Bundled server failed to start:', ...details);
     logToFile(`[EterX] Bundled server failed to start: ${failure}`);
-    if (packagedServer === launchedServer) {
+    // A ChildProcess error is also emitted for failed IPC or signalling.
+    // Keep ownership of a running server until exit, or the quit path can
+    // lose its last handle and leave the runtime behind.
+    if (packagedServer === launchedServer && !launchedServer.pid) {
       packagedServer = null;
       packagedServerUrl = null;
       packagedServerLaunchMode = null;
@@ -3340,6 +3577,7 @@ function stopPackagedServer(timeoutMs = 5000) {
   if (packagedServerStopPromise) return packagedServerStopPromise;
   const server = packagedServer;
   if (!server) return Promise.resolve();
+  const isChild = packagedServerLaunchMode === 'child';
   packagedServer = null;
   packagedServerUrl = null;
   packagedServerLaunchMode = null;
@@ -3352,7 +3590,13 @@ function stopPackagedServer(timeoutMs = 5000) {
       clearTimeout(timer);
       resolve();
     };
-    const timer = setTimeout(finish, Math.max(250, timeoutMs));
+    const timer = setTimeout(() => {
+      // Only escalate against the specific owned child still awaiting exit.
+      if (isChild && server.exitCode === null && server.signalCode === null) {
+        try { server.kill('SIGKILL'); } catch { }
+      }
+      finish();
+    }, Math.max(250, timeoutMs));
     try {
       if (typeof server.once === 'function') server.once('exit', finish);
       if (typeof server.kill === 'function') server.kill();
@@ -3805,7 +4049,7 @@ async function bootApp(options = {}) {
       if (!isCurrent()) return;
       clearBootRetry();
       bootFailureCount = 0;
-      migrateOldPackagedRuntimeData();
+      scheduleDesktopMaintenance();
       void finishDesktopUpdateInstallAttempt();
     }
   } catch (error) {
@@ -3855,6 +4099,7 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
     if (!chatWindow.isDestroyed() && !chatWindow.webContents.isDestroyed()) {
       const visible = chatWindow.isVisible() && !chatWindow.isMinimized();
       chatWindow.webContents.send('desktop-window-visibility-changed', visible);
+      publishDispatchState();
       if (visible) chatGptSubscription?.refreshModelsIfDue();
     }
   };
@@ -3871,6 +4116,7 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
   let closing = false;
   let flushed = false;
   chatWindow.on('close', event => {
+    if (quitSaving) return event.preventDefault();
     if (isQuitting || flushed) return;
     event.preventDefault();
     if (closing) return;
@@ -3882,7 +4128,11 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
       else void dialog.showMessageBox(chatWindow, { type: 'error', message: 'Your chat could not be saved yet. Please try closing this window again.' });
     });
   });
-  chatWindow.on('closed', () => chatWindows.delete(chatWindow));
+  chatWindow.on('closed', () => {
+    chatWindows.delete(chatWindow);
+    publishDispatchState();
+    if (!chatWindows.size) finishHiddenClose();
+  });
   try {
     const target = new URL(getAppTarget());
     target.searchParams.set('chat', chatId);
@@ -3897,9 +4147,10 @@ ipcMain.handle('chat-window-open', async (event, chatId) => {
 
 function createWindow() {
   if (isQuitting || (mainWindow && !mainWindow.isDestroyed())) return;
-  mainWindowWantsVisible = !launchInBackground;
+  mainWindowWantsVisible = !mainClosedToBackground;
   bootFailureCount = 0;
   lastPublishedMainWindowVisibility = undefined;
+  lastDispatchState = undefined;
   const initialNativeTheme = readNativeTheme();
   const initialNativeColors = nativeThemeColors(initialNativeTheme);
   const windowChrome = process.platform === 'darwin'
@@ -3969,14 +4220,14 @@ function createWindow() {
       return { action: 'deny' };
     }
 
-    const colors = nativeThemeColors(readNativeTheme());
+    const colors = settingsThemeColors(readNativeTheme());
     const childWindowChrome = process.platform === 'darwin'
       ? {
-          // macOS owns the traffic-light controls.  Keep the inset title bar
-          // used by the main window instead of sending Windows-only overlay
-          // options to AppKit.
+          // Keep native macOS traffic lights inset cleanly in the sidebar top
+          // strip and expose Window Controls Overlay metrics to the renderer.
           titleBarStyle: 'hiddenInset',
           trafficLightPosition: { x: 14, y: 12 },
+          titleBarOverlay: true,
         }
       : {
           titleBarStyle: 'hidden',
@@ -4009,13 +4260,14 @@ function createWindow() {
   });
 
   mainWindow.webContents.on('did-create-window', (childWindow, details) => {
+    if (isSettingsUrl(details?.url || '')) {
+      settingsWindows.add(childWindow);
+      childWindow.setTitle('Settings');
+    }
     registerNativeThemedWindow(childWindow);
     attachNativeContextMenu(childWindow);
     childWindow.setMenuBarVisibility(false);
     childWindow.setAutoHideMenuBar(true);
-    if (isSettingsUrl(details?.url || '')) {
-      childWindow.setTitle('Settings');
-    }
   });
 
   // Clear development assets only. Release updates receive a new Next build
@@ -4084,54 +4336,10 @@ function createWindow() {
     }, { useSystemPicker: true });
   }
 
-  let closeAfterDurableFlush = false;
-  let durableClosePending = false;
-  mainWindow.on('close', (event) => {
-    if (isQuitting || closeAfterDurableFlush) return;
-    if (chatWindows.size > 0) {
-      event.preventDefault();
-      if (durableClosePending) return;
-      durableClosePending = true;
-      const closingWindow = mainWindow;
-      void requestRendererDurableFlush(15000, 2, { targetWindow: closingWindow }).then(ok => {
-        durableClosePending = false;
-        if (ok && closingWindow && !closingWindow.isDestroyed()) {
-          closeAfterDurableFlush = true;
-          closingWindow.close();
-        }
-      });
-      return;
-    }
-    if (desktopBackgroundPolicy().keepRuntime) {
-      event.preventDefault();
-      mainWindowWantsVisible = false;
-      void prepareDesktopClose(true);
-      mainWindow.hide();
-      ensureBackgroundTray();
-      return;
-    }
-
-    // On Windows/Linux, window-all-closed is too late because the renderer has
-    // already gone. On macOS, closing the last window does not quit at all.
-    // Hold the native close briefly so every pending preference mutation can
-    // reach AppData first, then close exactly once on every desktop platform.
-    event.preventDefault();
-    if (durableClosePending) return;
-    durableClosePending = true;
-    mainWindowWantsVisible = false;
-    clearBootRetry();
-    activeBootId += 1;
-    bootInProgress = false;
-    const closingWindow = mainWindow;
-    void prepareDesktopClose(false).finally(() => {
-      durableClosePending = false;
-      if (!closingWindow || closingWindow.isDestroyed()) return;
-      closeAfterDurableFlush = true;
-      closingWindow.close();
-    });
-  });
+  mainWindow.on('close', closeMainWindow);
 
   mainWindow.on('hide', () => {
+    clearTimeout(desktopResumeRetry);
     stopAutomaticDesktopUpdateChecks();
     publishMainWindowVisibility();
   });
@@ -4140,6 +4348,8 @@ function createWindow() {
     publishMainWindowVisibility();
   });
   mainWindow.on('show', () => {
+    mainClosedToBackground = false;
+    mainWindowWantsVisible = true;
     publishMainWindowVisibility();
     void notifyDesktopResume();
   });
@@ -4150,7 +4360,9 @@ function createWindow() {
   mainWindow.webContents.on('dom-ready', publishMainWindowVisibility);
   mainWindow.webContents.on('did-finish-load', () => {
     if (mainWindow && isTrustedAppUrl(mainWindow.webContents.getURL())) {
-      void remoteAccess.resume();
+      void remoteAccess.resume({ reloaded: true });
+      if (mainClosedToBackground && desktopAdmissionNeedsResume) finishHiddenClose();
+      void machines.load().catch(() => {}); // Settings reports keychain failures.
       clearBootRetry();
       bootFailureCount = 0;
     }
@@ -4570,6 +4782,15 @@ ipcMain.handle('native-provider', (event, input) => {
   }, action === 'watch' ? 27_000 : 12_000, 'EterX could not reach the provider connection.');
 });
 
+ipcMain.handle('gateway-dispatch-get', event => {
+  if (event.sender !== mainWindow?.webContents) return null;
+  return { config: gatewayDaemon?.publicConfig(), status: gatewayDaemon?.status() };
+});
+ipcMain.handle('gateway-activity-get', () => ({
+  status: gatewayDaemon?.status() || null,
+  conversations: gatewayDaemon?.store.listConversations() || [],
+  approvals: gatewayDaemon?.store.listApprovals() || [],
+}));
 ipcMain.handle('gateway-get-state', async () => ({
   available: await secureStorageAvailable(),
   telegramClientVersion: TELEGRAM_CLIENT_VERSION,
@@ -4614,7 +4835,15 @@ ipcMain.handle('telegram-bot-save', (_event, raw) => serializeTelegramBotMutatio
     const bot = { ...raw, id: previous?.id || crypto.randomUUID(), token, username: identity.username, telegramId: String(identity.id) };
     const bots = [...gatewayDaemon.config.telegramBots.filter(item => item.id !== bot.id), bot];
     if (bots.length > 30) throw new Error('You can connect up to 30 bots on this device.');
-    const saved = await writeGatewaySettings({ ...gatewayDaemon.config, enabled: true, keepRunningOnClose: true, telegramBots: bots });
+    const current = savedGatewaySettings;
+    const firstSetup = !current.enabled && !current.backgroundConfigured;
+    const saved = await writeGatewaySettings({
+      ...current, controlToken: gatewayDaemon.config.controlToken, enabled: true, telegramBots: bots,
+      // Preserve the master switch and its saved options even while it is off.
+      // Connecting Channels alone does not opt in to chats or schedules.
+      keepActiveChatsOnClose: !firstSetup && current.keepActiveChatsOnClose,
+      runScheduledTasksInBackground: !firstSetup && current.runScheduledTasksInBackground,
+    });
     if (!saved.ok) throw new Error(saved.error || 'Could not save bot settings.');
     stage = 'Start bot connection';
     const state = await gatewayDaemon.configure(saved.settings);
@@ -4644,7 +4873,10 @@ ipcMain.handle('telegram-bot-pair', (_event, id) => {
 });
 ipcMain.handle('telegram-bot-remove', (_event, id) => serializeTelegramBotMutation(async () => {
   try {
-    const saved = await writeGatewaySettings({ ...gatewayDaemon.config, telegramBots: gatewayDaemon.config.telegramBots.filter(bot => bot.id !== id) });
+    const saved = await writeGatewaySettings({
+      ...savedGatewaySettings, controlToken: gatewayDaemon.config.controlToken,
+      telegramBots: gatewayDaemon.config.telegramBots.filter(bot => bot.id !== id),
+    });
     if (!saved.ok) return saved;
     const state = await gatewayDaemon.configure(saved.settings);
     delete gatewayDaemon.telegramBots.data.owners[id];
@@ -4655,35 +4887,80 @@ ipcMain.handle('telegram-bot-remove', (_event, id) => serializeTelegramBotMutati
 }));
 
 ipcMain.handle('gateway-save-config', (_event, raw) => saveGatewayConfig(raw));
+ipcMain.handle('desktop-background-get', () => ({
+  ...desktopBackgroundPolicy(), running: Boolean(gatewayDaemon?.status().running),
+}));
+ipcMain.handle('desktop-background-set', async (event, mode, value) => {
+  if (event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender)) {
+    return { ok: false, error: 'Background settings access denied.' };
+  }
+  const result = await saveGatewayConfig(current => changeBackgroundMode(current, mode, value, remoteAccess.isConfigured()));
+  return { ok: result.ok, error: result.error, policy: desktopBackgroundPolicy(), running: Boolean(result.status?.running) };
+});
 function saveGatewayConfig(raw) {
-  return serializeTelegramBotMutation(async () => {
-  if (!gatewayDaemon) return { ok: false, error: 'Gateway daemon is not ready.' };
-  try {
-  const current = await readGatewaySettings();
-  const incoming = raw && typeof raw === 'object' ? raw : {};
-  const merged = { ...current, ...incoming, telegramBots: gatewayDaemon.config.telegramBots, platforms: {} };
-  const secretFields = ['token', 'webhookSecret', 'appSecret', 'publicKey', 'password', 'appPassword', 'emailPassword'];
-  for (const platform of ['telegram', 'whatsapp', 'messenger', 'email', 'discord', 'signal', 'generic']) {
-    const previous = current.platforms?.[platform] || {};
-    const next = incoming.platforms?.[platform] || {};
-    merged.platforms[platform] = { ...previous, ...next };
-    for (const field of secretFields) {
-      if (typeof next[field] !== 'string' || !next[field].trim()) merged.platforms[platform][field] = previous[field];
+  const operation = serializeTelegramBotMutation(async () => {
+    if (!gatewayDaemon) return { ok: false, error: 'Gateway daemon is not ready.' };
+    try {
+      // All writers use the same serialized, decrypted snapshot. A second
+      // settings window must not restore credentials or stale switches.
+      const current = savedGatewaySettings;
+      const backgroundEdit = typeof raw === 'function';
+      const incoming = backgroundEdit ? raw(current) : raw && typeof raw === 'object' ? raw : {};
+      const merged = {
+        ...current, ...incoming, controlToken: gatewayDaemon.config.controlToken,
+        telegramBots: gatewayDaemon.config.telegramBots, platforms: { ...current.platforms },
+      };
+      if (!backgroundEdit) {
+        merged.backgroundConfigured = current.backgroundConfigured || typeof incoming.keepRunningOnClose === 'boolean' || incoming.launchAtLogin === true;
+        merged.backgroundExplicit = incoming.keepRunningOnClose ?? current.backgroundExplicit;
+        if (!current.enabled && !current.backgroundConfigured && (merged.enabled || merged.backgroundConfigured)) {
+          merged.keepActiveChatsOnClose = incoming.keepActiveChatsOnClose === true;
+          merged.runScheduledTasksInBackground = incoming.runScheduledTasksInBackground === true;
+        }
+        if (incoming.launchAtLogin === true) {
+          merged.keepRunningOnClose = true;
+        }
+      }
+      if (!backgroundPolicy(merged).keepRuntime) merged.launchAtLogin = false;
+      const secretFields = ['token', 'webhookSecret', 'appSecret', 'publicKey', 'password', 'appPassword', 'emailPassword'];
+      for (const platform of GATEWAY_PLATFORMS) {
+        if (!incoming.platforms?.[platform]) continue;
+        const previous = current.platforms?.[platform] || {};
+        const next = incoming.platforms?.[platform] || {};
+        merged.platforms[platform] = { ...previous, ...next };
+        for (const field of secretFields) {
+          if (typeof next[field] !== 'string' || !next[field].trim()) {
+            if (Object.hasOwn(previous, field)) merged.platforms[platform][field] = previous[field];
+            else delete merged.platforms[platform][field];
+          }
+        }
+      }
+      // A local-only preference change must remain available even if a
+      // previously configured channel now needs its credentials repaired.
+      const settings = normalizeGatewayConfig(merged);
+      if (!backgroundEdit || (!current.enabled && merged.enabled)) validateGatewayConfig(settings);
+      const loginChanged = merged.launchAtLogin !== current.launchAtLogin;
+      if (loginChanged) {
+        const startup = setGatewayLaunchAtLogin(merged.launchAtLogin);
+        if (!startup.ok) return startup;
+      }
+      const saved = await writeGatewaySettings(settings);
+      if (!saved.ok) {
+        if (loginChanged) setGatewayLaunchAtLogin(current.launchAtLogin);
+        return saved;
+      }
+      const state = await gatewayDaemon.configure(saved.settings);
+      publishGatewayEvent('gateway-dispatch-changed');
+      return { ok: true, ...state };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Could not save gateway configuration.' };
     }
-  }
-  validateGatewayConfig(merged);
-  const startup = setGatewayLaunchAtLogin(merged.launchAtLogin);
-  if (!startup.ok) return startup;
-  const saved = await writeGatewaySettings(merged);
-  if (!saved.ok) return saved;
-  const state = await gatewayDaemon.configure(saved.settings);
-  if (saved.settings.enabled && saved.settings.keepRunningOnClose) ensureBackgroundTray();
-  if (!saved.settings.enabled && backgroundTray) {
-    backgroundTray.destroy();
-    backgroundTray = null;
-  }
-  return { ok: true, ...state };
-  } catch (error) { return { ok: false, error: error?.message || 'Could not save gateway configuration.' }; }
+  });
+  pendingBackgroundSave = operation;
+  return operation.finally(() => {
+    if (pendingBackgroundSave !== operation) return;
+    pendingBackgroundSave = null;
+    finishHiddenClose();
   });
 }
 
@@ -4727,6 +5004,7 @@ ipcMain.handle('desktop-update-mark-viewed', (_event, successfulInstallCompleted
 
 ipcMain.on('desktop-update-network-online', (event) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return;
+  if (!isQuitting) void remoteAccess.resume();
   chatGptSubscription?.refreshModelsIfDue(true);
   if (!desktopUpdateState.checkError || !desktopUpdateChecksAreActive()) return;
   desktopUpdateNextCheckAt = Math.max(Date.now() + 2_000, desktopUpdateLastAttemptAt + 60_000);
@@ -5186,12 +5464,24 @@ ipcMain.handle('computer-task-status', async (event, panel) => {
   if (!computerUseOverlay) return { ready: false, message: 'Desktop stop controls are unavailable. Reopen EterX to reconnect.' };
   const native = require('./computer-task');
   if (panel === 'accessibility' || panel === 'screen') await native.permissions(panel);
-  return native.status();
+  return { ...native.status(), ...computerUseOverlay.accessStatus() };
 });
 
 function isTrustedComputerBarEvent(event) {
   return isTrustedRenderer(event.sender) && event.senderFrame === event.sender.mainFrame;
 }
+
+ipcMain.handle('computer-bar-arm', (event, id) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) return false;
+  if (new URL(event.senderFrame.url).pathname.replace(/\/$/, '') !== '/computer-bar') return false;
+  return computerUseOverlay?.armBarTask(id) ?? false;
+});
+
+ipcMain.handle('computer-access-forget', (event, kind) => {
+  if (!isTrustedComputerBarEvent(event) || !computerUseOverlay) return false;
+  computerUseOverlay.forgetAccess(kind);
+  return true;
+});
 
 ipcMain.handle('computer-bar-open', async (event) => {
   if (!isTrustedComputerBarEvent(event) || !computerBar) return { open: false, error: 'Floating Computer Use bar is unavailable.' };
@@ -5224,9 +5514,45 @@ ipcMain.on('computer-bar-move', (event, pos) => {
   computerBar.move(pos);
 });
 
-ipcMain.on('computer-bar-set-running', (event, running) => {
-  if (!isTrustedComputerBarEvent(event) || !computerBar) return;
-  computerBar.setRunning(Boolean(running));
+ipcMain.on('computer-bar-set-running', (event, running, focus) => {
+  if (!isTrustedComputerBarEvent(event) || !computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) return;
+  computerBar.setRunning(Boolean(running), Boolean(focus));
+});
+
+ipcMain.on('computer-bar-stop', (event, id) => {
+  if (typeof id === 'string' && isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerUseOverlay?.stopBarTask(id);
+  }
+});
+
+ipcMain.on('computer-bar-agent-ready', event => {
+  if (isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerBar.syncAgent();
+  }
+});
+
+ipcMain.on('computer-bar-agent-stop', (event, id) => {
+  if (isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerUseOverlay?.stopAgentTask(id);
+  }
+});
+
+ipcMain.on('computer-bar-control', (event, id, sequence, input) => {
+  if (isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerUseOverlay?.sendControl(id, sequence, input);
+  }
+});
+
+ipcMain.on('computer-bar-interaction', event => {
+  if (isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerUseOverlay?.barInteraction();
+  }
+});
+
+ipcMain.on('computer-bar-clear-marks', event => {
+  if (isTrustedComputerBarEvent(event) && computerBar?.isBarWindow(BrowserWindow.fromWebContents(event.sender))) {
+    computerUseOverlay?.clearMarks();
+  }
 });
 
 ipcMain.handle('live-media-permissions', async (event) => {
@@ -5250,11 +5576,15 @@ ipcMain.handle('microphone-settings-open', async (event, panel) => {
 
 app.on('ready', async () => {
   if (!hasSingleInstanceLock) return;
+  if (process.platform === 'darwin' && app.isPackaged) {
+    try { launchInBackground ||= app.getLoginItemSettings().wasOpenedAtLogin === true; } catch { }
+  }
 
   const { session } = require('electron');
   configureApplicationMenu();
 
-  migrateLegacyUserData();
+  await migrateLegacyUserData();
+  if (isQuitting) return;
   if (app.isPackaged) {
     try {
       const dataRoot = getEterxDataRoot();
@@ -5276,6 +5606,7 @@ app.on('ready', async () => {
   try {
     codexBridgeEnvironment = app.isPackaged ? await createCodexBridgeEnvironment() : devCodexBridgeEnvironment;
     chatGptSubscription = createChatGptSubscription({
+      machineRequest: machines.agentRequest,
       canRefreshCatalog: canRefreshModelCatalogs,
       directory: getEterxSettingsRoot(),
       safeStorage,
@@ -5315,7 +5646,9 @@ app.on('ready', async () => {
     isDev: IS_DESKTOP_DEVELOPMENT,
     registerProtectedWindow: computerTaskModule.registerProtectedWindow,
     unregisterProtectedWindow: computerTaskModule.unregisterProtectedWindow,
+    onAgentClose: id => computerUseOverlay?.stopAgentTask(id),
     onVisibilityChange: visible => {
+      if (!visible) computerUseOverlay?.stopBarTask();
       computerUseOverlay?.syncBarVisibility?.();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('computer-bar-visibility', Boolean(visible));
@@ -5326,7 +5659,9 @@ app.on('ready', async () => {
   try {
     computerUseOverlay = await require('./computer-use-overlay').startComputerUseOverlay(getEterxDataRoot(), logToFile, {
       isBarOpen: () => Boolean(computerBar?.isOpen()),
+      onBarStart: () => computerBar?.setRunning(true),
       onRestack: () => computerBar?.raiseIfVisible?.(),
+      onAgentActivity: activity => computerBar?.setAgentActivity(activity),
     });
   } catch (error) {
     logToFile(`[computer-use] Desktop overlay could not start: ${error.message || error}`);
@@ -5349,12 +5684,15 @@ app.on('ready', async () => {
   // Connector discovery must not block the first native paint. The daemon
   // still starts immediately and remains independent of the renderer.
   const gatewaySettings = await readGatewaySettings();
+  if (isQuitting) return;
   const gatewayInitialization = initializeGatewayDaemon(gatewaySettings).catch((error) => {
     console.error('[EterX] Could not initialize gateway daemon:', error);
   });
   // Login/background launches should stay out of the Dock until the user
   // explicitly opens EterX from the tray or a second launch request.
-  if (launchInBackground && process.platform === 'darwin' && app.dock && typeof app.dock.hide === 'function') {
+  desktopWindowReady = true;
+  mainClosedToBackground = launchInBackground && !foregroundRequested && desktopBackgroundPolicy().keepRuntime;
+  if (mainClosedToBackground && backgroundTray && process.platform === 'darwin' && app.dock && typeof app.dock.hide === 'function') {
     app.dock.hide();
   }
   createWindow();
@@ -5366,51 +5704,102 @@ app.on('ready', async () => {
   powerMonitor.on('resume', () => {
     desktopUpdateSystemSuspended = false;
     desktopUpdateDownloadActivityAt = Date.now();
+    void remoteAccess.resume();
     chatGptSubscription?.retryIfUnavailable?.();
     chatGptSubscription?.refreshModelsIfDue(true);
+    machines.wake();
     void notifyDesktopResume();
   });
   powerMonitor.on('unlock-screen', () => {
+    void remoteAccess.resume();
     chatGptSubscription?.retryIfUnavailable?.();
+    machines.wake();
     startAutomaticDesktopUpdateChecks({ immediate: true });
   });
   await gatewayInitialization;
 });
 
 app.on('window-all-closed', function () {
-  if (process.platform !== 'darwin') {
+  if (!isQuitting && process.platform !== 'darwin') {
     app.quit();
   }
 });
 
+function stopDesktopServices() {
+  const shutdown = [
+    () => remoteAccess.shutdown(),
+    () => machines.close(),
+    () => computerBar?.dispose(),
+    () => computerUseOverlay?.dispose(),
+    () => desktopSpeechDictation.shutdown(),
+    () => bluetoothManager.shutdown(),
+    () => gatewayDaemon?.stop(),
+    () => stopPackagedServer(3500),
+    () => chatGptSubscription?.stop(),
+    () => backgroundTray?.destroy(),
+  ];
+  // A broken optional service must not skip the remaining shutdown hooks.
+  return Promise.allSettled(shutdown.map(stop => {
+    try { return stop(); } catch (error) { return Promise.reject(error); }
+  })).then(results => {
+    for (const result of results) {
+      if (result.status === 'rejected') logToFile(`[shutdown] Service cleanup failed: ${result.reason?.message || result.reason}`);
+    }
+  });
+}
+
+let quitFinalized = false;
+async function finishDesktopQuit() {
+  try {
+    const saved = await prepareDesktopClose(false);
+    if (!saved) logToFile('[shutdown] A renderer did not acknowledge its final save.');
+    await Promise.race([
+      Promise.allSettled([rendererPreferencesWriteChain, pendingBackgroundSave]),
+      delay(5000).then(() => false),
+    ]).then(result => {
+      if (result === false) logToFile('[shutdown] Desktop settings did not finish saving within the quit deadline.');
+    });
+  } catch (error) {
+    logToFile(`[shutdown] Could not finish saving: ${error?.message || error}`);
+  }
+
+  // Only a real quit reaches this point. The deadline starts after the
+  // renderer and server have had their normal durable-save windows.
+  const deadline = setTimeout(() => app.exit(0), 5000);
+  deadline.unref?.();
+  try {
+    await Promise.race([stopDesktopServices(), delay(4000)]);
+    await Promise.race([desktopLog.flush(), delay(500)]);
+  } finally {
+    quitSaving = false;
+    quitFinalized = true;
+    app.quit();
+  }
+}
+
 app.on('before-quit', (event) => {
-  remoteAccess.shutdown();
-  computerBar?.dispose();
-  computerBar = null;
-  computerUseOverlay?.dispose();
-  computerUseOverlay = null;
+  if (quitSaving) {
+    event.preventDefault();
+    return;
+  }
+  if (isQuitting) {
+    // Restart and native install own their save, recovery and exit deadlines.
+    if (!quitFinalized) void stopDesktopServices();
+    return;
+  }
+  event.preventDefault();
+  isQuitting = true;
+  quitSaving = true;
   clearBootRetry();
   activeBootId += 1;
   bootInProgress = false;
   mainWindowWantsVisible = false;
-  desktopSpeechDictation.shutdown();
-  bluetoothManager.shutdown();
   stopAutomaticDesktopUpdateChecks();
-  if (!isQuitting) {
-    event.preventDefault();
-    isQuitting = true;
-    void prepareDesktopClose(false).finally(() => {
-      void stopPackagedServer().finally(() => app.quit());
-    });
-    return;
-  }
-  isQuitting = true;
-  void gatewayDaemon?.stop();
-  void stopPackagedServer();
+  clearDesktopUpdateDownloadWatchdog();
+  void finishDesktopQuit();
 });
 
 app.on('will-quit', () => {
-  chatGptSubscription?.stop();
   if (app.isPackaged) void disposeCodexBridgeEnvironment(codexBridgeEnvironment);
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;

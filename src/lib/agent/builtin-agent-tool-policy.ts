@@ -8,8 +8,21 @@ let cachedSettings: AgentToolSettings = {};
 let cachedComputerUse: boolean | undefined;
 let computerControl = normalizeComputerControl();
 let cachedBrowserAccess: boolean | undefined;
+let buildingDeclarations = false;
+
+// All capability decisions in a single synchronous provider declaration
+// build should see the same settings revision. No snapshot spans an await
+// or a tool execution, even if schema conversion throws.
+export function withDeclarationSettings<T>(build: () => T): T {
+  if (buildingDeclarations) return build();
+  readAgentToolSettings();
+  buildingDeclarations = true;
+  try { return build(); }
+  finally { buildingDeclarations = false; }
+}
 
 export function readAgentToolSettings(): AgentToolSettings {
+  if (buildingDeclarations) return cachedSettings;
   const revision = getStoredRuntimeSettingsRevision();
   if (revision !== cachedRevision) {
     const stored = readStoredRuntimeSettings();

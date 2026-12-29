@@ -630,7 +630,7 @@ export async function toggleImportedSetup(id: string, enabled: boolean) {
         const { listConnectedMcpTools } = await import('../connectors/runtime');
         await listConnectedMcpTools(server.id, { allowDisabled: true });
       }
-      const saved = saveMcpServerRecord({ ...server, enabled, lastCheckedAt: Date.now(), lastError: undefined, ...(enabled ? { connectedAt: Date.now() } : {}) });
+      const saved = saveMcpServerRecord({ ...server, enabled, lastCheckedAt: Date.now(), lastError: undefined, ...(enabled ? { connectedAt: Date.now() } : {}) }, server);
       state.receipts[id].destinationHash = digest(JSON.stringify(saved));
     } else if (entry.category === 'agents') {
       const profile = JSON.parse(await fs.readFile(entry.destination, 'utf8'));

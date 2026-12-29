@@ -14,7 +14,7 @@ import {
   Video,
   Zap,
 } from 'lucide-react';
-import { type DesktopChoice, type useComputerConnections } from './use-computer-connections';
+import { type DesktopChoice, useComputerConnections } from './use-computer-connections';
 import styles from './computer-model-picker.module.css';
 
 type Connection = ReturnType<typeof useComputerConnections>;
@@ -52,6 +52,11 @@ const groupIcons = {
 } as const;
 
 const valueFor = (choice: DesktopChoice) => (choice.input === 'text' ? 'text:' + choice.key : choice.key);
+
+export function BarModelPicker({ selection, onChange }: { selection: string; onChange: (value: string) => void }) {
+  const connection = useComputerConnections(true, selection, false);
+  return <ComputerModelPicker connection={connection} onChange={onChange} inline />;
+}
 
 export function ComputerModelPicker({
   connection,

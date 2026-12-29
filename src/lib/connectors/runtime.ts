@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { signalProviderProcess, spawnProviderProcess } from '../agent/native-provider/owned-process';
 import { URL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { existsSync } from 'node:fs';
@@ -260,6 +262,10 @@ function jsonRpcError(response: JsonRpcResponse): never {
 }
 
 function findRpcPayload(raw: string, id: string): JsonRpcResponse | null {
+  try {
+    const parsed = JSON.parse(raw);
+    return String(parsed?.id) === id ? parsed : null;
+  } catch { /* Some servers send newline-separated notifications first. */ }
   const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   for (const line of lines) {
     const candidate = line.startsWith('data:') ? line.slice(5).trim() : line;
@@ -269,6 +275,47 @@ function findRpcPayload(raw: string, id: string): JsonRpcResponse | null {
     } catch { /* stream keep-alive or non-JSON output */ }
   }
   return null;
+}
+
+async function readMcpEvents(body: ReadableStream<Uint8Array>, id: string): Promise<JsonRpcResponse | null> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const lineParts: string[] = [];
+  const data: string[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const packet = await reader.read();
+      // Flush both a trailing UTF-8 fragment and an unterminated final event.
+      const chunk = packet.done ? decoder.decode() + '\n\n' : decoder.decode(packet.value, { stream: true });
+      let start = 0;
+      while (start < chunk.length) {
+        const newline = chunk.indexOf('\n', start);
+        const end = newline < 0 ? chunk.length : newline;
+        size += end - start;
+        if (size > 8 * 1024 * 1024) throw new Error('MCP response exceeded the supported size.');
+        const part = chunk.slice(start, end);
+        if (newline < 0) {
+          lineParts.push(part);
+          break;
+        }
+        let line = lineParts.length ? lineParts.join('') + part : part;
+        lineParts.length = 0;
+        start = newline + 1;
+        if (line.endsWith('\r')) line = line.slice(0, -1);
+        if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+        if (line) continue;
+        size = 0;
+        if (!data.length) continue;
+        try {
+          const candidate = JSON.parse(data.join('\n'));
+          if (String(candidate?.id) === id) return candidate;
+        } catch { /* Keep-alive or unrelated event. */ }
+        data.length = 0;
+      }
+      if (packet.done) return null;
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
 }
 
 async function httpMcpRpc(
@@ -289,30 +336,9 @@ async function httpMcpRpc(
   });
   if (!response.ok) { await response.body?.cancel(); throw new Error(`MCP server returned HTTP ${response.status}.`); }
   if (notification) { await response.body?.cancel(); return { result: null }; }
-  let payload: JsonRpcResponse | null = null;
-  if (response.headers.get('content-type')?.includes('text/event-stream') && response.body) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    try {
-      while (!payload) {
-        const chunk = await reader.read();
-        buffer += decoder.decode(chunk.value, { stream: !chunk.done });
-        if (buffer.length > 8 * 1024 * 1024) throw new Error('MCP response exceeded the supported size.');
-        const events = buffer.split(/\r?\n\r?\n/);
-        buffer = events.pop() || '';
-        if (chunk.done && buffer) events.push(buffer);
-        for (const event of events) {
-          const data = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-          try { const candidate = JSON.parse(data); if (String(candidate.id) === id) payload = candidate; } catch { /* keep-alive */ }
-        }
-        if (chunk.done) break;
-      }
-    } finally { await reader.cancel().catch(() => undefined); }
-  } else {
-    const raw = await response.text();
-    payload = findRpcPayload(raw, id) || (() => { try { const parsed = JSON.parse(raw); return String(parsed?.id) === id ? parsed : null; } catch { return null; } })();
-  }
+  const payload = response.headers.get('content-type')?.includes('text/event-stream') && response.body
+    ? await readMcpEvents(response.body, id)
+    : findRpcPayload(await response.text(), id);
   if (!payload) throw new Error('MCP server returned no JSON-RPC response.');
   if (payload.error) jsonRpcError(payload);
   return { result: payload.result, sessionId: response.headers.get('mcp-session-id') || undefined };
@@ -345,27 +371,56 @@ async function stdioMcpRpc(
   signal?.throwIfAborted();
   if (!server?.command) throw new Error('stdio MCP server command is missing.');
   const launch = stdioLaunch(server);
-  const child = spawn(launch.command, launch.args, { shell: false, windowsHide: true, cwd: server.cwd || undefined, env: { ...process.env, ...(server.env || {}) }, stdio: ['pipe', 'pipe', 'pipe'], signal });
+  const child = spawnProviderProcess(() => spawn(launch.command, launch.args, {
+    shell: false, windowsHide: true, cwd: server.cwd || undefined,
+    env: { ...process.env, ...(server.env || {}),
+      ...(launch.command === process.execPath && process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+    detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'],
+  }));
   const expected = new Set(requests.map(request => request.id));
   const responses = new Map<string, JsonRpcResponse>();
-  let stdout = '';
+  const fragments: string[] = [];
+  let pendingChars = 0;
   let initialized = false;
   try {
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('MCP stdio server timed out.')), 30000);
-      const fail = (reason: Error) => { clearTimeout(timer); reject(reason); };
+      let finished = false;
+      const finish = (reason?: Error) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (reason) reject(reason);
+        else resolve();
+      };
+      const fail = (reason: Error) => finish(reason);
+      const abort = () => fail(signal?.reason instanceof Error ? signal.reason : new Error('MCP request cancelled.'));
+      const timer = setTimeout(() => fail(new Error('MCP stdio server timed out.')), 30000);
       child.stdin.on('error', fail);
+      child.stdout.on('error', fail);
+      child.stderr.on('error', fail);
       child.on('error', fail);
       child.on('close', code => { if (responses.size !== expected.size) fail(new Error(`MCP stdio server exited before responding (${code ?? 'unknown'}).`)); });
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) return abort();
       // Drain stderr without persisting arbitrary server output or credentials.
       child.stderr.resume();
       child.stdout.setEncoding('utf8');
-      child.stdout.on('data', chunk => {
-        stdout += chunk;
-        if (stdout.length > 8 * 1024 * 1024) { fail(new Error('MCP response exceeded the supported size.')); return; }
-        const lines = stdout.split(/\r?\n/);
-        stdout = lines.pop() || '';
-        for (const line of lines) {
+      const consume = (chunk: string) => {
+        // Parse each byte once, even when a large tool response arrives in
+        // thousands of pipe fragments. Keep the limit per JSON-RPC record.
+        let start = 0;
+        while (!finished && start < chunk.length) {
+          const newline = chunk.indexOf('\n', start);
+          const end = newline < 0 ? chunk.length : newline;
+          pendingChars += end - start;
+          if (pendingChars > 8 * 1024 * 1024) return fail(new Error('MCP response exceeded the supported size.'));
+          const part = chunk.slice(start, end);
+          if (newline < 0) { fragments.push(part); return; }
+          const line = fragments.length ? fragments.join('') + part : part;
+          fragments.length = 0;
+          pendingChars = 0;
+          start = newline + 1;
           let payload: JsonRpcResponse;
           try { payload = JSON.parse(line); } catch { continue; }
           if (!payload || !expected.has(String(payload.id))) continue;
@@ -377,13 +432,23 @@ async function stdioMcpRpc(
             child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
             for (const request of requests.slice(1)) child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...request })}\n`);
           }
+          if (responses.size === expected.size) finish();
         }
-        if (responses.size === expected.size) { clearTimeout(timer); resolve(); }
-      });
+      };
+      child.stdout.on('data', consume);
+      child.stdout.once('end', () => { if (pendingChars) consume('\n'); });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...requests[0] })}\n`);
     });
     return requests.map(request => responses.get(request.id)!).filter(Boolean);
-  } finally { child.stdin.end(); child.kill(); }
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null && child.signalCode === null) {
+      signalProviderProcess(child, 'SIGTERM');
+      const force = setTimeout(() => signalProviderProcess(child, 'SIGKILL'), 1000);
+      force.unref();
+      child.once('exit', () => clearTimeout(force));
+    }
+  }
 }
 
 function requireMcpServer(serverId: string, allowDisabled = false): McpServerRecord {
@@ -431,8 +496,45 @@ export async function listMcpServerTools(server: McpServerRecord, signal?: Abort
   return result;
 }
 
+type PendingToolList = { controller: AbortController; result: Promise<any>; readers: number };
+const pendingToolLists = new Map<string, PendingToolList>();
+
 export async function listConnectedMcpTools(serverId: string, options: { allowDisabled?: boolean; signal?: AbortSignal } = {}): Promise<any> {
-  return listMcpServerTools(requireMcpServer(serverId, options.allowDisabled), options.signal);
+  const { signal } = options;
+  signal?.throwIfAborted();
+  // Resolve permissions on every call. Only concurrent, identical discovery
+  // reads share a transport. No completed list, credential or tool execution
+  // is cached by server name across configuration changes.
+  const server = requireMcpServer(serverId, options.allowDisabled);
+  const key = createHash('sha256').update(JSON.stringify(server)).digest('hex');
+  let entry = pendingToolLists.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const result = listMcpServerTools(server, controller.signal).finally(() => {
+      if (pendingToolLists.get(key)?.controller === controller) pendingToolLists.delete(key);
+    });
+    entry = { controller, result, readers: 0 };
+    pendingToolLists.set(key, entry);
+  }
+  const job = entry;
+  job.readers++;
+  let onAbort: (() => void) | undefined;
+  try {
+    const result = signal ? await new Promise<any>((resolve, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('MCP discovery cancelled.'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      job.result.then(resolve, reject);
+      if (signal.aborted) onAbort();
+    }) : await job.result;
+    signal?.throwIfAborted();
+    return job.readers > 1 ? structuredClone(result) : result;
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+    if (--job.readers === 0 && pendingToolLists.get(key) === job) {
+      pendingToolLists.delete(key);
+      job.controller.abort();
+    }
+  }
 }
 
 export async function callConnectedMcpTool(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<any> {

@@ -3,6 +3,7 @@
 import { LoaderCircle, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { AnnouncementVideo } from '../../lib/app-presentation/contract';
+import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 
 export function AnnouncementVideoPlayer({ video, title, autoplay, onAspect }: {
   video: AnnouncementVideo;
@@ -32,7 +33,7 @@ export function AnnouncementVideoPlayer({ video, title, autoplay, onAspect }: {
     let resume = false;
     const start = () => {
       if (!active || !autoplay) return;
-      if (document.hidden) { resume = true; return; }
+      if (!isAppVisible()) { resume = true; return; }
       void element.play().catch(() => { if (active) setWaiting(false); });
     };
     const fail = () => {
@@ -43,7 +44,8 @@ export function AnnouncementVideoPlayer({ video, title, autoplay, onAspect }: {
       }
     };
     const visibility = () => {
-      if (document.hidden) {
+      if (!isAppVisible()) {
+        if (document.pictureInPictureElement === element) return;
         if (!element.paused && !element.ended) {
           resume = true;
           element.pause();
@@ -53,7 +55,8 @@ export function AnnouncementVideoPlayer({ video, title, autoplay, onAspect }: {
         void element.play().catch(() => {});
       }
     };
-    document.addEventListener('visibilitychange', visibility);
+    const stopVisibility = subscribeAppVisibility(visibility);
+    element.addEventListener('leavepictureinpicture', visibility);
 
     if (video.stream !== 'hls' || element.canPlayType('application/vnd.apple.mpegurl')) {
       element.src = video.url;
@@ -93,7 +96,8 @@ export function AnnouncementVideoPlayer({ video, title, autoplay, onAspect }: {
 
     return () => {
       active = false;
-      document.removeEventListener('visibilitychange', visibility);
+      stopVisibility();
+      element.removeEventListener('leavepictureinpicture', visibility);
       destroyStream?.();
       element.pause();
       element.removeAttribute('src');

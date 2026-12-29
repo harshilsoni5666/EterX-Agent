@@ -15,7 +15,7 @@ const titles = { plan: 'Plan limit reached', request: 'Requests temporarily limi
 const resetFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 function NoticeDetail({ notice }: { notice: SubscriptionLimitNotice }) {
-  return <span className="block break-words text-xs leading-relaxed text-[var(--muted-foreground)]">
+  return <span className="block break-words text-xs leading-relaxed text-[var(--settings-muted,var(--muted-foreground))]">
     {notice.accountLabel}{notice.window && ' · ' + notice.window}
     {notice.retryAt && <> · {notice.kind === 'included' ? 'Resets' : 'Try after'}{' '}
       <time dateTime={new Date(notice.retryAt).toISOString()}>{resetFormat.format(notice.retryAt)}</time></>}
@@ -67,10 +67,10 @@ export function SubscriptionLimitAlert({ visible, onManage }: { visible: boolean
   const notice = notices.find(item => !dismissed.includes(item.id));
   if (!notice) return null;
   const dismiss = () => setDismissed(previous => [...previous, notice.id].slice(-120));
-  return <aside aria-label="Subscription limit alert"
-    className="pointer-events-auto w-full shrink-0 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] p-3.5 text-[var(--foreground)] shadow-lg [-webkit-app-region:no-drag]">
+  return <aside aria-label="Subscription limit alert" data-settings-floating="true"
+    className="pointer-events-auto w-full shrink-0 rounded-xl border border-[var(--settings-border-strong,var(--border))] bg-[var(--settings-menu,var(--input-bg))] p-3.5 text-[var(--settings-text,var(--foreground))] shadow-lg [-webkit-app-region:no-drag]">
     <div className="flex items-start gap-2.5">
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-[var(--muted)]">
+      <span className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--settings-border,var(--border))] bg-[var(--settings-control,var(--muted))] text-[var(--settings-text,var(--foreground))]">
         <ProviderIconAsset provider={notice.provider} className="size-[19px]" />
       </span>
       <div className="min-w-0 flex-1 pt-0.5" role="status" aria-live="polite" aria-atomic="true">
@@ -78,12 +78,12 @@ export function SubscriptionLimitAlert({ visible, onManage }: { visible: boolean
         <NoticeDetail notice={notice} />
       </div>
       <button type="button" aria-label="Dismiss subscription limit alert" onClick={dismiss}
-        className="grid size-7 shrink-0 place-items-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--muted)] focus-visible:outline-2">
+        className="grid size-7 shrink-0 place-items-center rounded-md text-[var(--settings-muted,var(--muted-foreground))] hover:bg-[var(--settings-surface-hover,var(--muted))] hover:text-[var(--settings-text,var(--foreground))] focus-visible:outline-1">
         <X size={15} aria-hidden="true" />
       </button>
     </div>
     <button type="button" onClick={() => { dismiss(); onManage(notice.provider); }}
-      className="ml-[46px] mt-2.5 inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--muted)] focus-visible:outline-2">
+      className="ml-[46px] mt-2.5 inline-flex items-center gap-1 rounded-md border border-[var(--settings-border-strong,var(--border))] bg-[var(--settings-control,transparent)] px-2.5 py-1.5 text-xs font-medium text-[var(--settings-text,var(--foreground))] hover:bg-[var(--settings-surface-hover,var(--muted))] focus-visible:outline-1">
       Manage subscription<ChevronRight size={13} aria-hidden="true" />
     </button>
   </aside>;

@@ -17,7 +17,7 @@ import { QueuedMessageAttachments, type QueuedMessageAttachment } from '../chat/
 import { openWorkspaceReview } from '../../lib/side-workspace-store';
 import { clearReviewComments, removeReviewComment, restoreReviewComments, useReviewComments } from '../../lib/review-comments-store';
 import { clearCitations, removeCitation, restoreCitations, useCitations } from '../../lib/citations-store';
-import { Archive, BookmarkPlus, Quote } from 'lucide-react';
+import { Bookmark, BookmarkPlus, Quote } from 'lucide-react';
 import {
   addStashEntry,
   clearPromptStash,
@@ -86,6 +86,7 @@ import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility
 import { reportTelemetryInteraction } from '../../lib/telemetry/interaction-client';
 import { useManagedWorkspace } from '../../lib/use-managed-workspace';
 import { WorkspaceLocationMenu } from './workspace-location-menu';
+import { MachineChatStrip, MachinePicker } from './machine-picker';
 import { ProjectFolderPicker, projectFolderName, useProjectFolderBrowse } from './project-folder-picker';
 import { GitBranchControl } from './git-branch-control';
 import { CancelChatInstructionsMenu, ChatInstructionPicker } from './chat-instructions';
@@ -324,7 +325,7 @@ export interface ChatInputProps {
   onModelSelectionChange?: (selection: string) => void;
   fastMode?: boolean;
   onFastModeChange?: (enabled: boolean | undefined) => void;
-  onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription' | 'voice', provider?: SubscriptionProvider) => void;
+  onOpenSettingsTab?: (tab: 'api' | 'general' | 'subscription' | 'voice' | 'machines', provider?: SubscriptionProvider) => void;
   chatTitle?: string;
   chatUsage?: ReturnType<typeof summarizeChatUsage>;
   onCompact?: () => Promise<void>;
@@ -679,7 +680,7 @@ const revokeObjectPreview = (preview?: string) => {
   }
 };
 
-const inputControlButton = "eterx-control-button w-[38px] h-[38px] shrink-0 flex items-center justify-center rounded-full border border-white/[0.07] bg-[#2D2D2D] text-white shadow-none transition-[background-color,border-color,box-shadow,color] duration-120 ease-out active:bg-[#2F2F2F] active:shadow-none hover:text-white hover:bg-[#333333] hover:border-white/[0.10] hover:shadow-none focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-white/15 group relative overflow-hidden";
+const inputControlButton = "eterx-control-button w-[32px] h-[32px] shrink-0 flex items-center justify-center rounded-full border border-transparent bg-transparent text-[var(--composer-menu-muted)] shadow-none transition-[background-color,border-color,box-shadow,color] duration-120 ease-out hover:text-[var(--composer-menu-ink)] hover:bg-[var(--composer-control-surface)] active:bg-[var(--composer-control-pressed)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[var(--composer-focus)] group relative overflow-hidden";
 const inputControlSheen = "hidden";
 
 type SlashPanel = 'agents' | 'goal' | 'usage' | 'workspace' | 'cancel-instruction' | null;
@@ -2371,6 +2372,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     else if (rowBottom > list.scrollTop + list.clientHeight - padding) list.scrollTop = rowBottom - list.clientHeight + padding;
   }, [activeSlashCommand, slashMenuVisible]);
 
+  useEffect(() => {
+    if (slashMenuVisible || slashPanel || showContextUsagePanel) {
+      setStashMenuOpen(false);
+    }
+  }, [showContextUsagePanel, slashMenuVisible, slashPanel]);
+
   const stashCurrentDraft = useCallback(() => {
     if (isLiveActive || finishingDictation) return;
     const draft = {
@@ -2468,6 +2475,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // the centered empty composer. Anchor direction follows layout, not ID.
   const isNewChatHome = isEmptyHome;
   const showWorkspaceRail = !isAgentBuilder && (isNewChatHome || runLocation !== 'local' || openStatusMenu === 'project');
+  const machinePicker = workspaceVisible && showAgentSelector && !isLiveActive && onOpenSettingsTab && (
+    <MachinePicker key={projectPickerOwner} parent={activeChatId || ''} compact={!showWorkspaceRail}
+      readDraft={() => latestInputValueRef.current}
+      onInsert={text => replaceComposerDraft([latestInputValueRef.current.trimEnd(), text].filter(Boolean).join('\n\n'))}
+      onManage={() => onOpenSettingsTab('machines')} />
+  );
   const resolvedComposerPlaceholder = dictation.phase === 'listening' ? 'Listening…'
     : finishingDictation ? 'Transcribing…'
       : composerPlaceholder || (isLiveActive ? "Type..." : isThinking ? "Send a message while EterX works" : planModeActive && !chatMode ? "What would you like to plan?" : isNewChatHome ? "What should EterX work on?" : "Message EterX");
@@ -3162,6 +3175,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
          onDragStart={handleComposerDragStart}
       >
         {topBanner}
+        {workspaceVisible && activeChatId && !isLiveActive && <MachineChatStrip parent={activeChatId} />}
         {activeChatId && approvalRunActive && <ComposerToolApprovals key={activeChatId} chatId={activeChatId} />}
 
         <AnimatePresence>
@@ -3547,10 +3561,74 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           <CancelChatInstructionsMenu anchor={composerShellRef} instructions={chatInstructions} onCancel={cancelChatInstruction} onClose={closeInstructionMenu} />
         )}</AnimatePresence>
 
+        {!isLiveActive && (stashEntries.length > 0 || hasPromptText || citations.length > 0 || reviewComments.length > 0 || Boolean(stashStatus)) && (
+          <div
+            className={`eterx-stash-shoulder-dock ${slashMenuVisible || slashPanel || showContextUsagePanel ? 'is-receded' : ''}`}
+          >
+            {stashEntries.length > 0 && (
+              <button
+                key={stashPulseKey}
+                ref={stashButtonRef}
+                type="button"
+                data-prompt-stash-badge="true"
+                className={`eterx-stash-shoulder-tab ${stashPulseKey > 0 ? 'is-pulsing' : ''} ${stashMenuOpen ? 'is-open' : ''}`}
+                aria-expanded={stashMenuOpen}
+                aria-haspopup="dialog"
+                aria-label={`Stashed drafts: ${stashEntries.length}. Open stash.`}
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={() => setStashMenuOpen((value) => !value)}
+              >
+                <Bookmark className="h-[13px] w-[13px] shrink-0 opacity-75" strokeWidth={1.9} aria-hidden="true" />
+                <span>Stash</span>
+                <span key={stashPulseKey} className={`eterx-stash-shoulder-count ${stashPulseKey > 0 ? 'is-pulsing' : ''}`}>
+                  {stashEntries.length}
+                </span>
+              </button>
+            )}
+            {(hasPromptText || citations.length > 0 || reviewComments.length > 0) && (
+              <button
+                type="button"
+                className="eterx-stash-shoulder-save"
+                title="Stash draft (Ctrl+Shift+S)"
+                aria-label="Stash current draft"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={stashCurrentDraft}
+              >
+                <BookmarkPlus className="h-[12.5px] w-[12.5px] shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                <span>{stashEntries.length > 0 ? 'Save' : 'Stash'}</span>
+              </button>
+            )}
+            {stashStatus && (
+              <span
+                role="status"
+                aria-live="polite"
+                className={`eterx-stash-shoulder-status ${stashStatus.error ? 'is-error' : ''}`}
+              >
+                {stashStatus.text}
+              </span>
+            )}
+            <ComposerStashMenu
+              open={stashMenuOpen}
+              entries={stashEntries}
+              hasCurrentDraft={hasPromptText || citations.length > 0 || reviewComments.length > 0}
+              anchorRef={stashButtonRef}
+              onRestore={restoreStashItem}
+              onDelete={(entryId) => {
+                if (!removeStashEntry(entryId)) showStashStatus('Could not delete draft.', true);
+              }}
+              onClearAll={() => {
+                if (!clearPromptStash()) showStashStatus('Could not clear stash.', true);
+                else setStashMenuOpen(false);
+              }}
+              onClose={() => setStashMenuOpen(false)}
+            />
+          </div>
+        )}
+
         <motion.div
           animate={liveAnimateState}
           transition={liveTransition}
-          className={`eterx-composer-surface eterx-composer-main relative flex w-full flex-col overflow-visible bg-[#2D2D2D] backdrop-blur-[28px] shadow-none transition-all duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] ${surfaceRadiusClass} ${surfacePaddingClass} ${surfaceBorderClass} ${isNewChatHome ? 'eterx-new-chat-composer-surface' : ''}`}
+          className={`eterx-composer-surface eterx-composer-main relative z-[1] flex w-full flex-col overflow-visible backdrop-blur-[28px] shadow-none transition-all duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] ${surfaceRadiusClass} ${surfacePaddingClass} ${surfaceBorderClass} ${isNewChatHome ? 'eterx-new-chat-composer-surface' : ''}`}
           style={!isCompressed ? { width: '100%', alignSelf: 'center' } : undefined}
           data-live={isLiveActive ? 'true' : undefined}
           data-entering-conversation={enteringConversation && !isEmptyHome && !isLiveActive ? 'true' : undefined}
@@ -3820,10 +3898,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                               event.preventDefault();
                               dispatchChatPreview(event.currentTarget, 'eterx-preview-document', { filePath: item.path });
                             }}
-                            className={`relative flex items-center bg-[#1E1E1E]/92 border border-white/[0.08] rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[200px] shadow-none select-none h-[42px] shrink-0 ${ isPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
+                            className={`relative flex items-center bg-[var(--muted)] text-[var(--foreground)] border border-[var(--border)] rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[200px] shadow-none select-none h-[42px] shrink-0 ${ isPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
                           >
                             {/* Left Icon Square Box */}
-                            <div className="w-[30px] h-[30px] rounded-[8px] bg-black/40 border border-white/[0.05] flex items-center justify-center shrink-0">
+                            <div className="w-[30px] h-[30px] rounded-[8px] bg-[var(--background)]/60 border border-[var(--border)] flex items-center justify-center shrink-0">
                               <img
                                 src={iconSrc}
                                 alt=""
@@ -3833,10 +3911,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                             {/* Title and Subtitle */}
                             <div className="flex flex-col ml-2 overflow-hidden justify-center min-w-0">
-                              <span className="text-[11.5px] font-semibold text-white/90 truncate leading-snug">
+                              <span className="text-[11.5px] font-semibold text-[var(--foreground)] truncate leading-snug">
                                 {item.name}
                               </span>
-                              <span className="text-[9px] font-bold text-neutral-400 tracking-wider leading-none mt-0.5">
+                              <span className="text-[9px] font-bold text-[var(--muted-foreground)] tracking-wider leading-none mt-0.5">
                                 {displayType}
                               </span>
                             </div>
@@ -3847,7 +3925,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 e.stopPropagation();
                                 setPinnedItems(pinnedItems.filter(i => i.id !== item.id));
                               }}
-                              className="absolute top-1.5 right-1.5 w-[16px] h-[16px] flex items-center justify-center rounded-full bg-white text-black transition-colors hover:bg-neutral-200 shrink-0"
+                              className="absolute top-1.5 right-1.5 w-[16px] h-[16px] flex items-center justify-center rounded-full bg-[var(--foreground)] text-[var(--background)] transition-opacity hover:opacity-85 shrink-0"
                             >
                               <X className="w-2.5 h-2.5" strokeWidth={3.5} />
                             </button>
@@ -3951,7 +4029,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                             className={`relative flex items-center bg-[var(--muted)] text-[var(--foreground)] border ${ isErrored ? 'border-[#E2765A]/45' : 'border-[var(--border)]' } rounded-[12px] pl-1.5 pr-8 py-1.5 min-w-[125px] max-w-[260px] shadow-none select-none h-[42px] shrink-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-current ${ isDocPreviewable ? 'cursor-pointer' : 'cursor-default' }`}
                           >
                             {/* Left Icon Square Box */}
-                            <div className="w-[30px] h-[30px] rounded-[8px] bg-black/40 border border-white/[0.05] flex items-center justify-center shrink-0 overflow-hidden relative">
+                            <div className="w-[30px] h-[30px] rounded-[8px] bg-[var(--background)]/60 border border-[var(--border)] flex items-center justify-center shrink-0 overflow-hidden relative">
                               <img
                                 src={iconSrc}
                                 alt=""
@@ -3971,10 +4049,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
 
                             {/* Title and Subtitle */}
                             <div className="flex flex-col ml-2 overflow-hidden justify-center min-w-0">
-                              <span className="text-[11.5px] font-semibold text-white/90 truncate leading-snug">
+                              <span className="text-[11.5px] font-semibold text-[var(--foreground)] truncate leading-snug">
                                 {att.mimeType === PASTED_TEXT_MIME ? 'Pasted text' : displayName}
                               </span>
-                              <span className={`text-[9px] font-bold tracking-wider leading-none mt-0.5 ${ isErrored ? 'text-[#F0B6A7]' : 'text-neutral-400' }`}>
+                              <span className={`text-[9px] font-bold tracking-wider leading-none mt-0.5 ${ isErrored ? 'text-[#F0B6A7]' : 'text-[var(--muted-foreground)]' }`}>
                                 {isErrored ? 'Failed' : isPreparing ? <Shimmer>Preparing</Shimmer> : att.mimeType === PASTED_TEXT_MIME ? `${formatAttachmentSize(att.size || att.file?.size || 0)} · Read on demand` : extension}
                               </span>
                             </div>
@@ -3985,7 +4063,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 e.stopPropagation();
                                 removeAttachment(i);
                               }}
-                              className="absolute top-1.5 right-1.5 w-[16px] h-[16px] flex items-center justify-center rounded-full bg-white text-black transition-colors hover:bg-neutral-200 shrink-0"
+                              className="absolute top-1.5 right-1.5 w-[16px] h-[16px] flex items-center justify-center rounded-full bg-[var(--foreground)] text-[var(--background)] transition-opacity hover:opacity-85 shrink-0"
                             >
                               <X className="w-2.5 h-2.5" strokeWidth={3.5} />
                             </button>
@@ -3995,12 +4073,12 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     </ComposerScrollArea>
                     </ComposerFade>
                   )}</AnimatePresence>
-                  {!isLiveActive && (reviewComments.length > 0 || citations.length > 0 || hasPromptText || stashEntries.length > 0 || Boolean(stashStatus)) && (
+                  {!isLiveActive && (reviewComments.length > 0 || citations.length > 0) && (
                     <div className="eterx-composer-context-bar relative">
-                    {(reviewComments.length > 0 || citations.length > 0) && (
                     <div className="eterx-composer-review-chips eterx-scrollbar" role="list" aria-label="Queued context">
                       {citations.map(citation => {
                         const preview = citation.text.replace(/\s+/g, ' ').trim();
+                        const showSourceLabel = citation.sourceLabel && citation.sourceLabel !== 'Reply';
                         return (
                           <div key={citation.id} role="listitem" className="eterx-composer-quote-chip" title={citation.text}>
                             <button
@@ -4013,15 +4091,19 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                 }));
                               }}
                             >
-                              <Quote size={11} strokeWidth={2.2} className="shrink-0 opacity-75" aria-hidden="true" />
+                              <Quote size={11} strokeWidth={2.1} className="eterx-composer-quote-chip-icon shrink-0" aria-hidden="true" />
+                              {showSourceLabel && (
+                                <span className="eterx-composer-quote-chip-source">{citation.sourceLabel}</span>
+                              )}
                               <span className="eterx-composer-review-chip-preview">{preview}</span>
                             </button>
                             <button
                               type="button"
+                              className="eterx-composer-quote-chip-remove"
                               aria-label="Remove quoted passage"
                               onClick={() => removeCitation(projectPickerOwner, citation.id)}
                             >
-                              <X size={11} strokeWidth={2.5} />
+                              <X size={11} strokeWidth={2.3} />
                             </button>
                           </div>
                         );
@@ -4062,60 +4144,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         </button>
                       )}
                     </div>
-                    )}
-                    <div className="eterx-stash-controls">
-                      {stashStatus && (
-                        <span
-                          role="status"
-                          aria-live="polite"
-                          className={`eterx-stash-status ${stashStatus.error ? 'is-error' : ''}`}
-                        >
-                          {stashStatus.text}
-                        </span>
-                      )}
-                      {(hasPromptText || citations.length > 0 || reviewComments.length > 0) && (
-                        <button
-                          type="button"
-                          className="eterx-stash-action"
-                          title="Stash draft (Ctrl+Shift+S)"
-                          aria-label="Stash current draft"
-                          onClick={stashCurrentDraft}
-                        >
-                          <BookmarkPlus className="h-3 w-3" aria-hidden="true" />
-                          <span>Stash</span>
-                        </button>
-                      )}
-                      {stashEntries.length > 0 && (
-                        <button
-                          key={stashPulseKey}
-                          ref={stashButtonRef}
-                          type="button"
-                          className={`eterx-stash-badge ${stashPulseKey > 0 ? 'is-pulsing' : ''}`}
-                          aria-expanded={stashMenuOpen}
-                          aria-haspopup="dialog"
-                          aria-label={`Stashed drafts (${stashEntries.length})`}
-                          onClick={() => setStashMenuOpen((value) => !value)}
-                        >
-                          <Archive className="h-3 w-3" aria-hidden="true" />
-                          <span>{stashEntries.length}</span>
-                        </button>
-                      )}
-                    </div>
-                    <ComposerStashMenu
-                      open={stashMenuOpen}
-                      entries={stashEntries}
-                      hasCurrentDraft={hasPromptText || citations.length > 0 || reviewComments.length > 0}
-                      anchorRef={stashButtonRef}
-                      onRestore={restoreStashItem}
-                      onDelete={(entryId) => {
-                        if (!removeStashEntry(entryId)) showStashStatus('Could not delete draft.', true);
-                      }}
-                      onClearAll={() => {
-                        if (!clearPromptStash()) showStashStatus('Could not clear stash.', true);
-                        else setStashMenuOpen(false);
-                      }}
-                      onClose={() => setStashMenuOpen(false)}
-                    />
                     </div>
                   )}
                   <ComposerTextarea
@@ -4142,7 +4170,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={resolvedComposerPlaceholder}
                     aria-controls={slashMenuVisible ? slashMenuId : undefined}
                     aria-activedescendant={slashMenuVisible && activeSlashCommand ? `${slashMenuId}-${activeSlashCommand.id}` : undefined}
-                    className="eterx-composer-textarea eterx-composer-editor eterx-composer-scroll-fade w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.5px] font-normal text-[#F0F0F0] placeholder:text-[#8B8984] focus:border-0 focus:outline-hidden focus:ring-0 min-h-[32px] resize-none leading-[1.45] selection:bg-white/15 transition-colors duration-200 relative z-0 py-1"
+                    className="eterx-composer-textarea eterx-composer-editor eterx-composer-scroll-fade w-full appearance-none border-0 bg-transparent shadow-none outline-hidden ring-0 text-[14.25px] font-normal focus:border-0 focus:outline-hidden focus:ring-0 min-h-[30px] resize-none leading-[1.5] selection:bg-white/15 transition-colors duration-200 relative z-0 py-0.5"
                   />
                 </div>
               )}
@@ -4160,9 +4188,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   className={`${inputControlButton} eterx-composer-attach-button`}
                 >
                   <div className={inputControlSheen} />
-                  <PremiumPlus className="eterx-composer-control-icon w-[20px] h-[20px] text-white" strokeWidth={1.85} />
+                  <PremiumPlus className="eterx-composer-control-icon w-[17px] h-[17px]" strokeWidth={1.8} />
                 </button>
               </Tooltip>
+              {!showWorkspaceRail && machinePicker}
               <div className="relative eterx-pin-control hidden">
                 <Tooltip text="Pin folder or files" side="top" disabled={showPinMenu}>
                   <button
@@ -4302,20 +4331,20 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={`Agent: ${activeAgentDisplay.label}`}
                     title={executionContextLocked ? `${activeAgentDisplay.label} is the active worker for this tab` : isThinking ? 'Changes apply to the next turn; the active run keeps its agent.' : activeAgentDisplay.description}
                     data-open={showAgentMenu ? 'true' : undefined}
-                    className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2.5 pr-1' : 'max-w-[232px] pl-3.5 pr-1' } flex h-[38px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-[#2D2D2D] text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' }`}
+                    className={`eterx-agent-button ${ isCompressed ? 'max-w-[160px] pl-2 pr-1.5' : 'max-w-[232px] pl-2.5 pr-2' } flex h-[32px] w-full min-w-0 items-center justify-between gap-1.5 rounded-full border border-transparent bg-transparent transition-colors duration-150 group ${ executionContextLocked ? 'cursor-default' : 'cursor-pointer' }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
                         <Brain
                           className="eterx-agent-ui-icon eterx-selector-icon h-4 w-4 shrink-0"
-                          strokeWidth={1.85}
+                          strokeWidth={1.75}
                           aria-hidden="true"
                         />
-                        <span className="eterx-selector-label min-w-0 truncate text-[14px] font-semibold tracking-normal transition-colors text-[#F4F4F4]">
+                        <span className="eterx-selector-label min-w-0 truncate text-[12.75px] font-medium tracking-[-0.005em] transition-colors">
                           {activeAgentDisplay.label}
                         </span>
                     </span>
-                    <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">
-                      <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 shrink-0 transition-transform duration-150 text-[#F0F0F0] group-hover:text-white ${ showAgentMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
+                    <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center transition-colors duration-100 ease-out">
+                      <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 shrink-0 transition-transform duration-150 ${ showAgentMenu ? 'rotate-180' : '' }`} strokeWidth={1.9} />
                     </span>
                   </button>
 
@@ -4352,7 +4381,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           setShowAgentMenu(false);
                         }}
                         aria-pressed={chatMode}
-                        className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 rounded-md text-left transition-all duration-150 ${ chatMode
+                        className={`flex w-full items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-left transition-all duration-150 ${ chatMode
                           ? 'bg-white/[0.08] text-white font-medium shadow-none'
                           : 'text-[#E8E6E3] hover:bg-white/[0.05] active:bg-white/[0.12]'
                           }`}
@@ -4373,7 +4402,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           setShowAgentMenu(false);
                         }}
                         aria-pressed={!chatMode && !selectedAgent}
-                        className={`eterx-agent-option flex w-full items-center gap-2.5 px-2.5 py-1.5 rounded-[11px] text-left transition-all duration-150 ${ !chatMode && !selectedAgent
+                        className={`eterx-agent-option flex w-full items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-left transition-all duration-150 ${ !chatMode && !selectedAgent
                           ? 'bg-white/[0.08] text-white font-medium shadow-none'
                           : 'text-[#E8E6E3] hover:bg-white/[0.055] active:bg-white/[0.12]'
                           }`}
@@ -4389,14 +4418,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           data-selected={selected}
                           data-agent-tools-open={agentToolsMenu?.agent === mode.id ? 'true' : undefined}
                           onContextMenu={event => openAgentToolsMenu(event, mode.id)}
-                          className={`eterx-coding-menu-row eterx-agent-option flex items-center rounded-[11px] ${selected ? 'bg-white/[0.08]' : ''}`}
+                          className={`eterx-coding-menu-row eterx-agent-option flex items-center rounded-[10px] ${selected ? 'bg-white/[0.08]' : ''}`}
                         >
                           <button type="button" data-agent-tools-trigger={mode.id} onClick={() => {
                             setAgentToolsMenu(null);
                             onAgentChange?.(mode.id, mode.label, false);
                             setShowAgentMenu(false);
                           }} aria-pressed={selected}
-                            className="flex min-w-0 flex-1 items-center gap-2 rounded-[11px] px-2.5 py-1.5 text-left hover:bg-white/[0.055] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]">
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left hover:bg-white/[0.055] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]">
                             <span className="flex-1 text-[12px] font-normal">{mode.label}</span>
                             {selected && <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2.05} aria-hidden="true" />}
                           </button>
@@ -4421,7 +4450,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         }}
                         aria-pressed={proxyEnabled}
                         title={proxyEnabled ? 'Turn Autonomous off and hide Proxy' : 'Turn Autonomous on and show Proxy'}
-                        className={`eterx-agent-option eterx-autonomous-agent-option group flex w-full items-center gap-2.5 rounded-[11px] px-2.5 py-1.5 text-left transition-all duration-150 ${ proxyEnabled
+                        className={`eterx-agent-option eterx-autonomous-agent-option group flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left transition-all duration-150 ${ proxyEnabled
                           ? 'bg-white/[0.08] text-white font-medium shadow-none'
                           : 'text-[#E8E6E3] hover:bg-white/[0.055] active:bg-white/[0.12]'
                           }`}
@@ -4459,7 +4488,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                                   setShowAgentMenu(false);
                                 }}
                                 aria-pressed={selectedAgent === agent.agentId}
-                                className={`flex min-h-[32px] w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left transition-all duration-150 ${ selectedAgent === agent.agentId
+                                className={`flex min-h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-left transition-all duration-150 ${ selectedAgent === agent.agentId
                                   ? 'bg-white/[0.08] text-white font-medium shadow-none'
                                   : 'text-[#E8E6E3] hover:bg-white/[0.05] active:bg-white/[0.12]'
                                   }`}
@@ -4486,10 +4515,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                           setShowAgentMenu(false);
                           onOpenAgents?.();
                         }}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[#8C8A88] hover:text-[#E8E6E3] hover:bg-white/[0.05] active:bg-white/[0.12] transition-all duration-150"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] text-[var(--composer-menu-muted)] hover:text-[var(--composer-menu-ink)] hover:bg-white/[0.05] active:bg-white/[0.12] transition-all duration-150"
                       >
                         <span className="text-[11.5px] font-normal">Go to agent room</span>
-                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-[#8C8A88]" strokeWidth={1.8} />
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
                       </button>
                       </>}
                       </div>
@@ -4524,7 +4553,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   aria-haspopup="dialog"
                   aria-controls={showModelMenu ? modelPickerDialogId : undefined}
                   aria-label={isModelLocked ? 'Model selection is locked while the agent is running' : selectedModel ? `Selected model: ${modelDisplayLabel}` : modelDisplayLabel}
-                  className="eterx-model-button inline-flex h-[34px] w-fit max-w-full min-w-0 items-center justify-start gap-1 rounded-full border border-transparent bg-[#2D2D2D] px-2 text-[#F4F4F4] transition-colors duration-150 hover:bg-[#333333] hover:text-white hover:border-transparent active:bg-[#333333] group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
+                  className="eterx-model-button inline-flex h-[32px] w-fit max-w-full min-w-0 items-center justify-start gap-1.5 rounded-full border border-transparent bg-transparent px-2 transition-colors duration-150 group cursor-pointer disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   <span ref={modelButtonContentRef} className="eterx-model-button-content flex min-w-0 items-center gap-1.5"
                     onWheel={event => {
@@ -4537,14 +4566,14 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       {selectedModel && (
                         <ModelProviderIconAsset
                           provider={selectedModel.provider}
-                          className="eterx-model-provider-icon size-4 shrink-0"
+                          className="eterx-model-provider-icon size-3.5 shrink-0"
                         />
                       )}
-                      <span className="eterx-selector-label min-w-0 truncate text-[14px] font-semibold tracking-normal transition-colors">
+                      <span className="eterx-selector-label min-w-0 truncate text-[12.75px] font-medium tracking-[-0.005em] transition-colors">
                         {modelDisplayLabel}
                       </span>
                       {selectedThinkingLevel?.label && (
-                        <span className="eterx-model-thinking-closed-label shrink-0 truncate text-[13px] font-medium leading-4">
+                        <span className="eterx-model-thinking-closed-label shrink-0 truncate text-[12px] font-normal leading-4">
                           {selectedThinkingLevel.label}
                         </span>
                       )}
@@ -4555,8 +4584,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                         </Zap>
                       )}
                   </span>
-                  <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center text-[#BDB8B0] transition-colors duration-100 ease-out">
-                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 text-[#F0F0F0] transition-transform duration-[120ms] group-hover:text-white motion-reduce:transition-none ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={2.1} />
+                  <span className="eterx-selector-chevron-wrapper flex h-4 w-4 shrink-0 items-center justify-center transition-colors duration-100 ease-out">
+                    <ChevronDown className={`eterx-selector-chevron h-3.5 w-3.5 transition-transform duration-[120ms] motion-reduce:transition-none ${ showModelMenu ? 'rotate-180' : '' }`} strokeWidth={1.9} />
                   </span>
                 </button>
 
@@ -4606,34 +4635,34 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     aria-label={composerActionLabel}
                     aria-busy={isStopping || waitForDictation || composerAction === 'network-paused'}
                     data-active={composerAction === 'live' && hasAnyLiveSession ? 'true' : undefined}
-                    className={`eterx-control-button w-[38px] h-[38px] shrink-0 flex items-center justify-center rounded-full bg-[#292929] text-white shadow-none group relative overflow-hidden ${
+                    className={`eterx-control-button w-[32px] h-[32px] shrink-0 flex items-center justify-center rounded-full shadow-none group relative overflow-hidden ${
                       composerAction === 'stop'
-                        ? `eterx-composer-stop-button eterx-composer-action-stop transition-none ${isStopping ? 'cursor-wait' : 'cursor-pointer active:scale-[0.96]'}`
+                        ? `eterx-composer-stop-button eterx-composer-action-stop transition-none ${isStopping ? 'cursor-wait' : 'cursor-pointer active:scale-[0.95]'}`
                         : composerAction === 'send'
-                          ? `eterx-composer-send-button eterx-composer-action-send transition-none active:scale-[0.96] ${hasErroredAttachments ? 'opacity-60 cursor-not-allowed' : ''}`
+                          ? `eterx-composer-send-button eterx-composer-action-send transition-none active:scale-[0.95] ${hasErroredAttachments ? 'opacity-60 cursor-not-allowed' : ''}`
                           : composerAction === 'live'
-                            ? `eterx-composer-live-button border border-transparent transition-all duration-150 active:bg-[#222222] cursor-pointer hover:bg-[#373737] hover:border-transparent hover:text-white ${hasAnyLiveSession ? '!bg-[#252525] !text-[#10B981] !border-emerald-500/50' : ''}`
-                            : 'eterx-composer-status-button border border-transparent transition-all duration-150 hover:bg-[#333333] hover:border-transparent active:bg-[#333333]'
+                            ? `eterx-composer-live-button border border-transparent transition-all duration-150 cursor-pointer ${hasAnyLiveSession ? '!bg-[#252525] !text-[#10B981] !border-emerald-500/50' : ''}`
+                            : 'eterx-composer-status-button border border-transparent transition-all duration-150'
                     }`}
                   >
                     <div className={composerAction === 'live' ? inputControlSheen : 'absolute inset-0 bg-gradient-to-t from-black/0 to-black/5'} />
                     {composerAction === 'stop' ? (
                       isStopping ? (
-                        <span className="eterx-composer-stop-pending h-[12px] w-[12px] animate-spin rounded-full border-[1.75px] border-white/30 border-t-white" aria-hidden="true" />
+                        <span className="eterx-composer-stop-pending h-[11px] w-[11px] animate-spin rounded-full border-[1.75px] border-white/30 border-t-white" aria-hidden="true" />
                       ) : (
-                        <span className="eterx-composer-stop-icon block h-[12px] w-[12px] rounded-[2.5px] bg-current" aria-hidden="true" />
+                        <span className="eterx-composer-stop-icon block h-[10.5px] w-[10.5px] rounded-[2.5px] bg-current" aria-hidden="true" />
                       )
                     ) : composerAction === 'network-paused' ? (
                       <motion.div
-                        className="eterx-composer-spinner w-[18px] h-[18px] rounded-full border-[2px] border-white/20 border-t-white"
+                        className="eterx-composer-spinner w-[16px] h-[16px] rounded-full border-[2px] border-white/20 border-t-white"
                         animate={{ rotate: 360 }}
                         transition={{ duration: 0.82, repeat: Infinity, ease: 'linear' }}
                         aria-hidden="true"
                       />
                     ) : composerAction === 'live' ? (
-                      <PremiumAudioLines className={`eterx-composer-control-icon eterx-composer-live-icon relative z-[1] w-[20px] h-[20px] transition-all duration-200 ease-out group-hover:scale-[1.04] ${hasAnyLiveSession ? '!text-[#10B981] scale-[1.05]' : '!text-white'}`} strokeWidth={1.85} />
+                      <PremiumAudioLines className={`eterx-composer-control-icon eterx-composer-live-icon relative z-[1] w-[17px] h-[17px] transition-all duration-200 ease-out group-hover:scale-[1.04] ${hasAnyLiveSession ? '!text-[#10B981] scale-[1.05]' : ''}`} strokeWidth={1.8} />
                     ) : (
-                      <PremiumSend className="eterx-composer-control-icon h-[20px] w-[20px]" />
+                      <PremiumSend className="eterx-composer-control-icon h-[17px] w-[17px]" />
                     )}
                   </button>
                 </Tooltip>
@@ -4649,6 +4678,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             aria-label="Workspace status"
           >
             <div className="eterx-new-chat-status-scroll" aria-hidden={false}>
+              {machinePicker}
               <div className="eterx-new-chat-status-anchor">
                 <button
                   type="button"

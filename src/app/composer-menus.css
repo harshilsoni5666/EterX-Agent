@@ -1113,11 +1113,11 @@
 /* Composer rail: shared geometry prevents selector pills, tooltip wrappers,
    voice controls and the context meter from drifting onto different baselines. */
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
-  min-height: 90px !important;
+  min-height: 104px !important;
   height: auto !important;
   max-height: none !important;
-  padding-top: 8px !important;
-  padding-bottom: 6px !important;
+  padding-top: 13px !important;
+  padding-bottom: 10px !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-composer-input-row {
@@ -1128,12 +1128,12 @@
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls {
-  --composer-hit-size: 34px;
+  --composer-hit-size: 32px;
   height: var(--composer-hit-size) !important;
   min-height: var(--composer-hit-size) !important;
   max-height: var(--composer-hit-size) !important;
   flex: 0 0 var(--composer-hit-size) !important;
-  margin-top: 6px !important;
+  margin-top: 10px !important;
 }
 
 /* Same hit targets in both palettes, including dictation and live speech.
@@ -1153,33 +1153,33 @@
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-composer-control-icon {
-  width: 18px !important;
-  height: 18px !important;
+  width: 17px !important;
+  height: 17px !important;
 }
 
-/* Restore the original narrow microphone target equally in both themes. */
+/* Keep the idle microphone target uniform with every other circular rail button. */
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-dictation-button {
-  width: 28px !important;
-  min-width: 28px !important;
-  max-width: 28px !important;
-  flex: 0 0 28px !important;
-  height: 30px !important;
-  min-height: 30px !important;
-  max-height: 30px !important;
+  width: var(--composer-hit-size) !important;
+  min-width: var(--composer-hit-size) !important;
+  max-width: var(--composer-hit-size) !important;
+  flex: 0 0 var(--composer-hit-size) !important;
+  height: var(--composer-hit-size) !important;
+  min-height: var(--composer-hit-size) !important;
+  max-height: var(--composer-hit-size) !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-composer-live-icon, .eterx-composer-send-button .eterx-composer-control-icon) {
-  width: 20px !important;
-  height: 20px !important;
+  width: 17px !important;
+  height: 17px !important;
 }
 
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls {
-  --composer-hit-size: 34px;
+  --composer-hit-size: 32px;
   height: var(--composer-hit-size) !important;
   min-height: var(--composer-hit-size) !important;
   max-height: var(--composer-hit-size) !important;
   align-items: center !important;
-  column-gap: 6px !important;
+  column-gap: 4px !important;
 }
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls :is(.eterx-control-button, .eterx-agent-button, .eterx-model-button, .eterx-context-usage-trigger) {
   height: var(--composer-hit-size) !important;
@@ -1283,10 +1283,10 @@
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger::before {
   content: '';
   position: absolute;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   left: 50%;
-  top: calc(50% + 1px);
+  top: 50%;
   transform: translate(-50%, -50%);
   border-radius: 50%;
   background: transparent;
@@ -1301,11 +1301,9 @@
   background: var(--eterx-subtle-hover-bg);
 }
 :root .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger > svg {
-  /* Scale the indicator inside its existing rail slot. The trigger remains
-     the same height, so the adjacent model label never moves vertically. */
-  width: 20px !important;
-  height: 20px !important;
-  translate: 0 2px;
+  width: 16px !important;
+  height: 16px !important;
+  translate: 0 0;
 }
 
 /* Upcoming run locations remain visible without offering an action. */

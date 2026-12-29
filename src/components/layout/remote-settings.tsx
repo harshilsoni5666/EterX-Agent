@@ -10,14 +10,17 @@ import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility
 type Zone = { id: string; name: string };
 type State = {
   interfaces: { name: string; address: string }[];
-  devices: { id: string; name: string; pairedAt: number; lastSeen: number }[];
+  devices: { id: string; name: string; pairedAt: number; lastSeen: number; kind?: 'machine' }[];
   configured: boolean; online: boolean; disabling: boolean; stage: string; error: string;
   method?: string; url?: string; zones?: Zone[];
   account?: { email: string; name?: string } | null;
-  pairing?: { uri: string; expires: number } | null;
+  pairing?: { uri: string; expires: number; kind?: 'machine' } | null;
 };
 type Bridge = {
   remoteAccess?: (input: Record<string, string>) => Promise<State>;
+  getBackgroundSettings?: () => Promise<{ keepRuntime: boolean }>;
+  onBackgroundSettingsChange?: (listener: (value: { keepRuntime: boolean }) => void) => () => void;
+  setBackgroundMode?: (mode: 'runtime', enabled: boolean) => Promise<{ ok: boolean; error?: string; policy: { keepRuntime: boolean } }>;
   openExternal: (url: string) => void;
 };
 const desktop = () => (window as unknown as { electronAPI?: Bridge }).electronAPI;
@@ -55,7 +58,7 @@ function RemoteSelect({ label, value, options, disabled, placeholder, align = 's
         <Select.Icon asChild><ChevronDown size={15} className={styles.chevron} aria-hidden="true" /></Select.Icon>
       </Select.Trigger>
       <Select.Portal>
-        <Select.Content position="popper" align={align} sideOffset={6} collisionPadding={12} className={styles.menu}>
+        <Select.Content position="popper" align={align} sideOffset={6} collisionPadding={12} data-settings-select-menu="true" className={styles.menu}>
           <Select.ScrollUpButton className={styles.scrollButton}>
             <ChevronUp size={14} aria-hidden="true" />
           </Select.ScrollUpButton>
@@ -138,6 +141,8 @@ function PairPhone({ pairing, onAction }: {
 
 export function RemoteSettings() {
   const [state, setState] = useState<State>();
+  const [keepRunning, setKeepRunning] = useState<boolean>();
+  const [savingBackground, setSavingBackground] = useState(false);
   const [method, setMethod] = useState('eterx-connect');
   const [address, setAddress] = useState('');
   const [token, setToken] = useState('');
@@ -149,6 +154,32 @@ export function RemoteSettings() {
   const [confirm, setConfirm] = useState('');
   const pending = useRef(0);
   const hostnameInputId = useId();
+  useEffect(() => {
+    const bridge = desktop();
+    if (!bridge?.getBackgroundSettings || !bridge.setBackgroundMode) return;
+    let active = true;
+    let updated = false;
+    const off = bridge.onBackgroundSettingsChange?.(policy => {
+      updated = true;
+      if (active) setKeepRunning(policy.keepRuntime);
+    });
+    void bridge.getBackgroundSettings().then(policy => {
+      if (active && !updated) setKeepRunning(policy.keepRuntime);
+    }).catch(() => {});
+    return () => { active = false; off?.(); };
+  }, []);
+  async function keepRemoteAvailable() {
+    const save = desktop()?.setBackgroundMode;
+    if (!save || savingBackground) return;
+    setSavingBackground(true);
+    setFailure('');
+    try {
+      const result = await save('runtime', true);
+      setKeepRunning(result.policy.keepRuntime);
+      if (!result.ok) setFailure(result.error || 'Could not update background settings.');
+    } catch (error) { setFailure(explain(error)); }
+    finally { setSavingBackground(false); }
+  }
   useEffect(() => {
     let active = true;
     let loading = false;
@@ -207,7 +238,7 @@ export function RemoteSettings() {
       <h2>Remote access</h2>
       {state && <span className={state.online ? styles.online : ''}>{state.online ? '● Online' : state.configured ? 'Offline' : 'Off'}</span>}
     </div>
-    <p>Use your phone to follow chats, send instructions, review changes and approve actions on this computer.</p>
+    <p>Use your phone to follow chats, or pair another desktop in Machines to run tasks on this computer.</p>
     {(!state?.configured || locked) && <ol className={styles.steps}>
       {['Connection', 'Set up', 'Pair phone'].map((label, index) => <li key={label} aria-current={phase === index ? 'step' : undefined}>
         <span>{index < phase ? <Check size={12}/> : index + 1}</span>{label}
@@ -265,6 +296,18 @@ export function RemoteSettings() {
       </div>
     </fieldset>}
     {state?.configured && !locked && <>
+      {keepRunning !== undefined && <div className={styles.item}>
+        <Smartphone size={18}/>
+        <span>
+          <strong>{keepRunning ? 'Available in the background' : 'Closing the last window disconnects paired devices'}</strong>
+          <small>{keepRunning
+            ? 'Active chats and live streams stay available to paired devices, even if you connect after closing the window. Quit EterX to disconnect.'
+            : 'Keep EterX running after closing to continue remote chats. This uses the app’s Background companion setting.'}</small>
+        </span>
+        {!keepRunning && <button disabled={savingBackground} onClick={() => void keepRemoteAvailable()}>
+          {savingBackground ? 'Saving…' : 'Keep running'}
+        </button>}
+      </div>}
       <div className={styles.group}>
         <div className={styles.item}>
           {state.method === 'lan' ? <Network size={18}/> : state.method === 'eterx-connect' ? <ShieldCheck size={18}/> : <Cloud size={18}/>}
@@ -293,17 +336,18 @@ export function RemoteSettings() {
           <button onClick={() => void act('retry', { token })}>{state.disabling ? 'Retry cleanup' : 'Reconnect'}</button>
         </div>
       </div>}
-      {state.pairing && <PairPhone key={state.pairing.expires} pairing={state.pairing} onAction={action => void act(action)}/>}
-      <h3>Paired phones</h3>
-      {!state.devices.length && <p>{state.method === 'eterx-connect' ? 'Sign in with EterX-Connect on your phone to connect automatically, or tap Pair phone for QR.' : 'No phones paired yet.'}</p>}
+      {state.pairing?.kind === 'machine' ? <p>A machine link is active. Open Machines to copy or cancel it.</p>
+        : state.pairing && <PairPhone key={state.pairing.expires} pairing={state.pairing} onAction={action => void act(action)}/>}
+      <h3>Paired devices</h3>
+      {!state.devices.length && <p>{state.method === 'eterx-connect' ? 'Sign in with EterX-Connect on your phone to connect automatically, or tap Pair phone for QR.' : 'No devices paired yet.'}</p>}
       <div className={styles.group}>{state.devices.map(d => <div key={d.id} className={styles.item}>
-        <Smartphone size={18}/><span><strong>{d.name}</strong><small>Last connected {new Date(d.lastSeen).toLocaleString()}</small></span>
+        {d.kind === 'machine' ? <Network size={18}/> : <Smartphone size={18}/>}<span><strong>{d.name}</strong><small>Last connected {new Date(d.lastSeen).toLocaleString()}</small></span>
         {confirm === d.id && <button onClick={() => setConfirm('')}>Cancel</button>}
         <button className={styles.danger} onClick={() => confirm === d.id ? void act('revoke', { id: d.id }) : setConfirm(d.id)}>
           {confirm === d.id ? 'Confirm revoke' : 'Revoke'}</button>
       </div>)}</div>
       {!state.disabling && <div className={styles.stack}>
-        {confirm === 'disable' && <p>All phones will disconnect and need to pair again.{(state.method === 'cloudflare' || state.method === 'eterx-connect') && ' EterX will delete its tunnel and DNS record.'}</p>}
+        {confirm === 'disable' && <p>All devices will disconnect and need to pair again.{(state.method === 'cloudflare' || state.method === 'eterx-connect') && ' EterX will delete its tunnel and DNS record.'}</p>}
         <div className={styles.row}>
           <button className={styles.danger} onClick={() => confirm === 'disable' ? void act('disable') : setConfirm('disable')}>
             {confirm === 'disable' ? 'Confirm disable' : 'Disable remote access'}</button>

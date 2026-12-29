@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { listConnectedMcpTools } from '../../../../lib/connectors/runtime';
 import {
+  ConnectorProfileChangedError,
   listMcpServerRecords,
   getMcpServerRecord,
   redactConnector,
@@ -49,16 +50,20 @@ export async function POST(request: NextRequest) {
     };
     const saved = saveMcpServerRecord(record);
     if (body.enabled === false || body.verify === false) return NextResponse.json({ ok: true, server: redactConnector(saved), servers: publicServers() });
-    let tools: unknown = undefined;
-    if (body.verify !== false) {
-      try { tools = await listConnectedMcpTools(saved.id, { allowDisabled: true }); } catch (error) {
-        const failed = saveMcpServerRecord({ ...saved, enabled: false, lastCheckedAt: Date.now(), lastError: error instanceof Error ? error.message : String(error) });
-        return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : String(error), server: redactConnector(failed) }, { status: 422 });
-      }
+    let tools: unknown;
+    try {
+      tools = await listConnectedMcpTools(saved.id, { allowDisabled: true, signal: request.signal });
+    } catch (error) {
+      request.signal.throwIfAborted();
+      const message = error instanceof Error ? error.message : String(error);
+      const failed = saveMcpServerRecord({ ...saved, enabled: false, lastCheckedAt: Date.now(), lastError: message }, saved);
+      return NextResponse.json({ ok: false, error: message, server: redactConnector(failed) }, { status: 422 });
     }
-    const verified = saveMcpServerRecord({ ...saved, enabled: true, connectedAt: Date.now(), lastCheckedAt: Date.now(), lastError: undefined });
+    request.signal.throwIfAborted();
+    const verified = saveMcpServerRecord({ ...saved, enabled: true, connectedAt: Date.now(), lastCheckedAt: Date.now(), lastError: undefined }, saved);
     return NextResponse.json({ ok: true, server: redactConnector(verified), tools, servers: publicServers() });
   } catch (error) {
+    if (error instanceof ConnectorProfileChangedError) return NextResponse.json({ ok: false, error: error.message }, { status: 409 });
     return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
 }

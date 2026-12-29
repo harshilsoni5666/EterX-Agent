@@ -56,8 +56,8 @@ const replaceFileWithRetry = async (temporary: string, target: string) => {
 
 const fileRevision = (source: string) => {
   try {
-    const stat = fs.statSync(source);
-    return `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+    const stat = fs.statSync(source, { throwIfNoEntry: false });
+    return stat ? `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}` : 'missing';
   } catch {
     return 'missing';
   }

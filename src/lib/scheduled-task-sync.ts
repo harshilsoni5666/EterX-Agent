@@ -37,7 +37,9 @@ function publish(snapshot: ScheduledTaskSnapshot) {
     latestSnapshot = snapshot;
     latestTasksJson = JSON.stringify(snapshot.tasks);
   }
-  appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, latestTasksJson);
+  if (readScheduledTaskCache() !== latestTasksJson) {
+    appStorage.setItem(SCHEDULED_TASKS_STORAGE_KEY, latestTasksJson);
+  }
   return latestSnapshot.tasks;
 }
 

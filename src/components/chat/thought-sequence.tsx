@@ -417,7 +417,7 @@ export const getRecentThoughtHeading = (logs: any[], startIndex = 0): string => 
   return '';
 };
 
-export const ProfessionalThought = React.memo((props: { text: string, playbackId?: string, isLatest: boolean, isThinking: boolean, variant?: 'thought' | 'answer' | 'note', suffix?: React.ReactNode, startedAt?: number, updatedAt?: number, thoughtLogs?: any[], reveal?: boolean }) => {
+export const ProfessionalThought = React.memo((props: { text: string, playbackId?: string, isLatest: boolean, isThinking: boolean, variant?: 'thought' | 'answer' | 'note', suffix?: React.ReactNode, startedAt?: number, updatedAt?: number, thoughtLogs?: any[], reveal?: boolean, citationSourceId?: string, citationLabel?: string }) => {
   const { text, isLatest, isThinking, variant = 'thought', suffix } = props;
   const requestedLive = isLatest && isThinking;
   const thoughtIsLive = variant === 'thought' && requestedLive;
@@ -431,6 +431,16 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
   const thoughtDetailsId = React.useId();
   const isLive = thoughtIsLive;
   const elapsed = useThoughtElapsed(isLive, props.startedAt, props.updatedAt, props.thoughtLogs);
+  const thoughtSourceId = props.citationSourceId;
+  useEffect(() => {
+    if (variant !== 'thought' || !thoughtSourceId) return;
+    const handleReveal = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceId?: string }>).detail;
+      if (detail?.sourceId === thoughtSourceId) setOpen(true);
+    };
+    window.addEventListener('eterx-reveal-citation-source', handleReveal);
+    return () => window.removeEventListener('eterx-reveal-citation-source', handleReveal);
+  }, [thoughtSourceId, variant]);
 
   const syncThoughtScrollEdges = React.useCallback((element = thoughtScrollRef.current) => {
     if (!element) return;
@@ -558,7 +568,12 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
                     className={`eterx-thought-expanded ${ thoughtCanScroll ? 'eterx-scrollbar overflow-y-auto' : 'overflow-y-hidden' }`}
                     style={{ maxHeight: 'var(--activity-child-height, max(0px, calc(var(--activity-height, min(320px, 42dvh)) - 80px)))' }}
                   >
-                    <div ref={thoughtContentRef} className="eterx-thought-reading-content">
+                    <div
+                      ref={thoughtContentRef}
+                      data-assistant-citation-source={thoughtSourceId}
+                      data-assistant-citation-label={props.citationLabel || 'Thought'}
+                      className="eterx-thought-reading-content"
+                    >
                       {thoughtSections.map((section, index) => (
                         <div key={section.id} className={index > 0 ? 'mt-3' : undefined}>
                           <LiveMarkdown text={section.text} streaming={isLive && index === thoughtSections.length - 1} components={thoughtMarkdownComponents} />
@@ -592,10 +607,11 @@ export const ProfessionalThought = React.memo((props: { text: string, playbackId
 export const ShowThinkingInContainerContext = React.createContext(true);
 
 // Provider segments share one disclosure. Standard action groups have their own live heading.
-const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false }: {
+const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false, citationSourceId }: {
   logs: any[];
   isActive: boolean;
   showLiveHeading?: boolean;
+  citationSourceId?: string;
 }) => {
   const showThinkingInContainer = React.useContext(ShowThinkingInContainerContext);
   const tail = logs[logs.length - 1];
@@ -621,6 +637,8 @@ const ThoughtStreamGroup = ({ logs, isActive, showLiveHeading = false }: {
     isThinking={live}
     startedAt={tail?.startTime}
     updatedAt={tail?.endTime ?? tail?.timestamp}
+    citationSourceId={citationSourceId}
+    citationLabel="Thought"
   />;
 };
 
@@ -655,14 +673,18 @@ const ProxyStatusDivider = ({ text, isActive = false }: { text: string; isActive
   );
 };
 
-const WorkNoteBlock = ({ text, playbackId, isActive = false, isProxyStatus = false, showPendingIndicator = false }: { text: string; playbackId?: string; isActive?: boolean; isProxyStatus?: boolean; showPendingIndicator?: boolean }) => {
+const WorkNoteBlock = ({ text, playbackId, isActive = false, isProxyStatus = false, showPendingIndicator = false, citationSourceId }: { text: string; playbackId?: string; isActive?: boolean; isProxyStatus?: boolean; showPendingIndicator?: boolean; citationSourceId?: string }) => {
   const note = useMemo(() => String(text || '').trim(), [text]);
   if (!note) return null;
 
   if (isProxyStatus) return <ProxyStatusDivider text={note} isActive={isActive} />;
 
   return (
-    <div className="eterx-work-note-block w-full px-0 py-0">
+    <div
+      data-assistant-citation-source={citationSourceId}
+      data-assistant-citation-label="Work note"
+      className="eterx-work-note-block w-full px-0 py-0"
+    >
       <ProfessionalThought
         text={note}
         playbackId={playbackId}
@@ -957,7 +979,11 @@ const InlineConsole = ({ command, program, args, content, exitCode, status, dura
           className="eterx-terminal-console-output px-2.5 py-2 text-[11.5px] leading-[1.48] text-[#CDC5BB]"
         >
           <div className="min-w-0 pr-1">
-            <div className="eterx-terminal-console-body whitespace-pre-wrap break-words text-[#CDC5BB]">
+            <div
+              data-assistant-citation-source={`terminal:${String(pid || command || '').slice(0, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'output'}`}
+              data-assistant-citation-label="Terminal"
+              className="eterx-terminal-console-body whitespace-pre-wrap break-words text-[#CDC5BB]"
+            >
               {displayContent
                 ? <span dangerouslySetInnerHTML={{ __html: renderedOutput }} />
                 : <span className="text-[#8D867C] italic">{isRunning ? 'Waiting for output...' : isUnknown ? 'No terminal result was recorded.' : status === 'stopped' ? 'Process stopped without output.' : success ? 'Process exited successfully without printing output.' : 'Process failed without printing output.'}</span>
@@ -3698,7 +3724,11 @@ const ActionChip = ({
         </ActivityRowEnd>
       </div>
       {desktopDetail && (
-        <p className={`m-0 pb-2 pt-1 text-[12px] leading-relaxed whitespace-pre-wrap break-words select-text ${actionFailed ? 'text-[#D5AAA5]' : 'text-[#AAA49C]'} ${inCard ? 'pl-7 pr-2' : 'pl-9 pr-3'}`}>
+        <p
+          data-assistant-citation-source={`detail:${getTimelineRowIdentity(log, 0)}`}
+          data-assistant-citation-label="Activity"
+          className={`m-0 pb-2 pt-1 text-[12px] leading-relaxed whitespace-pre-wrap break-words select-text ${actionFailed ? 'text-[#D5AAA5]' : 'text-[#AAA49C]'} ${inCard ? 'pl-7 pr-2' : 'pl-9 pr-3'}`}
+        >
           {desktopDetail}
         </p>
       )}
@@ -3816,9 +3846,18 @@ const SubAgentActionCard = ({ log, assetIndexes }: { log: any; assetIndexes?: Su
   );
 };
 
-const InterAgentCommCard = ({ log, onOpenAgentTeam, assetIndexes }: { log: any; onOpenAgentTeam?: (name?: string) => void; assetIndexes?: SubAgentAssetIndexes }) => {
+const InterAgentCommCard = ({ log, onOpenAgentTeam, assetIndexes, citationSourceId }: { log: any; onOpenAgentTeam?: (name?: string) => void; assetIndexes?: SubAgentAssetIndexes; citationSourceId?: string }) => {
   const [open, setOpen] = useState(false);
   const fromAgent = log.from || log.agentName || 'Agent';
+  useEffect(() => {
+    if (!citationSourceId) return;
+    const handleReveal = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceId?: string }>).detail;
+      if (detail?.sourceId === citationSourceId) setOpen(true);
+    };
+    window.addEventListener('eterx-reveal-citation-source', handleReveal);
+    return () => window.removeEventListener('eterx-reveal-citation-source', handleReveal);
+  }, [citationSourceId]);
   const toAgent = log.to || log.secondary || 'Main';
   const subject = log.subject || log.text || '';
   const body = log.body || log.content || '';
@@ -3866,7 +3905,14 @@ const InterAgentCommCard = ({ log, onOpenAgentTeam, assetIndexes }: { log: any; 
         {preview && <ChevronRight className={`mt-1 h-3.5 w-3.5 shrink-0 text-[#6F685F] transition-transform ${ open ? 'rotate-90' : '' }`} />}
       </button>
       <ActivityDisclosure open={open && Boolean(preview)} rowDetail>
-            <div role="region" aria-label={`Message from ${fromAgent}`} tabIndex={0} className="eterx-activity-child-scroll ml-7 overflow-y-auto border-l border-white/[0.075] pb-3 pl-4 pt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-[#A79F95] eterx-scrollbar">
+            <div
+              role="region"
+              aria-label={`Message from ${fromAgent}`}
+              tabIndex={0}
+              data-assistant-citation-source={citationSourceId}
+              data-assistant-citation-label={fromAgent}
+              className="eterx-activity-child-scroll ml-7 overflow-y-auto border-l border-white/[0.075] pb-3 pl-4 pt-2 whitespace-pre-wrap text-[12px] leading-relaxed text-[#A79F95] eterx-scrollbar"
+            >
               {preview}
             </div>
       </ActivityDisclosure>
@@ -4917,12 +4963,13 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
           const thoughtIdentity = getStreamRowIdentity(seg.log, seg.idx);
           // Both the owning turn and the latest provider segment must be
           // active. Stale open history cannot keep a stopped turn animated.
-          return <ThoughtStreamGroup key={`t-${ thoughtIdentity }`} logs={seg.logs} isActive={phaseIsActive} showLiveHeading />;
+          return <ThoughtStreamGroup key={`t-${ thoughtIdentity }`} logs={seg.logs} isActive={phaseIsActive} showLiveHeading citationSourceId={`thought:${thoughtIdentity}`} />;
         }
         if (seg.kind === 'note') {
+          const noteIdentity = getStreamRowIdentity(seg.log, seg.idx);
           return (
             <div
-              key={`phase-${ getStreamRowIdentity(seg.log, seg.idx) }`}
+              key={`phase-${ noteIdentity }`}
               className="eterx-phase-block flex w-full flex-col gap-2"
             >
               <WorkNoteBlock
@@ -4936,14 +4983,16 @@ export const ThinkingProcess = React.memo(({ logs, liveLogs = [], isThinking, is
                 isActive={phaseIsActive}
                 isProxyStatus={seg.log.type === 'autonomy_proxy_status'}
                 showPendingIndicator={showLiveIndicator && phaseIsActive && !isLiveThoughtFresh(seg.log)}
+                citationSourceId={`note:${noteIdentity}`}
               />
             </div>
           );
         }
         if (seg.kind === 'subagent') return null;
         if (seg.kind === 'comm') {
+          const commIdentity = getTimelineRowIdentity(seg.log, seg.idx);
           return isSubAgentTab
-            ? <InterAgentCommCard key={`comm-${ getTimelineRowIdentity(seg.log, seg.idx) }`} log={seg.log} onOpenAgentTeam={onOpenAgentTeam} assetIndexes={assetIndexes} />
+            ? <InterAgentCommCard key={`comm-${ commIdentity }`} log={seg.log} onOpenAgentTeam={onOpenAgentTeam} assetIndexes={assetIndexes} citationSourceId={`agent:${commIdentity}`} />
             : null;
         }
         if (seg.kind === 'subagent_action') return null;

@@ -3,6 +3,7 @@ import { setMaxListeners } from 'node:events';
 import { deviceNotice } from '../../../../lib/devices/notices';
 import { agentRegistry } from '../../../../lib/agent/agent-registry';
 import { taskStore } from '../../../../lib/agent/task-store';
+import { listPendingToolApprovals } from '../../../../lib/agent/tool-approval-runtime';
 import { loadChatMetadataById } from '../../../../lib/chat-store';
 import { getPendingProxyTaskCount, readPendingProxyTaskCount } from '../../../../lib/agent/autonomy/proxy-control-plane';
 import { formatUnknownError } from '../../../../lib/agent/error-format';
@@ -21,6 +22,9 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 type PollState = ReturnType<typeof agentRegistry.getTraces>;
+const { machinePollFrame } = require('../../../../../electron/machine-poll') as {
+  machinePollFrame: (state: PollState, after: number, approvals: ReturnType<typeof listPendingToolApprovals>) => unknown;
+};
 
 async function readPollState(chatId: string, after: number, runId?: string, signal?: AbortSignal): Promise<PollState> {
   let live = agentRegistry.getTraces(chatId, after, runId);
@@ -319,7 +323,14 @@ export async function GET(req: NextRequest) {
       );
       result = await readPollState(chatId, afterIndex, requestedRunId || undefined, req.signal);
     }
-    const response = await withPollQueueState(chatId, result, req.signal);
+    // Ownership and run validation are identical to the regular poll. The
+    // machine view needs neither the local follow-up queue nor proxy files.
+    const machineView = searchParams.get('view') === 'machine' && chatId.startsWith('machine-') &&
+      req.headers.get('x-eterx-client') === 'machine';
+    const response = machineView
+      ? { machineFrame: machinePollFrame(result, afterIndex,
+          result.status === 'running' ? listPendingToolApprovals(chatId, session.sessionId) : []) }
+      : await withPollQueueState(chatId, result, req.signal);
 
     // Return with anti-cache headers for maximum freshness
     return attachAgentApiSessionCookie(new NextResponse(JSON.stringify(response), {

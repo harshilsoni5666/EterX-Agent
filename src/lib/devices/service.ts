@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { inspect } from './accessibility';
 import type { DeviceCommand } from './commands';
 import type { DeviceSession, MobileDevice } from './contracts';
-import { getHub, setupHub } from './hub';
+import { getHub, keepHubAlive, setupHub, stopHub } from './hub';
+import { deviceRuntime } from './desktop-runtime';
 import { DeviceInput } from './input';
 import { deviceSetting, discover, lifecycle, wireless } from './local';
 import { clearDeviceNotice, revealDevice } from './notices';
@@ -51,6 +52,13 @@ export class DeviceService {
     clearTimeout(current.idle);
     current.lifetime.abort();
     current.input.close();
+  }
+
+  async releaseAll() {
+    for (const controller of this.opening.values()) controller.abort();
+    for (const chat of this.sessions.keys()) this.release(chat);
+    // The helper is ours, but the emulator or phone belongs to the user.
+    if (this.host === localHost) await stopHub();
   }
 
   transfer(from: string, to: string) {
@@ -116,7 +124,15 @@ export class DeviceService {
     signal?.throwIfAborted();
     const active = this.sessions.get(chat);
     const action = command.action;
-    if (action === 'status') return { session: active?.session ?? null };
+    if (action === 'status') {
+      // A hidden desktop viewer can keep its existing session open without
+      // capturing video. A stale viewer cannot pin a replacement session.
+      if (!agent && active && active.session.id === command.sessionId) {
+        this.touch(active);
+        keepHubAlive();
+      }
+      return { session: active?.session ?? null };
+    }
     if (action === 'wireless') {
       revealDevice(chat, 'wireless');
       return { message: 'Wireless debugging is open. Enter the one-time code only in the Device tab.' };
@@ -213,5 +229,4 @@ export class DeviceService {
   }
 }
 
-const shared = globalThis as typeof globalThis & { __eterxDeviceService?: DeviceService };
-export const devices = shared.__eterxDeviceService ??= new DeviceService();
+export const devices = deviceRuntime.__eterxDeviceService ??= new DeviceService();

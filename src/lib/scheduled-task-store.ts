@@ -2,6 +2,7 @@ import fs from 'fs-extra';
 import path from 'path';
 import { randomUUID } from 'node:crypto';
 import { getEterxDataDir } from './agent/storage-paths';
+import { notifyDesktopWork } from './agent/desktop-runtime-events';
 import { finishScheduledTaskRun, normalizeScheduledTask, type ScheduledTaskOutcome, type ScheduledTaskRecord } from './scheduled-tasks';
 import { recordTelemetry } from './telemetry/runtime';
 
@@ -71,14 +72,14 @@ async function writeAtomic(snapshot: ScheduledTaskSnapshot): Promise<void> {
   await fs.ensureDir(STORE_DIR);
   const temporary = path.join(STORE_DIR, `.tasks.${process.pid}.${randomUUID()}.tmp`);
   try {
-    await fs.writeJson(temporary, snapshot, { spaces: 2 });
-    if (await fs.pathExists(STORE_PATH)) {
-      await fs.copyFile(STORE_PATH, STORE_BACKUP_PATH).catch(() => {});
-    }
+    await fs.writeFile(temporary, JSON.stringify(snapshot), { mode: 0o600, flag: 'wx' });
+    await fs.copyFile(STORE_PATH, STORE_BACKUP_PATH).catch(() => {});
     await fs.rename(temporary, STORE_PATH);
     store.fingerprint = '';
-  } finally {
+    notifyDesktopWork('schedules');
+  } catch (error) {
     await fs.unlink(temporary).catch(() => {});
+    throw error;
   }
 }
 

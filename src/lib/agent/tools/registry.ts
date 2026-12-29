@@ -86,17 +86,19 @@ const inputSchemaCache = new WeakMap<object, Record<string, any>>();
 
 /** Inline reused shapes before provider cleanup, especially files[].edits[]. */
 export function getToolInputJsonSchema(tool: Pick<ToolDefinition, 'name' | 'inputSchema'>): Record<string, any> {
-  const cached = inputSchemaCache.get(tool.inputSchema);
+  // A tool may select a different Zod schema for the current control mode.
+  const inputSchema = tool.inputSchema;
+  const cached = inputSchemaCache.get(inputSchema);
   if (cached) return cached;
   try {
-    const schema = z.toJSONSchema(tool.inputSchema as any, {
+    const schema = z.toJSONSchema(inputSchema as any, {
       io: 'input',
       cycles: 'throw',
       reused: 'inline',
       target: 'draft-7',
     }) as Record<string, any>;
     const portable = sanitizeJsonSchema(schema);
-    inputSchemaCache.set(tool.inputSchema, portable);
+    inputSchemaCache.set(inputSchema, portable);
     return portable;
   } catch (error: any) {
     console.warn(`Failed to convert schema for tool ${tool.name}: ${error?.message || error}`);

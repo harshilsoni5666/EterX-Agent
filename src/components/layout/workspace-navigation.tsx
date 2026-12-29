@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from 'react';
 import dynamic from 'next/dynamic';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { Cable, CalendarCheck2, CircleAlert, Download, Gauge, GitPullRequest, House, MousePointerClick, RotateCcw, Users, type LucideProps } from 'lucide-react';
+import { Cable, CalendarCheck2, CircleAlert, Download, Gauge, GitPullRequest, House, RotateCcw, Users, type LucideProps } from 'lucide-react';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import {
   resolveDesktopUpdateControl,
@@ -13,6 +13,7 @@ import {
 import { developmentViewNames, type DevelopmentView } from '../../lib/development/types';
 import { preloadAppPanel } from '../../lib/preload-app-panel';
 import { IdentityAvatar } from '../ui/identity-avatar';
+import { ComputerUseLogo } from '../ui/computer-use-logo';
 import styles from './workspace-navigation.module.css';
 
 const ComputerUseDialog = dynamic(() => import('./computer-use-dialog'), { ssr: false });
@@ -47,14 +48,20 @@ type ComputerBarLauncherApi = {
 function ComputerShortcut({ settings }: { settings: (tab: string) => void }) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [barOpen, setBarOpen] = useState(false);
+  const pending = useRef(false);
   useEffect(() => {
     const api = (window as Window & { electronAPI?: ComputerBarLauncherApi }).electronAPI;
     if (!api?.onComputerBarVisibility) return;
     let active = true;
+    let receivedVisibility = false;
     void api.getComputerBarState?.().then(state => {
-      if (active) setBarOpen(Boolean(state?.open));
+      if (active && !receivedVisibility) setBarOpen(Boolean(state?.open));
     }).catch(() => {});
-    const unsubscribe = api.onComputerBarVisibility(visible => setBarOpen(Boolean(visible)));
+    const unsubscribe = api.onComputerBarVisibility(visible => {
+      receivedVisibility = true;
+      setBarOpen(Boolean(visible));
+      if (visible) setDialogOpen(false);
+    });
     return () => {
       active = false;
       unsubscribe();
@@ -63,13 +70,15 @@ function ComputerShortcut({ settings }: { settings: (tab: string) => void }) {
   const handleClick = () => {
     const api = (window as Window & { electronAPI?: ComputerBarLauncherApi }).electronAPI;
     if (api?.openComputerBar) {
-      if (barOpen) {
-        void api.closeComputerBar?.().catch(() => {});
-      } else {
-        void api.openComputerBar().then(result => {
-          if (result?.open === false) setDialogOpen(true);
-        }).catch(() => setDialogOpen(true));
-      }
+      if (pending.current) return;
+      pending.current = true;
+      const change = barOpen ? api.closeComputerBar?.() : api.openComputerBar();
+      void change?.then(result => {
+        if (!barOpen && result?.open === false) setDialogOpen(true);
+      }).catch(() => {
+        if (!barOpen) setDialogOpen(true);
+      }).finally(() => { pending.current = false; });
+      if (!change) pending.current = false;
       return;
     }
     setDialogOpen(true);
@@ -77,9 +86,9 @@ function ComputerShortcut({ settings }: { settings: (tab: string) => void }) {
   return <>
     <NavigationButton label="Computer Use" aria-haspopup="dialog" aria-pressed={barOpen || dialogOpen}
       aria-controls={dialogOpen ? 'eterx-computer-use' : undefined} onClick={handleClick}>
-      <MousePointerClick {...navigationIconProps} />
+      <ComputerUseLogo size={24} className={styles.computerLogo} />
     </NavigationButton>
-    {dialogOpen && <ComputerUseDialog close={() => setDialogOpen(false)} openSettings={tab => { setDialogOpen(false); settings(tab); }} />}
+    {dialogOpen && !barOpen && <ComputerUseDialog close={() => setDialogOpen(false)} openSettings={tab => { setDialogOpen(false); settings(tab); }} />}
   </>;
 }
 

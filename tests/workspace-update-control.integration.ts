@@ -191,14 +191,14 @@ assert.equal(formatUpdateEta(10, 100, 0), '');
   assert.equal(actionErrorInDev.detail, 'Installed app required');
 }
 
-// 3. Top bar replaces Updates with Usage limit wired directly to toggleUsage.
+// 3. Top bar omits both Updates and Usage limit (Usage lives in the right rail).
 assert.doesNotMatch(pageTsx, /eterx-topbar-updates/);
 assert.doesNotMatch(pageTsx, /openAndStartUpdate/);
 assert.doesNotMatch(pageTsx, /data-update-available/);
-assert.match(pageTsx, /onClick=\{toggleUsage\}[\s\S]*?className="eterx-topbar-btn eterx-topbar-usage[^"]*"[\s\S]*?>\s*Usage limit\s*<\/button>/);
+assert.doesNotMatch(pageTsx, /eterx-topbar-usage/);
 assert.doesNotMatch(globalsCss, /\.eterx-topbar-updates/);
 assert.doesNotMatch(globalsCss, /\[data-update-available="true"\]/);
-assert.match(globalsCss, /\.eterx-topbar-actions > \.eterx-topbar-usage/);
+assert.doesNotMatch(globalsCss, /\.eterx-topbar-usage/);
 
 // 4. Right rail places update control above Computer Use and Usage:
 // available/ready actions stay inline with the blue ring; nothing-new opens Settings -> Updates.

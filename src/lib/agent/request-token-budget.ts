@@ -1,3 +1,5 @@
+import { serializedToolLength } from './provider-prompt-cache';
+
 export type RequestTokenBudget = {
   estimatedInputTokens: number;
   systemTokens: number;
@@ -63,17 +65,21 @@ export function estimateRequestTokenBudget(input: {
   const systemChars = serializedLength(input.system);
   const staticPromptChars = serializedLength(input.staticPrompt);
   const dynamicPromptChars = serializedLength(input.dynamicPrompt);
-  const toolChars = serializedLength(tools);
+  let toolChars: number;
+  try { toolChars = serializedToolLength(tools); }
+  catch { toolChars = serializedLength(tools); }
   const messageChars = serializedLength(messages);
+  // For ordinary wire messages the two arrays share exactly the same
+  // elements as the original. Count the small system portion once and
+  // account for the extra pair of brackets and the removed comma.
+  const plainMessages = Object.getPrototypeOf(messages) === Array.prototype && !('toJSON' in messages)
+    && messages.every(message => message && typeof message === 'object' && !('toJSON' in message));
   const systemMessages = messages.filter(message => message?.role === 'system');
-  const conversationMessages = messages.filter(message => message?.role !== 'system');
-  // Some providers send the system prompt separately. An unchanged partition
-  // of a plain message array already has the full array's serialized length.
-  const plainMessages = Object.getPrototypeOf(messages) === Array.prototype && !('toJSON' in messages);
-  const systemMessageChars = plainMessages && systemMessages.length === messages.length
-    ? messageChars : serializedLength(systemMessages);
-  const conversationChars = plainMessages && conversationMessages.length === messages.length
-    ? messageChars : serializedLength(conversationMessages);
+  const allSystem = systemMessages.length === messages.length;
+  const systemMessageChars = plainMessages && allSystem ? messageChars : serializedLength(systemMessages);
+  const conversationChars = !plainMessages
+    ? serializedLength(messages.filter(message => message?.role !== 'system'))
+    : allSystem ? 2 : !systemMessages.length ? messageChars : messageChars + 1 - systemMessageChars;
   const toolResultChars = providerToolResultChars(messages);
   const staticPromptTokens = estimateTokens(staticPromptChars);
   const toolDefinitionTokens = estimateTokens(toolChars);

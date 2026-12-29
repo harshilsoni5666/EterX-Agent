@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, type MouseEvent } from 'react';
+import { subscribeVisibleInterval } from '../../lib/app-visibility';
 import { Check, LoaderCircle, X } from 'lucide-react';
 import type { DictationControls } from '../../lib/use-local-dictation';
 import { PremiumMic } from './premium-icons';
@@ -21,8 +22,7 @@ function RecordingActivity({ audioLevel }: Pick<DictationControls, 'audioLevel'>
     const columns = Array.from(meter.current!.children) as HTMLElement[];
     const history = new Float32Array(METER_BARS);
     let seconds = 0;
-    const tick = setInterval(() => {
-      if (document.hidden) return;
+    return subscribeVisibleInterval(() => {
       const elapsed = Math.floor((performance.now() - startedAt) / 1000);
       if (elapsed !== seconds && time.current) {
         seconds = elapsed;
@@ -35,7 +35,6 @@ function RecordingActivity({ audioLevel }: Pick<DictationControls, 'audioLevel'>
         columns[i].style.transform = `scaleY(${(2 + level * 10) / 12})`;
       }
     }, 80);
-    return () => clearInterval(tick);
   }, [audioLevel]);
 
   return (

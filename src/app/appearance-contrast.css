@@ -62,6 +62,6 @@
   color: var(--foreground) !important;
 }
 
-:root[data-theme][data-ui-contrast]:not([data-ui-contrast='100']) .eterx-settings-dialog .eterx-setting-description {
+:root[data-theme][data-ui-contrast]:not([data-ui-contrast='100']) .eterx-settings-dialog .eterx-setting-description:not([data-tone='danger']):not([data-tone='success']) {
   color: var(--muted-foreground) !important;
 }

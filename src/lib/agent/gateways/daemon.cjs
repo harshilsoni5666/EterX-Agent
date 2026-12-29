@@ -20,6 +20,8 @@ const PLATFORMS = ['telegram', 'whatsapp', 'messenger', 'email', 'discord', 'sig
 const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
   keepRunningOnClose: true,
+  backgroundConfigured: false,
+  backgroundExplicit: false,
   keepActiveChatsOnClose: true,
   runScheduledTasksInBackground: true,
   launchAtLogin: false,
@@ -109,6 +111,8 @@ function mergeConfig(raw = {}) {
     ...raw,
     enabled: Boolean(raw.enabled),
     keepRunningOnClose: raw.keepRunningOnClose !== false,
+    backgroundConfigured: raw.backgroundConfigured === true,
+    backgroundExplicit: Boolean(raw.keepRunningOnClose !== false && raw.backgroundExplicit),
     keepActiveChatsOnClose: raw.keepActiveChatsOnClose !== false,
     runScheduledTasksInBackground: raw.runScheduledTasksInBackground !== false,
     launchAtLogin: Boolean(raw.launchAtLogin),
@@ -288,6 +292,9 @@ class GatewayDaemon {
     this.discordSessionId = null;
     this.discordResumeUrl = null;
     this.deliveryTimer = null;
+    this.deliveryEpoch = 0;
+    this.deliveryRunning = false;
+    this.retryEpoch = null;
     this.platformState = Object.fromEntries(PLATFORMS.map((id) => [id, { state: 'disabled' }]));
     this.telegramBots = new TelegramBots(this);
     this.persistControlToken();
@@ -347,10 +354,8 @@ class GatewayDaemon {
       lastEventAt: this.lastEventAt,
       lastError: this.lastError,
       activeSessionLanes: this.lanes.activeCount,
-      pendingApprovalCount: this.store.listApprovals().filter((item) => item.status === 'pending').length,
-      pendingDeliveryCount: [...this.store.deliveries.values()].filter(item => ['pending', 'sending', 'retrying'].includes(item.status)).length,
-      failedDeliveryCount: [...this.store.deliveries.values()].filter(item => item.status === 'failed').length,
-      lastDeliveryError: [...this.store.deliveries.values()].reverse().find(item => ['retrying', 'failed'].includes(item.status) && item.error)?.error || null,
+      pendingApprovalCount: this.store.pendingApprovalCount(),
+      ...this.store.deliveryStatus(),
       mcpEndpoint: this.config.mcpBridgeEnabled ? `http://${this.config.host}:${this.config.port}/mcp` : null,
       platforms: Object.fromEntries(PLATFORMS.map((id) => [id, {
         enabled: this.config.platforms[id].enabled,
@@ -380,6 +385,16 @@ class GatewayDaemon {
   configure(raw) {
     const run = async () => {
       const nextConfig = mergeConfig(raw);
+      const { isDeepStrictEqual } = require('node:util');
+      const connectionSettings = ({ launchAtLogin, keepRunningOnClose, backgroundConfigured, backgroundExplicit, keepActiveChatsOnClose, runScheduledTasksInBackground, ...settings }) => settings;
+      // Editing local window preferences must not interrupt polling or
+      // reconnect a bot that is in the middle of delivering a reply.
+      const preferencesChanged = ['launchAtLogin', 'keepRunningOnClose', 'backgroundConfigured', 'backgroundExplicit', 'keepActiveChatsOnClose', 'runScheduledTasksInBackground']
+        .some(key => this.config[key] !== nextConfig[key]);
+      if (preferencesChanged && isDeepStrictEqual(connectionSettings(this.config), connectionSettings(nextConfig))) {
+        this.config = nextConfig;
+        return { config: this.publicConfig(), status: this.status() };
+      }
       const transportConfig = config => ({ enabled: config.enabled, host: config.host, port: config.port, platforms: config.platforms });
       const previousTransportConfig = transportConfig(this.config);
       const nextTransportConfig = transportConfig(nextConfig);
@@ -389,11 +404,10 @@ class GatewayDaemon {
         this.publishStatus();
         return { config: this.publicConfig(), status: this.status() };
       }
-      const wasRunning = Boolean(this.server?.listening || this.externalRunning);
       await this.stop({ releaseExternal: true });
       this.config = nextConfig;
       this.persistControlToken();
-      if (wasRunning || this.config.enabled) await this.start();
+      if (this.config.enabled) await this.start();
       this.publishStatus();
       return { config: this.publicConfig(), status: this.status() };
     };
@@ -473,9 +487,8 @@ class GatewayDaemon {
     }
     if (this.config.platforms.discord.enabled && this.config.platforms.discord.mode === 'gateway') void this.startDiscordGateway();
     if (this.config.platforms.signal.enabled && this.config.platforms.signal.mode === 'bridge') void this.startSignalBridge();
-    this.deliveryTimer = setInterval(() => void this.retryDeliveries(), 15000);
-    this.deliveryTimer.unref?.();
-    void this.retryDeliveries();
+    this.deliveryRunning = true;
+    void this.retryDeliveries(++this.deliveryEpoch);
     void this.hooks.emit('gateway:startup', { status: this.status() });
     this.publishStatus();
     return this.status();
@@ -490,6 +503,10 @@ class GatewayDaemon {
       return this.status();
     }
     this.externalRunning = false;
+    this.deliveryRunning = false;
+    this.deliveryEpoch++;
+    clearTimeout(this.deliveryTimer);
+    this.deliveryTimer = null;
     await this.telegramBots.stop();
     const pollingTask = this.telegramPollingTask;
     const emailAdapter = this.emailAdapter;
@@ -499,8 +516,6 @@ class GatewayDaemon {
     this.signalAbort?.abort();
     this.signalAbort = null;
     if (emailAdapter) await emailAdapter.stop();
-    clearInterval(this.deliveryTimer);
-    this.deliveryTimer = null;
     clearInterval(this.discordHeartbeat);
     clearTimeout(this.discordReconnect);
     this.discordHeartbeat = null;
@@ -968,8 +983,8 @@ class GatewayDaemon {
     }
     const attempts = Number(delivery.attempts || 0) + 1;
     this.store.updateDelivery(delivery.id, { status: 'sending', attempts, lastAttemptAt: Date.now() });
-    await this.hooks.emit('delivery:attempt', { ...delivery, attempts });
     try {
+      await this.hooks.emit('delivery:attempt', { ...delivery, attempts });
       const result = await this.sendRawMessage(delivery.platform, delivery.target, delivery.text, delivery);
       this.store.updateDelivery(delivery.id, { status: 'delivered', deliveredAt: Date.now(), result });
       if (delivery.metadata?.conversationId) {
@@ -981,6 +996,12 @@ class GatewayDaemon {
       this.publishStatus();
       return { ok: true, deliveryId: delivery.id, result };
     } catch (error) {
+      // A local history, status, or hook failure must never schedule a
+      // second copy of a reply the remote platform already accepted.
+      if (delivery.status === 'delivered') {
+        console.warn('[gateway] Reply delivered, but its local status could not be published.');
+        return { ok: true, deliveryId: delivery.id, result: delivery.result };
+      }
       const terminal = attempts >= 10;
       let safeError = String(error?.message || 'The channel reply could not be delivered.');
       const settings = this.config.platforms[delivery.platform] || {};
@@ -988,12 +1009,14 @@ class GatewayDaemon {
         const secret = String(settings[key] || '');
         if (secret.length >= 4) safeError = safeError.split(secret).join('[redacted]');
       }
-      const retryDelay = Math.max(Number(error?.retryAfter || 0) * 1000, Math.min(15 * 60 * 1000, 5000 * (2 ** Math.min(attempts - 1, 8))));
+      const retryAfter = Number(error?.retryAfter);
+      const retryDelay = Math.max(Number.isFinite(retryAfter) ? retryAfter * 1000 : 0, Math.min(15 * 60 * 1000, 5000 * (2 ** Math.min(attempts - 1, 8))));
       this.store.updateDelivery(delivery.id, {
         status: terminal ? 'failed' : 'retrying',
         error: safeError.slice(0, 600),
         nextAttemptAt: terminal ? null : Date.now() + retryDelay,
       });
+      if (!terminal) this.scheduleDeliveryRetry();
       await this.hooks.emit('delivery:failed', { delivery, error, terminal });
       this.publishStatus();
       if (terminal) throw new Error(safeError.slice(0, 600));
@@ -1001,8 +1024,36 @@ class GatewayDaemon {
     }
   }
 
-  async retryDeliveries() {
-    for (const delivery of this.store.listPendingDeliveries(25)) await this.attemptDelivery(delivery).catch(() => {});
+  scheduleDeliveryRetry() {
+    if (!this.deliveryRunning || this.retryEpoch === this.deliveryEpoch) return;
+    let next = Infinity;
+    for (const item of this.store.pendingDeliveries.values()) {
+      next = Math.min(next, Number(item.nextAttemptAt) || 0);
+    }
+    clearTimeout(this.deliveryTimer);
+    this.deliveryTimer = null;
+    if (!Number.isFinite(next)) return;
+    const epoch = this.deliveryEpoch;
+    this.deliveryTimer = setTimeout(() => void this.retryDeliveries(epoch),
+      Math.min(2_147_483_647, Math.max(250, next - Date.now())));
+    this.deliveryTimer.unref?.();
+  }
+
+  async retryDeliveries(epoch = this.deliveryEpoch) {
+    if (epoch !== this.deliveryEpoch || this.retryEpoch === epoch) return;
+    this.retryEpoch = epoch;
+    try {
+      for (const delivery of this.store.listPendingDeliveries(25)) {
+        if (epoch !== this.deliveryEpoch) break;
+        // Another caller may have completed or deferred this message
+        // while an earlier network request in the batch was in flight.
+        if (!this.store.pendingDeliveries.has(delivery.id) || delivery.nextAttemptAt > Date.now()) continue;
+        await this.attemptDelivery(delivery).catch(() => {});
+      }
+    } finally {
+      if (this.retryEpoch === epoch) this.retryEpoch = null;
+      if (epoch === this.deliveryEpoch) this.scheduleDeliveryRetry();
+    }
   }
 
   async sendRawMessage(platform, target, text, delivery) {

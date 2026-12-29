@@ -8,6 +8,7 @@ import { importRequest, IMPORT_UPDATED_EVENT, notifyImportChange, waitForImportJ
 import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { CATEGORY_LABELS, DEFAULT_IMPORT_SELECTION, IMPORT_CATEGORIES, IMPORT_LABELS, IMPORT_PROVIDERS, type ImportCategory, type ImportItemSummary, type ImportJob, type ImportPreview, type ImportProvider, type ImportReport, type ImportSelection, type ImportStatus } from '../../lib/imports/types';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
+import settingsPanelStyles from './settings-panel.module.css';
 import styles from './import-settings.module.css';
 
 const CATEGORY_DESCRIPTIONS: Record<ImportCategory, string> = {
@@ -40,7 +41,7 @@ function Checkbox({ checked, mixed, label, onChange, disabled }: { checked: bool
   return <input ref={ref} className={styles.checkbox} type="checkbox" checked={checked} aria-label={label} onChange={event => onChange(event.target.checked)} disabled={disabled} />;
 }
 function Toggle({ checked, label, onChange, disabled }: { checked: boolean; label: string; onChange: (value: boolean) => void; disabled?: boolean }) {
-  return <button type="button" className={styles.toggle} role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} disabled={disabled}><span /></button>;
+  return <button type="button" className={settingsPanelStyles.toggle} role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)} disabled={disabled}><span aria-hidden="true" className={settingsPanelStyles.toggleThumb} /></button>;
 }
 function Notices({ warnings }: { warnings: string[] }) {
   if (!warnings.length) return null;
@@ -302,7 +303,7 @@ export function ImportSettings() {
     </Dialog.Root>
 
     <Dialog.Root open={Boolean(preview)} onOpenChange={open => { if (!open) closePreview(); }}>
-      <Dialog.Portal><Dialog.Overlay className={styles.overlay} /><Dialog.Content className={`${styles.root} ${styles.modal}`} data-import-dialog onEscapeKeyDown={event => event.stopPropagation()}>
+      <Dialog.Portal><Dialog.Overlay className={styles.overlay} /><Dialog.Content className={`${styles.root} ${styles.modal}`} data-import-dialog data-settings-floating="true" onEscapeKeyDown={event => event.stopPropagation()}>
         <div className={styles.modalHeader}><div className={styles.modalKicker}>{preview && <SourceMark provider={preview.provider} small />}<span>{preview ? IMPORT_LABELS[preview.provider] : ''} <ArrowRight size={12} /> EterX import</span></div><Dialog.Title className={styles.modalTitle}>Select items to import</Dialog.Title><Dialog.Description className={styles.modalDescription}>Choose conversations and setup to bring into EterX. Review your selection before importing.</Dialog.Description><Dialog.Close className={styles.close} disabled={busy} aria-label="Close import selection"><X size={18} /></Dialog.Close></div>
         <div className={styles.modalScroll}>
           <div className={styles.destination}>
@@ -319,7 +320,7 @@ export function ImportSettings() {
                 <Select.Icon className={styles.destinationChevron}><ChevronDown size={15} /></Select.Icon>
               </Select.Trigger>
               <Select.Portal>
-                <Select.Content className={styles.destinationMenu} position="popper" sideOffset={7} align="end" collisionPadding={12}>
+                <Select.Content className={styles.destinationMenu} data-settings-select-menu="true" position="popper" sideOffset={7} align="end" collisionPadding={12}>
                   <Select.ScrollUpButton className={styles.destinationScroll}><ChevronUp size={15} /></Select.ScrollUpButton>
                   <Select.Viewport className={styles.destinationViewport}>
                     <Select.Item className={styles.destinationItem} value="recents"><FolderOpen size={15} /><Select.ItemText>Recents</Select.ItemText><Select.ItemIndicator><Check size={15} /></Select.ItemIndicator></Select.Item>

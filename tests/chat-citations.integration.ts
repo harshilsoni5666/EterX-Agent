@@ -10,6 +10,7 @@ import {
 } from '../src/lib/chat-citations/citation-format';
 import {
   isSelectionRectVisible,
+  resolveSelectionAnchorRects,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
 } from '../src/lib/chat-citations/selection-actions';
@@ -53,6 +54,7 @@ assert.equal(ASSISTANT_CITATION_MAX_TEXT_LENGTH, 2000);
 // Formatting and parsing round-trip (including hostile closing tags and XML chars)
 const hostileQuote = {
   sourceId: 'turn-"1"&<x>',
+  sourceLabel: 'Work note',
   text: 'Line 1 with </assistant_quote> inside\nLine 2',
   start: 10,
   end: 50,
@@ -78,6 +80,7 @@ assert.equal(parsed.length, 4);
 assert.equal(parsed[0].kind, 'assistant_quote');
 if (parsed[0].kind === 'assistant_quote') {
   assert.equal(parsed[0].quote.sourceId, hostileQuote.sourceId);
+  assert.equal(parsed[0].quote.sourceLabel, 'Work note');
   assert.equal(parsed[0].quote.text, hostileQuote.text);
   assert.equal(parsed[0].quote.prefix, hostileQuote.prefix);
   assert.equal(parsed[0].quote.suffix, hostileQuote.suffix);
@@ -88,7 +91,29 @@ assert.deepEqual(parsed[1], { kind: 'text', text: 'Middle note' });
 assert.equal(parsed[2].kind, 'review_comment');
 assert.deepEqual(parsed[3], { kind: 'text', text: 'Final question' });
 
-// Selection toolbar geometry clamping and visibility
+// Legacy quote without sourceLabel parses cleanly
+const legacyParsed = parseUserMessageRichSegments(
+  formatAssistantQuoteBlock({ sourceId: 's1', text: 'hi', start: 0, end: 2, prefix: '', suffix: '' }),
+);
+assert.equal(legacyParsed[0].kind, 'assistant_quote');
+if (legacyParsed[0].kind === 'assistant_quote') {
+  assert.equal(legacyParsed[0].quote.sourceLabel, undefined);
+}
+
+// Selection toolbar geometry clamping, exact line-rect centering, and visibility
+const anchor = resolveSelectionAnchorRects(
+  [
+    { left: 400, top: 200, right: 560, bottom: 220 },
+    { left: 0, top: 220, right: 0, bottom: 240 }, // empty Chromium newline rect ignored
+    { left: 100, top: 224, right: 300, bottom: 244 },
+  ],
+  [{ left: 0, top: 0, right: 800, bottom: 600 }],
+);
+assert.ok(anchor);
+assert.equal(anchor.firstCenterX, 480);
+assert.equal(anchor.lastCenterX, 200);
+assert.equal(anchor.lastLine.bottom, 244);
+
 assert.equal(
   resolveSelectionToolbarMaxWidth({
     bounds: { left: 10, top: 0, right: 310, bottom: 500 },
@@ -96,6 +121,19 @@ assert.equal(
   }),
   284,
 );
+const placedCentered = resolveSelectionToolbarPosition({
+  bounds: { left: 0, top: 0, right: 800, bottom: 600 },
+  viewport: { width: 800, height: 600 },
+  selection: { top: 200, bottom: 244 },
+  anchorLeft: 400,
+  anchorCenterX: 480,
+  belowSelection: { bottom: 244, centerX: 200 },
+  size: { width: 120, height: 36 },
+});
+assert.equal(placedCentered.x, 420); // centered over the actual highlighted words
+assert.equal(placedCentered.y, 158);
+assert.equal(placedCentered.placement, 'above');
+
 const placedAbove = resolveSelectionToolbarPosition({
   bounds: { left: 0, top: 0, right: 800, bottom: 600 },
   viewport: { width: 800, height: 600 },
@@ -110,9 +148,13 @@ const placedBelow = resolveSelectionToolbarPosition({
   viewport: { width: 800, height: 600 },
   selection: { top: 10, bottom: 30 },
   anchorLeft: 40,
+  anchorCenterX: 480,
+  belowSelection: { bottom: 80, centerX: 200 },
   size: { width: 120, height: 34 },
 });
-assert.equal(placedBelow.y, 36); // flipped below when top edge has no room
+assert.equal(placedBelow.x, 140); // centered on last visible line when flipped below
+assert.equal(placedBelow.y, 86); // flipped below last line
+assert.equal(placedBelow.placement, 'below');
 assert.equal(
   isSelectionRectVisible(
     { left: 10, top: 10, right: 50, bottom: 50 },

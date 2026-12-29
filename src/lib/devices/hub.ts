@@ -105,23 +105,51 @@ const preload = [
 
 export type Hub = { origin: string; token: string };
 const shared = globalThis as typeof globalThis & {
-  __mobileHub?: { installing?: Promise<void>; starting?: Promise<Hub>; child?: ChildProcess; idle?: NodeJS.Timeout };
+  __mobileHub?: { installing?: Promise<void>; starting?: Promise<Hub>; child?: ChildProcess; idle?: NodeJS.Timeout; generation?: number };
 };
 const runtime = shared.__mobileHub ??= {} as NonNullable<typeof shared.__mobileHub>;
 export function setupHub() {
   return runtime.installing ??= installHub().finally(() => { runtime.installing = undefined; });
 }
 export function keepHubAlive() {
-  if (runtime.idle) clearTimeout(runtime.idle);
-  runtime.idle = setTimeout(() => {
-    runtime.child?.kill();
-    runtime.starting = undefined;
-  }, 120_000);
+  if (runtime.idle) {
+    runtime.idle.refresh();
+    return;
+  }
+  runtime.idle = setTimeout(() => void stopHub(), 120_000);
   runtime.idle.unref();
 }
-async function launch(): Promise<Hub> {
+export async function stopHub(): Promise<void> {
+  clearTimeout(runtime.idle);
+  runtime.idle = undefined;
+  runtime.generation = (runtime.generation ?? 0) + 1;
+  runtime.starting = undefined;
+  const child = runtime.child;
+  runtime.child = undefined;
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  // Close the ownership pipe first. Escalate only on this exact child,
+  // never a process looked up by name or a previously recorded PID.
+  await new Promise<void>(resolve => {
+    const finish = () => {
+      clearTimeout(force);
+      child.removeListener('exit', finish);
+      resolve();
+    };
+    const force = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* Already gone. */ }
+      }
+      finish();
+    }, 1000);
+    force.unref();
+    child.once('exit', finish);
+    child.stdin?.end();
+  });
+}
+async function launch(generation: number): Promise<Hub> {
   if (!hubInstalled()) throw new Error('Run Device setup first.');
   const port = await loopbackPort();
+  if (generation !== (runtime.generation ?? 0)) throw new Error('Device Hub startup cancelled.');
   const { env } = deviceEnvironment();
   if ((windows || process.platform === 'darwin') && !env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS) {
     env.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS = '-gpu host';
@@ -134,7 +162,7 @@ async function launch(): Promise<Hub> {
     ], { cwd: directory(), windowsHide: true, env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' });
     runtime.child = child;
     const timeout = setTimeout(() => {
-      child.kill();
+      if (runtime.child === child) void stopHub();
       reject(new Error('Device Hub did not start in 30 seconds. Retry setup.'));
     }, 30_000);
     let pending = '';
@@ -143,7 +171,7 @@ async function launch(): Promise<Hub> {
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       pending = (pending + chunk).slice(-4096);
       const token = /\btoken=([\w.~_-]+)(?=[\s\x1b])/.exec(pending)?.[1];
-      if (!token) return;
+      if (!token || runtime.child !== child) return;
       clearTimeout(timeout);
       child.stdout.removeAllListeners('data');
       child.stdout.resume();
@@ -161,7 +189,13 @@ async function launch(): Promise<Hub> {
 
 export function getHub(): Promise<Hub> {
   keepHubAlive();
-  return runtime.starting ??= launch().catch(error => { runtime.starting = undefined; throw error; });
+  if (runtime.starting) return runtime.starting;
+  const pending: Promise<Hub> = launch(runtime.generation ?? 0).catch(error => {
+    if (runtime.starting === pending) runtime.starting = undefined;
+    throw error;
+  });
+  runtime.starting = pending;
+  return pending;
 }
 
 export async function hubRequest(hub: Hub, route: string, options: {

@@ -27,7 +27,6 @@ export class WorkspaceManager {
   private inputDir: string;
   private workingDir: string;
   private outputDir: string;
-  private logsDir: string;
   private sandboxDir: string;
 
   constructor(userId: string, projectId: string) {
@@ -36,7 +35,6 @@ export class WorkspaceManager {
     this.inputDir = path.join(this.baseDir, 'input');
     this.workingDir = path.join(this.baseDir, 'working');
     this.outputDir = path.join(this.baseDir, 'output');
-    this.logsDir = path.join(this.baseDir, 'logs');
     this.sandboxDir = path.join(this.baseDir, 'sandbox');
   }
 
@@ -44,13 +42,9 @@ export class WorkspaceManager {
    * Initialize local workspace directories + sandbox.
    */
   public async initialize(): Promise<void> {
-    await Promise.all([this.inputDir, this.workingDir, this.outputDir, this.logsDir, this.sandboxDir].map(directory => fs.ensureDir(directory)));
-    
-    await fs.writeFile(
-      path.join(this.logsDir, 'system.log'),
-      `[${new Date().toISOString()}] Workspace initialized.\n`,
-      { flag: 'a' }
-    );
+    // A chat can initialize repeatedly. Keep the actual workspace paths
+    // ready without creating a log directory and appending a line per turn.
+    await Promise.all([this.inputDir, this.workingDir, this.outputDir, this.sandboxDir].map(directory => fs.ensureDir(directory)));
   }
 
   /**

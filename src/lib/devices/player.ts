@@ -33,8 +33,11 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
     if (signal.aborted) return;
     try {
       const response = await deviceRequest(chat, { action: 'screenshot', sessionId }, signal);
-      const image = await createImageBitmap(await response.blob());
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      const image = await createImageBitmap(blob);
       try { draw(image, image.width, image.height); } finally { image.close(); }
+      if (signal.aborted) return;
       if (state !== 'stills') update('stills', 'Video unavailable. Showing updated screenshots.');
       retry = setTimeout(stills, 850);
     } catch (error) {
@@ -52,6 +55,7 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
     let decoder: VideoDecoder | undefined;
     let codec: string | undefined;
     let tick = 0;
+    let connectedAt: number | undefined;
     let needsKey = true;
     const reset = () => {
       if (decoder && decoder.state !== 'closed') decoder.close();
@@ -65,7 +69,10 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
         output(frame) {
           try {
             if (combined.aborted) return;
-            clearTimeout(deadline);
+            if (connectedAt === undefined) {
+              clearTimeout(deadline);
+              connectedAt = performance.now();
+            }
             draw(frame, frame.displayWidth, frame.displayHeight);
             if (state !== 'live') update('live');
           } finally { frame.close(); }
@@ -78,7 +85,7 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
     const consume = (tag: number, bytes: Uint8Array<ArrayBuffer>) => {
       if (combined.aborted) return;
       if (tag === frameTags.reset) return reset();
-      if (tag === frameTags.description) return configure({ codec: avcCodec(bytes), description: bytes });
+      if (tag === frameTags.description) return configure({ codec: avcCodec(bytes), description: bytes.slice() });
       let key = tag === frameTags.key;
       let data = bytes;
       let timestamp: number | undefined;
@@ -101,7 +108,7 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
       while (!combined.aborted) {
         const part = await reader.read();
         if (part.done) break;
-        frames.push(part.value, consume);
+        frames.pushView(part.value, consume);
       }
     } catch {
       // One reconnect handles capture startup and rotation. Fall back to bounded stills.
@@ -111,6 +118,9 @@ export function playDevice(chat: string, sessionId: string, canvas: HTMLCanvasEl
       reset();
     }
     if (signal.aborted) return;
+    // Two independent interruptions of a healthy feed are not consecutive
+    // startup failures. Keep live video available after a later rotation.
+    if (connectedAt !== undefined && performance.now() - connectedAt >= 10_000) failures = 0;
     if (++failures < 2) retry = setTimeout(connect, 1100);
     else void stills();
   }

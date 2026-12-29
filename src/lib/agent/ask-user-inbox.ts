@@ -2,7 +2,7 @@
 export class AskUserInbox {
   private readonly pending = new Map<Promise<void>, () => void>();
   private readonly replies: string[] = [];
-  private closed = false;
+  private readonly lifetime = new AbortController();
 
   get hasReplies() { return this.replies.length > 0; }
 
@@ -10,10 +10,10 @@ export class AskUserInbox {
 
   track(reply: Promise<string>, cancel: () => void) {
     const tracked: Promise<void> = reply.then(text => {
-      if (!this.closed) this.replies.push(text);
+      if (!this.lifetime.signal.aborted) this.replies.push(text);
     }).catch(() => undefined).finally(() => this.pending.delete(tracked));
-    this.pending.set(tracked, cancel);
-    if (this.closed) cancel();
+    if (this.lifetime.signal.aborted) cancel();
+    else this.pending.set(tracked, cancel);
   }
 
   takeReplies(): string {
@@ -27,22 +27,24 @@ export class AskUserInbox {
   async waitForReply(wake?: AbortSignal): Promise<string> {
     // Waking Main does not consume or cancel a pending asynchronous question.
     let resume!: () => void;
-    const interrupted = wake && new Promise<void>(resolve => {
+    const signal = wake ? AbortSignal.any([wake, this.lifetime.signal]) : this.lifetime.signal;
+    const interrupted = new Promise<void>(resolve => {
       resume = resolve;
-      wake.addEventListener('abort', resume, { once: true });
+      signal.addEventListener('abort', resume, { once: true });
     });
     try {
-      while (!this.hasReplies && this.pending.size && !wake?.aborted) {
-        const reply = Promise.race(this.pending.keys());
-        await (interrupted ? Promise.race([reply, interrupted]) : reply);
+      while (!this.hasReplies && this.pending.size && !signal.aborted) {
+        await Promise.race([interrupted, ...this.pending.keys()]);
       }
-      return wake?.aborted ? '' : this.takeReplies();
-    } finally { wake?.removeEventListener('abort', resume); }
+      return signal.aborted ? '' : this.takeReplies();
+    } finally { signal.removeEventListener('abort', resume); }
   }
 
   close() {
-    this.closed = true;
-    for (const cancel of this.pending.values()) cancel();
+    this.lifetime.abort();
+    const cancellations = Array.from(this.pending.values());
+    this.pending.clear();
     this.replies.length = 0;
+    for (const cancel of cancellations) cancel();
   }
 }

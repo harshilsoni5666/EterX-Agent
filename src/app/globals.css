@@ -5073,10 +5073,17 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 
 /* Settings labels and values are selectable, with form controls available in draggable windows. */
 .eterx-settings-panel,
-.eterx-settings-panel * {
+.eterx-settings-panel *:not(.eterx-settings-drag-region):not([data-settings-drag="true"]) {
   user-select: text !important;
   -webkit-user-select: text !important;
   -webkit-app-region: no-drag !important;
+}
+
+.eterx-settings-panel .eterx-settings-drag-region,
+.eterx-settings-panel [data-settings-drag="true"] {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  -webkit-app-region: drag !important;
 }
 
 .eterx-settings-panel input,
@@ -7362,16 +7369,16 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane {
   border-color: transparent !important;
   background: transparent !important;
-  color: #f5f7fa !important;
+  color: #18181b !important;
   box-shadow: none !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane [class*="bg-black/20"] {
-  background: rgba(0, 0, 0, .20) !important;
+  background: rgba(15, 15, 18, 0.04) !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane [class*="bg-black/15"] {
-  background: rgba(0, 0, 0, .15) !important;
+  background: rgba(15, 15, 18, 0.03) !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane [class*="text-[#"] {
@@ -7392,11 +7399,11 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane__title {
-  color: #f3f5f7 !important;
+  color: #18181b !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-control-plane__description {
-  color: #9ca6b1 !important;
+  color: #5f6168 !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-runtime > div {
@@ -7404,11 +7411,11 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-runtime__label {
-  color: #7f8a96 !important;
+  color: #5f6168 !important;
 }
 
 :root[data-theme="light"] .eterx-settings-panel .eterx-computer-runtime__value {
-  color: #dbe2e9 !important;
+  color: #18181b !important;
 }
 
 .eterx-computer-control-plane svg {
@@ -7646,6 +7653,13 @@ textarea.eterx-ask-input { min-height: 3.5rem; max-height: 13rem; resize: vertic
 [role="menuitem"],
 .eterx-topbar-btn {
   -webkit-app-region: no-drag !important;
+}
+
+[data-radix-menu-content],
+[role="menu"],
+[role="menuitem"],
+[data-settings-select-menu="true"],
+.eterx-topbar-btn {
   pointer-events: auto !important;
 }
 
@@ -12170,12 +12184,6 @@ body.eterx-gateway-view section.mt-8 > main {
   overflow-x: auto;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
-}
-
-@media (max-width: 440px) {
-  .eterx-topbar-actions > .eterx-topbar-usage {
-    display: none !important;
-  }
 }
 
 :root[data-theme="light"] .eterx-context-compaction-label {

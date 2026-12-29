@@ -11,7 +11,7 @@
 }
 
 .workspaceSection {
-  padding: 16px 20px;
+  padding: 15px 18px;
 }
 
 .folderRow {
@@ -37,16 +37,18 @@
 }
 
 .title {
-  color: var(--foreground);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--settings-text, var(--foreground));
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.38;
+  letter-spacing: -0.005em;
 }
 
 .settingText p,
 .emptyIcon {
   color: var(--appearance-muted);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: 12.5px;
+  line-height: 1.48;
 }
 
 .settingText p {
@@ -55,11 +57,12 @@
 }
 
 :is(.folderButton, .action, .paletteOption) {
+  border: 1px solid var(--settings-border);
   border-radius: 10px;
   background: var(--appearance-fill);
-  color: var(--foreground);
+  color: var(--settings-text, var(--foreground));
   cursor: pointer;
-  transition: background-color 150ms ease-out;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out;
 }
 
 .folderButton {
@@ -107,7 +110,7 @@
 
 .error {
   margin-top: 8px;
-  color: var(--diff-default-removed);
+  color: var(--settings-danger);
   font-size: 12px;
 }
 
@@ -117,11 +120,11 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 31px;
-  padding: 4px 9px;
+  min-height: 32px;
+  padding: 4px 10px;
   border-radius: 8px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .currentIcon {
@@ -130,14 +133,16 @@
   width: 36px;
   height: 36px;
   place-items: center;
+  border: 1px solid var(--settings-border);
   border-radius: 9px;
   background: var(--appearance-fill);
-  color: var(--foreground);
+  color: var(--settings-text, var(--foreground));
 }
 
 .iconEditor {
   margin-top: 14px;
   padding: 14px;
+  border: 1px solid var(--settings-border);
   border-radius: 10px;
   background: var(--settings-canvas);
 }
@@ -157,6 +162,7 @@
   justify-content: center;
   gap: 10px;
   padding: 12px;
+  border: 1px solid var(--settings-border);
   border-radius: 8px;
   background: var(--settings-surface);
   color: var(--appearance-muted);
@@ -175,6 +181,7 @@
   flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
+  border: 1px solid var(--settings-border);
   border-radius: 8px;
   background: var(--appearance-fill);
 }
@@ -229,13 +236,20 @@
   align-items: center;
   gap: 7px;
   padding: 4px 8px;
+  border: 1px solid var(--settings-border);
   border-radius: 6px;
   background: var(--appearance-fill);
   color: var(--settings-text);
   font-size: 12px;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out;
 }
 
 .iconField > input { width: 100%; }
+.iconField > input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--settings-text) 28%, transparent);
+  background: var(--settings-selected);
+}
 .iconUpload .action { justify-self: start; }
 .glyphSearch svg { flex: none; color: var(--appearance-muted); }
 
@@ -247,12 +261,12 @@
 }
 
 .glyphSearch:focus-within, .customColor:focus-within {
+  border-color: color-mix(in srgb, var(--settings-text) 28%, transparent);
   background: var(--settings-selected);
 }
 
 :is(.glyphSearch, .customColor):has(input:focus-visible) {
-  outline: 2px solid var(--appearance-active);
-  outline-offset: -2px;
+  outline: none;
 }
 
 .glyphGrid {
@@ -260,6 +274,7 @@
   grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
   gap: 4px;
   padding: 4px;
+  border: 1px solid var(--settings-border);
   border-radius: 8px;
   background: var(--settings-surface);
 }
@@ -339,8 +354,14 @@
 }
 
 .colorSwatch {
+  border: 1px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 16%, transparent);
   background: var(--icon-swatch);
   color: var(--icon-swatch-ink);
+}
+
+.colorSwatch[aria-pressed='true'] {
+  outline: 1.5px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 75%, transparent);
+  outline-offset: 2px;
 }
 
 .autoColor[aria-pressed='true'] {
@@ -416,9 +437,10 @@
 .contrastValue {
   min-width: 49px;
   padding: 4px 6px;
+  border: 1px solid var(--settings-border);
   border-radius: 7px;
   background: var(--appearance-fill);
-  color: var(--foreground);
+  color: var(--settings-text, var(--foreground));
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
@@ -462,8 +484,9 @@
 }
 
 .contrastControl input::-moz-range-thumb {
-  width: 11px;
-  height: 11px;
+  width: 14px;
+  height: 14px;
+  border: 0;
   border-radius: 50%;
   background: var(--settings-primary);
 }
@@ -532,23 +555,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  min-width: 0;
   min-height: 22px;
   padding-inline: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.25;
 }
 
 :is(.folderButton, .action, .paletteOption):hover:where(:not(:disabled)) {
+  border-color: var(--settings-border-strong);
   background: var(--appearance-hover-fill);
 }
 
 :is(.folderButton[aria-expanded='true'], .action[aria-expanded='true'], .paletteOption[aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--settings-text) 22%, transparent);
   background: var(--appearance-active-fill);
 }
 
-:is(.folderButton, .action, .paletteOption, .contrastControl input, .iconMode, .glyphOption, .iconField > input, .autoColor, .colorSwatch, .composerSwatch, .composerResetButton, .iconReset, .iconSave):focus-visible {
-  outline: 2px solid var(--appearance-active);
+:is(.folderButton, .action, .paletteOption, .contrastControl input, .iconMode, .glyphOption, .iconField > input, .autoColor, .colorSwatch, .composerSwatch, .composerResetButton, .iconReset, .iconSave, .customColor input[type='color']):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--settings-text) 28%, transparent);
   outline-offset: 2px;
 }
 
@@ -582,9 +611,9 @@
   width: 50px;
   height: 50px;
   place-items: center;
+  border: 1px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 10%, transparent);
   border-radius: 12px;
   background: var(--settings-canvas);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 8%, transparent);
 }
 
 .composerPreviewButton {
@@ -592,8 +621,8 @@
   width: 36px;
   height: 36px;
   place-items: center;
+  border: 1px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 14%, transparent);
   border-radius: 999px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 
 .composerPreviewSendIcon {
@@ -613,7 +642,7 @@
   flex: none;
   width: 1px;
   height: 28px;
-  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  background: color-mix(in srgb, var(--settings-text, var(--foreground)) 10%, transparent);
 }
 
 .composerColorControls {
@@ -639,18 +668,16 @@
   justify-content: center;
   width: 26px;
   height: 26px;
+  border: 1px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 18%, transparent);
   border-radius: 999px;
   background: var(--composer-swatch);
   color: var(--composer-swatch-ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent);
   cursor: pointer;
 }
 
 .composerSwatch[aria-pressed='true'] {
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--foreground) 16%, transparent),
-    0 0 0 2px var(--settings-surface),
-    0 0 0 3.5px var(--appearance-active);
+  outline: 1.5px solid color-mix(in srgb, var(--settings-text, var(--foreground)) 78%, transparent);
+  outline-offset: 2px;
 }
 
 .composerCustomColor {
@@ -697,7 +724,7 @@
   .composerPreviewButton,
   .composerSwatch,
   .composerResetButton {
-    transition: background-color 140ms ease-out, color 140ms ease-out, box-shadow 140ms ease-out;
+    transition: background-color 140ms ease-out, color 140ms ease-out, border-color 140ms ease-out, outline-color 140ms ease-out;
   }
 }
 

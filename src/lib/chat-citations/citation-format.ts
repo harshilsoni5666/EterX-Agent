@@ -25,13 +25,20 @@ function unescapeQuoteBody(text: string): string {
 
 export interface SerializedAssistantQuote extends AssistantTextSelector {
   readonly sourceId: string;
+  readonly sourceLabel?: string;
 }
 
-export function formatAssistantQuoteBlock(quote: Pick<AssistantCitation, 'sourceId' | 'text' | 'start' | 'end' | 'prefix' | 'suffix'>): string {
+export function formatAssistantQuoteBlock(
+  quote: Pick<AssistantCitation, 'sourceId' | 'sourceLabel' | 'text' | 'start' | 'end' | 'prefix' | 'suffix'>,
+): string {
+  const labelAttr = quote.sourceLabel
+    ? ` sourceLabel="${escapeReviewCommentAttribute(quote.sourceLabel)}"`
+    : '';
   return [
     [
       '<assistant_quote',
       ` sourceId="${escapeReviewCommentAttribute(quote.sourceId)}"`,
+      labelAttr,
       ` start="${Math.max(0, Math.trunc(quote.start || 0))}"`,
       ` end="${Math.max(0, Math.trunc(quote.end || 0))}"`,
       ` prefix="${escapeReviewCommentAttribute(quote.prefix)}"`,
@@ -71,10 +78,12 @@ function parseAssistantQuotesFromText(input: string): UserMessageRichSegment[] {
     const attrs = match[1];
     const startRaw = Number(readAttr(attrs, 'start'));
     const endRaw = Number(readAttr(attrs, 'end'));
+    const sourceLabel = readAttr(attrs, 'sourceLabel');
     segments.push({
       kind: 'assistant_quote',
       quote: {
         sourceId: readAttr(attrs, 'sourceId'),
+        ...(sourceLabel ? { sourceLabel } : {}),
         start: Number.isFinite(startRaw) ? startRaw : 0,
         end: Number.isFinite(endRaw) ? endRaw : 0,
         prefix: readAttr(attrs, 'prefix'),

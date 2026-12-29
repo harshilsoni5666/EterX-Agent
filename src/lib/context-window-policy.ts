@@ -1,11 +1,11 @@
 /** The requested budget is a preference; the effective budget is a model limit. */
 export const CONTEXT_WINDOW_SIZE_OPTIONS = [
+  { value: 'model_max', label: 'Model maximum (default)', description: 'Use the active model’s full supported window' },
   { value: '64000', label: '64k · Compact', description: 'Lowest cost and fastest turnover' },
-  { value: '128000', label: '128k · Standard', description: 'Balanced for ordinary work' },
-  { value: '258000', label: '258k · Deep', description: 'Up to 258k, within the active model limit' },
-  { value: '512000', label: '512k · Broad', description: 'Up to 512k, within the active model limit' },
+  { value: '128000', label: '128k · Standard', description: 'Balanced for everyday work' },
+  { value: '258000', label: '258k · Deep', description: 'Larger context, capped at the model limit' },
+  { value: '512000', label: '512k · Broad', description: 'Wide workspace context, capped at the model limit' },
   { value: '1000000', label: '1M · Extended', description: 'For models with very large windows' },
-  { value: 'model_max', label: 'Model maximum · Default', description: 'Use the full supported model window' },
 ];
 
 const validSelections = new Set(CONTEXT_WINDOW_SIZE_OPTIONS.map(option => option.value));

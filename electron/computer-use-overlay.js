@@ -15,6 +15,13 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   const overlays = new Map();
   const positioningWarnings = new WeakSet();
   const leases = new Map();
+  let agentIndicator = null;
+  function syncAgentIndicator() {
+    const next = [...leases.values()].find(lease => !lease.ended && lease.indicator)?.indicator ?? null;
+    if (next === agentIndicator) return;
+    agentIndicator = next;
+    options.onAgentActivity?.(next);
+  }
   const stopped = new Map();
   let showing = null;
   let hideTimer = null;
@@ -39,6 +46,12 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
 
   function retire(lease) {
     lease.ended = true;
+    if (lease.indicator) syncAgentIndicator();
+    if (lease.controls) {
+      const record = stopped.get(lease.runKey);
+      if (!lease.controls.destroyed) lease.controls.end(JSON.stringify({ stopped: true, reason: record?.reason, message: record?.message }) + '\n');
+      lease.controls = null;
+    }
     lease.controller.abort();
     lease.task?.finish();
     lease.task = null;
@@ -91,54 +104,50 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   const onSuspend = () => stop('suspended', 'Computer use stopped because the device suspended.');
   const onLock = () => stop('screen_locked', 'Computer use stopped because the screen was locked.');
 
-  let approvingShortcut = false;
+  // Only a short-lived, single-use request from the visible bar may use the
+  // device grant. A web request, chat agent or stale renderer cannot claim it.
+  let armed = null;
+  function deviceAccess(name, scope) {
+    const file = path.join(dataRoot, 'computer-' + name + '-access.json');
+    let granted = false;
+    try { granted = JSON.parse(fs.readFileSync(file, 'utf8')).scope === scope; }
+    catch { /* First use or an unreadable file requires a new decision. */ }
+    return {
+      get granted() { return granted; },
+      remember() {
+        const temp = file + '.' + crypto.randomUUID() + '.tmp';
+        try {
+          fs.writeFileSync(temp, JSON.stringify({ scope }), { flag: 'wx', mode: 0o600 });
+          fs.renameSync(temp, file);
+          granted = true;
+        } catch {
+          try { fs.unlinkSync(temp); } catch { /* No temporary grant. */ }
+          throw Error('Could not save Computer Use access. Choose Allow once to continue.');
+        }
+      },
+      forget() {
+        fs.rmSync(file, { force: true });
+        granted = false;
+      },
+    };
+  }
+  const barAccess = deviceAccess('bar', 'eterx-floating-bar-v1');
+  const agentAccess = deviceAccess('agent', 'eterx-agent-desktop-v1');
+
+  async function showPoint(step) {
+    const overlay = overlays.get(screen.getPrimaryDisplay().id);
+    await require('./computer-guidance').renderMark(overlay, step);
+  }
 
   function syncPrimaryBanner() {
     const primaryId = screen.getPrimaryDisplay().id;
-    const hideBanner = Boolean(isBarOpen() && !approvingShortcut);
+    const hideBanner = Boolean(isBarOpen());
     for (const [id, window] of overlays) {
       if (window.isDestroyed()) continue;
       const shouldHide = id === primaryId && hideBanner;
       void window.webContents.executeJavaScript(
         `document.body.classList.toggle('bar-active', ${shouldHide ? 'true' : 'false'})`,
       ).catch(() => {});
-    }
-  }
-
-  // A modal confirmation would dismiss Start, Spotlight, menus and other
-  // transient targets. Only fixed, local shortcut labels enter this renderer.
-  async function approveShortcut(key, signal) {
-    const overlay = overlays.get(screen.getPrimaryDisplay().id);
-    if (!overlay || overlay.isDestroyed() || !overlay.isVisible()) throw Error('Approval indicator unavailable.');
-    approvingShortcut = true;
-    syncPrimaryBanner();
-    const shortcut = 'CommandOrControl+Shift+Enter';
-    const label = process.platform === 'darwin' ? '⌘ Shift Enter' : 'Ctrl Shift Enter';
-    const action = key === 'save' ? 'Save' : 'Enter';
-    const show = value => overlay.webContents.executeJavaScript(
-      'document.querySelector(".activity").textContent = ' + JSON.stringify(value));
-    await show('Allow ' + action + '?  Press ' + label);
-    let registered = false;
-    try {
-      await new Promise((resolve, reject) => {
-        signal.throwIfAborted();
-        const finish = error => {
-          clearTimeout(timer);
-          signal.removeEventListener('abort', aborted);
-          if (error) reject(error);
-          else resolve();
-        };
-        const aborted = () => finish(Error('Desktop approval cancelled.'));
-        const timer = setTimeout(() => finish(Error('Desktop approval timed out. No key was pressed.')), 50_000);
-        signal.addEventListener('abort', aborted, { once: true });
-        registered = globalShortcut.register(shortcut, () => finish());
-        if (!registered) finish(Error('The confirmation shortcut is reserved by another app. No key was pressed.'));
-      });
-    } finally {
-      approvingShortcut = false;
-      if (registered) globalShortcut.unregister(shortcut);
-      if (!overlay.isDestroyed()) await show('Computer use').catch(() => {});
-      syncPrimaryBanner();
     }
   }
 
@@ -178,7 +187,7 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
     const primaryId = screen.getPrimaryDisplay().id;
     await Promise.all(displays.map(async display => {
       const existing = overlays.get(display.id);
-      const hideBanner = display.id === primaryId && isBarOpen() && !approvingShortcut;
+      const hideBanner = display.id === primaryId && isBarOpen();
       // Only the banner observes the menu-bar/notch inset; the perimeter uses
       // full display bounds even when the taskbar or Dock occupies an edge.
       const top = Math.max(14, display.workArea.y - display.bounds.y + 10);
@@ -283,14 +292,25 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
       const wasStopped = Boolean(stopRecord);
       if (request.url === '/begin') {
         if (wasStopped) { reply(409, stopResult(stopRecord)); return; }
+        if (input.task?.interactive && (!isBarOpen() || !input.task.standalone || !/^[a-f0-9-]{36}$/.test(input.task.controlId || ''))) {
+          reply(409, { error: 'Open the EterX floating bar to start a conversation.' }); return;
+        }
+        const fromBar = Boolean(input.task?.interactive === true && input.task.standalone === true
+          && !input.task.shareResult && armed && armed.id === input.task.controlId && Date.now() < armed.until);
+        if (input.task?.interactive && !fromBar) {
+          reply(409, { error: 'This request expired. Start it again from the floating bar.' }); return;
+        }
+        if (fromBar) armed = null;
         if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
         for (const [id, lease] of leases) if (lease.ended && Date.now() - lease.updatedAt > 1400) leases.delete(id);
         if (leases.size >= 64) { reply(429, { error: 'Too many desktop activity leases.' }); return; }
         if (leases.has(input.leaseId) || [...leases.values()].some(lease => !lease.ended && (input.task || lease.exclusive))) {
           reply(409, { error: 'The desktop is already in use. Finish that session first.' }); return;
         }
-        const startedLease = { runKey: input.runKey, updatedAt: Date.now(), ended: false, starting: true,
-          exclusive: Boolean(input.task), controller: new AbortController() };
+        const fromAgent = input.task?.standalone === false && !input.task.interactive;
+        const startedLease = { fromAgent, runKey: input.runKey, updatedAt: Date.now(), ended: false, starting: true,
+          exclusive: Boolean(input.task), interactive: input.task?.interactive === true,
+          controlId: input.task?.controlId, controller: new AbortController() };
         leases.set(input.leaseId, startedLease);
         // Keep the existing one-second watchdog for the entire activity,
         // including startup. An idle bridge has no display or heartbeat work.
@@ -303,9 +323,14 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
           const disconnect = () => { if (!response.writableEnded && active()) { retire(startedLease); scheduleHide(); } };
           response.once('close', disconnect);
           try {
-            const task = await require('./computer-task').startTask(input.task, active, startedLease.controller.signal, approveShortcut, { isBarOpen });
+            const task = await require('./computer-task').startTask(input.task, active, startedLease.controller.signal, {
+              isBarOpen, showPoint, fromBar, access: fromBar ? barAccess : fromAgent ? agentAccess : undefined,
+            });
             if (!active()) { task.finish(); throw Error('Desktop task ended.'); }
             startedLease.task = task;
+            // Keep the bar keyboard-accessible while the model is resolving.
+            // Only relinquish focus once native control is about to start.
+            if (fromBar) options.onBarStart?.();
           } catch (error) {
             rememberUserStop(startedLease, error);
             retire(startedLease);
@@ -321,10 +346,34 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         }
         startedLease.starting = false;
         startedLease.updatedAt = Date.now();
-        reply(200, { active: true, leaseTimeoutMs, supportsFrames: Boolean(startedLease.task) }); return;
+        if (!input.task?.standalone) {
+          const goal = input.task?.goal?.split?.('\n', 1)[0].trim();
+          startedLease.indicator = {
+            id: input.leaseId,
+            title: goal && !goal.startsWith('Inspect and operate the primary display')
+              ? goal.slice(0, 140) : 'Using your computer',
+          };
+          syncAgentIndicator();
+        }
+        reply(200, { active: true, leaseTimeoutMs, supportsFrames: Boolean(startedLease.task), supportsConversation: true }); return;
       }
       const lease = leases.get(input.leaseId);
       if (lease && lease.runKey !== input.runKey) { reply(403, { error: 'Lease owner mismatch.' }); return; }
+      if (request.url === '/controls') {
+        if (wasStopped || !lease?.interactive || !lease.task || lease.ended || lease.starting || disposed || lease.controls) {
+          reply(409, { error: 'The floating controls are unavailable.' }); return;
+        }
+        lease.controls = response;
+        response.once('close', () => {
+          if (!lease.ended && lease.controls === response) {
+            retire(lease);
+            scheduleHide();
+          }
+        });
+        response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
+        response.write('\n');
+        return;
+      }
       if (request.url === '/frame' || request.url === '/input') {
         if (wasStopped || !lease?.task || lease.ended || lease.starting || disposed) { reply(409, stopResult(stopRecord)); return; }
         if (lease.busy) { reply(409, { error: 'Wait for the current desktop action.' }); return; }
@@ -332,10 +381,22 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
         const disconnect = () => { if (!response.writableEnded && !lease.ended) { retire(lease); scheduleHide(); } };
         response.once('close', disconnect);
         try {
-          const frame = await (request.url === '/frame' ? lease.task.capture() : lease.task.input(input.step));
+          const frame = await (request.url === '/frame'
+            ? lease.task.capture(input.knownFrame, input.viewOnly) : lease.task.input(input.step, input.viewOnly));
           if (lease.ended) { reply(409, stopResult(stopped.get(input.runKey))); return; }
-          reply(200, frame);
+          if (Buffer.isBuffer(frame.jpeg)) {
+            response.writeHead(200, {
+              'Content-Type': 'image/jpeg', 'Content-Length': frame.jpeg.length, 'Cache-Control': 'no-store',
+              'X-Frame-Width': frame.width, 'X-Frame-Height': frame.height,
+              ...(frame.fingerprint ? { 'X-Frame-Id': frame.fingerprint } : {}),
+            });
+            response.end(frame.jpeg);
+          } else reply(200, frame);
         } catch (error) {
+          if (error?.code === 'ETERX_PAUSED' && !lease.ended) {
+            reply(200, { paused: true });
+            return;
+          }
           rememberUserStop(lease, error);
           retire(lease);
           scheduleHide();
@@ -427,6 +488,53 @@ exports.startComputerUseOverlay = async function startComputerUseOverlay(dataRoo
   }
 
   return {
+    accessStatus() { return { barAccess: barAccess.granted, agentAccess: agentAccess.granted }; },
+    stopAgentTask(id) {
+      const lease = leases.get(id);
+      if (lease && !lease.ended && lease.indicator && agentIndicator?.id === id) {
+        stop('user_escape', 'Computer use stopped from the floating bar.');
+      }
+    },
+    armBarTask(id) {
+      if (disposed || !isBarOpen() || typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) return false;
+      armed = { id, until: Date.now() + 120_000 };
+      return true;
+    },
+    forgetAccess(kind) {
+      if (kind === 'bar') {
+        this.stopBarTask();
+        barAccess.forget();
+      } else if (kind === 'agent') {
+        if ([...leases.values()].some(lease => !lease.ended && lease.fromAgent)) {
+          stop('access_disabled', 'Agent desktop access was reset in Settings.');
+        }
+        agentAccess.forget();
+      } else throw Error('Unknown computer permission.');
+    },
+    clearMarks() { void showPoint(null).catch(() => {}); },
+    sendControl(id, sequence, input) {
+      for (const lease of leases.values()) {
+        if (lease.ended || !lease.interactive || lease.controlId !== id || !lease.controls) continue;
+        try {
+          const line = JSON.stringify({ sequence, input }) + '\n';
+          if (line.length > 16384 || !lease.controls.write(line)) throw Error('Control stream stalled.');
+        } catch {
+          stop('controls_lost', 'The desktop connection fell behind. Input stopped.');
+        }
+        return;
+      }
+    },
+    stopBarTask(id) {
+      if (!id || armed?.id === id) armed = null;
+      if ([...leases.values()].some(lease => lease.interactive && !lease.ended && (!id || id === lease.controlId))) {
+        stop('bar_closed', id ? 'Computer Use stopped.' : 'The floating bar closed. Computer Use stopped.');
+      }
+    },
+    barInteraction() {
+      for (const lease of leases.values()) {
+        if (!lease.ended && lease.interactive && !lease.busy) lease.task?.barInteraction?.();
+      }
+    },
     syncBarVisibility() {
       syncPrimaryBanner();
     },

@@ -118,7 +118,7 @@ assert.equal(winningImportantValue(modelButtonDecls, 'width', modelButtonMatch),
 assert.equal(winningImportantValue(modelButtonDecls, 'max-width', modelButtonMatch), '100%');
 assert.equal(winningImportantValue(modelButtonDecls, 'min-width', modelButtonMatch), '0');
 assert.equal(winningImportantValue(modelButtonDecls, 'justify-content', modelButtonMatch), 'flex-start');
-assert.equal(winningImportantValue(modelButtonDecls, 'padding', modelButtonMatch), '0 7px 0 8px');
+assert.equal(winningImportantValue(modelButtonDecls, 'padding', modelButtonMatch), '0 8px 0 9px');
 
 const chatInputSource = fs.readFileSync(path.join(root, 'src/components/layout/chat-input.tsx'), 'utf8');
 const modelButtonClassMatch = chatInputSource.match(/className=(?:\{`(eterx-model-button[^`]+)`\}|"(eterx-model-button[^"]+)")/);

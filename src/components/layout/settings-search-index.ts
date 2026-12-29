@@ -53,6 +53,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Focus sidebar icon', section: 'Project/Folder', target: 'focus-sidebar-icon', fallbackTarget: 'workspace-folder', keywords: 'project workspace folder icon logo avatar initials text letters lucide glyph background color hex custom image upload' },
     { title: 'Send button color', section: 'Composer', keywords: 'composer send button action arrow circle blue color colour hex swatch appearance' },
     { title: 'Stop button color', section: 'Composer', keywords: 'composer stop button cancel square circle default theme color colour hex swatch appearance' },
+    { title: 'Work Panel items', section: 'Work Panel', keywords: 'work panel customize right click show hide sections machine environment cpu memory disk machine load sources editor git actions changes scripts branch repositories linked prs issues pull requests local servers machines task plan scheduled work sub-agents usage limits context window' },
     { title: 'Contrast', section: 'Readability', keywords: 'accessibility readability contrast text borders visibility' },
     { title: 'Diff colors', section: 'Readability', keywords: 'diff color scheme palette code review changes additions deletions accessibility' },
   ],
@@ -152,6 +153,10 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
   remote: [
     { title: 'Remote access', keywords: 'phone mobile android iphone qr pairing device revoke cloudflare tunnel local network vpn', target: 'remote-access' },
   ],
+  machines: [
+    { title: 'Add machine', keywords: 'machines computer remote delegate task run on select host connect pair link desktop agent', target: 'add-machine' },
+    { title: 'Share this machine', keywords: 'pair link incoming access code revoke device computer', target: 'share-machine' },
+  ],
   browser: [
     { title: 'Use built-in model search first', section: 'Web search', keywords: 'native web grounding browse prefer model builtin search priority' },
     { title: 'Live web intelligence', section: 'Web search', keywords: 'grounding web search enable deep research source reading internet lookup' },
@@ -186,9 +191,12 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
     { title: 'Allow computer actions', section: 'Desktop control', keywords: 'desktop access control screen screenshot mouse keyboard native apps computer use', target: 'computer-desktop-access' },
     { title: 'Agent control mode', section: 'Desktop control', keywords: 'auto screenshots live computer use Gemini video model native desktop', target: 'computer-agent-mode' },
     { title: 'Computer Use model', section: 'Desktop control', keywords: 'dedicated model live video openai realtime gemini chat subscription API local provider screenshot screen text OCR', target: 'computer-model' },
+    { title: 'Voice and screen sharing', section: 'Floating bar', keywords: 'computer use microphone listening realtime audio live video guide act highlight pointer arrows show me', target: 'computer-voice' },
+    { title: 'Custom instructions', section: 'Floating bar', keywords: 'computer use preferences repeated tasks', target: 'computer-instructions' },
     { title: 'Screenshot provider', section: 'Screenshot control', keywords: 'built-in primary display cua windows apps macos desktop driver', target: 'computer-screenshot-driver' },
     { title: 'Connection details', section: 'Desktop control', keywords: 'runtime status desktop driver service screen input provider setup macos permissions', target: 'computer-connection-details' },
-    { title: 'Permission review', section: 'Safety & permissions', keywords: 'approve sensitive desktop actions auto review access permissions', target: 'computer-permission-review' },
+    { title: 'Review inputs when allowing once', section: 'Safety & permissions', keywords: 'approve sensitive desktop actions auto review access permissions', target: 'computer-access' },
+    { title: 'Floating bar and agent access', section: 'Safety & permissions', keywords: 'reset forget remember device permission computer use consent', target: 'computer-access' },
   ],
   updates: [
     { title: 'Application updates', keywords: 'updater version update software download restart install release' },
@@ -200,7 +208,7 @@ const SETTINGS: Record<SettingsSearchTab, readonly Setting[]> = {
 export type SettingsSearchTab =
   | 'general' | 'profile' | 'voice' | 'appearance' | 'import' | 'configuration'
   | 'personalization' | 'tokens' | 'context' | 'subscription' | 'api' | 'live-convo'
-  | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates' | 'remote';
+  | 'git' | 'environments' | 'connections' | 'browser' | 'computer' | 'updates' | 'remote' | 'machines';
 
 export type SettingsSearchResult = Omit<Setting, 'keywords' | 'target'> & {
   tab: SettingsSearchTab;

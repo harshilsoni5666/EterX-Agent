@@ -1,12 +1,13 @@
 'use strict';
 
 const path = require('path');
-const { BrowserWindow, screen } = require('electron');
+const { BrowserWindow, globalShortcut, screen } = require('electron');
 
-const DEFAULT_WIDTH = 520;
-const MIN_WIDTH = 340;
-const DEFAULT_HEIGHT = 80;
-const MIN_HEIGHT = 72;
+const DEFAULT_WIDTH = 348;
+const MAX_WIDTH = 540;
+const MIN_WIDTH = 132;
+const DEFAULT_HEIGHT = 78;
+const MIN_HEIGHT = 60;
 const MAX_HEIGHT = 640;
 
 function clamp(value, min, max) {
@@ -19,30 +20,30 @@ function createComputerBar({
   isDev = false,
   registerProtectedWindow,
   unregisterProtectedWindow,
+  onAgentClose = () => {},
   onVisibilityChange = () => {},
 }) {
   let barWindow = null;
   let readyPromise = null;
-  let lastPosition = null;
+  // Keep the same visual center through changes of task title, transcript and picker.
+  // Only a drag changes this anchor. Expanding against a display edge is temporary.
+  let anchor = null;
   let running = false;
+  let agent = null;
+  let temporary = false;
+  let pauseRegistered = false;
+  const pauseKey = 'CommandOrControl+Shift+Space';
+  function releasePauseKey() {
+    if (!pauseRegistered) return;
+    try { globalShortcut.unregister(pauseKey); } catch { /* App is quitting. */ }
+    pauseRegistered = false;
+  }
   let displayListenerAttached = false;
 
   function ensureOnScreen() {
     if (!barWindow || barWindow.isDestroyed()) return;
-    try {
-      const bounds = barWindow.getBounds();
-      const targetDisplay = screen.getDisplayMatching(bounds);
-      const area = targetDisplay.workArea;
-      const nextWidth = Math.max(MIN_WIDTH, Math.min(DEFAULT_WIDTH, area.width - 32));
-      const maxH = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, area.height - 24));
-      const nextHeight = clamp(bounds.height, MIN_HEIGHT, maxH);
-      const safeX = clamp(bounds.x, area.x, area.x + area.width - nextWidth);
-      const safeY = clamp(bounds.y, area.y, area.y + area.height - nextHeight);
-      if (bounds.x !== safeX || bounds.y !== safeY || bounds.width !== nextWidth || bounds.height !== nextHeight) {
-        applyBounds(barWindow, { x: safeX, y: safeY, width: nextWidth, height: nextHeight });
-        lastPosition = { x: safeX, y: safeY };
-      }
-    } catch { /* Ignore transient display changes. */ }
+    const bounds = barWindow.getBounds();
+    resize(bounds);
   }
 
   function setDisplayListeners(attach) {
@@ -74,22 +75,17 @@ function createComputerBar({
     const workArea = display.workArea;
     const width = Math.max(MIN_WIDTH, Math.min(DEFAULT_WIDTH, workArea.width - 32));
     const height = Math.min(DEFAULT_HEIGHT, Math.max(MIN_HEIGHT, workArea.height - 32));
-    if (lastPosition && Number.isFinite(lastPosition.x) && Number.isFinite(lastPosition.y)) {
-      const targetDisplay = screen.getDisplayNearestPoint({
-        x: Math.round(lastPosition.x + width / 2),
-        y: Math.round(lastPosition.y + height / 2),
-      });
-      const area = targetDisplay.workArea;
+    if (anchor) {
+      const area = screen.getDisplayNearestPoint(anchor).workArea;
       return {
-        x: clamp(Math.round(lastPosition.x), area.x, area.x + area.width - width),
-        y: clamp(Math.round(lastPosition.y), area.y, area.y + area.height - height),
-        width,
-        height,
+        x: clamp(Math.round(anchor.x - width / 2), area.x, area.x + area.width - width),
+        y: clamp(anchor.y, area.y, area.y + area.height - height),
+        width, height,
       };
     }
     return {
       x: Math.round(workArea.x + (workArea.width - width) / 2),
-      y: Math.round(workArea.y + 12),
+      y: Math.round(workArea.y + 22),
       width,
       height,
     };
@@ -138,15 +134,28 @@ function createComputerBar({
     } catch { /* Window may be closing. */ }
   }
 
-  function setRunning(nextRunning) {
+  function setRunning(nextRunning, focus = false) {
+    if (agent) return;
+    if (running && nextRunning) return;
     running = Boolean(nextRunning);
+    if (!running) releasePauseKey();
     if (!barWindow || barWindow.isDestroyed()) return;
+    if (running && !pauseRegistered) {
+      try {
+        pauseRegistered = globalShortcut.register(pauseKey, () => {
+          if (running && isOpen()) barWindow.webContents.send('computer-bar-pause');
+        });
+      } catch { /* The bar still offers Pause when a system shortcut is occupied. */ }
+      barWindow.webContents.send('computer-bar-shortcut', pauseRegistered
+        ? (process.platform === 'darwin' ? '⌘ Shift Space' : 'Ctrl Shift Space') : '');
+    }
     try {
       if (running) {
         barWindow.blur();
         barWindow.setFocusable(false);
       } else {
         barWindow.setFocusable(true);
+        if (focus && isOpen()) barWindow.focus();
       }
     } catch {
       // Some Linux WMs do not support toggling focusable dynamically;
@@ -170,26 +179,26 @@ function createComputerBar({
       const safeY = clamp(requestedY, area.y, area.y + area.height - bounds.height);
       // Use setBounds instead of setPosition so mixed-DPI monitors preserve logical size.
       applyBounds(barWindow, { x: safeX, y: safeY, width: bounds.width, height: bounds.height });
-      lastPosition = { x: safeX, y: safeY };
+      anchor = { x: safeX + Math.round(bounds.width / 2), y: safeY };
     } catch { /* Ignore transient display changes. */ }
   }
 
   function resize(options) {
     if (!barWindow || barWindow.isDestroyed() || !options) return;
     const requestedHeight = Number(options.height);
-    if (!Number.isFinite(requestedHeight)) return;
+    const requestedWidth = Number(options.width ?? DEFAULT_WIDTH);
+    if (!Number.isFinite(requestedHeight) || !Number.isFinite(requestedWidth)) return;
     try {
       const bounds = barWindow.getBounds();
-      const display = screen.getDisplayMatching(bounds);
-      const area = display.workArea;
-      const nextWidth = Math.max(MIN_WIDTH, Math.min(DEFAULT_WIDTH, area.width - 32));
+      anchor ??= { x: bounds.x + Math.round(bounds.width / 2), y: bounds.y };
+      const area = screen.getDisplayNearestPoint(anchor).workArea;
+      const nextWidth = clamp(Math.ceil(requestedWidth / 2) * 2, MIN_WIDTH, Math.min(MAX_WIDTH, area.width - 12));
       const maxH = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, area.height - 24));
       const nextHeight = clamp(Math.ceil(requestedHeight), MIN_HEIGHT, maxH);
-      const safeX = clamp(bounds.x, area.x, area.x + area.width - nextWidth);
-      const safeY = clamp(bounds.y, area.y, area.y + area.height - nextHeight);
+      const safeX = clamp(Math.round(anchor.x - nextWidth / 2), area.x, area.x + area.width - nextWidth);
+      const safeY = clamp(anchor.y, area.y, area.y + area.height - nextHeight);
       if (bounds.x !== safeX || bounds.y !== safeY || bounds.width !== nextWidth || bounds.height !== nextHeight) {
         applyBounds(barWindow, { x: safeX, y: safeY, width: nextWidth, height: nextHeight });
-        lastPosition = { x: safeX, y: safeY };
       }
     } catch { /* Ignore transient resize races. */ }
   }
@@ -201,6 +210,40 @@ function createComputerBar({
     } catch { /* Ignore if renderer is gone. */ }
   }
 
+  function syncAgent() {
+    sendToBar('computer-bar-agent', agent);
+  }
+
+  // Agent activity borrows the existing bar. If the user had no bar,
+  // create a non-activating one just for the lifetime of the desktop lease.
+  function setAgentActivity(next) {
+    agent = next;
+    if (!agent && temporary) {
+      temporary = false;
+      if (barWindow && !barWindow.isDestroyed()) barWindow.destroy();
+      return;
+    }
+    if (!barWindow || barWindow.isDestroyed()) {
+      if (agent) {
+        temporary = true;
+        void open().catch(() => {
+          // The independent perimeter and global Escape key remain available.
+          if (!barWindow) temporary = false;
+        });
+      }
+      return;
+    }
+    if (agent) {
+      running = false;
+      releasePauseKey();
+    }
+    try {
+      if (agent) barWindow.blur();
+      barWindow.setFocusable(!agent);
+    } catch { /* The window manager may not support changing focusability. */ }
+    syncAgent();
+  }
+
   async function open() {
     if (barWindow && !barWindow.isDestroyed()) {
       if (readyPromise) await readyPromise;
@@ -209,7 +252,7 @@ function createComputerBar({
       }
       applyContentProtection(barWindow);
       applyAlwaysOnTop(barWindow);
-      if (running) barWindow.showInactive();
+      if (running || agent) barWindow.showInactive();
       else {
         barWindow.show();
         barWindow.focus();
@@ -225,6 +268,7 @@ function createComputerBar({
       ...initial,
       frame: false,
       transparent: true,
+      focusable: !agent,
       backgroundColor: '#00000000',
       resizable: false,
       movable: true,
@@ -255,28 +299,44 @@ function createComputerBar({
     applyContentProtection(win);
     applyAlwaysOnTop(win);
     win.setMenu(null);
+    win.webContents.setZoomFactor(1);
     win.setIgnoreMouseEvents(false);
 
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
       try {
-        if (new URL(url).origin !== new URL(getAppTarget()).origin) event.preventDefault();
+        const target = new URL(url);
+        if (target.origin !== new URL(getAppTarget()).origin || target.pathname.replace(/\/$/, '') !== '/computer-bar') event.preventDefault();
       } catch {
         event.preventDefault();
       }
     });
 
-    win.on('show', () => onVisibilityChange(true));
-    win.on('hide', () => onVisibilityChange(false));
+    let presented = false;
+    win.on('show', () => {
+      presented = true;
+      onVisibilityChange(true);
+    });
+    win.on('hide', () => {
+      if (running && !win.isDestroyed()) win.webContents.send('computer-bar-pause');
+      onVisibilityChange(false);
+    });
+    win.webContents.on('render-process-gone', () => {
+      if (!win.isDestroyed()) win.destroy();
+    });
     win.on('closed', () => {
       unregisterProtectedWindow?.(win);
       if (barWindow === win) {
+        const stoppedAgent = agent;
+        temporary = false;
+        releasePauseKey();
         setDisplayListeners(false);
         barWindow = null;
         readyPromise = null;
         running = false;
+        if (presented && stoppedAgent) onAgentClose(stoppedAgent.id);
+        onVisibilityChange(false);
       }
-      onVisibilityChange(false);
     });
 
     const load = win.loadURL(`${getAppTarget()}/computer-bar`);
@@ -288,9 +348,13 @@ function createComputerBar({
       }
       applyContentProtection(win);
       applyAlwaysOnTop(win);
-      win.show();
-      win.focus();
+      if (agent) win.showInactive();
+      else {
+        win.show();
+        win.focus();
+      }
       win.moveTop();
+      syncAgent();
       onVisibilityChange(true);
       return { open: true };
     } catch (error) {
@@ -300,7 +364,7 @@ function createComputerBar({
         setDisplayListeners(false);
         barWindow = null;
       }
-      onVisibilityChange(false);
+      if (!barWindow) onVisibilityChange(false);
       throw error;
     } finally {
       if (readyPromise === load) readyPromise = null;
@@ -337,6 +401,9 @@ function createComputerBar({
   }
 
   function dispose() {
+    agent = null;
+    temporary = false;
+    releasePauseKey();
     running = false;
     setDisplayListeners(false);
     if (!barWindow) return;
@@ -356,6 +423,8 @@ function createComputerBar({
     move,
     resize,
     setRunning,
+    setAgentActivity,
+    syncAgent,
     focusMain,
     raiseIfVisible,
     isOpen,

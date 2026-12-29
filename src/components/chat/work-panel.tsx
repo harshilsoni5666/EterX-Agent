@@ -8,7 +8,10 @@ import type { ScheduledTaskRecord } from '../../lib/scheduled-tasks';
 import { agentIdentitiesOverlap } from '../../lib/chat-feed-lifecycle';
 import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
 import { GIT_CHANGED_EVENT, useGitPreferences } from '../../lib/git/client';
-import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceGit, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { addWorkspaceTab, openWorkspaceBrowser, openWorkspaceDevelopment, openWorkspaceGit, openWorkspaceReview, useSideWorkspace } from '../../lib/side-workspace-store';
+import { isTrackerIssue, useDevelopmentLinks } from '../../lib/development/links';
+import { checkSummary } from '../../lib/development/activity';
+import { ItemIcon } from './workspace-development/shared';
 import { usePreviewSelector } from '../../lib/preview-mini-player-store';
 import { previewJson } from '../../lib/preview-client';
 import { useTraceSelection } from '../../lib/use-trace-selection';
@@ -30,6 +33,8 @@ import { projectDesktop, WorkPanelEditor, WorkPanelScripts } from './work-panel-
 import { useWorkPanelUsage, WorkPanelUsage } from './work-panel-usage';
 import { ScheduledWork, useScheduledWork } from './scheduled-work';
 import { useWorkPanelGitStatus, WorkPanelGitControls } from './work-panel-git';
+import { WorkPanelMachineLoad, WorkPanelMachineRow, WorkPanelMachines } from './work-panel-machines';
+import { useMachines } from '../../lib/machines';
 import type { WorkspaceSubAgentsProps } from './workspace-sub-agents';
 
 type WorkPanelAgent = WorkspaceSubAgentsProps['agents'][number] & {
@@ -289,16 +294,18 @@ type WorkPanelProps = {
   onSelectWorkspace: (path: string | null) => void;
   onSelectAgent: (id: string) => void;
   onViewScheduledTask: (task: ScheduledTaskRecord) => void;
+  onManageMachines?: () => void;
   onClose: (restoreFocus?: boolean) => void;
 };
 
 export function WorkPanel({
   cardRef, chatRef, triggerRef, widthPreference, attached, panelId, owner, chatId, workspacePath, workspaceName, workspaceLocked,
   canSwitchWorktree = true, chatRunning = false, selectedModel, traceLogs, media, mediaError, retryMedia, pins,
-  plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onViewScheduledTask, onClose,
+  plan, planRunning, agents, assetIndexes, activeAgentId, revealAgents, context, onSelectWorkspace, onSelectAgent, onViewScheduledTask, onManageMachines, onClose,
 }: WorkPanelProps) {
   const present = useIsPresent();
   const reducedMotion = useReducedMotion();
+  const { desktop: machinesAvailable } = useMachines();
   const bounds = usePanelBounds(cardRef, chatRef, triggerRef, attached);
   const [requestedWidth, setRequestedWidth] = useState(() => widthPreference.current ?? defaultPanelWidth);
   const [resizing, setResizing] = useState(false);
@@ -407,6 +414,7 @@ export function WorkPanel({
   const servers = usePreviewSelector(state => state.chatId === owner ? state.servers : undefined);
   const localServers = useMemo(() => servers?.filter(server => server.chatId === chatId) ?? [], [servers, chatId]);
   const [serverError, setServerError] = useState('');
+  const developmentLinks = useDevelopmentLinks(chatId);
   const workspace = useSideWorkspace(owner);
   const openedPaths = useMemo(() => workspace.tabs.flatMap(tab => tab.kind === 'files' && tab.path ? [tab.path] : []), [workspace.tabs]);
   const rootState = useWorkspaceRoots(owner, workspacePath, traceLogs, openedPaths, workspace.folders || emptyFolders);
@@ -519,6 +527,8 @@ export function WorkPanel({
   );
 
   const sections = {
+    // Rendered in the fixed workspace header above <WorkPanelSections>.
+    environment: null,
     editor: workspacePath && desktop?.workspaceOpenApps && desktop.workspaceOpenFile &&
       <WorkPanelEditor
         key={workspacePath}
@@ -577,6 +587,25 @@ export function WorkPanel({
       {changeCount > 0 && <span className="eterx-work-panel-meta">{changeCount}{changeTruncated ? '+' : ''}</span>}
       {(hasTextStats || !changeCount) && <ChangeTotals added={totals.added} removed={totals.removed} />}
     </button>,
+    linkedWork: developmentLinks.length > 0 && <section className="eterx-work-panel-section" aria-label="Linked PRs and issues">
+      {developmentLinks.map(link => {
+        const counts = link.watch?.last?.checks;
+        const status = [link.item.status, counts && checkSummary(counts)].filter(Boolean).join(' · ');
+        const safeExternalUrl = link.item.url && /^https?:\/\//i.test(link.item.url) ? link.item.url : '';
+        return <button key={`${link.target.key}:${link.item.kind}:${link.item.id}`} type="button"
+          className="eterx-work-panel-row"
+          title={`${link.target.project} · ${link.item.title}${status ? ` · ${status}` : ''}`}
+          onClick={() => {
+            if (isTrackerIssue(link) && safeExternalUrl) window.open(safeExternalUrl, '_blank', 'noopener,noreferrer');
+            else openWorkspaceDevelopment(owner, link);
+            onClose();
+          }}>
+          <ItemIcon item={link.item} size={15} />
+          <span className="eterx-work-panel-label" data-work-panel-fade="">{link.item.label} {link.item.title}</span>
+          <span className="eterx-work-panel-meta">{counts?.failed ? `${counts.failed} failed` : link.item.status}</span>
+        </button>;
+      })}
+    </section>,
     servers: localServers.length > 0 && <section className="eterx-work-panel-section" aria-label="Local servers">
       <div className="eterx-work-panel-row"><Server size={15} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">Local servers</span></div>
       {localServers.map(server => <div key={server.url} className="eterx-work-panel-server">
@@ -598,6 +627,7 @@ export function WorkPanel({
       </div>)}
       {serverError && <p role="alert" className="eterx-work-panel-notice">{serverError}</p>}
     </section>,
+    machines: <WorkPanelMachines chatId={chatId} present={present} onOpenSettings={onManageMachines} />,
     plan: plan && (steps.length > 0 || plan.document?.trim()) && <section className="eterx-work-panel-section" aria-label="Task Plan">
       <button type="button" className="eterx-work-panel-row" title={plan.goal} aria-expanded={planOpen} aria-controls={planOpen ? plansId : undefined} onClick={() => setPlanOpen(value => !value)}>
         <ListChecks size={16} aria-hidden="true" /><span className="eterx-work-panel-label" data-work-panel-fade="">{plan.status === 'proposed' ? 'Proposed plan' : 'Task plan'}</span>
@@ -671,13 +701,15 @@ export function WorkPanel({
       <meter min={0} max={context.contextWindow} value={Math.min(context.usedTokens, context.contextWindow)} aria-label={context.isEstimated ? 'Estimated context usage' : 'Context usage'} />
       <span>{tokenCount.format(context.usedTokens)} / {tokenCount.format(context.contextWindow)}</span>
     </div>,
+    machineLoad: <WorkPanelMachineLoad present={present} />,
   };
 
   useLayoutEffect(() => {
     syncWorkPanelOverflows(cardRef.current);
   }, [
     present, attached, width, workspaceName, sources.length, steps.length,
-    agents, agentsOpen, previousOpen, planOpen, tasks, limits, localServers.length, layout,
+    agents, agentsOpen, previousOpen, planOpen, tasks, limits, localServers.length,
+    developmentLinks.length, layout,
   ]);
 
   useLayoutEffect(() => {
@@ -803,6 +835,7 @@ export function WorkPanel({
         </div>
         <button type="button" className="eterx-work-panel-icon-button" aria-label="Close Work Panel" title="Close Work Panel" onClick={() => onClose(true)}><X size={16} aria-hidden="true" /></button>
       </div>
+      {!layout.hidden.includes('environment') && <WorkPanelMachineRow onOpenSettings={onManageMachines} />}
       {projectError && <p role="status" className="eterx-work-panel-notice">{projectError}</p>}
     </div>
 
@@ -839,6 +872,6 @@ export function WorkPanel({
         </div>
       </div>
     </div>
-    {present && menuPoint && <WorkPanelMenu point={menuPoint} layout={layout} showUsage={usage.isSubscription} onClose={() => setMenuPoint(null)} />}
+    {present && menuPoint && <WorkPanelMenu point={menuPoint} layout={layout} showUsage={usage.isSubscription} showMachineLoad={Boolean(machinesAvailable)} onClose={() => setMenuPoint(null)} />}
   </motion.aside>;
 }

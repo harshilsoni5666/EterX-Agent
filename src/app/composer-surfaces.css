@@ -11,82 +11,84 @@
 }
 
 :root[data-theme="dark"] {
-  --composer-surface: #0E0E0E;
-  --composer-rail-surface: #0A0A0A;
+  --composer-surface: #0E0E10;
+  --composer-rail-surface: #0E0E10;
   --composer-shadow: none;
-  --composer-input-surface: color-mix(in srgb, #0a0a0a 97%, #ffffff);
-  --composer-input-sheen: rgb(255 255 255 / 3.8%);
-  --composer-input-outline: rgb(255 255 255 / 8.5%);
-  --composer-surface-shadow: inset 0 1px 0 var(--composer-input-sheen), 0 12px 32px -12px rgb(0 0 0 / 55%);
-  --composer-outline: #1A1A1A;
-  --composer-outline-hover: rgb(255 255 255 / 12%);
-  --composer-outline-focus: var(--composer-input-outline);
-  --composer-menu-surface: rgba(38, 38, 38, 0.95);
-  --composer-menu-ink: #E8E8E8;
-  --composer-menu-muted: #A3A3A3;
-  --composer-menu-line: #383838;
-  --composer-menu-active: rgba(255, 255, 255, 0.055);
-  --composer-menu-selected: rgba(255, 255, 255, 0.09);
-  --composer-control-surface: #1C1C1C;
-  --composer-control-hover: #262626;
-  --composer-control-pressed: #2E2E2E;
-  --composer-mode-surface: #2C2C2C;
-  --composer-mode-hover: #353535;
-  --composer-mode-remove-hover: #434343;
-  --composer-mode-tooltip: rgba(47, 47, 47, 0.97);
-  --composer-focus: #858585;
+  --composer-input-surface: #161618;
+  --composer-input-sheen: rgb(255 255 255 / 5.5%);
+  --composer-input-outline: rgb(255 255 255 / 9%);
+  --composer-surface-shadow: inset 0 1px 0 var(--composer-input-sheen), 0 10px 30px -12px rgb(0 0 0 / 58%), 0 2px 6px -2px rgb(0 0 0 / 32%);
+  --composer-surface-shadow-focus: inset 0 1px 0 rgb(255 255 255 / 7%), 0 0 0 3px rgb(255 255 255 / 3%), 0 14px 36px -12px rgb(0 0 0 / 64%), 0 2px 8px -2px rgb(0 0 0 / 36%);
+  --composer-outline: rgb(255 255 255 / 7.5%);
+  --composer-outline-hover: rgb(255 255 255 / 13.5%);
+  --composer-outline-focus: rgb(255 255 255 / 17.5%);
+  --composer-menu-surface: rgba(30, 30, 32, 0.96);
+  --composer-menu-ink: #ECEAE6;
+  --composer-menu-muted: #9A9893;
+  --composer-menu-line: rgb(255 255 255 / 9.5%);
+  --composer-menu-active: rgba(255, 255, 255, 0.06);
+  --composer-menu-selected: rgba(255, 255, 255, 0.1);
+  --composer-control-surface: rgb(255 255 255 / 6.5%);
+  --composer-control-hover: rgb(255 255 255 / 10%);
+  --composer-control-pressed: rgb(255 255 255 / 14%);
+  --composer-mode-surface: rgb(255 255 255 / 8%);
+  --composer-mode-hover: rgb(255 255 255 / 12%);
+  --composer-mode-remove-hover: rgb(255 255 255 / 16%);
+  --composer-mode-tooltip: rgba(38, 38, 41, 0.97);
+  --composer-focus: rgb(255 255 255 / 38%);
   --composer-selection: #FFFFFF26;
   --composer-send-surface: #346BF1;
   --composer-send-hover: #2E5ED4;
   --composer-send-ink: #FFFFFF;
-  --composer-stop-default-surface: #E5E5E5;
-  --composer-stop-default-hover: #F2F2F2;
-  --composer-stop-default-ink: #222222;
-  --composer-menu-shadow: 0 12px 32px #00000038, 0 2px 8px #00000026;
+  --composer-stop-default-surface: #EBEAE6;
+  --composer-stop-default-hover: #FFFFFF;
+  --composer-stop-default-ink: #18181A;
+  --composer-menu-shadow: 0 16px 40px rgb(0 0 0 / 42%), 0 2px 8px rgb(0 0 0 / 26%);
   --composer-control-success: #58C99B;
-  --composer-control-success-bg: #233A30;
+  --composer-control-success-bg: rgb(16 185 129 / 16%);
 }
 
 :root[data-theme="light"] {
-  --composer-surface: #F4F4F4;
-  --composer-rail-surface: #EBEBEB;
-  --composer-shadow: 0 8px 28px #0000000A, 0 1px 4px #00000008;
+  --composer-surface: #F4F4F5;
+  --composer-rail-surface: #F4F4F5;
+  --composer-shadow: 0 10px 28px -12px rgb(15 23 42 / 9%), 0 2px 6px -2px rgb(15 23 42 / 4%);
   --composer-input-surface: #FFFFFF;
-  --composer-input-sheen: rgb(255 255 255 / 62%);
-  --composer-input-outline: rgb(0 0 0 / 7.5%);
-  --composer-surface-shadow: 0 8px 28px rgb(0 0 0 / 5%), 0 1px 4px rgb(0 0 0 / 4%);
-  --composer-outline: transparent;
-  --composer-outline-hover: rgb(0 0 0 / 11%);
-  --composer-outline-focus: var(--composer-input-outline);
-  --composer-menu-surface: rgba(255, 255, 255, 0.97);
-  --composer-menu-ink: #292929;
-  --composer-menu-muted: #686868;
-  --composer-menu-line: #E2E2E2;
-  --composer-menu-active: rgba(0, 0, 0, 0.035);
-  --composer-menu-selected: rgba(0, 0, 0, 0.06);
-  --composer-control-surface: #E7E7E7;
-  --composer-control-hover: #DEDEDE;
-  --composer-control-pressed: #D6D6D6;
-  --composer-mode-surface: #E8E8E8;
-  --composer-mode-hover: #DDDDDD;
-  --composer-mode-remove-hover: #CFCFCF;
-  --composer-mode-tooltip: rgba(241, 241, 241, 0.97);
-  --composer-focus: #8A8A8A;
-  --composer-selection: #DEDEDE;
+  --composer-input-sheen: rgb(255 255 255 / 85%);
+  --composer-input-outline: rgb(15 23 42 / 9.5%);
+  --composer-surface-shadow: inset 0 1px 0 var(--composer-input-sheen), 0 10px 28px -10px rgb(15 23 42 / 9%), 0 2px 6px -1px rgb(15 23 42 / 4.5%);
+  --composer-surface-shadow-focus: inset 0 1px 0 var(--composer-input-sheen), 0 0 0 3px rgb(15 23 42 / 4%), 0 14px 32px -10px rgb(15 23 42 / 11%), 0 2px 8px -1px rgb(15 23 42 / 5%);
+  --composer-outline: rgb(15 23 42 / 7.5%);
+  --composer-outline-hover: rgb(15 23 42 / 14.5%);
+  --composer-outline-focus: rgb(15 23 42 / 22%);
+  --composer-menu-surface: rgba(255, 255, 255, 0.98);
+  --composer-menu-ink: #1F1F1D;
+  --composer-menu-muted: #6E6D6A;
+  --composer-menu-line: rgb(15 23 42 / 10%);
+  --composer-menu-active: rgba(15, 23, 42, 0.045);
+  --composer-menu-selected: rgba(15, 23, 42, 0.075);
+  --composer-control-surface: rgb(15 23 42 / 5%);
+  --composer-control-hover: rgb(15 23 42 / 8%);
+  --composer-control-pressed: rgb(15 23 42 / 11.5%);
+  --composer-mode-surface: rgb(15 23 42 / 5.5%);
+  --composer-mode-hover: rgb(15 23 42 / 9%);
+  --composer-mode-remove-hover: rgb(15 23 42 / 13%);
+  --composer-mode-tooltip: rgba(250, 250, 250, 0.98);
+  --composer-focus: rgb(15 23 42 / 34%);
+  --composer-selection: #DDE3EE;
   --composer-send-surface: #346BF1;
   --composer-send-hover: #2E5ED4;
   --composer-send-ink: #FFFFFF;
-  --composer-stop-default-surface: #000000;
-  --composer-stop-default-hover: #272727;
+  --composer-stop-default-surface: #18181A;
+  --composer-stop-default-hover: #2E2E32;
   --composer-stop-default-ink: #FFFFFF;
-  --composer-menu-shadow: 0 12px 32px #00000014, 0 2px 8px #0000000D;
+  --composer-menu-shadow: 0 14px 36px rgb(15 23 42 / 11%), 0 2px 8px rgb(15 23 42 / 5%);
   --composer-control-success: #187447;
-  --composer-control-success-bg: #E2F0E8;
+  --composer-control-success-bg: rgb(22 163 74 / 12%);
 }
 
 :root[data-theme] .eterx-composer-shell,
 :root[data-theme] .eterx-composer-shell:focus-within {
-  --composer-corner: 18px;
+  --composer-corner: 20px;
   background: transparent !important;
   border-color: transparent !important;
   border-radius: var(--composer-corner);
@@ -113,21 +115,21 @@
   box-shadow: var(--composer-surface-shadow) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  transition-property: color, border-color !important;
+  transition: color 140ms ease, border-color 160ms ease, box-shadow 180ms ease !important;
 }
 
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
   @media (not (prefers-reduced-transparency: reduce)) and (not (forced-colors: active)) {
     :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
-      background: color-mix(in srgb, var(--composer-input-surface) 80%, transparent) !important;
-      -webkit-backdrop-filter: blur(16px) saturate(108%) !important;
-      backdrop-filter: blur(16px) saturate(108%) !important;
+      background: color-mix(in srgb, var(--composer-input-surface) 88%, transparent) !important;
+      -webkit-backdrop-filter: blur(18px) saturate(112%) !important;
+      backdrop-filter: blur(18px) saturate(112%) !important;
     }
 
     :root[data-theme="light"] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
-      background: color-mix(in srgb, var(--composer-input-surface) 80%, transparent) !important;
-      -webkit-backdrop-filter: blur(12px) saturate(114%) !important;
-      backdrop-filter: blur(12px) saturate(114%) !important;
+      background: color-mix(in srgb, var(--composer-input-surface) 86%, transparent) !important;
+      -webkit-backdrop-filter: blur(16px) saturate(114%) !important;
+      backdrop-filter: blur(16px) saturate(114%) !important;
     }
 
     :root[data-theme] .eterx-chat-input-dock-active,
@@ -137,15 +139,16 @@
   }
 }
 
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]):hover {
+  border-color: var(--composer-outline-hover) !important;
+}
+
 :root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]):focus-within {
   border-color: var(--composer-outline-focus) !important;
-  box-shadow: var(--composer-surface-shadow) !important;
+  box-shadow: var(--composer-surface-shadow-focus) !important;
   outline: none !important;
   --tw-ring-shadow: 0 0 transparent !important;
   --tw-ring-offset-shadow: 0 0 transparent !important;
-}
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]):hover {
-  border-color: var(--composer-outline-hover) !important;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-new-chat-status-rail {
@@ -158,16 +161,18 @@
 
 :root[data-theme] .eterx-composer-shell[data-new-chat="true"] .eterx-new-chat-status-rail {
   margin-top: calc(-1 * var(--composer-corner)) !important;
-  padding: calc(var(--composer-corner) + 8px) 14px 8px !important;
+  padding: calc(var(--composer-corner) + 8px) 16px 8px !important;
+  border: 1px solid var(--composer-outline) !important;
+  border-top: 0 !important;
   border-radius: 0 0 var(--composer-corner) var(--composer-corner) !important;
-  border-color: var(--composer-outline) !important;
-  background: var(--composer-rail-surface) !important;
+  background: color-mix(in srgb, var(--composer-rail-surface) 92%, transparent) !important;
   box-shadow: none !important;
 }
 
 :root[data-theme="dark"] .eterx-composer-shell[data-new-chat="true"] .eterx-new-chat-status-rail {
-  background: var(--composer-surface) !important;
+  background: color-mix(in srgb, var(--composer-surface) 92%, transparent) !important;
   box-shadow: inset 0 0 0 1px var(--composer-outline) !important;
+  border: 0 !important;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-textarea,
@@ -262,19 +267,44 @@
   background: var(--eterx-titlebar-bg, var(--sidebar-bg)) !important;
 }
 
-/* Identical button roles in both palettes; selectors fill on interaction. */
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button:is(.eterx-composer-attach-button, .eterx-composer-live-button):not([data-active="true"]) {
-  background: var(--composer-control-surface) !important;
+/* Quiet monochrome utility controls at rest; subtle circular fill on hover/focus.
+   Live keeps a soft anchor pill matching the far-right primary action slot. */
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-attach-button {
+  background: transparent !important;
   border-color: transparent !important;
-  color: var(--composer-menu-ink) !important;
+  color: var(--composer-menu-muted) !important;
   box-shadow: none !important;
 }
 
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button:is(.eterx-composer-attach-button, .eterx-composer-live-button):not([data-active="true"]):not(:disabled):is(:hover, :focus-visible) {
-  background: var(--composer-control-hover) !important;
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-attach-button .eterx-composer-control-icon,
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-live-button:not([data-active="true"]) .eterx-composer-control-icon {
+  color: inherit !important;
+  opacity: 1 !important;
 }
 
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button:is(.eterx-composer-attach-button, .eterx-composer-live-button):not([data-active="true"]):not(:disabled):active {
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-attach-button:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--composer-control-surface) !important;
+  color: var(--composer-menu-ink) !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-attach-button:not(:disabled):active {
+  background: var(--composer-control-pressed) !important;
+  color: var(--composer-menu-ink) !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-live-button:not([data-active="true"]) {
+  background: var(--composer-control-surface) !important;
+  border-color: transparent !important;
+  color: var(--composer-menu-ink) !important;
+  box-shadow: inset 0 0 0 1px var(--composer-outline) !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-live-button:not([data-active="true"]):not(:disabled):is(:hover, :focus-visible) {
+  background: var(--composer-control-hover) !important;
+  box-shadow: inset 0 0 0 1px var(--composer-outline-hover) !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-live-button:not([data-active="true"]):not(:disabled):active {
   background: var(--composer-control-pressed) !important;
 }
 
@@ -285,12 +315,17 @@
   box-shadow: none !important;
 }
 
-:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button, .eterx-composer-dictation-button):not([data-active="true"]):not(:disabled):is(:hover, :focus-visible, [data-open="true"]) {
-  background: var(--composer-control-surface) !important;
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-composer-dictation-button:not([data-active="true"]) {
+  color: var(--composer-menu-muted) !important;
 }
 
-:root[data-theme="dark"] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button, .eterx-composer-dictation-button):not([data-active="true"]):not(:disabled):active {
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button, .eterx-composer-dictation-button):not([data-active="true"]):not(:disabled):is(:hover, :focus-visible, [data-open="true"]) {
   background: var(--composer-control-surface) !important;
+  color: var(--composer-menu-ink) !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-agent-button, .eterx-model-button, .eterx-composer-dictation-button):not([data-active="true"]):not(:disabled):active {
+  background: var(--composer-control-pressed) !important;
 }
 
 :root[data-theme] .eterx-composer-scroll-latest {
@@ -336,8 +371,8 @@
 /* Shared curvature and spacing apply to home, active, and side composers. */
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
   border-radius: var(--composer-corner) !important;
-  min-height: 100px !important;
-  padding-top: 12px !important;
+  min-height: 104px !important;
+  padding-top: 13px !important;
   padding-bottom: 10px !important;
 }
 
@@ -351,19 +386,72 @@
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls {
-  margin-top: 8px !important;
+  --composer-hit-size: 32px;
+  height: var(--composer-hit-size) !important;
+  min-height: var(--composer-hit-size) !important;
+  max-height: var(--composer-hit-size) !important;
+  flex: 0 0 var(--composer-hit-size) !important;
+  margin-top: 10px !important;
   padding-inline: 12px !important;
-  column-gap: 6px !important;
+  column-gap: 4px !important;
+}
+
+/* Keep uniform circular hit targets across every icon control (including mic). */
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-control-button.eterx-composer-dictation-button {
+  width: var(--composer-hit-size) !important;
+  min-width: var(--composer-hit-size) !important;
+  max-width: var(--composer-hit-size) !important;
+  flex: 0 0 var(--composer-hit-size) !important;
+  height: var(--composer-hit-size) !important;
+  min-height: var(--composer-hit-size) !important;
+  max-height: var(--composer-hit-size) !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control[data-dictation-phase="idle"] {
+  flex: 0 0 var(--composer-hit-size) !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-composer-action-slot {
+  flex: 0 0 var(--composer-hit-size) !important;
+  width: var(--composer-hit-size) !important;
+  height: var(--composer-hit-size) !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls-left > *:first-child {
+  flex: 0 0 var(--composer-hit-size) !important;
+}
+
+/* Center the context ring cleanly on the exact same optical axis as every button. */
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger::before {
+  width: 28px;
+  height: 28px;
+  top: 50%;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-context-usage-trigger > svg {
+  width: 16px !important;
+  height: 16px !important;
+  translate: 0 0;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls .eterx-composer-control-icon {
+  width: 17px !important;
+  height: 17px !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls :is(.eterx-composer-live-icon, .eterx-composer-send-button .eterx-composer-control-icon) {
+  width: 17px !important;
+  height: 17px !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-compressed="true"] .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) {
   min-height: 96px !important;
-  padding-top: 10px !important;
-  padding-bottom: 8px !important;
+  padding-top: 11px !important;
+  padding-bottom: 9px !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-compressed="true"] .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-composer-input-row {
-  padding-inline: 16px !important;
+  padding-inline: 14px !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell[data-compressed="true"] .eterx-composer-main.eterx-composer-surface:not([data-live="true"]) .eterx-chat-controls {
@@ -372,26 +460,27 @@
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-new-chat-status-rail {
   margin-top: calc(-1 * var(--composer-corner)) !important;
-  padding: calc(var(--composer-corner) + 8px) 14px 8px !important;
-  border: 0 !important;
+  padding: calc(var(--composer-corner) + 8px) 16px 8px !important;
   border-radius: 0 0 var(--composer-corner) var(--composer-corner) !important;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-new-chat-status-scroll {
   justify-content: flex-start !important;
-  gap: 6px !important;
+  gap: 4px !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-new-chat-status-item {
-  height: 32px !important;
+  height: 28px !important;
+  min-height: 28px !important;
   padding: 0 8px !important;
   border: 0 !important;
   border-radius: 999px !important;
   background: transparent !important;
   color: var(--composer-menu-muted) !important;
-  font-size: 12.5px !important;
+  font-size: 12px !important;
   font-weight: 500 !important;
   box-shadow: none !important;
+  transition: background-color 120ms ease, color 120ms ease !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-new-chat-status-item:not(:disabled):is(:hover, :focus-visible, .is-open) {
@@ -403,6 +492,12 @@
   color: inherit !important;
 }
 
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-new-chat-status-item svg {
+  width: 14px;
+  height: 14px;
+  opacity: 0.8;
+}
+
 /* Circular actions and selector pills keep the control row visually balanced. */
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls :is(.eterx-control-button, .eterx-agent-button, .eterx-model-button) {
   border: 0 !important;
@@ -411,14 +506,14 @@
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-button {
-  padding: 0 10px !important;
-  gap: 8px !important;
+  padding: 0 9px !important;
+  gap: 6px !important;
   color: var(--composer-menu-ink) !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-model-button {
-  padding: 0 7px 0 8px !important;
-  gap: 4px !important;
+  padding: 0 8px 0 9px !important;
+  gap: 5px !important;
   color: var(--composer-menu-ink) !important;
 }
 
@@ -429,21 +524,40 @@
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) :is(.eterx-agent-button, .eterx-model-button) .eterx-selector-label {
   color: inherit !important;
-  font-size: 13px !important;
+  font-size: 12.75px !important;
   font-weight: 500 !important;
-  line-height: 1.5 !important;
-  padding-block: 1px;
-  letter-spacing: 0 !important;
+  line-height: 1.4 !important;
+  padding-block: 0;
+  letter-spacing: -0.005em !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) :is(.eterx-agent-button, .eterx-model-button) .eterx-model-thinking-closed-label {
+  font-size: 12px !important;
+  font-weight: 450 !important;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) :is(.eterx-agent-button, .eterx-model-button) :is(.eterx-selector-icon, .eterx-selector-chevron-wrapper, .eterx-selector-chevron, .eterx-model-thinking-closed-label) {
   color: var(--composer-menu-muted) !important;
+  opacity: 0.85 !important;
+  transition: color 120ms ease, opacity 120ms ease !important;
+}
+
+:root[data-theme] .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) :is(.eterx-agent-button, .eterx-model-button):is(:hover, :focus-visible, [data-open="true"]) :is(.eterx-selector-icon, .eterx-selector-chevron-wrapper, .eterx-selector-chevron) {
+  color: var(--composer-menu-ink) !important;
   opacity: 1 !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-send-button.eterx-composer-action-send {
   background: var(--composer-send-surface) !important;
   color: var(--composer-send-ink) !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%), 0 1px 3px rgb(0 0 0 / 22%) !important;
+  transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease !important;
+}
+
+:root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-send-button.eterx-composer-action-send:disabled {
+  opacity: 0.38 !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-send-button.eterx-composer-action-send:not(:disabled):is(:hover, :focus-visible) {
@@ -453,10 +567,18 @@
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-stop-button.eterx-composer-action-stop {
   background: var(--composer-stop-surface, var(--composer-stop-default-surface)) !important;
   color: var(--composer-stop-ink, var(--composer-stop-default-ink)) !important;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 20%) !important;
+  transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease !important;
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls .eterx-composer-stop-button.eterx-composer-action-stop:not(:disabled):is(:hover, :focus-visible) {
   background: var(--composer-stop-hover, var(--composer-stop-default-hover)) !important;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls :is(.eterx-composer-send-button, .eterx-composer-stop-button):not(:disabled):active {
+    transform: scale(0.95);
+  }
 }
 
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-chat-controls :is(.eterx-composer-send-button, .eterx-composer-stop-button) :is(.eterx-composer-control-icon, .eterx-composer-stop-icon) {
@@ -476,13 +598,13 @@
 :root[data-theme] body .eterx-app-shell .eterx-composer-shell .eterx-composer-textarea {
   color: var(--composer-menu-ink) !important;
   caret-color: var(--composer-menu-ink) !important;
-  font-size: 14px !important;
-  line-height: 1.6 !important;
-  letter-spacing: 0 !important;
+  font-size: 14.25px !important;
+  line-height: 1.5 !important;
+  letter-spacing: -0.004em !important;
 }
 
 :root[data-theme] .eterx-composer-shell .eterx-composer-textarea::placeholder {
-  color: var(--composer-menu-muted) !important;
+  color: color-mix(in srgb, var(--composer-menu-muted) 88%, transparent) !important;
   opacity: 1;
 }
 

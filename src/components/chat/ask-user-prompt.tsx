@@ -2,11 +2,16 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronLeft, ChevronRight, MessageSquareMore, X } from 'lucide-react';
+import type { StoppingQuestions } from '../../lib/stopping-questions';
 import {
   formatAskUserAnswers, getAskUserFields, type AskUserAnswer, type AskUserField, type AskUserInput, type AskUserStatus,
 } from '../../lib/ask-user';
 
+export const StoppingQuestionsContext = React.createContext<StoppingQuestions | null>(null);
+
 interface AskUserProps extends AskUserInput {
+  ownerChatId?: string;
+  submitRemote?: (input: { answers: AskUserAnswer[] } | { dismiss: boolean }) => Promise<{ success: boolean; answer?: string }>;
   timestamp: number;
   responseKey?: string;
   status?: AskUserStatus;
@@ -42,6 +47,7 @@ function buildAnswer(field: AskUserField, draft: Draft): AskUserAnswer {
 }
 
 export function AskUserPrompt(props: AskUserProps) {
+  const stopping = React.useContext(StoppingQuestionsContext);
   const { timestamp, responseKey, urgent, onAnswer, answeredWith, sourceTitle, onHide } = props;
   const { question, mode, options, questions, required, context, defaultValue, placeholder } = props;
   const fields = useMemo(() => getAskUserFields({ question, mode, options, questions, required, context, defaultValue, placeholder }),
@@ -161,6 +167,24 @@ export function AskUserPrompt(props: AskUserProps) {
     setError('');
     try {
       const payload = answers ? { answers } : { dismiss: true };
+      if (props.submitRemote) {
+        const result = await props.submitRemote(payload);
+        if (!result.success) throw new Error('Could not send this reply to the host.');
+        const answer = answers ? result.answer || formatAskUserAnswers(answers) : null;
+        setReceipt(answer ? { status: 'answered', answer } : { status: 'dismissed' });
+        onAnswer?.(answer);
+        return;
+      }
+      if (answers && props.ownerChatId && responseKey) {
+        const handoff = stopping?.reply(props.ownerChatId, responseKey, answers);
+        if (handoff && await handoff) {
+          // The successor queue now owns this reply. Don't post it a second
+          // time to the cancelled tool or mark the old tool as answered.
+          setReceipt({ status: 'closed' });
+          onHide?.();
+          return;
+        }
+      }
       const response = await fetch('/api/agent/answer', {
         method: 'POST',
         signal: AbortSignal.timeout(15_000),

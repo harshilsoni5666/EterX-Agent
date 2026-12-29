@@ -18,7 +18,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { isAppVisible, subscribeAppVisibility, useAppVisibility } from '../../lib/app-visibility';
+import { isAppVisible, subscribeAppVisibility, subscribeVisibleInterval, useAppVisibility } from '../../lib/app-visibility';
 import { useDevelopmentLinks } from '../../lib/development/links';
 import {
   CHAT_GIT_COMMIT_EVENT,
@@ -107,10 +107,7 @@ export function MiddleTruncatedRef({ value, className }: { value: string; classN
 
 function ElapsedTimer({ startedAtMs }: { startedAtMs: number }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const interval = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, []);
+  useEffect(() => subscribeVisibleInterval(() => setNowMs(Date.now()), 1000), []);
   const text = formatGitActionElapsed(startedAtMs, nowMs);
   return text ? <span className="eterx-work-panel-git-elapsed">{text}</span> : null;
 }

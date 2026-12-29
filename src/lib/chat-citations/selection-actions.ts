@@ -25,19 +25,78 @@ export function resolveSelectionToolbarPosition(
   options: SelectionToolbarSpace & {
     selection: { top: number; bottom: number };
     anchorLeft: number;
+    /** Optional horizontal center for the above placement (preferred over `anchorLeft`). */
+    anchorCenterX?: number;
+    /** Optional separate bottom-line rect when flipping below a multi-line selection. */
+    belowSelection?: { bottom: number; centerX?: number };
     size: { width: number; height: number };
   },
-): { x: number; y: number } {
-  const { bounds, selection, anchorLeft, size, viewport } = options;
+): { x: number; y: number; placement: 'above' | 'below' } {
+  const { bounds, selection, anchorLeft, anchorCenterX, belowSelection, size, viewport } = options;
   const minLeft = Math.max(bounds.left, 0) + SELECTION_TOOLBAR_MARGIN;
-  const maxLeft = Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width;
+  const maxLeft = Math.max(minLeft, Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width);
   const minTop = Math.max(bounds.top, 0) + SELECTION_TOOLBAR_MARGIN;
-  const maxTop = Math.min(bounds.bottom, viewport.height) - SELECTION_TOOLBAR_MARGIN - size.height;
+  const maxTop = Math.max(minTop, Math.min(bounds.bottom, viewport.height) - SELECTION_TOOLBAR_MARGIN - size.height);
   const above = Math.max(selection.top, bounds.top) - SELECTION_TOOLBAR_GAP - size.height;
-  const below = Math.min(selection.bottom, bounds.bottom) + SELECTION_TOOLBAR_GAP;
+  const belowBase = belowSelection?.bottom ?? selection.bottom;
+  const below = Math.min(belowBase, bounds.bottom) + SELECTION_TOOLBAR_GAP;
+  const useAbove = above >= minTop;
+  const useBelow = !useAbove && below <= maxTop;
+  const preferredLeft = useAbove
+    ? anchorCenterX !== undefined
+      ? anchorCenterX - size.width / 2
+      : anchorLeft
+    : useBelow && belowSelection?.centerX !== undefined
+      ? belowSelection.centerX - size.width / 2
+      : anchorCenterX !== undefined
+        ? anchorCenterX - size.width / 2
+        : anchorLeft;
   return {
-    x: Math.max(minLeft, Math.min(anchorLeft, maxLeft)),
-    y: above >= minTop ? above : below <= maxTop ? below : minTop,
+    x: Math.max(minLeft, Math.min(preferredLeft, maxLeft)),
+    y: useAbove ? above : useBelow ? below : minTop,
+    placement: useBelow ? 'below' : 'above',
+  };
+}
+
+/**
+ * Picks the exact visible first and last line rects from a selection's client rects
+ * (ignoring empty trailing-newline rects) so the floating toolbar hugs the text
+ * actually highlighted instead of jumping to the far edge of the column.
+ */
+export function resolveSelectionAnchorRects(
+  lines: ReadonlyArray<SelectionRect>,
+  clips: ReadonlyArray<SelectionRect>,
+): {
+  firstLine: SelectionRect;
+  lastLine: SelectionRect;
+  firstCenterX: number;
+  lastCenterX: number;
+} | null {
+  let firstLine: SelectionRect | null = null;
+  let lastLine: SelectionRect | null = null;
+  const clampToClips = (rect: SelectionRect): SelectionRect | null => {
+    let { left, top, right, bottom } = rect;
+    for (const clip of clips) {
+      left = Math.max(left, clip.left);
+      top = Math.max(top, clip.top);
+      right = Math.min(right, clip.right);
+      bottom = Math.min(bottom, clip.bottom);
+    }
+    return right > left && bottom > top ? { left, top, right, bottom } : null;
+  };
+  for (const raw of lines) {
+    if (raw.right - raw.left < 0.5 || raw.bottom - raw.top < 0.5) continue;
+    const clipped = clampToClips(raw);
+    if (!clipped) continue;
+    if (!firstLine) firstLine = clipped;
+    lastLine = clipped;
+  }
+  if (!firstLine || !lastLine) return null;
+  return {
+    firstLine,
+    lastLine,
+    firstCenterX: (firstLine.left + firstLine.right) / 2,
+    lastCenterX: (lastLine.left + lastLine.right) / 2,
   };
 }
 

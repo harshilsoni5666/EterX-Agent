@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ClaudeSteerTools } from './claude-steering';
 import { lstat, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -354,58 +355,18 @@ export const claudeCodeAdapter: NativeAdapter = {
     const calls = new Map<string, NativeCounts>();
     let sessionId = stream.sessionId;
     let textBeforePrompt = 0;
-    const STEER_TOOL_GRACE_MS = 3_000;
-    const STEER_MOVE_RETRY_WINDOW_MS = 15_000;
-    const STEER_MOVE_RETRY_INTERVAL_MS = 1_000;
     const MAX_HELD_RESULTS = 8;
-
-    // Track active foreground Bash/PowerShell/Task calls so human steers can
-    // immediately background them (matching T3 Code's ClaudeAdapter).
-    const activeForegroundTools = new Map<string, { name: string; startedAt: number; backgrounded: boolean; moving: boolean }>();
-    const pendingSteers = new Map<string, { id: string; direct: boolean; queuedAt: number }>();
+    const foreground = new ClaudeSteerTools(id => query.backgroundTasks(id));
+    turn.signal.addEventListener('abort', foreground.close, { once: true });
+    const pendingSteers = new Map<string, { id: string; direct: boolean }>();
     let steersClosed = false;
     let heldResultCount = 0;
     let unregisterSteer: (() => void) | undefined;
     let unregisterInterrupt: (() => void) | undefined;
 
-    const abortableSleep = (ms: number, signal: AbortSignal) => {
-      if (ms <= 0 || signal.aborted) return Promise.resolve();
-      return new Promise<void>(resolve => {
-        const onAbort = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        const timer = setTimeout(() => {
-          signal.removeEventListener('abort', onAbort);
-          resolve();
-        }, ms);
-        timer.unref?.();
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
-    };
-
-    const scheduleSteerBackgroundMoves = (direct: boolean) => {
-      if (!query || steersClosed || turn.signal.aborted || pendingSteers.size === 0) return;
-      const activeQuery = query;
-      for (const [toolUseId, tool] of activeForegroundTools.entries()) {
-        if (tool.backgrounded || tool.moving) continue;
-        if (tool.name !== 'Bash' && tool.name !== 'PowerShell' && tool.name !== 'Task' && tool.name !== 'Agent') continue;
-        tool.moving = true;
-        void (async () => {
-          const delay = direct ? 0 : Math.max(0, tool.startedAt + STEER_TOOL_GRACE_MS - Date.now());
-          if (delay > 0) await abortableSleep(delay, turn.signal);
-          const deadline = Date.now() + STEER_MOVE_RETRY_WINDOW_MS;
-          while (!steersClosed && !turn.signal.aborted && pendingSteers.size > 0 && !tool.backgrounded && Date.now() < deadline) {
-            const moved = await activeQuery.backgroundTasks(toolUseId).catch(() => false);
-            if (moved) {
-              tool.backgrounded = true;
-              return;
-            }
-            if (steersClosed || turn.signal.aborted || pendingSteers.size === 0) return;
-            await abortableSleep(STEER_MOVE_RETRY_INTERVAL_MS, turn.signal);
-          }
-        })().finally(() => { tool.moving = false; });
-      }
+    const syncSteerPriority = () => {
+      foreground.setPriority(steersClosed || !pendingSteers.size ? undefined
+        : Array.from(pendingSteers.values()).some(steer => steer.direct) ? 'direct' : 'queued');
     };
 
     const reconcileSteerEvent = (event: any) => {
@@ -433,6 +394,7 @@ export const claudeCodeAdapter: NativeAdapter = {
         pendingSteers.delete(refusedUuid);
         turn.onSteerStatus?.(steer.id, 'declined');
       }
+      if (echoedIds.length || refusedUuid) syncSteerPriority();
     };
 
     const sendPrompt = (content: UserMessage['content'], options?: { priority?: 'now' | 'next' | 'later'; uuid?: `${string}-${string}-${string}-${string}-${string}` }) => {
@@ -474,6 +436,7 @@ export const claudeCodeAdapter: NativeAdapter = {
       const activeQuery = query;
       unregisterInterrupt = turn.registerInterruptHandler?.(async () => {
         steersClosed = true;
+        foreground.close();
         await activeQuery.interrupt().catch(() => undefined);
       }) || undefined;
       unregisterSteer = turn.registerSteerHandler?.(async steer => {
@@ -505,9 +468,9 @@ export const claudeCodeAdapter: NativeAdapter = {
         }
         if (steersClosed || stream.closed || turn.signal.aborted) return 'declined';
         const steerUuid = randomUUID();
-        pendingSteers.set(steerUuid, { id: steer.id, direct: steer.direct !== false, queuedAt: Date.now() });
+        pendingSteers.set(steerUuid, { id: steer.id, direct: steer.direct !== false });
         sendPrompt(contentBlocks, { priority: 'next', uuid: steerUuid });
-        scheduleSteerBackgroundMoves(steer.direct !== false);
+        syncSteerPriority();
         return 'accepted';
       }) || undefined;
 
@@ -523,9 +486,20 @@ export const claudeCodeAdapter: NativeAdapter = {
         if (event.type === 'user' && event.parent_tool_use_id == null && Array.isArray(event.message?.content)) {
           for (const block of event.message.content as any[]) {
             if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
-              activeForegroundTools.delete(block.tool_use_id);
+              foreground.finish(block.tool_use_id);
             }
           }
+        } else if (event.type === 'system' && event.subtype === 'task_started' && event.tool_use_id) {
+          if (event.is_backgrounded) foreground.finish(event.tool_use_id);
+          else foreground.ready(event.tool_use_id, event.task_id, event.run_id);
+        } else if (event.type === 'tool_progress' && event.parent_tool_use_id == null && event.task_id) {
+          foreground.ready(event.tool_use_id, event.task_id);
+        } else if (event.type === 'system' && event.subtype === 'task_updated' &&
+            (event.patch.is_backgrounded || ['completed', 'failed', 'killed'].includes(event.patch.status ?? ''))) {
+          foreground.finishTask(event.task_id, event.run_id);
+        } else if (event.type === 'system' && event.subtype === 'task_notification') {
+          if (event.tool_use_id) foreground.finish(event.tool_use_id);
+          else foreground.finishTask(event.task_id, event.run_id);
         }
         if (event.type === 'system' && event.subtype === 'init' && mcp) {
           const status = event.mcp_servers?.find(server => server.name === 'eterx')?.status;
@@ -535,10 +509,7 @@ export const claudeCodeAdapter: NativeAdapter = {
         } else if (event.type === 'stream_event' && event.parent_tool_use_id == null && event.event.type === 'content_block_start') {
           const startedBlock = (event.event as any).content_block;
           if (startedBlock?.type === 'tool_use' && startedBlock.id && startedBlock.name) {
-            if (!activeForegroundTools.has(startedBlock.id)) {
-              activeForegroundTools.set(startedBlock.id, { name: startedBlock.name, startedAt: Date.now(), backgrounded: false, moving: false });
-              if (pendingSteers.size > 0) scheduleSteerBackgroundMoves(Array.from(pendingSteers.values()).some(s => s.direct));
-            }
+            foreground.start(startedBlock.id, startedBlock.name);
           }
         } else if (event.type === 'stream_event' && event.parent_tool_use_id == null && event.event.type === 'content_block_delta') {
           acceptPrompt();
@@ -570,12 +541,7 @@ export const claudeCodeAdapter: NativeAdapter = {
           for (const block of event.message.content) {
             if (block.type === 'tool_use') {
               answer = '';
-              if (block.id && block.name) {
-                if (!activeForegroundTools.has(block.id)) {
-                  activeForegroundTools.set(block.id, { name: block.name, startedAt: Date.now(), backgrounded: false, moving: false });
-                }
-                if (pendingSteers.size > 0) scheduleSteerBackgroundMoves(Array.from(pendingSteers.values()).some(s => s.direct));
-              }
+              foreground.start(block.id, block.name);
               turn.onToolActivity();
             }
             if (block.type !== 'text') continue;
@@ -684,6 +650,8 @@ export const claudeCodeAdapter: NativeAdapter = {
       throw new NativeProviderTurnFailure('Claude Code stopped before producing a result.');
     } finally {
       steersClosed = true;
+      turn.signal.removeEventListener('abort', foreground.close);
+      foreground.close();
       unregisterSteer?.();
       unregisterInterrupt?.();
       for (const steer of pendingSteers.values()) {

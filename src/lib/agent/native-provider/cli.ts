@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { getEterxDataDir } from '../storage-paths';
 import { NativeProviderSetupError, type NativeProfile } from './types';
+import { forceKillCliTree, signalProviderProcess, spawnProviderProcess } from './owned-process';
 
 const win = process.platform === 'win32';
 const executableName = (name: string) => name + (win ? '.exe' : '');
@@ -238,40 +239,26 @@ export function providerEnvironment(name: 'grok' | 'claude', profile: NativeProf
   return { ...env, ...(configDir && { CLAUDE_CONFIG_DIR: configDir }), DISABLE_AUTOUPDATER: '1', NO_COLOR: '1' };
 }
 
-export function forceKillCliTree(child: ReturnType<typeof spawn>) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  if (win && child.pid) {
-    const root = process.env.SystemRoot || process.env.windir;
-    const taskkill = root ? path.join(root, 'System32', 'taskkill.exe') : 'taskkill.exe';
-    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 3_000 }, error => {
-      if (error) { try { child.kill(); } catch { /* ignore */ } }
-    });
-    return;
-  }
-  try {
-    if (!win && child.pid) process.kill(-child.pid, 'SIGKILL');
-    else child.kill('SIGKILL');
-  } catch {
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
-  }
-}
+export { forceKillCliTree };
 
 export async function runProviderCli(
   command: string, args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; signal: AbortSignal; onOutput?: (output: string) => void },
 ) {
   options.signal.throwIfAborted();
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn(command, args, {
+    const launch = () => spawn(command, args, {
       cwd: options.cwd, env: options.env, shell: false, windowsHide: true,
       detached: !win, stdio: ['ignore', 'pipe', 'pipe'],
     });
+    // Sign-in can start a real browser. Closing a Windows kill-on-close
+    // job or signalling a Unix process group must not close that browser.
+    const login = args[0] === 'login' || (args[0] === 'auth' && args[1] === 'login');
+    const child = login ? launch() : spawnProviderProcess(launch);
     let stdout = '';
     let stderr = '';
     let tail = '';
     let settled = false;
-    let killTimer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
-      if (killTimer) clearTimeout(killTimer);
       options.signal.removeEventListener('abort', onAbort);
     };
     const onAbort = () => {
@@ -279,19 +266,23 @@ export async function runProviderCli(
       if (win) {
         forceKillCliTree(child);
       } else {
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
-        killTimer = setTimeout(() => forceKillCliTree(child), 1_000);
+        signalProviderProcess(child, 'SIGTERM');
+        // Reject the caller promptly. The child still owns its escalation
+        // timer until it exits, independent of the caller's promise.
+        const killTimer = setTimeout(() => forceKillCliTree(child), 1_000);
         killTimer.unref?.();
+        child.once('exit', () => clearTimeout(killTimer));
       }
       settled = true;
       cleanup();
       reject(options.signal.reason instanceof Error ? options.signal.reason : new Error('Aborted'));
     };
     options.signal.addEventListener('abort', onAbort, { once: true });
+    if (options.signal.aborted) onAbort();
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
     const observe = (chunk: string) => {
-      if (!options.onOutput) return;
+      if (settled || !options.onOutput) return;
       tail = (tail + chunk).slice(-8192);
       options.onOutput(tail.replace(ANSI, ''));
     };

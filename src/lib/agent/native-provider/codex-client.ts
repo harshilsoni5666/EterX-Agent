@@ -2,7 +2,8 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { forceKillCliTree, providerCliEnvironment } from './cli';
+import { providerCliEnvironment } from './cli';
+import { forceKillCliTree, spawnProviderProcess, waitForProviderExit } from './owned-process';
 import { NativeProviderSetupError, type NativeTurn } from './types';
 import { PLAN_KEY_ENV, type CodexTransport } from './codex-transport';
 
@@ -32,7 +33,8 @@ export class CodexAppServer {
   readonly signal = this.lifetime.signal;
   private readonly pending = new Map<number, Pending>();
   private sequence = 0;
-  private buffer = '';
+  private readonly fragments: string[] = [];
+  private pendingChars = 0;
   onNotification?: (method: string, params: Params) => void;
   onRequest?: (method: string, params: Params) => Promise<unknown> | unknown;
   beforeAbort?: () => void;
@@ -73,10 +75,10 @@ export class CodexAppServer {
       'features.enable_request_compression=false', 'web_search="disabled"',
       'shell_environment_policy.inherit="none"', 'sandbox_mode="read-only"',
     ];
-    this.child = spawn(executable, ['app-server', ...overrides.flatMap(option => ['-c', option])], {
+    this.child = spawnProviderProcess(() => spawn(executable, ['app-server', ...overrides.flatMap(option => ['-c', option])], {
       cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'ignore'],
-    });
+    }));
     const disconnected = () => this.close(new NativeProviderSetupError('Codex app-server disconnected. Check the CLI installation and reconnect if needed.'));
     this.exited = new Promise(resolve => this.child.once('close', () => resolve()));
     this.child.on('error', disconnected);
@@ -87,17 +89,30 @@ export class CodexAppServer {
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', (data: string) => {
       if (this.signal.aborted) return;
-      this.buffer += data;
-      let end: number;
       try {
-        while ((end = this.buffer.indexOf('\n')) !== -1) {
-          if (end > MAX_FRAME) throw new Error();
-          const line = this.buffer.slice(0, end).trim();
-          this.buffer = this.buffer.slice(end + 1);
-          if (line) this.receive(JSON.parse(line));
+        // Attachments and tool output can span thousands of pipe reads.
+        // Scan only new bytes and join a fragmented frame once.
+        let offset = 0;
+        while (offset < data.length) {
+          const end = data.indexOf('\n', offset);
+          const part = data.slice(offset, end === -1 ? data.length : end);
+          if (this.pendingChars + part.length > MAX_FRAME) throw new Error();
+          if (end === -1) {
+            this.fragments.push(part);
+            this.pendingChars += part.length;
+            break;
+          }
+          let line = part;
+          if (this.fragments.length) {
+            this.fragments.push(part);
+            line = this.fragments.join('');
+            this.fragments.length = 0;
+            this.pendingChars = 0;
+          }
+          offset = end + 1;
+          if (line.trim()) this.receive(JSON.parse(line));
           if (this.signal.aborted) return;
         }
-        if (this.buffer.length > MAX_FRAME) throw new Error();
       } catch (error) {
         this.close(error instanceof NativeProviderSetupError ? error
           : new NativeProviderSetupError('Codex returned an invalid app-server message.'));
@@ -175,13 +190,7 @@ export class CodexAppServer {
     this.close();
     // Windows keeps the private working directory locked until process exit.
     // Bound the wait even if the child fails to respond to termination.
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([this.exited, new Promise<void>(resolve => {
-        deadline = setTimeout(resolve, 2_000);
-        deadline.unref();
-      })]);
-    } finally { clearTimeout(deadline); }
+    await waitForProviderExit(this.exited);
   }
 
   private close(reason: Error = new Error('Codex app-server closed.')) {
@@ -193,7 +202,8 @@ export class CodexAppServer {
       pending.reject(reason);
     }
     this.pending.clear();
-    this.buffer = '';
+    this.fragments.length = 0;
+    this.pendingChars = 0;
     this.onNotification = this.onRequest = this.beforeAbort = undefined;
     this.child.stdin.end();
     if (this.child.exitCode === null && this.child.signalCode === null) {

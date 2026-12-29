@@ -52,7 +52,9 @@ class LivePollChannel {
   private expiryTimer?: ReturnType<typeof setTimeout>;
   private bufferedChars = 0;
 
-  reconnect() { this.scheduleReconnect(); }
+  reconnect() {
+    if (this.subscriptions.size) this.scheduleReconnect();
+  }
 
   private clearBufferedTraces(entry: Subscription) {
     this.bufferedChars = Math.max(0, this.bufferedChars - entry.bufferedChars);
@@ -152,13 +154,14 @@ class LivePollChannel {
     for (const waiter of entry.waiters) {
       waiter.cleanup();
       if (entry.latest._pollError) waiter.reject(new Error(entry.latest._pollError));
-      else waiter.resolve({
-        ...entry.latest,
-        // A recovered opening request uses index -1. Preserve it on a full
-        // replay even though it does not advance the incremental cursor.
-        traces: indices.filter(index => index > waiter.after || (index === -1 && waiter.after === -1))
-          .map(index => entry.traces.get(index)),
-      });
+      else {
+        const traces = [];
+        for (const index of indices) {
+          // A recovered opening request uses index -1 on a full replay.
+          if (index > waiter.after || (index === -1 && waiter.after === -1)) traces.push(entry.traces.get(index));
+        }
+        waiter.resolve({ ...entry.latest, traces });
+      }
     }
     entry.waiters.clear();
     entry.deliveredVersion = entry.version;
@@ -172,6 +175,26 @@ class LivePollChannel {
       throw new Error('Invalid live trace payload.');
     }
     if (entry.replayNeeded) return;
+    if (entry.request.snapshotOnly && !payload._pollError && !payload.queueUnchanged && entry.waiters.size === 1) {
+      // One-shot history has no acknowledgement or replay buffer. Already
+      // ordered rows can go straight to their sole reader. Reordered, edited
+      // or duplicate indices still need the general merge path below.
+      const waiter = entry.waiters.values().next().value!;
+      let previous = waiter.after === -1 ? -2 : waiter.after;
+      let ordered = true;
+      for (const trace of payload.traces) {
+        const index = Number.isFinite(trace?._pollIdx) ? trace._pollIdx : trace?._traceIdx;
+        if (!Number.isInteger(index) || index <= previous) { ordered = false; break; }
+        previous = index;
+      }
+      if (ordered) {
+        this.subscriptions.delete(entry.key);
+        entry.waiters.clear();
+        waiter.cleanup();
+        waiter.resolve(payload);
+        return;
+      }
+    }
     if (entry.latest && (String(entry.latest.runId || '') !== String(payload.runId || '') ||
       payload.maxIndex < entry.latest.maxIndex)) {
       this.clearBufferedTraces(entry);

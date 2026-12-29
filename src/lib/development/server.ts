@@ -1,4 +1,4 @@
-import { getConnectorRecord } from '../connectors/store';
+import { getConnectorRecords } from '../connectors/store';
 import { connectorBaseUrl, requestConnectorApi, ConnectorApiError } from '../connectors/runtime';
 import { readGitRemote } from '../git/server';
 import { providerEndpoints, providerNames, type DevelopmentContext, type DevelopmentScope, type DevelopmentTarget, type MergeMethod, type Provider } from './types';
@@ -27,10 +27,7 @@ function apiUrl(value: string) {
 }
 
 export async function resolveDevelopment(scope: DevelopmentScope, signal?: AbortSignal) {
-  const profiles = {
-    github: getConnectorRecord('github'), gitlab: getConnectorRecord('gitlab'),
-    jira: getConnectorRecord('jira'), linear: getConnectorRecord('linear'),
-  };
+  const profiles = getConnectorRecords(['github', 'gitlab', 'jira', 'linear']);
   const api = (provider: Provider) => profiles[provider] ? apiUrl(connectorBaseUrl(profiles[provider])) : apiUrl(providerEndpoints[provider]);
   let provider: Provider;
   let project: string;

@@ -42,7 +42,7 @@
 }
 
 .root button:focus-visible {
-  outline: 2px solid var(--settings-accent, var(--secondary));
+  outline: 1.5px solid color-mix(in srgb, var(--ink) 28%, transparent);
   outline-offset: -2px;
 }
 
@@ -231,6 +231,12 @@
   box-shadow: none;
 }
 
+/* A floating window sizes itself to this list. Viewport units would make
+   each resize change the list again and cause the picker to jump. */
+.catalog[data-inline='true'] .list {
+  max-height: 212px;
+}
+
 .search {
   border-bottom: 1px solid var(--stroke);
   padding: 9px 12px;
@@ -336,13 +342,17 @@
   font-weight: 550;
 }
 
+.list button:not(:disabled):hover {
+  background: var(--hover);
+}
+
 .optionProvider {
-  max-width: 30%;
+  max-width: 38%;
   font-size: 11px;
 }
 
 .check {
-  color: var(--settings-accent, var(--ink));
+  color: var(--ink);
 }
 
 /* Always-visible quick source chips */

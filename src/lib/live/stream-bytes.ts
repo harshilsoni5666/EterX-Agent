@@ -3,6 +3,9 @@
 export function bytesToBase64(bytes: Uint8Array): string {
   const native = bytes as Uint8Array & { toBase64?: () => string };
   if (native.toBase64) return native.toBase64();
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+  }
   let binary = '';
   const step = 0x4000;
   for (let index = 0; index < bytes.length; index += step) {
@@ -14,6 +17,15 @@ export function bytesToBase64(bytes: Uint8Array): string {
 export function base64ToBytes(value: string): Uint8Array {
   const native = Uint8Array as typeof Uint8Array & { fromBase64?: (data: string) => Uint8Array };
   if (native.fromBase64) return native.fromBase64(value);
+  // Node accepts invalid characters and URL-safe input. Keep the browser's
+  // existing decoding rules for anything outside standard padded frames.
+  if (typeof Buffer !== 'undefined' && value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+    const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+    const bytes = Buffer.alloc(value.length / 4 * 3 - padding);
+    if (bytes.write(value, 'base64') === bytes.length) {
+      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
+    }
+  }
   const binary = atob(value);
   const bytes = new Uint8Array(binary.length);
   for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);

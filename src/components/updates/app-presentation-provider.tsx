@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { isAppVisible, subscribeAppVisibility } from '../../lib/app-visibility';
 import {
   decodePresentation, isRecord, modelIdentity, type Announcement, type BadgeRow, type ModelBadge,
 } from '../../lib/app-presentation/contract';
@@ -59,7 +60,7 @@ export function AppPresentationProvider({ children }: { children: ReactNode }) {
     let badgeSignature = '[]';
     let providerSignature = '';
     const claimed = new Set<string>();
-    const visible = () => document.visibilityState === 'visible';
+    const visible = isAppVisible;
 
     async function offerAnnouncement() {
       const next = current;
@@ -140,14 +141,14 @@ export function AppPresentationProvider({ children }: { children: ReactNode }) {
       resume();
     }
     schedule(200 + Math.floor(Math.random() * 1_200));
-    document.addEventListener('visibilitychange', resume);
+    const stopVisibility = subscribeAppVisibility(resume);
     window.addEventListener('focus', resume);
     window.addEventListener('online', reconnect);
     return () => {
       active = false;
       request?.abort();
       window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', resume);
+      stopVisibility();
       window.removeEventListener('focus', resume);
       window.removeEventListener('online', reconnect);
     };

@@ -175,12 +175,72 @@ export function findDisallowedDependencyEntry(entryPath, targetOs, targetCpu) {
   return null;
 }
 
-export function pruneTargetDependencies(modulesRoot, targetOs, targetCpu) {
+// The renderer already ships as Next's compiled chunks. Only omit a
+// UI packages and their private dependencies when standalone tracing and
+// the installed dependency graph agree. Keep native bindings, runtime
+// parsers, server externals and dynamically loaded provider SDKs.
+const rendererPackages = new Set([
+  '@monaco-editor/react', '@pierre/diffs', '@pierre/highlights', '@pierre/trees',
+  '@tanstack/react-virtual', '@types/three',
+  '@xterm/addon-fit', '@xterm/xterm', 'boring-avatars', 'framer-motion',
+  'class-variance-authority', 'clsx', 'copy-to-clipboard', 'd3-color', 'd3-scale',
+  'dompurify', 'geist', 'gsap', 'hls.js', 'katex', 'lucide-react', 'mermaid',
+  'qrcode.react', 'react-markdown', 'react-router-dom', 'react-simple-maps',
+  'recharts', 'rehype-katex', 'remark-gfm', 'remark-math', 'shiki', 'swr',
+  'tailwind-merge', 'three', 'topojson-client', 'zustand',
+]);
+
+export function runtimePackagePlan(standaloneRoots, lockfile) {
+  const roots = [...new Set(standaloneRoots.map(root => path.join(root, 'node_modules')))];
+  const packages = lockfile.packages;
+  if (!packages?.['']?.dependencies || !roots.some(root => fs.existsSync(path.join(root, 'next', 'package.json')))) {
+    return undefined;
+  }
+  const client = new Set();
+  const retained = new Set();
+  const direct = packages[''];
+  for (const name of Object.keys(direct.dependencies)) {
+    if (rendererPackages.has(name) || name.startsWith('@radix-ui/react-')) client.add(name);
+    else retained.add(name);
+  }
+  for (const name of Object.keys({ ...direct.optionalDependencies, ...direct.peerDependencies })) retained.add(name);
+
+  // Union edges across versions. A hoisted package stays if any retained
+  // version might use it, even when another version is nested in a UI tree.
+  const dependencies = new Map();
+  for (const [location, pkg] of Object.entries(packages)) {
+    if (!location || (pkg.dev && !pkg.devOptional)) continue;
+    const name = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)$/.exec(location)?.[1];
+    if (!name) continue;
+    const children = dependencies.get(name) ?? new Set();
+    for (const group of [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies]) {
+      for (const child of Object.keys(group || {})) children.add(child);
+    }
+    dependencies.set(name, children);
+    if (pkg.link || pkg.hasInstallScript || pkg.os || pkg.cpu) retained.add(name);
+  }
+  function expand(set) {
+    // Set iteration also visits newly added names, including cyclic peers
+    // at most once each.
+    for (const name of set) for (const child of dependencies.get(name) || []) set.add(child);
+  }
+  expand(client);
+  for (const name of dependencies.keys()) {
+    if (!client.has(name) || roots.some(root => fs.existsSync(path.join(root, name)))) retained.add(name);
+  }
+  expand(retained);
+  const omitted = new Set([...client].filter(name => dependencies.has(name) && !retained.has(name)));
+  return { omitted, roots };
+}
+
+export function pruneTargetDependencies(modulesRoot, targetOs, targetCpu, plan) {
   const stats = {
     removedPackages: 0,
     removedPrebuilds: 0,
     removedDebugFiles: 0,
     removedShims: 0,
+    removedRendererPackages: 0,
+    removedDevelopmentFiles: 0,
   };
 
   function pruneNodeModulesDir(dir) {
@@ -212,6 +272,11 @@ export function pruneTargetDependencies(modulesRoot, targetOs, targetCpu) {
         for (const scoped of scopedEntries) {
           const pkgPath = path.join(fullPath, scoped.name);
           const pkgName = `${entry.name}/${scoped.name}`;
+          if (dir === modulesRoot && plan?.omitted.has(pkgName) && scoped.isDirectory()) {
+            fs.rmSync(pkgPath, { recursive: true, force: true });
+            stats.removedRendererPackages += 1;
+            continue;
+          }
           if (isForeignNativePackage(pkgName, targetOs, targetCpu)) {
             fs.rmSync(pkgPath, { recursive: true, force: true });
             stats.removedPackages += 1;
@@ -224,6 +289,11 @@ export function pruneTargetDependencies(modulesRoot, targetOs, targetCpu) {
         } catch {
           // Leave directory if unreadable or raced.
         }
+        continue;
+      }
+      if (dir === modulesRoot && plan?.omitted.has(entry.name) && entry.isDirectory()) {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+        stats.removedRendererPackages += 1;
         continue;
       }
       if (isForeignNativePackage(entry.name, targetOs, targetCpu)) {
@@ -245,6 +315,23 @@ export function pruneTargetDependencies(modulesRoot, targetOs, targetCpu) {
     const baseName = path.basename(dir);
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
+      if (plan && entry.isFile() && /(?:\.d\.[cm]?ts|\.mdx?|\.gif|^_?(?:tsc|tsserver|typingsInstaller)\.js)$/i.test(entry.name)) {
+        const relative = path.relative(modulesRoot, fullPath);
+        const normalized = relative.split(path.sep).join('/');
+        const compilerCli = /(?:^|\/)typescript\/lib\/_?(?:tsc|tsserver|typingsInstaller)\.js$/i.test(normalized);
+        const developmentFile = /\.d\.[cm]?ts$/i.test(entry.name) ||
+          /^(?:changelog|history|contributing|code_of_conduct|development)\.md$/i.test(entry.name) ||
+          /(?:^|\/)(?:docs?|examples?|__tests__|fixtures)\/.*\.(?:mdx?|gif)$/i.test(normalized);
+        // Some parsers load lib.*.d.ts at runtime. Preserve those files,
+        // all legal notices, and every file copied by Next's trace.
+        if ((compilerCli || (developmentFile && !/(^|\/)(?:typescript|@types)\//.test(normalized))) &&
+            !/(?:licen[cs]e|notice|copyright|authors|attribution|third[-_ ]?party)/i.test(entry.name) &&
+            !plan.roots.some(root => fs.existsSync(path.join(root, relative)))) {
+          fs.unlinkSync(fullPath);
+          stats.removedDevelopmentFiles += 1;
+          continue;
+        }
+      }
       if (entry.name === 'node_modules' && entry.isDirectory()) {
         pruneNodeModulesDir(fullPath);
         continue;

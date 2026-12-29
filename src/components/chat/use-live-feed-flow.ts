@@ -2,6 +2,9 @@ import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { isAppVisible } from '../../lib/app-visibility';
 
 const LIVE_TURN = '.eterx-chat-message-group[data-live="true"]';
+// Markdown and paced text can replace many inline elements per frame. Tool
+// arrivals are siblings of these prose roots, never descendants of them.
+const PROSE = '.eterx-assistant-answer, .professional-thought';
 
 /** Arrival polish only: never stage, buffer, fade out, or reorder content. */
 export function useLiveFeedFlow(ref: RefObject<HTMLDivElement | null>, active: boolean, conversationIdentity: string) {
@@ -35,15 +38,19 @@ export function useLiveFeedFlow(ref: RefObject<HTMLDivElement | null>, active: b
       rememberAction(row, turn);
     }));
     const observer = new MutationObserver(records => {
-      const allowMotion = isAppVisible() && !reducedMotion.matches;
       const arrivals = new Set<Element>();
       for (const record of records) {
-        for (const node of Array.from(record.addedNodes)) {
+        if (!record.addedNodes.length || (record.target instanceof Element && record.target.closest(PROSE))) continue;
+        for (const node of record.addedNodes) {
           if (!(node instanceof Element) || !root.contains(node)) continue;
           if (node.matches(rowSelector)) arrivals.add(node);
-          node.querySelectorAll(rowSelector).forEach(row => arrivals.add(row));
+          if (node.childElementCount && !node.matches(PROSE)) {
+            node.querySelectorAll(rowSelector).forEach(row => arrivals.add(row));
+          }
         }
       }
+      if (!arrivals.size) return;
+      const allowMotion = isAppVisible() && !reducedMotion.matches;
       const animated = new Set<Element>();
       for (const row of arrivals) {
         const turn = row.closest(LIVE_TURN);

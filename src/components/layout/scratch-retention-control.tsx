@@ -16,7 +16,7 @@ export function ScratchRetentionControl({ value, onChange }: { value: number; on
     <input type="number" min={1} max={365} step={1} inputMode="numeric" aria-label="Scratch workspace retention in days" value={draft}
       onChange={event => setDraft(event.target.value)} onBlur={commit} onFocus={event => event.target.select()}
       onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
-    <span>{value === 1 ? 'day' : 'days'}</span>
+    <span>{(draft.trim() ? Number(draft) : value) === 1 ? 'day' : 'days'}</span>
     <button type="button" aria-label="Increase retention by one day" disabled={value >= 365} onClick={() => onChange(value + 1)}>+</button>
   </div>;
 }

@@ -340,6 +340,26 @@ async function testMessagesAreBoundToTheRecipientRun(): Promise<void> {
       ['new-run instruction'],
       'run-filtered reads must reject explicitly stale deliveries',
     );
+
+    // Main has no recipient agent ID. Late deliveries must not start another
+    // response at the completion boundary of a different run.
+    for (const deliveryMode of ['interrupt', 'defer'] as const) {
+      for (const runId of [newRun, oldRun]) {
+        interAgentMailbox.send({
+          projectId, from: name, to: 'Main', type: 'progress', subject: runId, body: 'Worker update',
+          metadata: { runId, deliveryMode },
+        });
+      }
+    }
+    assert.deepEqual(interAgentMailbox.getInterruptingMessages(projectId, 'Main', 1, undefined, newRun)
+      .map(message => message.subject), [newRun]);
+    assert.deepEqual(interAgentMailbox.getDeferredMessages(projectId, 'Main', 1, undefined, newRun)
+      .map(message => message.subject), [newRun]);
+    assert.equal(interAgentMailbox.checkMailbox(projectId, 'Main').length, 4, 'historical mail is retained');
+    interAgentMailbox.send({
+      projectId, from: name, to: 'Main', type: 'coordination', subject: 'chat-wide', body: 'For the next run',
+    });
+    assert.equal(interAgentMailbox.getDeferredMessages(projectId, 'Main', 1, undefined, newRun)[0]?.subject, 'chat-wide');
   } finally {
     // send() persists best-effort; give those writes a chance to settle before cleanup.
     await new Promise(resolve => setTimeout(resolve, 25));

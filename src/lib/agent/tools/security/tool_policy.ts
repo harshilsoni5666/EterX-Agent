@@ -89,7 +89,7 @@ export function enforceToolCapability(
   if (planModeForContext(context) && !allowsPlanningTool(toolName, _args)) {
     return { allowed: false, reason: 'Plan mode supports investigation and proposals. Use the available inspection tools or finish the proposal. Implementation requires Auto mode.' };
   }
-  if (toolName === 'spawn_sub_agent' && ['spawn', 'consensus', 'debate', 'specialist'].includes(String(_args?.mode || ''))) {
+  if (toolName === 'spawn_sub_agent' && ['spawn', 'consensus', 'debate', 'specialist', 'delegate'].includes(String(_args?.mode || ''))) {
     if (context?.disableSubAgents === true || context?.allowAgentSpawning !== true || Number(context?.agentDepth || 0) >= SWARM_LIMITS.maxDepth) {
       return { allowed: false, reason: 'Delegation is disabled or this branch reached its depth limit. Complete the work locally.', capability: 'agent.spawn' };
     }

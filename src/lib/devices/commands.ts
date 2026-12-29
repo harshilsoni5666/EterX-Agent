@@ -33,7 +33,7 @@ export const deviceToolSchema = z.object({
 
 const target = { sessionId: id };
 export const deviceCommand = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('status') }),
+  z.object({ action: z.literal('status'), sessionId: id.optional() }),
   z.object({ action: z.literal('list') }),
   z.object({ action: z.literal('setup') }),
   z.object({ action: z.literal('wireless') }),

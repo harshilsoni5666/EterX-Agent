@@ -302,6 +302,10 @@
 .eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) {
   background: var(--work-panel-hover);
 }
+.eterx-work-panel-options [role^="menuitem"][data-disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
 .eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) > span:first-child,
 .eterx-work-panel-options [role^="menuitem"]:not([data-disabled]):is(:hover, [data-highlighted]) > svg {
   color: var(--foreground);

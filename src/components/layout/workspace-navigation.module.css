@@ -53,6 +53,20 @@
   outline: none;
 }
 
+.computerLogo {
+  display: block;
+  pointer-events: none;
+  transition: transform .18s ease, filter .18s ease;
+}
+
+.button[aria-pressed="true"] .computerLogo {
+  filter: drop-shadow(0 0 4px #6b91ff9e);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .button:hover .computerLogo { transform: translateY(-1px) scale(1.055); }
+}
+
 .tooltip {
   z-index: 10002;
   max-inline-size: min(15rem, var(--radix-tooltip-content-available-width, 100vw));

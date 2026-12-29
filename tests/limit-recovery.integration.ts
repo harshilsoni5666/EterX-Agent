@@ -370,7 +370,7 @@ async function main() {
     assert.ok(html.includes('aria-label="ChatGPT sharing limit reached"'));
     assert.ok(html.includes('Usage limit reached'));
     assert.ok(html.includes('Resets '));
-    assert.ok(html.includes('/icons/providers/openai.svg'));
+    assert.ok(html.includes('<svg') && html.includes('fill="currentColor"') && html.includes('viewBox="0 0 24 24"'));
     assert.ok(html.includes('Resume at reset'));
     assert.ok(html.includes('Snooze until reset'));
     assert.ok(html.includes('Switch to Connection 2'));
@@ -467,8 +467,8 @@ async function main() {
         defaultDetailsOpen: true,
       }),
     );
-    assert.ok(anthropicHtml.includes('/icons/providers/anthropic.svg'));
-    assert.ok(!anthropicHtml.includes('/icons/providers/openai.svg'));
+    assert.ok(anthropicHtml.includes('<svg') && anthropicHtml.includes('M17.3041 3.541') && anthropicHtml.includes('#D97757'));
+    assert.ok(!anthropicHtml.includes('M22.2819 9.8211'));
     assert.ok(anthropicHtml.includes('Rate limit reached'));
     assert.ok(anthropicHtml.includes('Anthropic rate limit reached'));
     assert.ok(anthropicHtml.includes('Resume now'));

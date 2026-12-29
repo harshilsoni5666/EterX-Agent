@@ -21,15 +21,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
-import { desktopDeclaration, desktopInstructions, type DesktopStep } from './desktop-step';
+import { desktopTool, desktopInstructions, desktopPreferences, guideInstructions, voiceInstructions, type DesktopStep } from './desktop-step';
 import type { ComputerFrame } from './desktop-activity';
+import type { DesktopConversation } from './desktop-conversation';
 
 export type DesktopRuntime = {
   goal: string;
   signal: AbortSignal;
-  capture: () => Promise<ComputerFrame>;
+  capture: (afterTyping?: boolean) => Promise<ComputerFrame>;
   onImageSent?: (frame: ComputerFrame) => void;
-  step: (raw: unknown) => Promise<DesktopStep | ComputerFrame>;
+  step: (raw: unknown, currentTurn?: () => boolean) => Promise<DesktopStep | ComputerFrame>;
+  session?: DesktopConversation;
+  instructions?: string;
+  guide?: boolean;
+  stopInFlight?: () => void;
 };
 
 function connect(key: string): WebSocket {
@@ -51,7 +56,8 @@ export function driveLiveDesktop(
   runtime: DesktopRuntime, model: string, key: string, usage: (value: object) => void,
   open: (key: string) => WebSocket = connect,
 ): Promise<DesktopStep> {
-  const { signal } = runtime;
+  const { signal, session } = runtime;
+  const voice = session?.voice ? session : undefined;
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const socket = open(key);
@@ -59,11 +65,15 @@ export function driveLiveDesktop(
     let sentGoal = false;
     let closed = false;
     let pending = false;
+    let generation = 0;
+    let requested = Boolean(runtime.goal);
+    let speaking = false;
     let promptedForResult = false;
     let previous = '';
     let background: Promise<void> | undefined;
     let unsentFrame: ComputerFrame | undefined;
     let skipped = 0;
+    let detailUntil = 0;
     let timer: ReturnType<typeof setInterval> | undefined;
     let deadline: ReturnType<typeof setTimeout>;
     const calls = new Set<string>();
@@ -84,9 +94,20 @@ export function driveLiveDesktop(
       reject(error);
     };
     const abort = () => fail(signal.reason || Error('Desktop use cancelled.'));
+    // Native consent has already completed. Capture while the socket opens,
+    // then re-observe if the handshake left the initial image stale.
+    let capturedAt = 0;
+    const initialFrame = runtime.capture().then(frame => {
+      capturedAt = Date.now();
+      return frame;
+    });
+    void initialFrame.catch(fail);
     const timeout = (ms: number) => {
       clearTimeout(deadline);
-      deadline = setTimeout(() => fail(Error('The live model stopped responding. Check the last step before trying again.')), ms);
+      deadline = setTimeout(() => {
+        if (voice && sentGoal && !requested && !pending) voice.pause();
+        else fail(Error('The live model stopped responding. Check the last step before trying again.'));
+      }, ms);
     };
     const send = (payload: object) => {
       signal.throwIfAborted();
@@ -115,27 +136,98 @@ export function driveLiveDesktop(
       catch { throw Error('Gemini Live returned an unreadable event. Input stopped.'); }
       if (message.error) throw Error('Gemini Live refused this session. Check the selected model, key, and quota in Live settings.');
       if (message.usageMetadata) usage(message.usageMetadata);
-      if (message.goAway || message.toolCallCancellation || message.serverContent?.interrupted) {
+      if (message.goAway || (!voice && (message.toolCallCancellation || message.serverContent?.interrupted))) {
         throw Error('Gemini interrupted desktop control. Inspect the current screen before resuming.');
+      }
+      if (voice && (message.toolCallCancellation || message.serverContent?.interrupted)) {
+        generation++;
+        runtime.stopInFlight?.();
+        voice.send({ kind: 'interrupted' });
+        voice.newTurn();
+        speaking = false;
+        requested = false;
+        timeout(90_000);
       }
       if (message.setupComplete && !ready) {
         ready = true;
-        const frame = await runtime.capture();
+        let frame = await initialFrame;
+        if (!closed && Date.now() - capturedAt > 900) frame = await runtime.capture();
         if (closed) return;
         previous = frame.data;
-        send({ clientContent: { turns: [{ role: 'user', parts: [image(frame), { text: runtime.goal }] }], turnComplete: true } });
+        if (runtime.goal) {
+          send({ clientContent: { turns: [{ role: 'user', parts: [image(frame), { text: runtime.goal }] }], turnComplete: true } });
+        } else {
+          send({ realtimeInput: { video: image(frame).inlineData } });
+        }
         runtime.onImageSent?.(frame);
         sentGoal = true;
-        timeout(35_000);
+        if (voice) voice.ready(16000, input => {
+          if (input.kind === 'truncate') return;
+          if (input.kind === 'text') {
+            if (pending || requested) { voice.pause(); return; }
+            const turn = ++generation;
+            requested = pending = true;
+            speaking = false;
+            voice.typedRequest(input.text);
+            timeout(35_000);
+            // Drain an older screen read before taking a fresh image. The
+            // frame and new request share a single ordered provider turn.
+            void (async () => {
+              await background;
+              if (closed || generation !== turn) return;
+              const current = await runtime.capture(true);
+              if (closed || generation !== turn) return;
+              previous = current.data;
+              unsentFrame = undefined;
+              detailUntil = skipped = 0;
+              send({ clientContent: { turns: [{ role: 'user', parts: [image(current), { text: input.text }] }], turnComplete: true } });
+              runtime.onImageSent?.(current);
+            })().catch(fail).finally(() => { pending = false; });
+            return;
+          }
+          if (socket.bufferedAmount > 4 * 1024 * 1024) throw Error('The voice connection is too slow.');
+          send({ realtimeInput: input.kind === 'mute'
+            ? { audioStreamEnd: true } : { audio: { mimeType: 'audio/pcm;rate=16000', data: input.data } } });
+        });
+        timeout(voice ? 90_000 : 35_000);
         timer = setInterval(() => {
-          if (pending || background || closed || socket.bufferedAmount > 256_000) return;
+          if (pending || background || closed || Date.now() < detailUntil || socket.bufferedAmount > 256_000) return;
           background = sendVideo().catch(fail).finally(() => { background = undefined; });
         }, 1000);
         return;
       }
+      const content = message.serverContent;
+      if (voice && sentGoal && content) {
+        const input = content.inputTranscription?.text;
+        if (typeof input === 'string' && input.trim()) {
+          requested = true;
+          voice.transcript('user', input, true);
+          timeout(90_000);
+        }
+        if (!content.interrupted) {
+          const text = content.outputTranscription?.text;
+          if (typeof text === 'string') voice.transcript('assistant', text, true);
+          for (const part of content.modelTurn?.parts || []) {
+            const audio = part.inlineData;
+            if (typeof audio?.data === 'string' && audio.mimeType?.startsWith('audio/pcm')) {
+              speaking = true;
+              voice.send({ kind: 'audio', rate: 24000, data: audio.data });
+            }
+          }
+        }
+        if (content.turnComplete && !pending && content.interactionStatus !== 'IN_PROGRESS') {
+          if (!message.toolCall && (speaking || requested)) {
+            requested = false;
+            voice.send({ kind: 'listening' });
+          }
+          speaking = false;
+          voice.newTurn();
+          timeout(90_000);
+        }
+      }
       const actions = message.toolCall?.functionCalls;
       if (!actions) {
-        if (sentGoal && !pending && message.serverContent?.turnComplete && message.serverContent.interactionStatus !== 'IN_PROGRESS') {
+        if (!voice && sentGoal && !pending && message.serverContent?.turnComplete && message.serverContent.interactionStatus !== 'IN_PROGRESS') {
           if (promptedForResult) throw Error('Gemini ended the turn without verifying the desktop result.');
           promptedForResult = true;
           send({ clientContent: { turns: [{ role: 'user', parts: [{
@@ -149,15 +241,22 @@ export function driveLiveDesktop(
         throw Error('Expected a single desktop step after the task started. No additional input was sent.');
       }
       const call = actions[0];
+      if (voice && !requested) {
+        send({ toolResponse: { functionResponses: [{ id: call.id, name: 'desktop',
+          response: { output: 'No new spoken or typed request. Do not act. Wait for the user.' } }] } });
+        return;
+      }
       if (promptedForResult && !['done', 'blocked'].includes(call.args?.action)) {
         throw Error('Gemini did not report a final result. No further input was sent.');
       }
       if (call.id && calls.has(call.id)) throw Error('Duplicate desktop call stopped.');
       if (call.id) calls.add(call.id);
       pending = true;
+      const turn = generation;
+      const current = () => !closed && turn === generation;
       timeout(75_000);
       await background;
-      if (closed) return;
+      if (!current()) { pending = false; return; }
       const changed = call.args?.action === 'blocked' ? undefined : unsentFrame;
       unsentFrame = undefined;
       if (changed) {
@@ -167,14 +266,26 @@ export function driveLiveDesktop(
       } else {
         skipped = 0;
       }
-      const result = changed || await runtime.step(call.args);
-      if (closed) return;
+      const result = changed || await runtime.step(call.args, current);
+      if (!current()) { pending = false; return; }
       if ('action' in result) {
+        if (voice) {
+          requested = false;
+          pending = false;
+          voice.send({ kind: 'listening' });
+          voice.transcript('assistant', result.reason);
+          voice.newTurn();
+          send({ toolResponse: { functionResponses: [{ id: call.id, name: 'desktop',
+            response: { output: result.reason, status: result.action } }] } });
+          timeout(90_000);
+          return;
+        }
         close();
         resolve(result);
         return;
       }
       previous = result.data;
+      if (!changed && call.args?.action === 'inspect') detailUntil = Date.now() + 2400;
       send({ toolResponse: { functionResponses: [{
         id: call.id, name: 'desktop', response: { output: changed
           ? 'The screen changed. No action was taken. Inspect this image and decide again.'
@@ -192,9 +303,18 @@ export function driveLiveDesktop(
       try {
         send({ setup: {
           model: 'models/' + model,
-          generationConfig: { responseModalities: ['AUDIO'] },
-          systemInstruction: { parts: [{ text: desktopInstructions + ' Respond only with the desktop function, including for done or blocked.' }] },
-          tools: [{ functionDeclarations: [{ ...desktopDeclaration, behavior: 'BLOCKING' }] }],
+          generationConfig: { responseModalities: ['AUDIO'],
+            ...(voice?.voiceName ? { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice.voiceName } } } } : {}),
+          },
+          ...(voice ? { inputAudioTranscription: {}, outputAudioTranscription: {},
+            realtimeInputConfig: { automaticActivityDetection: {
+              silenceDurationMs: 400,
+              prefixPaddingMs: 120,
+            } },
+          } : {}),
+          systemInstruction: { parts: [{ text: [desktopInstructions, desktopPreferences(runtime.instructions), runtime.guide ? guideInstructions : '',
+            voice ? voiceInstructions : 'Respond only with the desktop function, including for done or blocked.'].join('\n') }] },
+          tools: [{ functionDeclarations: [{ ...desktopTool(runtime.guide), behavior: 'BLOCKING' }] }],
           contextWindowCompression: { slidingWindow: {} },
         } });
       } catch (error) { fail(error); }

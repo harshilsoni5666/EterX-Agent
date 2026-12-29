@@ -11,7 +11,9 @@ export async function GET(req: NextRequest) {
   const rejected = rejectCrossOrigin(req);
   if (rejected) return rejected;
   const session = getOrCreateAgentApiSession(req);
-  const agents = agentRegistry.getAllStatus().filter(agent => isChatOwnedBySession(agent.chatId, session.sessionId));
+  const snapshot = req.nextUrl.searchParams.get('summary') === '1'
+    ? agentRegistry.getDiscoveryStatus() : agentRegistry.getAllStatus();
+  const agents = snapshot.filter(agent => isChatOwnedBySession(agent.chatId, session.sessionId));
   return attachAgentApiSessionCookie(NextResponse.json({ agents }, {
     headers: { 'Cache-Control': 'no-store' },
   }), session);

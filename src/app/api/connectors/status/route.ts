@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { DEFAULT_CONNECTOR_ENDPOINTS, testConnectorRecord } from '../../../../lib/connectors/runtime';
 import {
+  ConnectorProfileChangedError,
   listConnectorRecords,
   getConnectorRecord,
   redactConnector,
@@ -62,6 +63,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: true, connector: redactConnector(record), message: 'Saved. API access has not been verified.' });
     }
     const tested = await testConnectorRecord(record, request.signal);
+    request.signal.throwIfAborted();
     if (!tested.ok && body.preserveOnFailure === true) return NextResponse.json({ ok: false, error: tested.message }, { status: 422 });
     const saved = saveConnectorRecord({
       ...record,
@@ -70,10 +72,11 @@ export async function POST(request: NextRequest) {
       connectedAt: tested.ok ? Date.now() : undefined,
       lastCheckedAt: Date.now(),
       lastError: tested.ok ? undefined : tested.message,
-    });
+    }, previous);
     if (!tested.ok) return NextResponse.json({ ok: false, error: tested.message, connector: redactConnector(saved) }, { status: 422 });
     return NextResponse.json({ ok: true, connector: redactConnector(saved), message: tested.message });
   } catch (error) {
+    if (error instanceof ConnectorProfileChangedError) return NextResponse.json({ ok: false, error: error.message }, { status: 409 });
     return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
 }
@@ -87,15 +90,18 @@ export async function PATCH(request: NextRequest) {
     const previous = getConnectorRecord(body.id);
     if (!previous || previous.kind !== 'rest') return NextResponse.json({ error: 'This connector does not have a saved API profile.' }, { status: 404 });
     const tested = await testConnectorRecord(previous, request.signal);
-    if (JSON.stringify(previous) !== JSON.stringify(getConnectorRecord(body.id))) return NextResponse.json({ error: 'The profile changed while it was being verified. Refresh and try again.' }, { status: 409 });
+    request.signal.throwIfAborted();
     const now = Date.now();
     const connector = saveConnectorRecord({
       ...previous, connected: tested.ok, identity: tested.identity || previous.identity,
       lastCheckedAt: now, connectedAt: tested.ok ? previous.connectedAt || now : undefined,
       lastError: tested.ok ? undefined : tested.message,
-    });
+    }, previous);
     return NextResponse.json({ ok: tested.ok, connector: redactConnector(connector), error: tested.ok ? undefined : tested.message }, { status: tested.ok ? 200 : 422 });
-  } catch { return NextResponse.json({ error: 'Could not verify the saved connection.' }, { status: 502 }); }
+  } catch (error) {
+    if (error instanceof ConnectorProfileChangedError) return NextResponse.json({ error: error.message }, { status: 409 });
+    return NextResponse.json({ error: 'Could not verify the saved connection.' }, { status: 502 });
+  }
 }
 
 /** Disconnect and remove the encrypted credential profile. */

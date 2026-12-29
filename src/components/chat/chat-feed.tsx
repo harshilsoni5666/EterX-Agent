@@ -35,6 +35,7 @@ import { AskUserPrompt } from '../chat/ask-user-prompt';
 import { getAskUserResponseKey, getAskUserStatus, isAskUserPrompt, isPendingAskUser, type AskUserStatus } from '../../lib/ask-user';
 import { readFocusTrace, type FocusQuestionTarget } from '../../lib/chat-focus';
 import { useLiveChat, type LiveChatLedger } from '../../lib/live-chat-ledger';
+import type { LiveFeedFrame } from '../../lib/live-feed-frame';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { ActivityShimmer } from '../ui/shimmer';
@@ -44,7 +45,7 @@ import { markdownComponents, normalizeMarkdownForRendering, remarkPlugins, rehyp
 import { LocalFileLinkChip, LocalFileWorkspaceContext, LocalFilePathsContext, decodeLocalFileHref } from './local-file-link';
 import { collectWorkspaceTouches, isWorkspaceTouchTrace } from '../../lib/workspace-paths';
 import { useTraceSelection } from '../../lib/use-trace-selection';
-import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
+import { areLikelySameFeedActionLifecycle, ensureStableFeedPresentationIds, getAnswerFailureStatus, getFeedActionLifecycleCandidateKeys, getFeedActionSingletonIdentity, hasSettledFeedAnswer, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary, isSettledAnswerTrace, isTerminalWorkTrace, isTurnWorkActive, mergeUserTurnBoundaries, orderFeedTimelineLogs, reconcileTerminalRunNotices, recoverMissingUserTurnBoundaries, settleFeedTraceLifecycles, shouldRenderContextCompactionEvent } from '../../lib/chat-feed-lifecycle';
 import { shouldRenderThoughtStream } from '../../lib/thought-stream-lifecycle';
 import { isLiveUserVisibleTrace } from '../../lib/agent/trace-visibility';
 import { isAnswerTextSnapshot } from '../../lib/streaming-lifecycle';
@@ -89,6 +90,7 @@ interface ChatFeedProps {
   media?: ChatMediaItem[];
   workspacePath?: string | null;
   traceLogs: any[];
+  liveFrame?: LiveFeedFrame;
   arrivingComposerRunId?: string;
   arrivingFollowUpId?: string;
   chatId: string | null;
@@ -1643,10 +1645,16 @@ const getAgentRunNotice = (log: any): AgentRunNotice | null => {
   return { tone: 'error', title: 'Request failed', detail: detail || 'The request could not be completed.' };
 };
 
-const AgentRunStatusNotice = ({ notice }: { notice: AgentRunNotice }) => (
-  <InlineRunNotice kind={notice.tone === 'stopped' ? 'stopped' : 'error'} title={notice.title}>
-    {notice.detail || notice.title}
-  </InlineRunNotice>
+const AgentRunStatusNotice = ({ notice, citationSourceId }: { notice: AgentRunNotice; citationSourceId?: string }) => (
+  <div
+    data-assistant-citation-source={citationSourceId}
+    data-assistant-citation-label={notice.title || 'Notice'}
+    className="w-full"
+  >
+    <InlineRunNotice kind={notice.tone === 'stopped' ? 'stopped' : 'error'} title={notice.title}>
+      {notice.detail || notice.title}
+    </InlineRunNotice>
+  </div>
 );
 
 const ContextCompactionNotice = ({ log }: { log: any }) => {
@@ -1937,6 +1945,33 @@ const ThoughtSequence = ({
     }
   }, [hasSettledAnswer, open, setOpenPreservingViewport]);
 
+  React.useEffect(() => {
+    const handleReveal = (event: Event) => {
+      const sourceId = (event as CustomEvent<{ sourceId?: string }>).detail?.sourceId;
+      if (!sourceId || (!sourceId.startsWith('note:') && !sourceId.startsWith('thought:') && !sourceId.startsWith('agent:') && !sourceId.startsWith('detail:'))) {
+        return;
+      }
+      const suffix = sourceId.slice(sourceId.indexOf(':') + 1);
+      const matchesThisTurn = turnLogs.some((log) => {
+        if (!log || typeof log !== 'object') return false;
+        const pres = log._feedPresentationId ? `presentation:${log._feedPresentationId}` : '';
+        const stream = log.thoughtId || log.noteId || log.streamId || '';
+        const evt = String(log.traceId ?? log.id ?? log._traceIdx ?? '');
+        return (
+          (pres && suffix === pres) ||
+          (stream && suffix.endsWith(`:stream:${stream}`)) ||
+          (evt && (suffix.endsWith(`:event:${evt}`) || suffix.endsWith(`:${evt}`)))
+        );
+      });
+      if (matchesThisTurn) {
+        userControlledOpenRef.current = true;
+        setOpenPreservingViewport(true);
+      }
+    };
+    window.addEventListener('eterx-reveal-citation-source', handleReveal);
+    return () => window.removeEventListener('eterx-reveal-citation-source', handleReveal);
+  }, [setOpenPreservingViewport, turnLogs]);
+
   const toggleOpen = () => {
     userControlledOpenRef.current = true;
     setOpenPreservingViewport(!open);
@@ -2094,6 +2129,7 @@ function AskUserTraceCard({ log, status, onAnswer, sourceTitle, onHide }: {
   onHide?: () => void;
 }) {
   return <AskUserPrompt
+    ownerChatId={log.ownerChatId || log.chatId}
     question={log.question}
     mode={log.mode}
     options={log.options}
@@ -2114,8 +2150,13 @@ function AskUserTraceCard({ log, status, onAnswer, sourceTitle, onHide }: {
   />;
 }
 
+const noLiveSubscription = () => () => {};
+const noLiveText = () => undefined;
+
 const ChatFeedMessageGroup = React.memo(({
-  group,
+  group: baseGroup,
+  liveFrame,
+  onTextPaint,
   groupIdx,
   arrivingFromComposer,
   showInitialPendingIndicator,
@@ -2142,6 +2183,8 @@ const ChatFeedMessageGroup = React.memo(({
   showTokenCount,
 }: {
   group: any[];
+  liveFrame?: LiveFeedFrame;
+  onTextPaint?: (log: any) => void;
   groupIdx: number;
   arrivingFromComposer?: boolean;
   showInitialPendingIndicator?: boolean;
@@ -2167,6 +2210,17 @@ const ChatFeedMessageGroup = React.memo(({
   setPreviewUserMessage: (msg: { text: string; index: number } | null) => void;
   showTokenCount: boolean;
 }) => {
+  // Only the mounted group that owns the open row subscribes. Playback,
+  // navigation and older groups keep their identities during text updates.
+  const liveRow = React.useSyncExternalStore(
+    liveFrame?.subscribe ?? noLiveSubscription,
+    liveFrame?.getSnapshot ?? noLiveText,
+    noLiveText,
+  );
+  const group = liveFrame && liveRow ? liveFrame.projectGroup(baseGroup, liveRow) : baseGroup;
+  useEffect(() => {
+    if (liveRow && liveRow !== liveFrame?.logs.at(-1)) onTextPaint?.(liveRow);
+  }, [liveFrame, liveRow, onTextPaint]);
   // This cache belongs to one user turn. Stream closure and a running
   // successor are not retractions; only a matching explicit transition is.
   const lastKnownAnswerRef = React.useRef<any>(null);
@@ -2286,9 +2340,16 @@ const ChatFeedMessageGroup = React.memo(({
                 })}
               </div>
             )}
-            {userText && <div data-delegated={delegatedSource ? 'true' : undefined} className="eterx-user-message-bubble eterx-chat-feed-user-bubble relative min-w-0 max-w-full rounded-[22px] bg-[#1E1E1E] px-4 py-2.5 text-[13.5px] leading-[1.5] text-[#ECECEC] select-text">
-              <UserMessageText text={userText} onJumpToCitation={onJumpToCitation} />
-            </div>}
+            {userText && (
+              <div
+                data-delegated={delegatedSource ? 'true' : undefined}
+                data-assistant-citation-source={`user:${String(messageKey || first?.id || first?.runId || first?.timestamp || groupIdx)}`}
+                data-assistant-citation-label="You"
+                className="eterx-user-message-bubble eterx-chat-feed-user-bubble relative min-w-0 max-w-full rounded-[22px] bg-[#1E1E1E] px-4 py-2.5 text-[13.5px] leading-[1.5] text-[#ECECEC] select-text"
+              >
+                <UserMessageText text={userText} onJumpToCitation={onJumpToCitation} />
+              </div>
+            )}
           </div>
           {(userText || messageKey) && <UserMessageActions text={userText} onEdit={onEditUserMessage} timestamp={first.timestamp}
             messageKey={messageKey} onRewind={onRewind} rewindDisabled={rewindDisabled} />}
@@ -2589,7 +2650,8 @@ const ChatFeedMessageGroup = React.memo(({
     >
       {segments.map((seg, segIdx) => {
         if (seg.type === 'status' && seg.notice) {
-          return <AgentRunStatusNotice key={`status-${segmentIdentity(seg, segIdx)}`} notice={seg.notice} />;
+          const statusKey = segmentIdentity(seg, segIdx);
+          return <AgentRunStatusNotice key={`status-${statusKey}`} notice={seg.notice} citationSourceId={`notice:${statusKey}`} />;
         }
         if (seg.type === 'ask_user') {
           const status = getAskUserStatus(seg.log);
@@ -2660,6 +2722,7 @@ const ChatFeedMessageGroup = React.memo(({
             <div
               data-thread-find-text="true"
               data-assistant-citation-source={String(displayFinalAnswer.answerId || displayFinalAnswer.id || group[0]?.runId || group[0]?.turnId || displayFinalAnswer._feedPresentationId || turnStartedAt || groupIdx)}
+              data-assistant-citation-label="Reply"
               className={`eterx-assistant-answer-body ${ isAnswerActivelyTyping ? 'eterx-assistant-live-text' : '' } text-[13.5px] leading-[1.56] text-[#F2F0EC] font-sans relative`}
             >
               <ProfessionalThought
@@ -2751,12 +2814,16 @@ const ChatFeedMessageGroup = React.memo(({
         </div>
       )}
 
-      {tailRunNotices.map((entry, index) => (
-        <AgentRunStatusNotice
-          key={`tail-status-${ segmentIdentity({ log: entry.log }, index) }`}
-          notice={entry.notice}
-        />
-      ))}
+      {tailRunNotices.map((entry, index) => {
+        const tailKey = segmentIdentity({ log: entry.log }, index);
+        return (
+          <AgentRunStatusNotice
+            key={`tail-status-${ tailKey }`}
+            notice={entry.notice}
+            citationSourceId={`notice:tail:${tailKey}`}
+          />
+        );
+      })}
       {!displayFinalAnswer && !groupIsThinking && groupTerminalEndedAt !== null && (
         <TurnChangesCard
           logs={[...group, ...standardLogs]}
@@ -2768,6 +2835,7 @@ const ChatFeedMessageGroup = React.memo(({
   );
 }, (previous, next) => {
   if (previous.groupIdx !== next.groupIdx) return false;
+  if (previous.liveFrame !== next.liveFrame || previous.onTextPaint !== next.onTextPaint) return false;
   if (previous.arrivingFromComposer !== next.arrivingFromComposer) return false;
   if (previous.showInitialPendingIndicator !== next.showInitialPendingIndicator) return false;
   if (previous.subscriptionProvider !== next.subscriptionProvider) return false;
@@ -2896,6 +2964,7 @@ function ChatModelHandoffDivider({ handoff }: { handoff: ChatModelHandoff }) {
 
 const ChatFeedContent = React.memo<ChatFeedProps>(({
   workspaceOwner,
+  liveFrame,
   onRewind, rewindDisabled,
   onForkFromAnswer, forkDisabled, forkedFrom, onOpenChat,
   scrollContainerId = 'chat-container',
@@ -3069,29 +3138,19 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     () => activeFeedRunLogs.some(isTerminalWorkTrace),
     [activeFeedRunLogs],
   );
-  const activeTurnHasExplicitFinalAnswer = useMemo(
-    () => activeFeedRunLogs.some(log =>
-      log?.type === 'answer' &&
-      isSettledAnswerTrace(log) &&
-      (
-        log?.final === true ||
-        log?.done === true ||
-        log?.mainTurnTerminal === true ||
-        ['completed', 'complete', 'done', 'success'].includes(String(log?.status || '').trim().toLowerCase())
-      )
-    ),
-    [activeFeedRunLogs],
+  const activeTurnHasFinalAnswer = useMemo(
+    () => hasSettledFeedAnswer(activeFeedRunLogs, rawTransportActive),
+    [activeFeedRunLogs, rawTransportActive],
   );
-  const transportWorkActive = rawTransportActive || liveTransportActive;
   const activeBoundary = activeFeedTurnLogs.find(isFeedTurnBoundary);
   const pendingQuestionLogs = useMemo(() => {
-    if (activeTurnHasTerminalTrace || activeTurnHasExplicitFinalAnswer) return [];
+    if (activeTurnHasTerminalTrace || activeTurnHasFinalAnswer) return [];
     const runId = activeBoundary?.runId;
     const pending = runId
       ? orderedTraceLogs.filter(log => (log?.runId === runId || log?.rootRunId === runId) && isPendingAskUser(log))
       : activeFeedRunLogs.filter(isPendingAskUser);
     return Array.from(new Map(pending.map(log => [getAskUserResponseKey(log), log])).values());
-  }, [activeBoundary, activeFeedRunLogs, activeTurnHasTerminalTrace, activeTurnHasExplicitFinalAnswer, orderedTraceLogs]);
+  }, [activeBoundary, activeFeedRunLogs, activeTurnHasTerminalTrace, activeTurnHasFinalAnswer, orderedTraceLogs]);
   const pinnedQuestionKeys = useMemo(() => new Set(pendingQuestionLogs.map(getAskUserResponseKey)), [pendingQuestionLogs]);
   const waitingForQuestion = pendingQuestionLogs.some(log => log.behavior !== 'continue');
   const focusedLocalKey = focusedQuestion?.chatId === chatId && focusedRequest && pinnedQuestionKeys.has(focusedQuestion.responseKey)
@@ -3102,13 +3161,15 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   ) }::occurrence:${ activeFeedBoundaryIndex }`;
   const [transportHandoff, setTransportHandoff] = useState({ scope: '', active: false });
   useEffect(() => {
-    if (activeTurnHasTerminalTrace || activeTurnHasExplicitFinalAnswer || isFeedActivityPaused
+    if (activeTurnHasTerminalTrace || activeTurnHasFinalAnswer || isFeedActivityPaused
       || (activeBoundary?.isLive === true && !liveTransportActive)) {
-      setTransportHandoff({ scope: activityScope, active: false });
+      setTransportHandoff(current => current.scope === activityScope && !current.active
+        ? current : { scope: activityScope, active: false });
       return;
     }
-    if (transportWorkActive) {
-      setTransportHandoff({ scope: activityScope, active: true });
+    if (rawTransportActive) {
+      setTransportHandoff(current => current.scope === activityScope && current.active
+        ? current : { scope: activityScope, active: true });
       return;
     }
     // A false transport frame is not a lifecycle boundary. Keep the current
@@ -3116,10 +3177,10 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     setTransportHandoff(current => current.scope === activityScope
       ? current
       : { scope: activityScope, active: false });
-  }, [activeBoundary, activeTurnHasExplicitFinalAnswer, activeTurnHasTerminalTrace, activityScope, isFeedActivityPaused, liveTransportActive, transportWorkActive]);
+  }, [activeBoundary, activeTurnHasFinalAnswer, activeTurnHasTerminalTrace, activityScope, isFeedActivityPaused, liveTransportActive, rawTransportActive]);
   const transportHandoffActive = transportHandoff.scope === activityScope && transportHandoff.active;
-  const feedWorkActive = !activeTurnHasTerminalTrace && !activeTurnHasExplicitFinalAnswer && (
-    transportWorkActive || transportHandoffActive
+  const feedWorkActive = !activeTurnHasTerminalTrace && !activeTurnHasFinalAnswer && (
+    rawTransportActive || transportHandoffActive
   );
 
   const previousGroups = useRef<any[][]>([]);
@@ -3261,6 +3322,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   const workspaceVisible = useWorkspacePaneVisible();
   useLiveFeedFlow(feedContentRef, hasFeedContent && feedWorkActive && workspaceVisible, conversationIdentity);
   const [hoveredTurn, setHoveredTurn] = useState<{ turn: any; rect: DOMRect } | null>(null);
+  const lastRow = groups.at(-1)?.at(-1);
+  const streamingGroup = lastRow?.ownerChatId === chatId && liveFrame?.owns(lastRow) ? liveFrame : undefined;
   const hoveredTurnHideTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showHoveredTurn = useCallback((next: { turn: any; rect: DOMRect }) => {
     if (hoveredTurnHideTimeoutRef.current !== null) {
@@ -3268,9 +3331,12 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       hoveredTurnHideTimeoutRef.current = null;
     }
     const { turn, rect } = next;
-    const response = turn.responseIdx == null ? [] : groups[turn.responseIdx] ?? [];
+    let response = turn.responseIdx == null ? [] : groups[turn.responseIdx] ?? [];
+    if (streamingGroup && turn.responseIdx === groups.length - 1) {
+      response = streamingGroup.projectGroup(response, streamingGroup.getSnapshot());
+    }
     setHoveredTurn({ rect, turn: { ...turn, assistantText: turnPreview(response, isSubAgentTab) } });
-  }, [groups, isSubAgentTab]);
+  }, [groups, isSubAgentTab, streamingGroup]);
   const hideHoveredTurn = useCallback(() => {
     if (hoveredTurnHideTimeoutRef.current !== null) clearTimeout(hoveredTurnHideTimeoutRef.current);
     hoveredTurnHideTimeoutRef.current = setTimeout(() => {
@@ -3321,12 +3387,17 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     setScrollViewport(node);
   }, []);
 
-  const handleCiteSelection = useCallback((sourceId: string, selector: AssistantTextSelector) => {
-    addCitation(citationOwner, { id: nextCitationId(), sourceId, ...selector });
+  const handleCiteSelection = useCallback((sourceId: string, selector: AssistantTextSelector, sourceLabel?: string) => {
+    addCitation(citationOwner, {
+      id: nextCitationId(),
+      sourceId,
+      ...(sourceLabel ? { sourceLabel } : {}),
+      ...selector,
+    });
     return true;
   }, [citationOwner]);
 
-  const jumpToCitation = useCallback((quote: SerializedAssistantQuote) => {
+  const jumpToCitation = useCallback((quote: SerializedAssistantQuote, attempt = 0) => {
     const container = scrollContainerRef.current;
     if (!container || !quote.sourceId) return;
     pauseAutoFollow();
@@ -3334,11 +3405,37 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       ? CSS.escape(quote.sourceId)
       : quote.sourceId.replace(/"/g, '\\"');
     const source = container.querySelector<HTMLElement>(`[data-assistant-citation-source="${escapedId}"]`);
-    if (!source) return;
+    if (!source) {
+      if (attempt < 3) {
+        window.dispatchEvent(new CustomEvent('eterx-reveal-citation-source', {
+          detail: { sourceId: quote.sourceId },
+        }));
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => jumpToCitation(quote, attempt + 1));
+        });
+      }
+      return;
+    }
     const range = resolveAssistantCitationRange(source, quote);
-    const targetRect = (range ?? source).getBoundingClientRect();
+    if (range && attempt < 2) {
+      const revealed = revealFolded(range, container);
+      if (revealed) {
+        window.requestAnimationFrame(() => jumpToCitation(quote, attempt + 1));
+        return;
+      }
+    }
+    const rect = (range ?? source).getBoundingClientRect();
+    if (attempt < 2 && (rect.height === 0 || (source.closest('.eterx-thought-details') && rect.bottom > source.closest('.eterx-thought-details')!.getBoundingClientRect().bottom))) {
+      window.dispatchEvent(new CustomEvent('eterx-reveal-citation-source', {
+        detail: { sourceId: quote.sourceId },
+      }));
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => jumpToCitation(quote, attempt + 1));
+      });
+      return;
+    }
     const containerRect = container.getBoundingClientRect();
-    const nextTop = container.scrollTop + (targetRect.top - containerRect.top) - Math.max(72, container.clientHeight * 0.28);
+    const nextTop = container.scrollTop + (rect.top - containerRect.top) - Math.max(72, container.clientHeight * 0.28);
     container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' });
     if (range) flashCitationRange(range, 1900);
   }, [pauseAutoFollow]);
@@ -3625,10 +3722,9 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
         scrollUpdateFrameRef.current = null;
       }
     };
-  }, []);
+  }, [conversationIdentity, workspaceVisible]);
 
-  useEffect(() => {
-    const latest = traceLogs[traceLogs.length - 1];
+  const notifyLatestTrace = useCallback((latest: any) => {
     if (!latest) return;
     const latestText = String(latest.text || '');
     const isLiveTyping = !!latest.isLiveTyping;
@@ -3650,7 +3746,14 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     }
     lastFaceTraceRef.current = signature;
     notifyAgentFaceTraceLog(latest, isThinking);
-  }, [traceLogs, isThinking]);
+  }, [traceLogs.length, isThinking]);
+  useEffect(() => {
+    notifyLatestTrace(streamingGroup?.getSnapshot() ?? traceLogs.at(-1));
+  }, [notifyLatestTrace, streamingGroup, traceLogs]);
+  const onTextPaint = useCallback((latest: any) => {
+    scheduleAutoFollow();
+    notifyLatestTrace(latest);
+  }, [notifyLatestTrace, scheduleAutoFollow]);
 
   const handleScrollWrap = (e: React.UIEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
@@ -4044,6 +4147,8 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
                       <ChatFeedMessageGroup
                         dateLabel={dateLabel}
                         group={group}
+                        liveFrame={groupIdx === visibleGroups.length - 1 ? streamingGroup : undefined}
+                        onTextPaint={groupIdx === visibleGroups.length - 1 && streamingGroup ? onTextPaint : undefined}
                         groupIdx={groupIdx}
                         arrivingFromComposer={Boolean(arrivingComposerRunId && group[0]?.admissionId === arrivingComposerRunId)}
                         showInitialPendingIndicator={showInitialPendingIndicator}

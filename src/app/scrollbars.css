@@ -251,9 +251,10 @@
 /* Flat UI pass: shadows are intentionally disabled across every surface.
    This rule is last in the layout import order so theme files, Tailwind
    utilities, hover states, portals, and inline motion styles cannot restore
-   a shadow on a card, dropdown, container, or chat-feed control. */
+   a shadow on a card, dropdown, container, or chat-feed control.
+   Floating Settings surfaces and toggle switches opt back in explicitly. */
 html[data-theme][class][lang] body,
-html[data-theme][class][lang] body *,
+html[data-theme][class][lang] body *:not(.eterx-settings-dialog[data-standalone="false"]):not([data-settings-select-menu="true"]):not([data-settings-floating="true"]):not([data-settings-shadow="true"]):not(.eterx-settings-dialog button[role="switch"]):not(.eterx-settings-dialog button[role="switch"] > span),
 html[data-theme][class][lang] body *::before,
 html[data-theme][class][lang] body *::after {
   box-shadow: none !important;

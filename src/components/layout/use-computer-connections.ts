@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { isDesktopLiveModel, isRealtimeDesktopModel, parseDesktopModel, preferredDesktopModel, type ComputerTaskStatus } from '../../lib/computer-control';
+import { isDesktopLiveModel, isRealtimeDesktopModel, parseDesktopModel, preferredDesktopModel } from '../../lib/computer-control';
+import { useComputerAccess } from './use-computer-access';
 import { appStorage, subscribeAppStorageKeys } from '../../lib/client-storage';
 import { CHAT_MODEL_SELECTION_STORAGE_KEY, MODEL_WIRE_CAPABILITIES_STORAGE_KEY, isAccountModelProvider, modelEntryKey, type ModelSelectorEntry } from '../../lib/agent/model-selector-store';
 import { getProviderRuntime, isLocalModelProvider, providerModelSupportsVision } from '../../lib/agent/provider-runtime';
@@ -12,10 +13,7 @@ import { useChatGptSubscription } from '../../lib/chatgpt-subscription-client';
 import { useNativeProviders } from '../../lib/native-provider-client';
 import { subscriptionModelLabel, subscriptionModelWireCapabilities, withSubscriptionModels } from '../../lib/subscription-models-client';
 
-type NativePanel = 'screen' | 'accessibility';
-type DesktopApi = { computerTaskStatus?: (panel?: NativePanel) => Promise<ComputerTaskStatus> };
 type Model = { id: string; name: string };
-const unavailable: ComputerTaskStatus = { ready: false, message: 'Open the updated EterX desktop app on Windows, macOS or Linux.' };
 const empty: ModelSelectorEntry[] = [];
 const subscribeModels = (notify: () => void) => subscribeAppStorageKeys([MODEL_WIRE_CAPABILITIES_STORAGE_KEY, CHAT_MODEL_SELECTION_STORAGE_KEY], notify);
 const readWire = () => appStorage.getItem(MODEL_WIRE_CAPABILITIES_STORAGE_KEY);
@@ -102,8 +100,8 @@ function useRealtimeModels(provider: 'agent-live-convo' | 'openai-realtime', ena
 }
 
 export function useComputerConnections(enabled: boolean, model: string, needNative = enabled) {
-  const [native, setNative] = useState<ComputerTaskStatus>();
   const [revision, setRevision] = useState(0);
+  const { native, permissions } = useComputerAccess(needNative, revision);
   const configured = useConfiguredModels();
   const chat = useSyncExternalStore(subscribeModels, readChat, () => null);
   const chosen = parseDesktopModel(model);
@@ -113,18 +111,6 @@ export function useComputerConnections(enabled: boolean, model: string, needNati
     setRevision(value => value + 1);
     if (enabled) void refreshSavedModelCatalog().catch(() => {});
   }, [enabled]);
-  const permissions = useCallback(async (panel?: NativePanel) => {
-    const api = (window as Window & { electronAPI?: DesktopApi }).electronAPI;
-    try { setNative(await api?.computerTaskStatus?.(panel) || unavailable); }
-    catch { setNative(unavailable); }
-  }, []);
-  useEffect(() => {
-    if (!needNative) return;
-    const update = () => { void permissions(); };
-    update();
-    window.addEventListener('focus', update);
-    return () => window.removeEventListener('focus', update);
-  }, [needNative, revision, permissions]);
 
   const choices = useMemo(() => {
     const choices: DesktopChoice[] = [];

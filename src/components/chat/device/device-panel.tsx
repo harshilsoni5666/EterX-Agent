@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import { subscribeVisibleInterval } from '../../../lib/app-visibility';
 import {
   AlertCircle, ArrowLeft, ArrowUpRight, Cable, Check, CheckCircle2, ChevronDown,
   CircleDashed, Download, Eye, EyeOff, Loader2, Play, RefreshCw, Search, ShieldCheck,
@@ -346,16 +347,19 @@ export default function DevicePanel({ chat, notice }: { chat: string; notice?: D
   useEffect(() => {
     if (!session || busy) return;
     const controller = new AbortController();
-    const poll = setInterval(async () => {
-      if (document.hidden) return;
+    let reading = false;
+    const stopPolling = subscribeVisibleInterval(async () => {
+      if (reading) return;
+      reading = true;
       try {
         const result = await (await deviceRequest(chat, { action: 'status' }, controller.signal)).json();
         if (!controller.signal.aborted && result.session?.id !== session.id) refresh();
         else if (!controller.signal.aborted && result.session.agentAccess !== session.agentAccess) setSession(result.session);
       } catch { /* Broken feed already reports connection failures. */ }
+      finally { reading = false; }
     }, 4000);
     return () => {
-      clearInterval(poll);
+      stopPolling();
       controller.abort();
     };
   }, [busy, chat, refresh, session]);

@@ -32,6 +32,7 @@ import {
   type Camera,
   type Texture,
 } from 'three';
+import { isAppVisible, subscribeAppVisibility } from '../../../lib/app-visibility';
 
 export interface DeviceShapeProfile {
   readonly id: 'ios-phone' | 'ios-tablet' | 'android-phone' | 'android-tablet';
@@ -716,7 +717,7 @@ export function createPhoneViewer(options: {
 
   const render = () => {
     rafId = null;
-    if (disposed || !viewport.width || !viewport.height) return;
+    if (disposed || !isAppVisible() || !viewport.width || !viewport.height) return;
     try {
       if (buffer.width !== viewport.width || buffer.height !== viewport.height || buffer.pixelRatio !== viewport.pixelRatio) {
         renderer.setDrawingBufferSize(viewport.width, viewport.height, viewport.pixelRatio);
@@ -740,7 +741,7 @@ export function createPhoneViewer(options: {
   };
 
   const invalidate = () => {
-    if (disposed || rafId !== null) return;
+    if (disposed || rafId !== null || !isAppVisible()) return;
     rafId = requestAnimationFrame(render);
   };
 
@@ -774,13 +775,22 @@ export function createPhoneViewer(options: {
   options.canvas.addEventListener('webglcontextlost', contextLost);
   phone.root.quaternion.copy(motion.rotation);
 
+  const updateFrame = () => {
+    if (disposed || !isAppVisible()) return;
+    syncDimensions();
+    texture.needsUpdate = true;
+    invalidate();
+  };
+  const stopVisibility = subscribeAppVisibility(() => {
+    if (isAppVisible()) updateFrame();
+    else if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  });
+
   return {
-    frameUpdated() {
-      if (disposed) return;
-      syncDimensions();
-      texture.needsUpdate = true;
-      invalidate();
-    },
+    frameUpdated: updateFrame,
     resize(width, height, pixelRatio) {
       if (disposed || width <= 0 || height <= 0 || !Number.isFinite(width + height + pixelRatio)) return;
       const ratio = Math.min(2, Math.max(1, pixelRatio));
@@ -817,6 +827,7 @@ export function createPhoneViewer(options: {
     dispose() {
       if (disposed) return;
       disposed = true;
+      stopVisibility();
       if (rafId !== null) cancelAnimationFrame(rafId);
       options.canvas.removeEventListener('webglcontextlost', contextLost);
       scene.remove(phone.root);

@@ -1,6 +1,7 @@
 'use client';
 
 import * as Menu from '@radix-ui/react-dropdown-menu';
+import { subscribeVisibleInterval } from '../../lib/app-visibility';
 import {
   memo,
   useCallback,
@@ -1030,10 +1031,7 @@ export function WorkspaceSubAgents({
   const search = showSearch ? query.trim().toLocaleLowerCase() : '';
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(id);
-  }, []);
+  useEffect(() => subscribeVisibleInterval(() => setNowMs(Date.now()), 30_000), []);
 
   const tree = useMemo(
     () =>

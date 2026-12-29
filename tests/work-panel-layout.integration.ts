@@ -3,12 +3,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import postcss from 'postcss';
 import {
-  defaultLayout, moveSection, readPanelLayout, sectionLabels, syncWorkPanelOverflows, toggleSection,
+  defaultLayout, isDefaultPanelLayout, moveSection, readPanelLayout, sectionLabels, syncWorkPanelOverflows, toggleSection,
 } from '../src/components/chat/work-panel-layout';
 import { resolveWorkPanelUsage } from '../src/components/chat/work-panel-usage';
 
 const defaults = Object.keys(sectionLabels);
 assert.deepEqual(readPanelLayout(''), defaultLayout);
+assert.deepEqual(defaultLayout.hidden, ['machineLoad']);
+for (const required of ['environment', 'linkedWork', 'machineLoad', 'machines']) {
+  assert.ok(required in sectionLabels, `Missing Work Panel section ${required}`);
+}
+for (const removed of ['terminals', 'sideChats']) {
+  assert.ok(!(removed in sectionLabels), `Unexpected Work Panel section ${removed}`);
+}
+assert.equal(isDefaultPanelLayout(defaultLayout), true);
+assert.equal(isDefaultPanelLayout(toggleSection(defaultLayout, 'machineLoad')), false);
+assert.equal(isDefaultPanelLayout(moveSection(defaultLayout, 'sources', 'editor', true)), false);
 assert.deepEqual(readPanelLayout('{broken'), defaultLayout);
 assert.deepEqual(readPanelLayout('null'), defaultLayout);
 
@@ -16,7 +26,7 @@ const saved = readPanelLayout(JSON.stringify({
   order: ['branch', 'branch', 'removed', 'sources'],
   hidden: ['schedule', 'schedule', 'removed'],
 }));
-assert.deepEqual(saved.order, ['branch', ...defaults.filter(id => id !== 'branch')]);
+assert.deepEqual(saved.order, ['branch', 'sources', ...defaults.filter(id => id !== 'branch' && id !== 'sources')]);
 assert.deepEqual(saved.hidden, ['schedule']);
 
 const hidden = toggleSection(saved, 'changes');
@@ -29,7 +39,7 @@ assert.deepEqual(restored.order, moved.order);
 assert.deepEqual(restored.hidden, ['schedule']);
 assert.deepEqual(readPanelLayout(JSON.stringify(restored)), restored);
 assert.equal(moveSection(saved, 'branch', 'branch', false), saved);
-assert.deepEqual(moveSection(restored, 'sources', 'editor', false), saved);
+assert.deepEqual(moveSection(restored, 'sources', 'environment', false), saved);
 assert.deepEqual(defaultLayout.order, defaults);
 
 // Verify batched overflow measurement for fade labels and agent titles.
@@ -232,7 +242,11 @@ assert.equal(resolveWorkPanelUsage('claude-code', usageSources).windows?.[0]?.ki
 
 const sectionsTsx = fs.readFileSync(path.join(rootDir, 'src/components/chat/work-panel-sections.tsx'), 'utf8');
 const workPanelTsx = fs.readFileSync(path.join(rootDir, 'src/components/chat/work-panel.tsx'), 'utf8');
+const settingsPanelTsx = fs.readFileSync(path.join(rootDir, 'src/components/layout/settings-panel.tsx'), 'utf8');
 assert.match(sectionsTsx, /id !== 'usage' \|\| showUsage/);
+assert.match(sectionsTsx, /WorkPanelItemsMenuItems/);
+assert.match(sectionsTsx, /WorkPanelItemsControl/);
+assert.match(settingsPanelTsx, /<WorkPanelItemsControl/);
 assert.match(workPanelTsx, /showUsage=\{usage\.isSubscription\}/);
 
 console.log('Work Panel layout integration checks passed.');

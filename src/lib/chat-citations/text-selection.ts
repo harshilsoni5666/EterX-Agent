@@ -15,6 +15,7 @@ export interface AssistantTextSelector {
 export interface AssistantCitation {
   readonly id: string;
   readonly sourceId: string;
+  readonly sourceLabel?: string;
   readonly text: string;
   readonly start: number;
   readonly end: number;

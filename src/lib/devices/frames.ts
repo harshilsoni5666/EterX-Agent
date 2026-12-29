@@ -15,28 +15,49 @@ export class DeviceFrames {
   private buffer = new Uint8Array(65536);
   private used = 0;
   push(bytes: Uint8Array, consume: (tag: number, data: Uint8Array<ArrayBuffer>) => void) {
-    const size = this.used + bytes.length;
-    if (size > (MAX_FRAME + 5) * 2) throw new Error('Oversized device stream.');
-    if (size > this.buffer.length) {
-      const next = new Uint8Array(Math.max(this.buffer.length * 2, size));
-      next.set(this.buffer.subarray(0, this.used));
-      this.buffer = next;
-    }
-    this.buffer.set(bytes, this.used);
-    this.used = size;
-    const view = new DataView(this.buffer.buffer);
+    this.pushView(bytes, (tag, data) => consume(tag, data.slice()));
+  }
+
+  /** Borrow the packet only until consume returns. The decoder copies its
+   * encoded chunk during construction. Whole packets can bypass staging. */
+  pushView(bytes: Uint8Array, consume: (tag: number, data: Uint8Array<ArrayBuffer>) => void) {
+    if (this.used + bytes.length > (MAX_FRAME + 5) * 2) throw new Error('Oversized device stream.');
+    const chunk = bytes.buffer instanceof ArrayBuffer
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
+    const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
     let offset = 0;
-    while (this.used - offset >= 4) {
-      const length = view.getUint32(offset);
+    while (offset < chunk.length) {
+      if (!this.used && chunk.length - offset >= 4) {
+        const length = view.getUint32(offset);
+        if (!length || length > MAX_FRAME + 1) throw new Error('Invalid device frame length.');
+        const end = offset + 4 + length;
+        if (end <= chunk.length) {
+          consume(chunk[offset + 4], chunk.subarray(offset + 5, end));
+          offset = end;
+          continue;
+        }
+      }
+      if (this.used < 4) {
+        const count = Math.min(4 - this.used, chunk.length - offset);
+        this.buffer.set(chunk.subarray(offset, offset + count), this.used);
+        this.used += count;
+        offset += count;
+        if (this.used < 4) return;
+      }
+      const length = new DataView(this.buffer.buffer).getUint32(0);
       if (!length || length > MAX_FRAME + 1) throw new Error('Invalid device frame length.');
-      const end = offset + 4 + length;
-      if (end > this.used) break;
-      consume(this.buffer[offset + 4], this.buffer.slice(offset + 5, end));
-      offset = end;
-    }
-    if (offset) {
-      this.buffer.copyWithin(0, offset, this.used);
-      this.used -= offset;
+      const count = Math.min(length + 4 - this.used, chunk.length - offset);
+      if (this.used + count > this.buffer.length) {
+        const grown = new Uint8Array(Math.min(MAX_FRAME + 5, Math.max(this.buffer.length * 2, this.used + count)));
+        grown.set(this.buffer.subarray(0, this.used));
+        this.buffer = grown;
+      }
+      this.buffer.set(chunk.subarray(offset, offset + count), this.used);
+      this.used += count;
+      offset += count;
+      if (this.used !== length + 4) return;
+      this.used = 0;
+      consume(this.buffer[4], this.buffer.subarray(5, length + 4));
     }
   }
 }

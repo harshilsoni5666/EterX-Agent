@@ -59,12 +59,14 @@ export async function POST(req: NextRequest) {
   const session = getOrCreateAgentApiSession(req);
   const respond = (response: NextResponse) => attachAgentApiSessionCookie(response, session);
   try {
-    const { responseKey, answer, answers, selectedOption, dismiss } = await readJsonObject(req);
+    const { responseKey, answer, answers, selectedOption, dismiss, chatId } = await readJsonObject(req);
     if (!isSafeResponseKey(responseKey)) return respond(jsonError('A valid question key is required.', 400));
 
     const pending = getPendingAskUser();
     const record = Object.hasOwn(pending, responseKey) ? pending[responseKey] : undefined;
-    if (!record) return respond(jsonError('This question is no longer open.', 404));
+    if (!record || (req.headers.get('x-eterx-client') === 'machine' && record.chatId !== chatId)) {
+      return respond(jsonError('This question is no longer open.', 404));
+    }
     if (record.sessionId && record.sessionId !== session.sessionId) {
       return respond(jsonError('This browser session cannot answer that question.', 403));
     }

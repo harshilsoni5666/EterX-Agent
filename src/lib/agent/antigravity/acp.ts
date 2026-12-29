@@ -1,7 +1,6 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { forceKillCliTree, spawnProviderProcess, waitForProviderExit } from '../native-provider/owned-process';
 import { homedir } from 'node:os';
-import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { AsyncResource } from 'node:async_hooks';
 
 export class AntigravityRpcError extends Error {
@@ -20,6 +19,7 @@ export type AcpPromptResult = {
 };
 type ActivePrompt = {
   started: boolean;
+  promptId?: string;
   requestId?: number;
   terminal?: AcpPromptResult;
   finish(result: AcpPromptResult | Error): void;
@@ -73,27 +73,7 @@ function diagnoseStderrFailure(name: string, stderr: string, code: number | null
   return code !== null && code !== 0 ? `${name} exited unexpectedly (status ${code}).` : `${name} exited before responding.`;
 }
 
-function killProcessTree(child: ChildProcessWithoutNullStreams): Promise<void> {
-  if (process.platform === 'win32' && child.pid) {
-    const systemRoot = process.env.SystemRoot || process.env.windir;
-    const taskkill = systemRoot ? path.join(systemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
-    return new Promise<void>(resolve => {
-      execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, error => {
-        if (error) {
-          try { child.kill(); } catch { /* ignore */ }
-        }
-        resolve();
-      });
-    });
-  }
-  try {
-    if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
-    else child.kill('SIGKILL');
-  } catch {
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
-  }
-  return Promise.resolve();
-}
+// Keep inbound frames bounded even for a stalled or malformed provider.
 
 const MAX_STDOUT_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_EARLY_UPDATES = 32;
@@ -129,7 +109,6 @@ export class AntigravityAcpClient {
   private stdoutLineBuffer = '';
   private stdoutLineOverflow = false;
   private authBannerSeen = false;
-  private killPromise?: Promise<void>;
   private cancelTimer?: ReturnType<typeof setTimeout>;
   sessionId = '';
   configOptions?: any[];
@@ -151,9 +130,9 @@ export class AntigravityAcpClient {
 
   constructor(private readonly options: ClientOptions) {
     options.signal.throwIfAborted();
-    this.child = spawn(options.command, options.args, {
+    this.child = spawnProviderProcess(() => spawn(options.command, options.args, {
       cwd: options.cwd, env: options.env, windowsHide: true, detached: process.platform !== 'win32',
-    });
+    }));
     this.exited = new Promise(resolve => {
       this.child.once('exit', () => resolve());
       this.child.once('error', () => resolve());
@@ -169,6 +148,8 @@ export class AntigravityAcpClient {
     });
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.onStdoutChunk(String(chunk)));
+    this.child.stdout.on('error', () => this.close(new Error(this.name + ' stopped sending responses.')));
+    this.child.stderr.on('error', () => { /* A closed diagnostic pipe cannot end a healthy prompt. */ });
     this.child.stdin.on('error', () => this.close(new Error(this.name + ' stopped accepting requests.')));
     this.child.on('error', () => this.close(new Error('Could not start ' + this.name + '.')));
     this.child.on('close', code => {
@@ -186,12 +167,13 @@ export class AntigravityAcpClient {
       this.close(new Error(diagnoseStderrFailure(this.name, cleanStderr, code)));
     });
     options.signal.addEventListener('abort', this.abort, { once: true });
+    if (options.signal.aborted) this.abort();
   }
 
   private onStdoutChunk(chunk: string) {
     if (this.closed) return;
     let remaining = chunk;
-    while (remaining.length > 0) {
+    while (!this.closed && remaining.length > 0) {
       const newline = remaining.indexOf('\n');
       if (newline === -1) {
         if (this.stdoutLineOverflow) return;
@@ -285,6 +267,14 @@ export class AntigravityAcpClient {
         if (!this.sessionId && typeof msgSessionId === 'string' && params?.update && this.earlyUpdates.length < MAX_EARLY_UPDATES) {
           this.earlyUpdates.push({ sessionId: msgSessionId, update: params.update, meta: params._meta });
         } else if (forSession && params.update) {
+          const kind = params.update.sessionUpdate;
+          const prompt = this.activePrompt;
+          const promptId = params._meta?.promptId ?? params.update._meta?.promptId ?? params.update.promptId ?? params.update.prompt_id;
+          // One process can serve consecutive prompts. A previous prompt's
+          // idle message must never close its successor or replay its work.
+          if (kind !== 'config_option_update' && prompt?.promptId && promptId && prompt.promptId !== promptId) return;
+          if (prompt?.terminal && ['state_update', 'tool_call', 'tool_call_update',
+            'agent_message_chunk', 'agent_thought_chunk'].includes(kind)) return;
           if (params.update.sessionUpdate === 'config_option_update' && Array.isArray(params.update.configOptions)) {
             this.configOptions = params.update.configOptions;
           }
@@ -349,8 +339,17 @@ export class AntigravityAcpClient {
         error: update.error,
         _meta: update._meta,
       };
-      prompt.terminal = result;
-      prompt.finish(result);
+      if (update.stopReason || update.stop_reason || update.error) {
+        // A terminal notification can be the only completion the CLI sends.
+        // Prefer a full RPC receipt delivered in the same batch.
+        prompt.terminal = result;
+        queueMicrotask(() => {
+          if (this.activePrompt === prompt) this.completePrompt(result);
+        });
+      } else {
+        prompt.terminal = result;
+        prompt.finish(result);
+      }
     } else if ((update.sessionUpdate === 'state_update' && (update.state === 'running' || update.state === 'requires_action')) ||
       ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
       prompt.started = true;
@@ -361,7 +360,9 @@ export class AntigravityAcpClient {
     if (this.activePrompt) throw new Error(this.name + ' is already processing a prompt.');
     let finish!: ActivePrompt['finish'];
     const completion = new Promise<AcpPromptResult | Error>(resolve => { finish = resolve; });
-    const active: ActivePrompt = { started: false, finish };
+    const active: ActivePrompt = {
+      started: false, finish, promptId: typeof meta?.promptId === 'string' ? meta.promptId : undefined,
+    };
     this.activePrompt = active;
     const start = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -456,7 +457,10 @@ export class AntigravityAcpClient {
         resolve: result => {
           settle();
           // Same-read session/update frames can follow session/prompt or session/new immediately.
-          if (!isSteer && method === 'session/prompt' && this.activePrompt) this.activePrompt.started = true;
+          if (!isSteer && method === 'session/prompt' && this.activePrompt) {
+            this.activePrompt.started = true;
+            if (result?.stopReason || result?.stop_reason || result?.error) this.activePrompt.terminal ??= result;
+          }
           if ((method === 'session/new' || method === 'session/resume' || method === 'session/load')
               && typeof result?.sessionId === 'string' && result.sessionId) {
             this.sessionId = result.sessionId;
@@ -568,24 +572,19 @@ export class AntigravityAcpClient {
     this.options.signal.removeEventListener('abort', this.abort);
     this.activePrompt?.finish(error);
     for (const call of this.pending.values()) call.reject(error);
-    const alreadyExited = this.child.exitCode !== null || this.child.signalCode !== null;
-    if (alreadyExited) {
-      if (process.platform === 'win32' && this.child.pid) {
-        this.killPromise ??= killProcessTree(this.child);
-      }
-      return;
-    }
+    this.earlyUpdates.length = 0;
+    this.stdoutLineBuffer = '';
+    this.stderrTail = '';
+    this.setTurnHandlers();
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.stdin.end();
-    const terminate = setTimeout(() => {
-      this.killPromise ??= killProcessTree(this.child);
-    }, 250);
+    const terminate = setTimeout(() => forceKillCliTree(this.child), 250);
     terminate.unref();
     this.child.once('close', () => clearTimeout(terminate));
   }
 
   async dispose() {
     this.close();
-    await this.exited;
-    if (this.killPromise) await this.killPromise;
+    await waitForProviderExit(this.exited);
   }
 }

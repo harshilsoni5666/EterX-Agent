@@ -458,7 +458,7 @@
 }
 
 /* Form text, placeholders, autofill, and validation remain clear on white. */
-:root[data-theme="light"] :is(.eterx-settings-dialog, .eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]), textarea, select) {
+:root[data-theme="light"] :is(.eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="color"]), textarea, select) {
   color: var(--light-body) !important;
   border-color: var(--light-line-hover) !important;
   caret-color: var(--light-ink);
@@ -469,11 +469,11 @@
   opacity: 1;
 }
 
-:root[data-theme="light"] :is(.eterx-settings-dialog, .eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input, textarea, select):not(:disabled):not([readonly]):not([aria-invalid="true"]):hover {
+:root[data-theme="light"] :is(.eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input, textarea, select):not(:disabled):not([readonly]):not([aria-invalid="true"]):hover {
   border-color: var(--light-line-strong) !important;
 }
 
-:root[data-theme="light"] :is(.eterx-settings-dialog, .eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input, textarea, select):not([aria-invalid="true"]):focus-visible {
+:root[data-theme="light"] :is(.eterx-connectors-panel, .eterx-agents-view, .eterx-channels-view, .eterx-skill-action-dialog-card) :is(input, textarea, select):not([aria-invalid="true"]):focus-visible {
   border-color: var(--light-focus) !important;
 }
 
@@ -488,27 +488,27 @@
   caret-color: var(--light-ink);
 }
 
-:root[data-theme="light"] :is(input[type="checkbox"], input[type="radio"], input[type="range"]) {
+:root[data-theme="light"] :is(input[type="checkbox"], input[type="radio"], input[type="range"]):not(.eterx-settings-dialog *) {
   accent-color: var(--light-link);
 }
 
-:root[data-theme="light"] [role="switch"][aria-checked="false"] {
+:root[data-theme="light"] [role="switch"][aria-checked="false"]:not(.eterx-settings-dialog *) {
   background: var(--settings-toggle-off, #c3cad3) !important;
 }
 
-:root[data-theme="light"] [role="switch"][aria-checked="true"] {
+:root[data-theme="light"] [role="switch"][aria-checked="true"]:not(.eterx-settings-dialog *) {
   background: var(--settings-toggle-on, var(--light-link)) !important;
 }
 
-:root[data-theme="light"] [role="switch"] > :is(span, div) {
+:root[data-theme="light"] [role="switch"]:not(.eterx-settings-dialog *) > :is(span, div) {
   background-color: var(--settings-toggle-thumb, var(--light-canvas)) !important;
 }
 
-:root[data-theme="light"] [role="switch"][aria-checked="false"]:not(:disabled):hover {
+:root[data-theme="light"] [role="switch"][aria-checked="false"]:not(.eterx-settings-dialog *):not(:disabled):hover {
   background: var(--settings-toggle-off-hover, #aeb8c5) !important;
 }
 
-:root[data-theme="light"] [role="switch"][aria-checked="true"]:not(:disabled):hover {
+:root[data-theme="light"] [role="switch"][aria-checked="true"]:not(.eterx-settings-dialog *):not(:disabled):hover {
   background: var(--settings-toggle-on-hover, var(--light-link-hover)) !important;
 }
 
@@ -845,7 +845,7 @@
 
 /* Paint-only feedback does not add movement or change target sizes. */
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-theme="light"] :where(button, a[href], input, textarea, select, [role="button"], [role="tab"], [role="menuitem"], .eterx-agent-card, .eterx-connectors-card) {
+  :root[data-theme="light"] :where(button, a[href], input, textarea, select, [role="button"], [role="tab"], [role="menuitem"], .eterx-agent-card, .eterx-connectors-card):not(.eterx-settings-dialog *):not([data-settings-select-menu="true"] *) {
     transition-property: color, background-color, border-color, box-shadow, opacity;
     transition-duration: 140ms;
     transition-timing-function: ease-out;

@@ -1,4 +1,5 @@
 export const sectionLabels = {
+  environment: 'Machine',
   sources: 'Sources',
   editor: 'Open in editor',
   actions: 'Git actions',
@@ -6,19 +7,23 @@ export const sectionLabels = {
   scripts: 'Project scripts',
   branch: 'Branch and worktree',
   repositories: 'Repositories',
+  linkedWork: 'Linked PRs & issues',
   servers: 'Local servers',
+  machines: 'Machines',
   plan: 'Task plan',
   schedule: 'Scheduled work',
   agents: 'Sub-agents',
   usage: 'Usage limits',
   context: 'Context window',
+  machineLoad: 'Machine load',
 };
 
 export type PanelSection = keyof typeof sectionLabels;
 export type PanelLayout = { order: PanelSection[]; hidden: PanelSection[] };
 
+export const defaultHiddenSections: readonly PanelSection[] = ['machineLoad'];
 const sections = Object.keys(sectionLabels) as PanelSection[];
-export const defaultLayout: PanelLayout = { order: sections, hidden: [] };
+export const defaultLayout: PanelLayout = { order: sections, hidden: [...defaultHiddenSections] };
 
 function knownSections(value: unknown): PanelSection[] {
   return Array.isArray(value)
@@ -30,10 +35,11 @@ export function readPanelLayout(raw: string): PanelLayout {
   if (!raw) return defaultLayout;
   try {
     const saved = JSON.parse(raw);
-    const order = knownSections(saved?.order);
+    if (!saved || typeof saved !== 'object') return defaultLayout;
+    const order = knownSections(saved.order);
     return {
       order: [...order, ...sections.filter(id => !order.includes(id))],
-      hidden: knownSections(saved?.hidden),
+      hidden: knownSections(saved.hidden),
     };
   } catch {
     return defaultLayout;
@@ -51,6 +57,15 @@ export function moveSection(layout: PanelLayout, id: PanelSection, target: Panel
 export function toggleSection(layout: PanelLayout, id: PanelSection): PanelLayout {
   const hidden = layout.hidden.includes(id) ? layout.hidden.filter(item => item !== id) : [...layout.hidden, id];
   return { ...layout, hidden };
+}
+
+export function isDefaultPanelLayout(layout: PanelLayout): boolean {
+  if (layout.order.length !== defaultLayout.order.length) return false;
+  for (let i = 0; i < layout.order.length; i++) {
+    if (layout.order[i] !== defaultLayout.order[i]) return false;
+  }
+  if (layout.hidden.length !== defaultLayout.hidden.length) return false;
+  return defaultLayout.hidden.every(id => layout.hidden.includes(id));
 }
 
 /**

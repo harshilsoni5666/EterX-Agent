@@ -15,11 +15,11 @@
   inset: auto !important;
   width: 100% !important;
   min-width: 0 !important;
-  height: 34px !important;
-  min-height: 34px !important;
-  max-height: 34px !important;
+  height: 32px !important;
+  min-height: 32px !important;
+  max-height: 32px !important;
   box-sizing: border-box !important;
-  gap: 6px !important;
+  gap: 4px !important;
   overflow: visible !important;
   transition: none !important;
 }
@@ -43,9 +43,9 @@
   width: fit-content !important;
   min-width: 0 !important;
   max-width: 100% !important;
-  height: 34px !important;
-  padding: 0 7px 0 8px !important;
-  gap: 4px !important;
+  height: 32px !important;
+  padding: 0 8px 0 9px !important;
+  gap: 5px !important;
   margin: 0 !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell .eterx-model-button-content {
@@ -109,11 +109,11 @@
   display: inline-flex !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell:is([data-rail-layout="compact"], [data-rail-layout="minimal"]) .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-selector {
-  flex: 0 0 30px !important;
-  width: 30px !important;
+  flex: 0 0 32px !important;
+  width: 32px !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell:is([data-rail-layout="compact"], [data-rail-layout="minimal"]) .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls .eterx-agent-selector > .eterx-agent-button {
-  width: 30px !important;
+  width: 32px !important;
   padding: 0 !important;
   justify-content: center !important;
   display: grid !important;
@@ -156,7 +156,7 @@
 }
 :root .eterx-chat-input-dock .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-left > *:first-child {
   order: 1 !important;
-  flex: 0 0 34px !important;
+  flex: 0 0 32px !important;
   margin: 0 !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control {
@@ -165,15 +165,15 @@
   margin: 0 !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-chat-controls-right > .eterx-composer-dictation-control[data-dictation-phase="idle"] {
-  flex: 0 0 28px !important;
+  flex: 0 0 32px !important;
 }
 :root .eterx-chat-input-dock .eterx-composer-shell .eterx-composer-main:not([data-live="true"]) .eterx-composer-action-slot {
   order: 6 !important;
   position: relative !important;
   inset: auto !important;
-  flex: 0 0 34px !important;
-  width: 34px !important;
-  height: 34px !important;
+  flex: 0 0 32px !important;
+  width: 32px !important;
+  height: 32px !important;
   margin: 0 !important;
   transform: none !important;
 }

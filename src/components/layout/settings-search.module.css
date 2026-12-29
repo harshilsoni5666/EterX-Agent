@@ -15,27 +15,27 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 34px;
-  padding-inline: 10px 6px;
-  border: 1px solid var(--settings-border);
-  border-radius: 8px;
-  background-color: color-mix(in srgb, var(--settings-canvas) 65%, var(--settings-sidebar));
+  height: 32px;
+  padding-inline: 9px 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background-color: color-mix(in srgb, var(--settings-text) 4%, transparent);
   color: var(--settings-text);
+  transition: background-color 110ms ease-out, border-color 110ms ease-out;
 }
 
 .field:hover {
-  border-color: var(--settings-border-strong);
-  background-color: var(--settings-control);
+  background-color: color-mix(in srgb, var(--settings-text) 6.5%, transparent);
 }
 
 .field:focus-within {
   border-color: var(--settings-border-strong);
-  background-color: var(--settings-surface);
+  background-color: color-mix(in srgb, var(--settings-canvas) 45%, var(--settings-sidebar));
 }
 
 .field:has(input:focus-visible) {
-  outline: 2px solid var(--settings-accent);
-  outline-offset: -1px;
+  border-color: color-mix(in srgb, var(--settings-text) 28%, transparent);
+  outline: none;
 }
 
 .searchIcon {
@@ -99,6 +99,8 @@
 .clear:focus-visible {
   background-color: var(--settings-surface-hover);
   color: var(--settings-text);
+  outline: 1.5px solid color-mix(in srgb, var(--settings-text) 24%, transparent);
+  outline-offset: -1px;
 }
 
 .dropdown {
@@ -159,8 +161,8 @@
 }
 
 .optionTitle {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 550;
 }
 
 .optionPath {
@@ -170,7 +172,7 @@
 
 .optionArrow {
   flex-shrink: 0;
-  color: var(--settings-accent);
+  color: var(--settings-muted);
   opacity: 0;
 }
 
@@ -193,7 +195,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .field {
-    transition: background-color 120ms ease-out;
+    transition: background-color 120ms ease-out, border-color 120ms ease-out;
   }
 
   .clear,

@@ -5,6 +5,8 @@ import { cancelAllSubAgents, cancelAgent } from '../../../../lib/agent/roles/sub
 import { formatUnknownError } from '../../../../lib/agent/error-format';
 import { isTerminalWorkTrace } from '../../../../lib/chat-feed-lifecycle';
 import { stopAllTerminalTasks } from '../../../../lib/agent/tools/core/terminal_background';
+import { releaseDesktopProviders } from '../../../../lib/agent/native-provider/conversation';
+import { releaseDesktopDevices } from '../../../../lib/devices/desktop-runtime';
 import {
   attachAgentApiSessionCookie,
   getOrCreateAgentApiSession,
@@ -122,6 +124,9 @@ export async function POST(req: NextRequest) {
       return attachAgentApiSessionCookie(jsonError('Global stop requires all=true and confirm="STOP_ALL_AGENTS".', 400), session);
     }
 
+    if ((body.desktopClose === true || body.desktopResume === true) && req.headers.has('x-eterx-client')) {
+      return attachAgentApiSessionCookie(jsonError('Window lifecycle changes must come from the desktop host.', 403), session);
+    }
     if (body.desktopResume === true) {
       agentRegistry.resumeDesktopRuns();
       return attachAgentApiSessionCookie(NextResponse.json({ success: true }), session);
@@ -132,11 +137,21 @@ export async function POST(req: NextRequest) {
         keepScheduled: body.keepScheduled === true,
         keepChannels: body.keepChannels === true,
       });
-      if (body.stopTerminals === true) await stopAllTerminalTasks();
+      const fullQuit = body.stopTerminals === true && body.keepScheduled !== true && body.keepChannels !== true;
+      const cleanup = Promise.all([
+        releaseDesktopProviders(fullQuit),
+        fullQuit ? releaseDesktopDevices() : undefined,
+        fullQuit ? stopAllTerminalTasks() : Promise.resolve(),
+      ]);
       // Complete authoritative task persistence before Electron terminates
       // the server. A renderer ACK alone cannot flush server-side traces.
-      await taskStore.flushPendingWrites(chatIds);
-      await agentRegistry.flushQueuePersistence();
+      await Promise.all([
+        taskStore.flushPendingWrites(fullQuit ? undefined : chatIds),
+        agentRegistry.flushQueuePersistence(),
+        cleanup,
+      ]);
+      // Cancellation can append a final trace while an external client exits.
+      if (fullQuit) await taskStore.flushPendingWrites();
       return attachAgentApiSessionCookie(NextResponse.json({ success: true, chatIds }), session);
     }
 

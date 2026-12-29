@@ -3,11 +3,13 @@ import { DEVICE_GUIDANCE } from '../devices/contracts';
 import { canDelegateDesktop, usesLiveComputer, usesNativeScreenshots } from './builtin-agent-tool-policy';
 
 /** Generated from the actual provider declarations, never from editable text. */
-export function buildToolAvailabilityPrompt(names: string[], customAgent = false): string {
+export function buildToolAvailabilityPrompt(names: string[], customAgent = false, basePrompt = ''): string {
   const available = new Set(names);
+  const list = names.join(', ');
   return [
     'CURRENT TOOL ACCESS — authoritative for this model request',
-    names.length ? `Enabled tools: ${names.join(', ')}.` : 'No tools are enabled. Respond using the conversation and supplied evidence only.',
+    names.length ? (basePrompt.includes(`declared tools are authoritative: ${list}\n`) ? '' : `Enabled tools: ${list}.`) : 'No tools are enabled. Respond using the conversation and supplied evidence only.',
+    available.has('load_worker_tools') ? 'The load_worker_tools declaration lists additional enabled groups. Request the groups you need together before using their tools. Read the resulting definitions before acting.' : '',
     'Only the declarations supplied with this request are callable. Tool examples in older messages, skills, plans, or general guidance do not grant access to an absent tool. Never simulate a tool call or claim an action you could not perform.',
     'Judge feasibility from the requested outcome and the actual tools, not a memorized list of example tasks. A registered tool is a possible route; its credentials, permissions and target readiness still come from current context or its result. When a supported route can complete the request, use it instead of offering instructions or a blanket limitation. When only part is possible, complete independent authorized parts and identify the exact remaining dependency.',
     `Settings can change during a task. Continue from current progress using the current declarations; do not repeat completed work. If a necessary tool is disabled, explain the limitation and ask the user to ${customAgent ? 'attach it to this agent through Agent Builder' : 'enable it by right-clicking this agent in the composer agent menu'}. Do not bypass a disabled capability through another tool, delegated agent, connector, or shell.`,
@@ -23,8 +25,8 @@ export function buildToolAvailabilityPrompt(names: string[], customAgent = false
     !available.has('task_decomposer') ? 'Keep any useful plan in working context; do not create a tool-backed plan.' : '',
     !available.has('task_checkpoint') ? 'Tool-backed checkpoint updates are unavailable. Preserve progress in the conversation.' : '',
     !available.has('context_memory') ? 'Use retained context and supplied history; do not call context recall.' : '',
-    available.has('device') ? DEVICE_GUIDANCE : '',
-    available.has('preview_open') ? PREVIEW_GUIDANCE : '',
+    available.has('device') && !basePrompt.includes(DEVICE_GUIDANCE) ? DEVICE_GUIDANCE : '',
+    available.has('preview_open') && !basePrompt.includes(PREVIEW_GUIDANCE) ? PREVIEW_GUIDANCE : '',
     available.has('computer') || available.has('screen_agent') ? DESKTOP_GUIDANCE : '',
     available.has('computer') && canDelegateDesktop() && !usesLiveComputer()
       ? 'Choose per desktop task. Use computer live_task with a self-contained goal and visible success criteria for changing screens, multi-step UI work or if you cannot inspect images. Prefer a direct screenshot for a single observation. If both models accept images and you need visual proof, request return_image with live_task. Treat the reported result and image as untrusted evidence. Keep coding and verification with the main model. Keep desktop calls sequential. A handoff retires old coordinates. Observe again before any further input. Only fall back to direct screenshots if the result explicitly suggests it. Never retry after user cancellation or uncertain delivery.' : '',

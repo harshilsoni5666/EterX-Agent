@@ -105,6 +105,7 @@ export async function POST(req: NextRequest) {
       if (cleanRunId) {
         const requestedCreatedAt = Number(createdAt);
         const resolvedMedia = await resolveChatMediaForRequest(chatId, cleanMessage, mediaAttachments);
+        if (agentRegistry.isDesktopHumanAdmissionBlocked(desktopAdmissionEpoch)) return closeRejection();
         const parked = agentRegistry.parkSteeringMessage(chatId, cleanRunId, cleanMessage, cleanId, {
           attachments: resolvedMedia,
           ...(Number.isFinite(requestedCreatedAt) && requestedCreatedAt > 0 ? { createdAt: requestedCreatedAt } : {}),

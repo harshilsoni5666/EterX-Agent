@@ -8,9 +8,8 @@
   --control-primary: var(--settings-primary);
   --control-primary-text: var(--settings-on-primary);
   --control-switch: var(--settings-toggle-off);
-  --control-switch-on: var(--settings-primary);
-  --control-border: var(--settings-border, color-mix(in srgb, var(--control-text) 8%, transparent));
-  --control-border-strong: var(--settings-border-strong, color-mix(in srgb, var(--control-text) 13%, transparent));
+  --control-border: var(--settings-border, color-mix(in srgb, var(--control-text) 7%, transparent));
+  --control-border-strong: var(--settings-border-strong, color-mix(in srgb, var(--control-text) 11.5%, transparent));
   --control-ready: var(--settings-success, #7fd1a2);
   --control-warning: #d4b072;
   color: var(--control-text);
@@ -23,6 +22,24 @@
 :global(:root[data-theme='light']) .root {
   --control-ready: #2f6c4b;
   --control-warning: #8f6218;
+}
+
+.instructions {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 72px;
+  border: 1px solid var(--control-border-strong);
+  border-radius: 9px;
+  padding: 9px 11px;
+  font: inherit;
+  color: var(--control-text);
+  background: var(--control-control);
+}
+
+.instructions:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--control-text) 28%, transparent);
 }
 
 .intro {
@@ -77,17 +94,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 9px;
-  padding-inline: 2px;
+  margin-bottom: 10px;
+  padding-inline: 16px;
 }
 
 .sectionHeader h4 {
   margin: 0;
   color: var(--control-text);
-  font-size: 13px;
+  font-size: 15.5px;
   font-weight: 600;
-  line-height: 20px;
-  letter-spacing: -0.01em;
+  line-height: 1.35;
+  letter-spacing: -0.015em;
 }
 
 .status {
@@ -182,49 +199,6 @@ label.label {
   line-height: 18px;
 }
 
-.toggle {
-  position: relative;
-  flex: 0 0 36px;
-  width: 36px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--control-switch);
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.toggle:hover:not(:disabled) {
-  background: var(--settings-toggle-off-hover, var(--control-hover));
-}
-
-.toggle[aria-checked='true'] {
-  background: var(--control-switch-on);
-}
-
-.toggle::before {
-  position: absolute;
-  inset: -4px;
-  content: '';
-}
-
-.toggleThumb {
-  position: absolute;
-  top: 4px;
-  left: 4px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--settings-toggle-thumb, var(--control-muted));
-  transition: transform 140ms ease, background-color 140ms ease;
-}
-
-.toggle[aria-checked='true'] .toggleThumb {
-  transform: translateX(14px);
-  background: var(--control-primary-text);
-}
-
 /* Modern Radix Select trigger & portaled menu */
 .selectTrigger {
   display: inline-flex;
@@ -263,8 +237,9 @@ label.label {
 }
 
 .selectTrigger:focus-visible {
-  outline: 2px solid var(--settings-accent);
-  outline-offset: 2px;
+  outline: none;
+  background: var(--control-hover);
+  border-color: color-mix(in srgb, var(--control-text) 26%, transparent);
 }
 
 .selectValue {
@@ -289,17 +264,19 @@ label.label {
 }
 
 .selectMenu {
-  --menu-bg: #18181b;
-  --menu-text: #f3f3f4;
-  --menu-muted: #94949b;
-  --menu-hover: #252529;
-  --menu-selected: #2c2c31;
-  --menu-border: rgb(255 255 255 / 13%);
-  --menu-shadow: 0 18px 44px rgb(0 0 0 / 56%), 0 4px 12px rgb(0 0 0 / 32%);
-  --menu-accent: #f3f3f4;
+  --menu-bg: #141416;
+  --menu-text: #f4f4f5;
+  --menu-muted: #9898a1;
+  --menu-hover: #242429;
+  --menu-selected: #1c1c21;
+  --menu-border: rgb(255 255 255 / 11.5%);
+  --menu-shadow: 0 18px 48px rgb(0 0 0 / 64%), 0 4px 12px rgb(0 0 0 / 36%);
+  --menu-accent: #f4f4f5;
   z-index: 100050;
+  display: flex;
+  flex-direction: column;
   min-width: max(var(--radix-select-trigger-width), 228px);
-  max-width: min(320px, calc(100vw - 24px));
+  max-width: min(340px, calc(100vw - 24px));
   max-height: min(320px, var(--radix-select-content-available-height));
   padding: 5px;
   border: 1px solid var(--menu-border);
@@ -307,15 +284,17 @@ label.label {
   background: var(--menu-bg);
   color: var(--menu-text);
   box-shadow: var(--menu-shadow);
+  outline: none;
   overflow: hidden;
+  -webkit-app-region: no-drag;
 }
 
 :global(:root[data-theme='light']) .selectMenu {
   --menu-bg: #ffffff;
   --menu-text: #18181b;
   --menu-muted: #5f6168;
-  --menu-hover: #f1f1f4;
-  --menu-selected: #e7e8ec;
+  --menu-hover: #e8eaee;
+  --menu-selected: #f2f3f6;
   --menu-border: rgb(15 15 18 / 14%);
   --menu-shadow: 0 14px 36px rgb(15 15 20 / 16%), 0 2px 8px rgb(15 15 20 / 8%);
   --menu-accent: #18181b;
@@ -324,7 +303,12 @@ label.label {
 .selectViewport {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--menu-text) 18%, transparent) transparent;
 }
 
 .selectOption {
@@ -333,6 +317,7 @@ label.label {
   gap: 9px;
   width: 100%;
   padding: 8px 10px;
+  border: 0;
   border-radius: 7px;
   color: var(--menu-text);
   font-size: 12.5px;
@@ -341,11 +326,16 @@ label.label {
   cursor: pointer;
   outline: none;
   user-select: none;
-  transition: background-color 100ms ease;
+  transition: background-color 90ms ease;
 }
 
-.selectOption[data-highlighted] {
+.selectOption[data-state='checked'] {
+  background: var(--menu-selected);
+}
+
+.selectOption:is(:hover, [data-highlighted], :focus-visible) {
   background: var(--menu-hover);
+  outline: none;
 }
 
 .selectOption[data-active='true'] {
@@ -522,7 +512,6 @@ label.label {
 .mode[aria-pressed='true'] {
   background: color-mix(in srgb, var(--control-primary) 9%, var(--control-control));
   border-color: color-mix(in srgb, var(--control-primary) 52%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--control-primary) 16%, transparent);
 }
 
 .mode[aria-pressed='true'] .modeIcon {
@@ -537,7 +526,7 @@ label.label {
 }
 
 .root :is(button, summary, a):focus-visible {
-  outline: 2px solid var(--settings-accent);
+  outline: 1.5px solid color-mix(in srgb, var(--settings-text) 28%, transparent);
   outline-offset: 2px;
 }
 

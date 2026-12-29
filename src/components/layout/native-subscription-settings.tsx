@@ -154,7 +154,15 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
           <ProviderIconAsset provider={provider} className="size-5" />
         </div>
         <div className={styles.sectionCopy}>
-          <h4 className={styles.sectionTitle}>{meta.name}</h4>
+          <div className={styles.usageTitleRow}>
+            <h4 className={styles.sectionTitle}>{meta.name}</h4>
+            {desktopNativeProvider() && state && (
+              <span className={styles.sectionStatusPill} data-tone={connected.length > 0 && !needsInstall ? 'success' : needsInstall ? 'warning' : 'neutral'}>
+                {connected.length > 0 && !needsInstall && <span className={styles.statusDot} aria-hidden="true" />}
+                {connected.length > 0 && !needsInstall ? 'Connected' : needsInstall ? 'CLI required' : 'Not connected'}
+              </span>
+            )}
+          </div>
           <p className={styles.sectionDescription}>{connected.length ? connected.length + (connected.length === 1 ? ' account connected' : ' accounts connected')
             : cli ? 'Connect an account to choose its models.' : 'Connect with your Cursor account or an API key.'}</p>
         </div>
@@ -193,32 +201,34 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
             installAction={installAction}
           /> : <p className={`${styles.sectionBody} ${muted}`}>The Cursor runtime is included with EterX.</p>}
 
-          {connecting && <form className={`${styles.sectionBody} space-y-3`} onSubmit={event => {
-            event.preventDefault();
-            void perform({ action: 'sign-in', accountId, label: label.trim(), apiKey: method === 'api-key' ? apiKey.trim() : undefined });
-          }}>
-            {activeAccount && <p className={muted}>Your current account stays active until you switch.</p>}
-            {!accountId && <label className={'flex flex-col gap-1.5 ' + muted}>
-              Account label (optional)
-              <input className={field} value={label} maxLength={80} autoComplete="off" placeholder="Personal or work" onChange={event => setLabel(event.target.value)} />
-            </label>}
-            {meta.apiKey && <div className="flex flex-wrap gap-2" aria-label="Sign-in method">
-              <button type="button" aria-pressed={method === 'browser'} className={button} onClick={() => { setMethod('browser'); setApiKey(''); }}>Browser sign-in</button>
-              <button type="button" aria-pressed={method === 'api-key'} className={button} onClick={() => setMethod('api-key')}>API key</button>
-            </div>}
-            {method === 'api-key' && <label className={'flex flex-col gap-1.5 ' + muted}>
-              Cursor API key
-              <input className={field} value={apiKey} type="password" maxLength={4096} autoComplete="off" spellCheck={false}
-                onChange={event => setApiKey(event.target.value)} />
-            </label>}
-            {claudeCode && <p className={muted}>Your installed Claude Code CLI opens the browser and keeps your sign-in in its own profile.</p>}
-            <div className="flex flex-wrap gap-2">
-              <button className={styles.primary} type="submit" disabled={busy || !runtimeAvailable || (method === 'api-key' && !apiKey.trim())}>
-                {method === 'api-key' ? 'Connect API key' : signinCopy}
-              </button>
-              <button className={button} type="button" onClick={() => { setConnecting(false); setApiKey(''); setLabel(''); }} disabled={sending}>Cancel</button>
-            </div>
-          </form>}
+          {connecting && <div className={styles.sectionBody}>
+            <form className={styles.signInForm} onSubmit={event => {
+              event.preventDefault();
+              void perform({ action: 'sign-in', accountId, label: label.trim(), apiKey: method === 'api-key' ? apiKey.trim() : undefined });
+            }}>
+              {activeAccount && <p className={muted}>Your current account stays active until you switch.</p>}
+              {!accountId && <label className={'flex flex-col gap-1.5 ' + muted}>
+                Account label (optional)
+                <input className={field} value={label} maxLength={80} autoComplete="off" placeholder="Personal or work" onChange={event => setLabel(event.target.value)} />
+              </label>}
+              {meta.apiKey && <div className={styles.runtimeSegment} role="group" aria-label="Sign-in method">
+                <button type="button" aria-pressed={method === 'browser'} data-settings-shadow={method === 'browser' ? 'true' : undefined} className={styles.runtimeSegmentButton} onClick={() => { setMethod('browser'); setApiKey(''); }}>Browser sign-in</button>
+                <button type="button" aria-pressed={method === 'api-key'} data-settings-shadow={method === 'api-key' ? 'true' : undefined} className={styles.runtimeSegmentButton} onClick={() => setMethod('api-key')}>API key</button>
+              </div>}
+              {method === 'api-key' && <label className={'flex flex-col gap-1.5 ' + muted}>
+                Cursor API key
+                <input className={field} value={apiKey} type="password" maxLength={4096} autoComplete="off" spellCheck={false}
+                  onChange={event => setApiKey(event.target.value)} />
+              </label>}
+              {claudeCode && <p className={muted}>Your installed Claude Code CLI opens the browser and keeps your sign-in in its own profile.</p>}
+              <div className="flex flex-wrap gap-2">
+                <button className={styles.primary} type="submit" disabled={busy || !runtimeAvailable || (method === 'api-key' && !apiKey.trim())}>
+                  {method === 'api-key' ? 'Connect API key' : signinCopy}
+                </button>
+                <button className={button} type="button" onClick={() => { setConnecting(false); setApiKey(''); setLabel(''); }} disabled={sending}>Cancel</button>
+              </div>
+            </form>
+          </div>}
 
           {state.activity && state.activity !== 'checking-cli' && state.activity !== 'installing' && <div className={`${styles.sectionBody} space-y-2`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -237,7 +247,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
               <a href={state.authorizationUrl} target="_blank" rel="noreferrer" className={button}>
                 Open {meta.auth} sign-in<ArrowUpRight size={13} aria-hidden="true" />
               </a>
-              {state.deviceCode && <p className={muted}>Enter code <code className="select-all rounded bg-[var(--muted)] px-2 py-1 font-semibold text-[var(--foreground)]">{state.deviceCode}</code></p>}
+              {state.deviceCode && <p className={muted}>Enter code <code className="select-all rounded border border-[var(--settings-border)] bg-[var(--settings-control)] px-2 py-0.5 font-mono font-semibold text-[var(--settings-text)]">{state.deviceCode}</code></p>}
             </div>}
           </div>}
 
@@ -322,7 +332,7 @@ export function NativeSubscriptionSettings({ provider }: { provider: NativeProvi
         {state.models.map(model => <li key={model.id} className={styles.modelGridItem}>
           <ProviderIconAsset provider={provider} className="size-4 shrink-0" />
           <div className={styles.modelGridCopy}>
-            <span className={styles.rowTitle}>{model.label}</span>
+            <span className={styles.rowTitle} title={model.label}>{model.label}</span>
           </div>
         </li>)}
       </ul> : state?.activeAccountId && <p className={`${styles.sectionBody} ${muted}`}>{state.catalogPending ? 'Loading models…' : 'No models are available for this account.'}</p>}

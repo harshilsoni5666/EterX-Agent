@@ -239,7 +239,12 @@ async function readTaskWithBackup(filePath: string): Promise<PersistedTask> {
     // Never move a primary out of the way on a transient read error. Preserve
     // the known-good backup when the recovered task is next written.
     if (!(error instanceof SyntaxError) && error?.code !== 'ENOENT') throw error;
-    const recovered = await fs.readJson(`${filePath}.backup`) as PersistedTask;
+    const recovered = await fs.readJson(`${filePath}.backup`).catch((backupError: NodeJS.ErrnoException) => {
+      // Missing recovery data must not turn a corrupt primary into an
+      // absent task and accidentally resurrect an older legacy run.
+      if (backupError?.code === 'ENOENT' && error instanceof SyntaxError) throw error;
+      throw backupError;
+    }) as PersistedTask;
     if (error instanceof SyntaxError) store.damaged.add(filePath);
     return recovered;
   }
@@ -770,11 +775,16 @@ async function readPersistedTask(chatId: string): Promise<PersistedTask | null> 
   try {
     const taskPath = getTaskPath(chatId);
     const legacyTaskPath = getLegacyTaskPath(chatId);
-    const readableTaskPath = await fs.pathExists(taskPath)
-      ? taskPath
-      : (legacyTaskPath !== taskPath && await fs.pathExists(legacyTaskPath) ? legacyTaskPath : null);
-    if (!readableTaskPath) return null;
-    const task = await readTaskWithBackup(readableTaskPath);
+    let readableTaskPath = taskPath;
+    let task: PersistedTask;
+    try {
+      // Read directly. A missing primary can still have a valid backup.
+      task = await readTaskWithBackup(taskPath);
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT' || legacyTaskPath === taskPath) throw error;
+      readableTaskPath = legacyTaskPath;
+      task = await readTaskWithBackup(legacyTaskPath);
+    }
     if (String(task.chatId || '') !== chatId) return null;
     // A new run may have been admitted while this disk read was pending.
     const admitted = taskCache.get(chatId);

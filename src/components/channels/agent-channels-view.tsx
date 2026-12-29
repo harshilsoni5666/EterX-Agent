@@ -8,7 +8,6 @@ import { selectChannelProfile } from '../../lib/agent/gateways/routing.cjs';
 import { ArrowLeft, CheckCircle2, ChevronRight, Copy, Eye, EyeOff, Loader2, MessageCircle, Radio, RefreshCw, Save, Search, Server, Settings2, ShieldCheck, Activity, Wifi, WifiOff, Undo2, Redo2 } from 'lucide-react';
 import { PremiumAgent } from '../ui/premium-icons';
 import { safeCopyTextToClipboard } from '../ui/copy-button';
-import { appStorage } from '../../lib/client-storage';
 import { createLazyPanel } from '../ui/lazy-panel';
 import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility';
 import { requestJson } from '../../lib/request-json';
@@ -418,6 +417,9 @@ const LegacyAgentChannelsView = React.memo(() => {
     finally { setLoading(false); }
   }, [api]);
   useEffect(() => { void loadState(); }, [loadState]);
+  useEffect(() => api?.onGatewayDispatchChange?.(() => {
+    if (!savingRef.current && !dirtyRef.current) void loadState();
+  }), [api, loadState]);
   useEffect(() => {
     const openBots = () => setScreen('bots');
     const back = () => setScreen('landing');
@@ -447,19 +449,19 @@ const LegacyAgentChannelsView = React.memo(() => {
       refreshing = true;
       try {
         const results = await Promise.allSettled([
-          api?.getGatewayState?.(), api?.listGatewayApprovals?.(),
+          api?.getGatewayActivity?.(),
           requestJson('/api/connectors/status', { signal: controller.signal }, 15_000).then(response => { if (!response.ok) throw new Error('Could not load connector status.'); return response.json(); }),
         ]);
         if (!active) return;
-        const [state, permissions, connectors] = results;
+        const [state, connectors] = results;
         if (state.status === 'fulfilled' && state.value) {
           const nextStatus = state.value.status || null;
           const nextConversations = Array.isArray(state.value.conversations) ? state.value.conversations : [];
           setStatus(previous => JSON.stringify(previous) === JSON.stringify(nextStatus) ? previous : nextStatus);
           setConversations(previous => JSON.stringify(previous) === JSON.stringify(nextConversations) ? previous : nextConversations);
         }
-        if (permissions.status === 'fulfilled' && Array.isArray(permissions.value)) {
-          const nextApprovals = permissions.value;
+        if (state.status === 'fulfilled' && Array.isArray(state.value?.approvals)) {
+          const nextApprovals = state.value.approvals;
           setApprovals(previous => JSON.stringify(previous) === JSON.stringify(nextApprovals) ? previous : nextApprovals);
         }
         if (connectors.status === 'fulfilled') {
@@ -487,14 +489,20 @@ const LegacyAgentChannelsView = React.memo(() => {
     savingRef.current = true;
     setSaving(true); setNotice(null);
     try {
-      const result = await api.saveGatewayConfig(config);
+      // A separate Settings window may have changed the companion while
+      // this form was open. Save only the options edited here.
+      const baseline: GatewayConfig = JSON.parse(savedConfig);
+      const changes: Partial<GatewayConfig> = { ...config };
+      delete changes.keepActiveChatsOnClose;
+      delete changes.runScheduledTasksInBackground;
+      for (const key of ['enabled', 'keepRunningOnClose', 'launchAtLogin'] as const) {
+        if (config[key] === baseline[key]) delete changes[key];
+      }
+      const result = await api.saveGatewayConfig(changes);
       if (!result?.ok) throw new Error(result?.error || 'Could not save gateway configuration.');
       const next = mergeState(result.config || config);
       setConfig(next); setSavedConfig(JSON.stringify(next)); setStatus(result.status || null);
       setRevealed({});
-      appStorage.setItem('eterx_background_active_chats', String(Boolean(next.enabled && next.keepActiveChatsOnClose)));
-      appStorage.setItem('eterx_background_scheduled_tasks', String(Boolean(next.enabled && next.runScheduledTasksInBackground)));
-      window.dispatchEvent(new CustomEvent('eterx-background-settings-updated', { detail: next }));
       const problems = Object.values(result.status?.platforms || {}).some((item: any) => item.enabled && item.lastError);
       notify(problems ? 'Settings saved. A connection needs attention; select it to see the error.' : result.status?.running ? 'Settings saved. The gateway is running; each connection reports its live status below.' : 'Settings saved. The gateway is off.', problems);
     } catch (error) { notify(error instanceof Error ? error.message : 'Could not save gateway configuration.', true); }

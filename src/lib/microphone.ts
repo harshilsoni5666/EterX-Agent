@@ -30,7 +30,7 @@ export function microphoneIssue(error: unknown): MicrophoneIssue | undefined {
 // Leave time for the desktop engine's five-minute drain and its final IPC event.
 export const DICTATION_FINISH_TIMEOUT_MS = 315_000;
 
-const DICTATION_PROCESSOR_URL = '/audio/dictation-processor.js?v=2';
+const DICTATION_PROCESSOR_URL = '/audio/dictation-processor.js?v=3';
 const FLUSH_TIMEOUT_MS = 500;
 
 export function microphoneConstraints(deviceId?: string, extra: MediaTrackConstraints = {}): MediaTrackConstraints {
@@ -84,6 +84,7 @@ export function createDictationCapture(
   onAudio: (pcm: ArrayBuffer, revision: number, rms: number) => void,
   onEnded: () => void,
   onError: (message: string) => void,
+  liveRate?: 16000 | 24000,
 ) {
   const context = new AudioContext({ latencyHint: 'interactive' });
   const controller = new AbortController();
@@ -158,7 +159,7 @@ export function createDictationCapture(
         channelCount: 1,
         channelCountMode: 'explicit',
         outputChannelCount: [1],
-        processorOptions: { revision },
+        processorOptions: { revision, liveRate },
       });
       processor.onprocessorerror = () => {
         if (!stopped) onError('Microphone audio processing stopped. Try the microphone again.');
