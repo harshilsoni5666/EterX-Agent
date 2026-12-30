@@ -83,7 +83,7 @@ function tick(now: number) {
     lastFrame = now;
     for (const job of jobs) if (!job(now)) jobs.delete(job);
   }
-  if (jobs.size) frame = window.requestAnimationFrame(tick);
+  if (jobs.size && frame === null) frame = window.requestAnimationFrame(tick);
 }
 
 function schedule(job: PlaybackJob) {
@@ -102,7 +102,10 @@ function cancel(job: PlaybackJob) {
 // Preserve surrogate pairs and avoid momentarily turning an unfinished link
 // target into a different URL. These boundaries concern display only.
 function safePrefixEnd(text: string, end: number) {
-  if (end < text.length && end > 0 && /[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
+  // A complete snapshot has no reveal boundary. In particular the common
+  // streaming path shouldn't search the entire reply for every small delta.
+  if (end >= text.length || end <= 0) return end;
+  if (/[\uD800-\uDBFF]/.test(text[end - 1])) end -= 1;
   // Reveal a complete inline link as one unit instead of typing its Markdown
   // punctuation and native path before replacing it with a file chip.
   const opening = text.lastIndexOf('[', end - 1);
@@ -143,7 +146,9 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
   const state = useRef({ target: text, shown, revealed: shown, animate: live || shown !== text, live, visible: null as boolean | null, reduced: false, last: 0, carry: 0, rate: 1800 });
   const job = useMemo<PlaybackJob>(() => now => {
     const current = state.current;
-    if (current.visible === null && isAppVisible() && !current.reduced) return true;
+    // The intersection callback schedules the first visible frame. Polling
+    // while awaiting it can run indefinitely for a detached feed.
+    if (current.visible === null && isAppVisible() && !current.reduced) return false;
     if (!current.visible || current.reduced || !isAppVisible()) {
       current.shown = current.target;
       if (!current.revealed.startsWith(current.target)) current.revealed = current.target;
@@ -158,12 +163,11 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
     // surrogate-pair and inline link-chip boundaries intact). Large bursts
     // sweep smoothly at high speed instead of lagging behind the model.
     if (current.live && remaining <= 240) {
-      const end = safePrefixEnd(current.target, current.target.length);
-      current.shown = current.target.slice(0, end);
+      current.shown = current.target;
       current.revealed = current.shown;
       current.carry = 0;
       setShown(current.shown);
-      return end < current.target.length;
+      return false;
     }
     const desiredRate = Math.min(24000, 1800 + remaining * 12);
     current.rate += (desiredRate - current.rate) * (1 - Math.exp(-elapsed / 60));
@@ -184,7 +188,12 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
     current.live = live;
     current.animate ||= live;
     current.target = text;
-    if (!enabled) { cancel(job); current.shown = text; return; }
+    if (!enabled) {
+      cancel(job);
+      current.shown = text;
+      if (!current.revealed.startsWith(text)) current.revealed = text;
+      return;
+    }
     if (current.revealed.startsWith(text)) {
       // Every glyph in this snapshot has already been displayed, even when
       // the provider regrows a truncated snapshot in several smaller chunks.
@@ -207,7 +216,7 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
       setShown(text);
     } else if (text !== current.shown) {
       if (wasCaughtUp) { current.last = 0; current.carry = 0; }
-      schedule(job);
+      if (current.visible === true) schedule(job);
     }
   }, [text, live, enabled, job]);
 
@@ -228,7 +237,7 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
     // Visibility is browser-observed, not measured on every streamed token.
     const observer = root && typeof IntersectionObserver !== 'undefined'
       ? new IntersectionObserver(entries => {
-        state.current.visible = entries[0]?.isIntersecting ?? false;
+        state.current.visible = entries.at(-1)?.isIntersecting ?? false;
         sync();
         if (state.current.visible && state.current.shown !== state.current.target) schedule(job);
       }, {
@@ -241,6 +250,7 @@ export function usePacedText(text: string, live: boolean, enabled: boolean, play
     else state.current.visible = true;
     state.current.reduced = media.matches;
     if (!isAppVisible() || media.matches) sync();
+    else if (!observer && state.current.shown !== state.current.target) schedule(job);
     const unsubscribeVisibility = subscribeAppVisibility(sync);
     media.addEventListener('change', sync);
     return () => {

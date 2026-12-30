@@ -8,6 +8,7 @@ export function trimTraceRowsWithBoundary<T>(
   rows: T[],
   limit: number,
   getTrace: (row: T) => unknown = row => row,
+  onDrop?: (row: T) => void,
 ): T[] {
   if (!Array.isArray(rows) || rows.length <= limit) return rows;
 
@@ -64,6 +65,13 @@ export function trimTraceRowsWithBoundary<T>(
     )
     .sort((left, right) => left - right);
 
+  // The first request and the owning boundary can survive outside the
+  // suffix. Report only rows that really left the live lookup indexes.
+  if (onDrop) {
+    for (let i = 0; i < suffixStart; i++) {
+      if (i !== firstUserBoundaryIndex && i !== owningBoundaryIndex) onDrop(rows[i]);
+    }
+  }
   const retained = rows.slice(suffixStart);
   if (outlierIndexes.length > 0) {
     retained.unshift(...outlierIndexes.map(index => rows[index]));

@@ -146,13 +146,27 @@ function readById(db: SqliteDb, id: string): any | null {
 
 function* readChats(db: SqliteDb, summary: boolean, since?: number, sidebar?: SidebarProjection): Generator<any> {
   const kind = summary ? 'summary' : 'payload';
+  // Keep large JSON values out of the sort on a reconnect. The open
+  // history transaction pins the same snapshot for IDs, headers and blocks.
+  if (since !== undefined) {
+    const changed = db.prepare(`
+      SELECT c.id FROM chats c INDEXED BY chats_changed_at_idx
+      CROSS JOIN chat_order o ON o.chat_id = c.id
+      WHERE c.changed_at > ? ORDER BY o.position
+    `);
+    const header = db.prepare(`SELECT ${kind}_json AS data FROM chats WHERE id = ?`);
+    for (const row of changed.iterate(since)) {
+      const current = header.get(row.id);
+      if (!current) throw new Error('Missing SQLite chat header.');
+      yield decodeChat(db, row.id, current.data, kind, summary ? sidebar : undefined);
+    }
+    return;
+  }
   const query = db.prepare(`
     SELECT c.id, c.${kind}_json AS data FROM chat_order o INDEXED BY chat_order_position
-    CROSS JOIN chats c ON c.id = o.chat_id
-    ${since === undefined ? '' : 'WHERE c.changed_at > ?'}
-    ORDER BY o.position
+    CROSS JOIN chats c ON c.id = o.chat_id ORDER BY o.position
   `);
-  for (const row of query.iterate(...(since === undefined ? [] : [since]))) {
+  for (const row of query.iterate()) {
     yield decodeChat(db, row.id, row.data, kind, summary ? sidebar : undefined);
   }
 }

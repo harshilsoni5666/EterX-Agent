@@ -18,11 +18,7 @@ function isStreamingProse(log: any): boolean {
     !/\bis (?:starting|connecting)\.?\s*$/i.test(log.text);
 }
 
-/** Only an extension of the same open, immutable tail can skip reconciliation. */
-function extendsStreamingText(previous: any[], next: any[]): boolean {
-  if (previous === next || !previous.length || previous.length !== next.length) return false;
-  const before = previous.at(-1);
-  const after = next.at(-1);
+function isTextExtension(before: any, after: any): boolean {
   if (before === after || !isStreamingProse(before) || !isStreamingProse(after) ||
       after.text.length < before.text.length || !after.text.startsWith(before.text)) return false;
   for (const key of Object.keys(before)) {
@@ -31,6 +27,37 @@ function extendsStreamingText(previous: any[], next: any[]): boolean {
   for (const key of Object.keys(after)) {
     if (!textFields.has(key) && !Object.is(before[key], after[key])) return false;
   }
+  return true;
+}
+
+// A token identifies an unchanged prefix without retaining any old array or
+// answer text. Multiple transport updates can land between two display frames.
+const prefixIdentity = new WeakMap<any[], object>();
+
+/** Accept only a text extension of a row already reconciled in its full run.
+ * The caller falls back to the ordinary merge on any structural change. */
+export function extendLiveFeedTail(previous: any[], after: any): any[] | undefined {
+  if (!previous.length || !isTextExtension(previous.at(-1), after)) return;
+  const next = previous.slice();
+  next[next.length - 1] = after;
+  let identity = prefixIdentity.get(previous);
+  if (!identity) {
+    identity = {};
+    prefixIdentity.set(previous, identity);
+  }
+  prefixIdentity.set(next, identity);
+  return next;
+}
+
+/** Only an extension of the same open, immutable tail can skip reconciliation. */
+function extendsStreamingText(previous: any[], next: any[]): boolean {
+  if (previous === next || !previous.length || previous.length !== next.length) return false;
+  const identity = prefixIdentity.get(previous);
+  if (identity && identity === prefixIdentity.get(next)) {
+    // Concurrent recovery can branch from the same snapshot.
+    return next.at(-1).text.startsWith(previous.at(-1).text);
+  }
+  if (!isTextExtension(previous.at(-1), next.at(-1))) return false;
   for (let index = 0; index < previous.length - 1; index++) {
     if (previous[index] !== next[index]) return false;
   }

@@ -524,10 +524,17 @@ export const canonicalizeThoughtStreamLogs = (logs: any[]): any[] => {
  * Merge a provider-neutral thought event into only the currently open stream.
  * Providers may send cumulative text or deltas and may omit/reuse stream IDs.
  */
-export const mergeThoughtStreamTrace = (logs: any[], incoming: any): number => {
-  const canonical = canonicalizeThoughtStreamLogs(logs);
-  if (canonical.length !== logs.length || canonical.some((log, index) => log !== logs[index])) {
-    logs.splice(0, logs.length, ...canonical);
+export const mergeThoughtStreamTrace = (
+  logs: any[],
+  incoming: any,
+  // Only a writer that invalidates this on all other mutations may reuse it.
+  canonicalLedgers?: WeakSet<any[]>,
+): number => {
+  let stable = canonicalLedgers?.delete(logs) === true;
+  if (!stable) {
+    const canonical = canonicalizeThoughtStreamLogs(logs);
+    stable = canonical.length === logs.length && canonical.every((log, index) => log === logs[index]);
+    if (!stable) logs.splice(0, logs.length, ...canonical);
   }
   const incomingIsFinal = isThoughtFinalEvent(incoming);
   const explicitFinalIndex = incomingIsFinal
@@ -604,6 +611,19 @@ export const mergeThoughtStreamTrace = (logs: any[], incoming: any): number => {
       isDelta: existingWasClosed || !incomingIsOpen ? false : incoming?.isDelta === true,
       streamState: existingWasClosed ? 'closed' : incomingIsOpen ? 'open' : 'closed',
     };
+    // An open tail with identical scope cannot change an earlier merge or
+    // close boundary. Reused IDs, late finals and historical updates take
+    // the full normalization path before another snapshot can reuse it.
+    const updated = logs[mergeIndex];
+    if (canonicalLedgers && stable && mergeIndex === logs.length - 1 &&
+      isThoughtStreamOpen(existing) && isThoughtStreamOpen(updated) &&
+      existing.thoughtId && existing.thoughtId === updated.thoughtId &&
+      existing.chatId === updated.chatId && existing.ownerChatId === updated.ownerChatId &&
+      existing.turnId === updated.turnId && existing.originTurnId === updated.originTurnId &&
+      existing.runId === updated.runId && existing.originRunId === updated.originRunId &&
+      getThoughtStreamOwner(existing) === getThoughtStreamOwner(updated)) {
+      canonicalLedgers.add(logs);
+    }
     return mergeIndex;
   }
 

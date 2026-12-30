@@ -20,6 +20,7 @@ import {
   applyCssHighlights,
   clearCssHighlights,
   collectThreadFindRanges,
+  createThreadFindIndex,
   revealFolded,
   type ThreadFindRange,
 } from '../../lib/chat-find/find-highlights';
@@ -39,7 +40,7 @@ import type { LiveFeedFrame } from '../../lib/live-feed-frame';
 import { Tooltip } from '../ui/tooltip';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 import { ActivityShimmer } from '../ui/shimmer';
-import { notifyAgentFaceTraceLog } from './agent-face-controller';
+import { hasAgentFaceAudience, notifyAgentFaceTraceLog } from './agent-face-controller';
 import ReactMarkdown from 'react-markdown';
 import { markdownComponents, normalizeMarkdownForRendering, remarkPlugins, rehypePlugins } from './markdown-renderer';
 import { LocalFileLinkChip, LocalFileWorkspaceContext, LocalFilePathsContext, decodeLocalFileHref } from './local-file-link';
@@ -3480,11 +3481,12 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       if (findRevealScrollRef.current !== null) cancelAnimationFrame(findRevealScrollRef.current);
       findRevealScrollRef.current = requestAnimationFrame(() => {
         findRevealScrollRef.current = null;
+        const previous = findRangesRef.current;
         const refreshed = collectThreadFindRanges(container, findQuery);
         findRangesRef.current = refreshed;
         setFindMatchCount(refreshed.length);
         const clamped = refreshed.length > 0 ? Math.min(index, refreshed.length - 1) : 0;
-        applyCssHighlights(refreshed, clamped);
+        applyCssHighlights(refreshed, clamped, previous);
         scrollFindRangeIntoView(clamped, attempt + 1);
       });
       return;
@@ -3498,13 +3500,13 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
 
   const closeFind = useCallback(() => {
     setFindOpen(false);
+    clearCssHighlights(findRangesRef.current);
     findRangesRef.current = [];
     lastScrolledQueryRef.current = '';
     if (findRevealScrollRef.current !== null) {
       cancelAnimationFrame(findRevealScrollRef.current);
       findRevealScrollRef.current = null;
     }
-    clearCssHighlights();
   }, []);
 
   const handleFindQueryChange = useCallback((nextQuery: string) => {
@@ -3527,11 +3529,6 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   useEffect(() => {
     closeFind();
   }, [closeFind, conversationIdentity]);
-
-  useEffect(() => () => {
-    if (findRevealScrollRef.current !== null) cancelAnimationFrame(findRevealScrollRef.current);
-    clearCssHighlights();
-  }, []);
 
   useEffect(() => {
     if (!workspaceVisible) return;
@@ -3565,27 +3562,29 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [closeFind, findOpen, hasFeedContent, workspaceVisible]);
 
   useEffect(() => {
-    if (!findOpen) {
-      clearCssHighlights();
-      return;
-    }
+    if (!findOpen || !workspaceVisible) return;
     const container = scrollContainerRef.current;
     const trimmed = findQuery.trim();
     if (!container || !trimmed) {
+      clearCssHighlights(findRangesRef.current);
       findRangesRef.current = [];
       setFindMatchCount(0);
       lastScrolledQueryRef.current = '';
-      clearCssHighlights();
       return;
     }
 
+    let index: ReturnType<typeof createThreadFindIndex> | null = null;
+    let rafId: number | null = null;
     const refresh = (autoScrollFirst: boolean) => {
-      const ranges = collectThreadFindRanges(container, trimmed);
+      if (!index) return;
+      const ranges = index.read();
+      const previous = findRangesRef.current;
+      if (ranges === previous) return;
       findRangesRef.current = ranges;
-      setFindMatchCount(ranges.length);
+      if (autoScrollFirst || previous.length !== ranges.length) setFindMatchCount(ranges.length);
       const nextIndex = ranges.length > 0 ? Math.min(findActiveIndexRef.current, ranges.length - 1) : 0;
       if (nextIndex !== findActiveIndexRef.current) setFindActiveIndex(nextIndex);
-      applyCssHighlights(ranges, nextIndex);
+      applyCssHighlights(ranges, nextIndex, previous);
       if (autoScrollFirst && ranges.length > 0 && lastScrolledQueryRef.current !== trimmed) {
         lastScrolledQueryRef.current = trimmed;
         pauseAutoFollow();
@@ -3593,24 +3592,46 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
       }
     };
 
-    refresh(true);
-
     const observeTarget = feedContentRef.current;
-    if (!observeTarget || typeof MutationObserver === 'undefined') return;
-    let rafId: number | null = null;
-    const observer = new MutationObserver(() => {
-      if (rafId !== null) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        refresh(false);
-      });
-    });
-    observer.observe(observeTarget, { childList: true, subtree: true, characterData: true });
-    return () => {
-      observer.disconnect();
+    const observer = observeTarget && typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(records => {
+        // Always mark subsequent mutations, even with a paint already queued.
+        if (!index?.invalidate(records) || rafId !== null) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          refresh(false);
+        });
+      }) : null;
+    const suspend = () => {
+      observer?.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
+      if (findRevealScrollRef.current !== null) cancelAnimationFrame(findRevealScrollRef.current);
+      findRevealScrollRef.current = null;
+      rafId = null;
+      index = null;
+      clearCssHighlights(findRangesRef.current);
+      findRangesRef.current = [];
     };
-  }, [conversationIdentity, findOpen, findQuery, hasFeedContent, pauseAutoFollow, scrollFindRangeIntoView]);
+    const syncVisibility = () => {
+      if (!isAppVisible()) {
+        suspend();
+        return;
+      }
+      if (index) return;
+      index = createThreadFindIndex(container, trimmed);
+      if (observeTarget) observer?.observe(observeTarget, {
+        childList: true, subtree: true, characterData: true,
+        attributeFilter: ['data-thread-find-text', 'data-thread-find-ignore', 'role'],
+      });
+      refresh(true);
+    };
+    syncVisibility();
+    const unsubscribe = subscribeAppVisibility(syncVisibility);
+    return () => {
+      unsubscribe();
+      suspend();
+    };
+  }, [conversationIdentity, findOpen, findQuery, hasFeedContent, pauseAutoFollow, scrollFindRangeIntoView, workspaceVisible]);
 
   React.useLayoutEffect(() => () => bottomFollow.cancel(), [bottomFollow, conversationIdentity, workspaceVisible]);
 
@@ -3725,9 +3746,14 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
   }, [conversationIdentity, workspaceVisible]);
 
   const notifyLatestTrace = useCallback((latest: any) => {
-    if (!latest) return;
-    const latestText = String(latest.text || '');
+    if (!latest || !hasAgentFaceAudience()) {
+      lastFaceTraceRef.current = '';
+      return;
+    }
     const isLiveTyping = !!latest.isLiveTyping;
+    const now = isLiveTyping ? performance.now() : 0;
+    if (isLiveTyping && now - lastFaceLiveNotifyAtRef.current < 420) return;
+    const latestText = String(latest.text || '');
 
     const signature = [
       traceLogs.length,
@@ -3739,11 +3765,7 @@ const ChatFeedContent = React.memo<ChatFeedProps>(({
     ].join(':');
 
     if (signature === lastFaceTraceRef.current) return;
-    if (isLiveTyping) {
-      const now = performance.now();
-      if (now - lastFaceLiveNotifyAtRef.current < 420) return;
-      lastFaceLiveNotifyAtRef.current = now;
-    }
+    if (isLiveTyping) lastFaceLiveNotifyAtRef.current = now;
     lastFaceTraceRef.current = signature;
     notifyAgentFaceTraceLog(latest, isThinking);
   }, [traceLogs.length, isThinking]);

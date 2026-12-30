@@ -99,9 +99,8 @@ import { captureProxyScreenshot, hasPendingProxyControlWrites, prepareProxyAttac
 import { ActivityShimmer } from '../components/ui/shimmer';
 import { motion, AnimatePresence } from 'framer-motion';
 import { InteractiveGrid } from '../components/ui/interactive-grid';
-import { LiveSessionState, type LiveSession } from '../lib/live/agent-live';
+import type { LiveSessionState, LiveSession } from '../lib/live/agent-live';
 import { LiveVolumeStore } from '../lib/live/volume-store';
-import { createLiveSession } from '../lib/live/provider-live';
 import { liveAnswerId, upsertLiveNarration } from '../lib/live/tool-narration';
 import { formatLiveSpeech } from '../lib/live/spoken-answer';
 import { getDefaultLiveVoice, isLiveModelForProvider, normalizeLiveProvider } from '../lib/live/live-provider';
@@ -207,7 +206,7 @@ import {
 } from '../lib/agent/sub-agent-settings';
 import { PollingConcurrencyGate } from '../lib/agent/polling-coordinator';
 import { LiveChatLedger, projectChatMetadata } from '../lib/live-chat-ledger';
-import { LiveFeedFrame } from '../lib/live-feed-frame';
+import { extendLiveFeedTail, LiveFeedFrame } from '../lib/live-feed-frame';
 import { StoppingQuestions } from '../lib/stopping-questions';
 import { StoppingQuestionsContext } from '../components/chat/ask-user-prompt';
 import { mergeChatFocusDisposition, readFocusTrace, type ChatFocusDisposition, type ChatFocusUpdate, type ChatFocusMutation, type FocusGroup, type FocusQuestionTarget } from '../lib/chat-focus';
@@ -1805,6 +1804,23 @@ export default function DeepWorkUIWrapper() {
   );
 }
 
+// The task overlay follows the main conversation even while the local feed
+// is hidden. Keep the same worker boundaries on both surfaces.
+function isMainFeedLog(log: any) {
+  if (!log) return false;
+  const agent = log.subAgent || log.agentName;
+  const child = Boolean(log.subAgentChatId || log.subAgentId);
+  if (log.customAgentId && !child) return true;
+  const worker = child || (log.subAgent && log.subAgent !== 'Main') ||
+    (/^sub_agent_/.test(String(log.type || '')) && agent && agent !== 'Main');
+  if (!worker) return true;
+  if (log.type === 'inter_agent_message') {
+    return log.to === 'Main' || log.to === '*' || log.broadcast === true;
+  }
+  return ['sub_agent_spawn', 'sub_agent_answer', 'sub_agent_result', 'sub_agent_complete',
+    'sub_agent_error', 'sub_agent_pause', 'sub_agent_resume', 'sub_agent_close'].includes(String(log.type || ''));
+}
+
 function DeepWorkUI() {
   const { openFiles, activeIndex: openedFileIndex, clearPanels } = useGlobalFilePanel();
   const hasOpenFiles = openFiles.length > 0;
@@ -2559,6 +2575,7 @@ function DeepWorkUI() {
   const [feedFrame, setFeedFrame] = useState(() => new LiveFeedFrame([]));
   const traceLogs = feedFrame.logs;
   const feedFrameRef = useRef(feedFrame);
+  const publishMonitorLogsRef = useRef<((chatId: string, logs: any[]) => void) | null>(null);
   const setTraceLogsState = useCallback((logs: any[]) => {
     if (feedFrameRef.current.logs === logs && feedFrameRef.current.getSnapshot() === logs.at(-1)) return;
     const frame = new LiveFeedFrame(logs);
@@ -2567,6 +2584,12 @@ function DeepWorkUI() {
   }, []);
   const traceLogsRef = useRef<any[]>([]);
   const normalizedChatLogs = useRef(new WeakMap<any[], string>());
+  // Key by the exact immutable ledger. Hydration, edits, navigation and
+  // recovery replace the array and automatically invalidate the offsets.
+  const liveRunOffsets = useRef(new WeakMap<any[], {
+    chatId: string; runId: string; start: number; turnId: string; connectionFree: boolean;
+    prefix: { savedVersion?: number };
+  }>());
   // The selected transcript is a second view of the per-chat ledger. Resolve
   // every functional update synchronously just like `setChats`: hydration,
   // live voice, polling and navigation can otherwise commit on different
@@ -3551,9 +3574,16 @@ function DeepWorkUI() {
     return version;
   };
   const markChatPersisted = (chat: ChatSession) => {
-    persistedChatVersionsRef.current.set(chat.id, chatPersistenceVersion(chat));
+    const version = chatPersistenceVersion(chat);
+    persistedChatVersionsRef.current.set(chat.id, version);
     if (chat.summaryOnly) persistedTracesRef.current.delete(chat.id);
-    else persistedTracesRef.current.set(chat.id, new WeakRef(chat.traceLogs));
+    else {
+      persistedTracesRef.current.set(chat.id, new WeakRef(chat.traceLogs));
+      // Stream updates can advance while a save is in flight. A receipt
+      // belongs only to the immutable prefix shared with that exact write.
+      const run = liveRunOffsets.current.get(chat.traceLogs);
+      if (run?.chatId === chat.id) run.prefix.savedVersion = version;
+    }
   };
   const durableChatWriteChainRef = useRef<Promise<void>>(Promise.resolve());
   const chatSnapshotReadyRef = useRef(false);
@@ -3706,10 +3736,6 @@ function DeepWorkUI() {
 
   const dismissNetworkBanner = useCallback(() => {
     // Kept as a compatibility no-op for existing callers.
-  }, []);
-
-  useEffect(() => {
-    setNativePetAvailable(!!(window as any).electronAPI?.openPetWindow);
   }, []);
 
   useEffect(() => {
@@ -5326,13 +5352,19 @@ function DeepWorkUI() {
       };
       liveCommitTurnRef.current = commitLiveTurn;
 
-      let liveRuntimePrompt = '';
-      try {
-        const response = await requestJson(`/api/runtime/platform?shell=${encodeURIComponent(String(storedLiveSettings.terminalShell || 'auto'))}`, { signal: bootstrapController.signal }, 5_000);
-        const platform = await response.json();
-        if (response.ok && typeof platform.runtimePrompt === 'string') liveRuntimePrompt = platform.runtimePrompt;
-      } catch { /* Tool results still supply host facts if startup discovery is unavailable. */ }
+      // Ordinary chat does not need the audio transports or model-voice
+      // runtime. Load them alongside the existing host discovery request.
+      const [{ createLiveSession }, liveRuntimePrompt] = await Promise.all([
+        import('../lib/live/provider-live'),
+        requestJson(`/api/runtime/platform?shell=${encodeURIComponent(String(storedLiveSettings.terminalShell || 'auto'))}`, { signal: bootstrapController.signal }, 5_000)
+          .then(async response => {
+            const platform = await response.json();
+            return response.ok && typeof platform.runtimePrompt === 'string' ? platform.runtimePrompt as string : '';
+          })
+          .catch(() => ''), // Tool results also supply host facts.
+      ]);
       if (!isCurrentSession()) return;
+      bootstrapController.signal.throwIfAborted();
 
       const session = createLiveSession(
         apiKey,
@@ -7768,14 +7800,24 @@ function DeepWorkUI() {
     // very same objects acknowledged for this chat. Include the whole first
     // changed run so its tools and answers never arrive without their owner.
     let start = 0;
-    if (incremental && saved && hydratedChatIdsRef.current.has(chat.id) &&
-        normalizedChatLogs.current.get(original) === chat.id) {
-      for (let index = 0; index < original.length; index++) {
-        const log = original[index];
-        if (log?.type === 'user_action' && log.runId && (!log.turnId || log.turnId === log.runId) &&
-            !log._queuedFollowUp && !log.importedFrom && !log.isLive && !log.subAgentId && !log.subAgentChatId &&
-            !log.isSubAgent && (!log.subAgent || log.subAgent === 'Main')) start = index;
-        if (log !== saved[index]) break;
+    const normalized = normalizedChatLogs.current.get(original) === chat.id;
+    if (incremental && hydratedChatIdsRef.current.has(chat.id) && storedChatIdsRef.current.has(chat.id)) {
+      const canSplit = (log: any) => log?.type === 'user_action' && log.runId &&
+        (!log.turnId || log.turnId === log.runId) && !log._queuedFollowUp && !log.importedFrom &&
+        !log.isLive && !log.subAgentId && !log.subAgentChatId && !log.isSubAgent &&
+        (!log.subAgent || log.subAgent === 'Main');
+      const run = liveRunOffsets.current.get(original);
+      if (run && run.chatId === chat.id && run.start > 0 && canSplit(original[run.start]) &&
+          original[run.start].runId === run.runId && run.prefix.savedVersion !== undefined &&
+          run.prefix.savedVersion === persistedChatVersionsRef.current.get(chat.id)) {
+        // A collected WeakRef must not turn every subsequent save of a long
+        // run back into a full-history upload. Include its entire user turn.
+        start = run.start;
+      } else if (saved && normalized) {
+        for (let index = 0; index < original.length; index++) {
+          if (canSplit(original[index])) start = index;
+          if (original[index] !== saved[index]) break;
+        }
       }
     }
     let compacted: any[] | undefined;
@@ -7786,8 +7828,8 @@ function DeepWorkUI() {
       compacted ??= original.slice(start);
       compacted[index - start] = entry;
     }
-    if (start) return { ...chat, traceLogs: compacted ?? original.slice(start) };
-    return { ...chat, traceLogs: canonicalizeClientTraceLogs(compacted ?? original, chat.id) };
+    const payload = compacted ?? (start ? original.slice(start) : original);
+    return { ...chat, traceLogs: start && normalized ? payload : canonicalizeClientTraceLogs(payload, chat.id) };
   };
   // A Blob is replayable across retries and doesn't require one JS string
   // containing all changed chats. Release serialized blocks as we go.
@@ -9204,7 +9246,7 @@ function DeepWorkUI() {
     timeoutMs = 8000,
     externalSignal?: AbortSignal,
     requestedRunId?: string,
-    mode: 'snapshot' | 'direct' | 'live' = 'snapshot',
+    mode: 'snapshot' | 'direct' | 'live' | 'status' = 'snapshot',
   ) => {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -9219,9 +9261,10 @@ function DeepWorkUI() {
       // These are logical subscriptions. The transport multiplexes them over
       // at most two HTTP streams, leaving browser slots free for Send/Stop.
       releasePollSlot = await pollingGateRef.current!.acquire(controller.signal);
-      const payload = mode === 'direct' ? await (async () => {
+      const payload = mode === 'direct' || mode === 'status' ? await (async () => {
         const query = new URLSearchParams({ chatId, after: String(after), wait: '0' });
         if (requestedRunId) query.set('runId', requestedRunId);
+        if (mode === 'status') query.set('view', 'status');
         const response = await fetch(`/api/agent/poll?${query}`, { cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error(`Poll HTTP ${response.status}`);
         return response.json();
@@ -9387,9 +9430,10 @@ function DeepWorkUI() {
     traces: any[],
     existingLogs: any[] = [],
     ownerChatId?: string,
+    scope: 'run' | 'open-tail' = 'run',
   ): any[] => {
     const baseLogs = Array.isArray(existingLogs) ? existingLogs : [];
-    const logs: any[] = canonicalizeThoughtStreamLogs(
+    const logs: any[] = scope === 'open-tail' ? baseLogs.slice() : canonicalizeThoughtStreamLogs(
       ensureStableFeedPresentationIds(normalizeBuilderUserActionLogs(baseLogs), ownerChatId),
     );
     const lastBoundaryIdx = logs.findLastIndex(isFeedTurnBoundary);
@@ -9411,7 +9455,7 @@ function DeepWorkUI() {
       if (incomingRunId && String(log?.runId || log?.turnId || '').trim() !== incomingRunId) continue;
       seenTraceIdx.add(traceIdx);
     }
-    for (const trace of orderServerTraces(traces)) {
+    for (const trace of traces.length <= 1 ? traces : orderServerTraces(traces)) {
       // Trace indices restart between runs but remain stable across all
       // delegated turns inside one run.
       if (trace._traceIdx !== undefined && trace._traceIdx !== null) {
@@ -10051,6 +10095,9 @@ function DeepWorkUI() {
         currentTurnId = String(processedLog.turnId || processedLog.runId || currentTurnId).trim();
       }
     }
+    // A single-row candidate has no local timeline. The caller accepts it
+    // only if the full run's original ordering and identity are unchanged.
+    if (scope === 'open-tail') return logs;
     return orderFeedTimelineLogs(canonicalizeThoughtStreamLogs(
       ensureStableFeedPresentationIds(logs, ownerChatId),
     ));
@@ -10097,10 +10144,15 @@ function DeepWorkUI() {
   const mergeServerRunLogs = (
     existingLogs: any[],
     traces: any[],
-    runIdentity: { chatId?: string; runId?: string; startedAt?: number } = {}
+    runIdentity: { chatId?: string; runId?: string; startedAt?: number; stream?: 'poll' | 'direct' } = {}
   ) => {
+    const { chatId, stream } = runIdentity;
+    const cached = stream ? liveRunOffsets.current.get(existingLogs) : undefined;
+    const known = cached && cached.chatId === chatId && cached.runId === runIdentity.runId &&
+      (stream !== 'poll' || cached.connectionFree) ? cached : undefined;
+    if (stream === 'poll' && !known) existingLogs = stripAgentConnectionLogs(existingLogs);
     const scopedTraces = filterServerTracesForRun(traces, runIdentity.runId);
-    if (scopedTraces.length === 0) return Array.isArray(existingLogs) ? [...existingLogs] : [];
+    if (scopedTraces.length === 0) return existingLogs;
     const incomingUserLog = scopedTraces.find((trace: any) => trace?.type === 'user_action');
     const incomingRunId = String(
       runIdentity.runId || incomingUserLog?.runId || incomingUserLog?.turnId || ''
@@ -10110,7 +10162,7 @@ function DeepWorkUI() {
     // includes the user-action boundary that created it. Process that snapshot
     // in isolation so trace indices restarted at zero cannot collide with the
     // preceding run, then append it as a new conversation turn.
-    if (!canMergeServerRunIntoLatestTurn(existingLogs, runIdentity)) {
+    if (!known && !canMergeServerRunIntoLatestTurn(existingLogs, runIdentity)) {
       const existingRunBoundary = incomingRunId
         ? existingLogs.findLast((log: any) =>
             isFeedTurnBoundary(log) && (
@@ -10154,13 +10206,13 @@ function DeepWorkUI() {
           ...processServerTraces(successorTraces, [], runIdentity.chatId),
         ];
       }
-      return Array.isArray(existingLogs) ? [...existingLogs] : [];
+      return existingLogs;
     }
     // Catch-up endpoints return a full run snapshot. Feed that snapshot through
     // the same semantic upsert rules as live polling so streaming thoughts,
     // work notes, answers, previews, and console output retain one stable row.
-    const latestUserLog = existingLogs.findLast((log: any) => log?.type === 'user_action');
-    const turnId = String(latestUserLog?.turnId || latestUserLog?.runId || runIdentity.runId || '').trim();
+    const latestUserLog = known ? undefined : existingLogs.findLast((log: any) => log?.type === 'user_action');
+    const turnId = known?.turnId ?? String(latestUserLog?.turnId || latestUserLog?.runId || runIdentity.runId || '').trim();
     const ownedTraces = scopedTraces.map((trace: any) => ({
       ...trace,
       ...(runIdentity.chatId ? { ownerChatId: runIdentity.chatId } : {}),
@@ -10169,22 +10221,48 @@ function DeepWorkUI() {
         ? { turnId: trace?.type === 'user_action' ? trace?.id || turnId : turnId }
         : {}),
     }));
-    const firstCurrentRunIndex = incomingRunId
-      ? existingLogs.findIndex((log: any) =>
-        String(log?.runId || '').trim() === incomingRunId ||
-        (!String(log?.runId || '').trim() && String(log?.turnId || '').trim() === incomingRunId)
-      )
-      : -1;
+    if (known && ownedTraces.length === 1) {
+      const trace = ownedTraces[0];
+      const tail = existingLogs.at(-1);
+      if ((trace.type === 'answer' || trace.type === 'work_note') && tail?.type === trace.type &&
+          tail.ownerChatId === chatId && tail.runId === incomingRunId && tail.turnId === trace.turnId &&
+          traceTurnOwnershipMatches(tail, trace) && !trace._answerTransitionPending &&
+          !trace._streamingCancelled && !trace.final && !trace.done &&
+          isFeedTraceOpen(trace) && isFeedTraceOpen(tail)) {
+        // Reuse the normal delta/snapshot, timing, cancellation and ownership
+        // rules. A correction, second row or metadata change needs a full run.
+        const candidate = processServerTraces(ownedTraces, [tail], chatId, 'open-tail');
+        if (candidate.length === 1) {
+          if (candidate[0] === tail) return existingLogs;
+          const extended = extendLiveFeedTail(existingLogs, candidate[0]);
+          if (extended) {
+            liveRunOffsets.current.set(extended, known);
+            return extended;
+          }
+        }
+      }
+    }
+    const ownsRun = (log: any) => (String(log?.runId || '').trim() || String(log?.turnId || '').trim()) === incomingRunId;
+    const firstCurrentRunIndex = known?.start ?? (incomingRunId ? existingLogs.findIndex(ownsRun) : -1);
     if (firstCurrentRunIndex >= 0) {
       // The active run is the transcript tail. Reconcile only that tail on
       // each tiny poll delta; older turns are already canonical and must not
       // be repeatedly cloned, sorted, and re-keyed for every new token/action.
-      const durablePrefix = existingLogs.slice(0, firstCurrentRunIndex);
-      const currentRunLedger = existingLogs.slice(firstCurrentRunIndex);
-      return [
-        ...durablePrefix,
-        ...processServerTraces(ownedTraces, currentRunLedger, runIdentity.chatId),
-      ];
+      const currentRunLedger = firstCurrentRunIndex ? existingLogs.slice(firstCurrentRunIndex) : existingLogs;
+      const updated = processServerTraces(ownedTraces, currentRunLedger, chatId);
+      const merged = firstCurrentRunIndex ? existingLogs.slice(0, firstCurrentRunIndex).concat(updated) : updated;
+      if (stream && chatId && incomingRunId && ownsRun(updated[0])) {
+        const user = updated.findLast((log: any) => log?.type === 'user_action');
+        if (user && String(user.runId || user.turnId || '').trim() === incomingRunId) {
+          liveRunOffsets.current.set(merged, {
+            chatId, runId: incomingRunId, start: firstCurrentRunIndex,
+            turnId: String(user.turnId || user.runId || incomingRunId).trim(),
+            connectionFree: stream === 'poll' && !updated.some(isAgentConnectionLog),
+            prefix: known?.prefix ?? {},
+          });
+        }
+      }
+      return merged;
     }
     return processServerTraces(ownedTraces, existingLogs, runIdentity.chatId);
   };
@@ -10275,6 +10353,8 @@ function DeepWorkUI() {
         log?.type === 'answer'
       );
       if (answerIndex >= 0) {
+        // A terminal response with no new traces can reuse the input array.
+        if (mergedLogs === existingLogs) mergedLogs = existingLogs.slice();
         const previousAnswer = mergedLogs[answerIndex];
         // The terminal payload is the authoritative complete text. Finish the
         // already-mounted streaming row in place so a partial last snapshot
@@ -10463,6 +10543,9 @@ function DeepWorkUI() {
       // cumulative snapshot once per frame instead of once per network chunk.
       if (visibleChatLogs && activeChatIdRef.current) {
         traceLogsRef.current = visibleChatLogs;
+        // The native monitor has its own visible window. Keep it current even
+        // when the local document has stopped requesting animation frames.
+        publishMonitorLogsRef.current?.(activeChatIdRef.current, visibleChatLogs);
         selectedFeedRenderOwnerRef.current = activeChatIdRef.current;
         if (isChatCurrentlyVisible(activeChatIdRef.current) && selectedFeedRenderFrameRef.current === null) {
           selectedFeedRenderFrameRef.current = window.requestAnimationFrame(() => {
@@ -10973,10 +11056,11 @@ function DeepWorkUI() {
               // drift into different feed behavior. The legacy processor below
               // remains only for old unscoped persisted traces.
               if (hasRunScopedSnapshot) {
-                return commitProcessedLogs(mergeServerRunLogs(stripAgentConnectionLogs(existingLogs), data.traces, {
+                return commitProcessedLogs(mergeServerRunLogs(existingLogs, data.traces, {
                   chatId,
                   runId: activeRunId,
                   startedAt: serverRunStart,
+                  stream: 'poll',
                 }));
               }
               let logs = canonicalizeThoughtStreamLogs(
@@ -11611,9 +11695,6 @@ function DeepWorkUI() {
             // the visible transcript at commit time, so navigation cannot
             // redirect an already-arrived response into another conversation.
             queueBackgroundChatUpdate(chatId, processTraces);
-
-            // Debounced folder snapshot write — strip large content fields before persistence
-            debouncedSaveToFolder();
           }
 
           const isTerminalPollStatus =
@@ -14150,7 +14231,7 @@ function DeepWorkUI() {
               // Admission and completion already update recency. Reconcile
               // prose against the current run without sorting the sidebar.
               queueBackgroundChatUpdate(chatIdToUse!, previousLogs =>
-                mergeServerRunLogs(previousLogs, [trace], { chatId: chatIdToUse!, runId: clientRunId }));
+                mergeServerRunLogs(previousLogs, [trace], { chatId: chatIdToUse!, runId: clientRunId, stream: 'direct' }));
             } else {
               setChatLogsById(
                 chatIdToUse!,
@@ -16048,7 +16129,7 @@ function DeepWorkUI() {
     const run = task.history?.at(-1);
     if (!run) return;
     const { chatId, id: runId } = run;
-    const data = await fetchAgentPoll(chatId, -1, 5000, undefined, runId, 'direct');
+    const data = await fetchAgentPoll(chatId, -1, 5000, undefined, runId, 'status');
     const finish = (status: 'completed' | 'failed' | 'cancelled', error?: string, at?: number) =>
       updateScheduledTask({ id: task.id, action: 'finish', runId, status, error, at });
 
@@ -16330,6 +16411,7 @@ function DeepWorkUI() {
   useEffect(() => {
     if (!hasRestoredChatHistory) return;
     let cancelled = false;
+    const recovery = new AbortController();
     const rehydrate = async () => {
       try {
         const savedChats = chatsRef.current;
@@ -16344,16 +16426,20 @@ function DeepWorkUI() {
         } catch { /* Saved task recovery still works without a live registry. */ }
         if (cancelled) return;
         const detachedChat = (window as any).electronAPI && new URLSearchParams(window.location.search).get('chat');
+        const selectedId = detachedChat || activeChatIdRef.current;
+        const priority = (id: string) => id === selectedId ? 0 : liveChatIds.has(id) ? 1 : 2;
+        // Preserve sidebar order within each group. The server can recover
+        // older snapshots as slots open without delaying the selected run.
         const recoveryChats = savedChats.filter((chat, index) =>
-          (detachedChat ? chat.id === detachedChat : index < 100) || liveChatIds.has(chat.id));
-        // The shared gate is the only concurrency authority. Artificial
-        // batches made chat nine wait for the first eight long polls even
-        // when the browser and server had free capacity.
+          chat.id === selectedId || (!detachedChat && index < 100) || liveChatIds.has(chat.id))
+          .sort((a, b) => priority(a.id) - priority(b.id));
         await Promise.all(recoveryChats.map(async (chat) => {
           if (!canRecoverAgentPoll(chat.id)) return;
           const generation = pollGenerationRef.current.get(chat.id) || 0;
           try {
-            const data = await fetchAgentPoll(chat.id, -1, 5000);
+            // A cold history request can queue behind other saved chats.
+            // Keep interactive recovery on its normal deadline.
+            const data = await fetchAgentPoll(chat.id, -1, priority(chat.id) === 2 ? 30_000 : 5000, recovery.signal);
             if (cancelled || !canRecoverAgentPoll(chat.id, generation) || !liveChatLedger.getChat(chat.id)) return;
             reconcileServerQueuedFollowUps(chat.id, data.queuedFollowUps, data.queueRevision, data.queueHeld, data.queueHeldReason);
 
@@ -16385,7 +16471,11 @@ function DeepWorkUI() {
     // Yield the initial paint, then attach immediately. Live streams and
     // per-chat recovery already provide bounded concurrency.
     const timer = setTimeout(rehydrate, 0);
-    return () => { cancelled = true; clearTimeout(timer); };
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      recovery.abort();
+    };
   }, [hasRestoredChatHistory]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ═══════════════════════════════════════════════════════════════
@@ -16463,26 +16553,7 @@ function DeepWorkUI() {
     const baseLogs = ownedTraceLogs;
 
     // Filter out sub-agent details when we are in the main view
-    const filteredLogs = baseLogs.filter(l => {
-      if (!l) return false;
-      const logAgentName = l.subAgent || l.agentName;
-      const isSubAgentLifecycle = /^sub_agent_/.test(String(l.type || ''));
-      const hasChildIdentity = Boolean(l.subAgentChatId || l.subAgentId);
-      const isCustomAgentMainLog = Boolean(l.customAgentId) && !hasChildIdentity;
-      const isSubAgentLog = hasChildIdentity
-        || (l.subAgent && l.subAgent !== 'Main')
-        || (isSubAgentLifecycle && logAgentName && logAgentName !== 'Main');
-      if (isCustomAgentMainLog) return true;
-      if (isSubAgentLog) {
-        if (l.type === 'inter_agent_message') {
-          return l.to === 'Main' || l.to === '*' || l.broadcast === true;
-        }
-        // Main keeps compact lifecycle/reporting boundaries while detailed
-        // worker actions remain isolated in the exact child-run tab.
-        return ['sub_agent_spawn', 'sub_agent_answer', 'sub_agent_result', 'sub_agent_complete', 'sub_agent_error', 'sub_agent_pause', 'sub_agent_resume', 'sub_agent_close'].includes(String(l.type || ''));
-      }
-      return true;
-    });
+    const filteredLogs = baseLogs.filter(isMainFeedLog);
 
     return filteredLogs.length === baseLogs.length ? baseLogs : filteredLogs;
   }, [traceLogs]);
@@ -17421,7 +17492,7 @@ function DeepWorkUI() {
   const effectiveDisplayLogs = activeSubAgentTab && !autonomousSelected ? subAgentDisplayLogs : displayTraceLogs;
   // These surfaces read live prose outside the main message group. Catch up
   // before paint when opening one in the middle of a streamed paragraph.
-  const separateTextConsumer = Boolean(activeSubAgentTab || isLiveSessionActive || petWidgetOpen);
+  const separateTextConsumer = Boolean(activeSubAgentTab || isLiveSessionActive);
   useLayoutEffect(() => {
     if (separateTextConsumer) setTraceLogsState(traceLogsRef.current);
   }, [separateTextConsumer, setTraceLogsState]);
@@ -17611,6 +17682,7 @@ function DeepWorkUI() {
   );
 
   const petMonitorTitle = useMemo(() => {
+    if (!petWidgetOpen || !isThinking) return '';
     const activeChat = activeChatId ? chats.find(chat => chat.id === activeChatId) : null;
     if (activeChat?.title && !isDefaultChatTitle(activeChat.title)) return activeChat.title;
     for (let i = traceLogs.length - 1; i >= 0; i--) {
@@ -17620,37 +17692,62 @@ function DeepWorkUI() {
       }
     }
     return 'EterX agent';
-  }, [activeChatId, chats, traceLogs]);
-  const petMonitorStatus = useMemo(() => ({
-    title: petMonitorTitle,
-    text: getLatestPetMonitorText(displayTraceLogs, isThinking) || '',
-    isThinking,
-  }), [displayTraceLogs, isThinking, petMonitorTitle]);
+  }, [activeChatId, chats, traceLogs, petWidgetOpen, isThinking]);
+  const nativeMonitorActive = nativePetAvailable && petWidgetOpen && isThinking && Boolean(activeChatId) &&
+    (liveState === 'idle' || liveState === 'error');
+  const nativeMonitorRequest = useRef<{ title: string; text: string } | null>(null);
+  const monitorTitle = petMonitorTitle.slice(0, 160);
 
-  const openPetWidget = useCallback(() => {
+  const closePetWidget = useCallback(() => setPetWidgetOpen(false), []);
+  const openPetWidget = useEventCallback(() => {
     if (!activeChatId || !isThinking) return;
+    setNativePetAvailable(Boolean((window as any).electronAPI?.openPetWindow));
     setPetWidgetOpen(true);
+  });
+
+  useEffect(() => {
+    if (!isThinking) setPetWidgetOpen(false);
+  }, [isThinking]);
+
+  useEffect(() => {
+    if (!nativeMonitorActive) return;
+    return () => {
+      nativeMonitorRequest.current = null;
+      (window as any).electronAPI?.closePetWindow?.('monitor');
+    };
+  }, [nativeMonitorActive]);
+
+  useEffect(() => {
+    if (!nativeMonitorActive || !activeChatId) return;
     const api = (window as any).electronAPI;
-    if (api?.openPetWindow) {
-      void api.openPetWindow(petMonitorStatus);
-    }
-  }, [activeChatId, isThinking, petMonitorStatus]);
-
-  useEffect(() => {
-    if (!isThinking) {
-      setPetWidgetOpen(false);
-      // Main's task monitor and Live share the native overlay window. Main
-      // becoming idle must never close an active Live orb.
-      if (liveState === 'idle' || liveState === 'error') {
-        (window as any).electronAPI?.closePetWindow?.();
+    const include = (log: any) => (!log.ownerChatId || log.ownerChatId === activeChatId) &&
+      !log.internalGuidanceEnvelope && !log._connection && isMainFeedLog(log) && isLiveUserVisibleTrace(log);
+    const publish = (chatId: string, logs: any[]) => {
+      if (chatId !== activeChatId) return;
+      // Match the overlay label. Once this prefix is full, ordinary text
+      // extensions need neither another IPC message nor a shell render.
+      const text = getLatestPetMonitorText(logs, true, 28, include);
+      const prior = nativeMonitorRequest.current;
+      if (prior && prior.title === monitorTitle && prior.text === text) return;
+      const status = { title: monitorTitle, text, isThinking: true };
+      if (prior) {
+        prior.title = monitorTitle;
+        prior.text = text;
+        try { api.updatePetWindow(status); } catch { setNativePetAvailable(false); }
+        return;
       }
-    }
-  }, [isThinking, liveState]);
-
-  useEffect(() => {
-    if (!nativePetAvailable || !petWidgetOpen || !isThinking) return;
-    (window as any).electronAPI?.updatePetWindow?.(petMonitorStatus);
-  }, [isThinking, nativePetAvailable, petMonitorStatus, petWidgetOpen]);
+      const request = { title: monitorTitle, text };
+      nativeMonitorRequest.current = request;
+      void Promise.resolve(api.openPetWindow(status)).catch(() => {
+        if (nativeMonitorRequest.current === request) setNativePetAvailable(false);
+      });
+    };
+    publishMonitorLogsRef.current = publish;
+    // A mounted message may already have advanced past the shell's snapshot.
+    const current = traceLogsRef.current;
+    publish(activeChatId, current === traceLogs || activeChatIdRef.current !== activeChatId ? displayTraceLogs : current);
+    return () => { publishMonitorLogsRef.current = null; };
+  }, [nativeMonitorActive, activeChatId, monitorTitle, displayTraceLogs, traceLogs]);
 
   useEffect(() => {
     const api = (window as any).electronAPI;
@@ -17666,7 +17763,7 @@ function DeepWorkUI() {
       void sendSteeringMessage(msgStr);
     });
     const unsubscribeClosed = api?.onPetWindowClosed?.(() => {
-      setPetWidgetOpen(false);
+      if (nativeMonitorRequest.current) setPetWidgetOpen(false);
     });
     const unsubscribeComputerBarSettings = api?.onComputerBarOpenSettings?.((tab: string) => {
       openSettingsWindow(tab || 'computer');
@@ -17997,11 +18094,10 @@ function DeepWorkUI() {
         workPanelOpen={workPanelOpen && !isUsageOpen && !isSettingsOpen}
       />
       <FloatingPetMonitor
-        open={petWidgetOpen && !nativePetAvailable}
+        open={petWidgetOpen && !nativeMonitorActive}
         isThinking={isThinking}
         title={petMonitorTitle}
-        logs={displayTraceLogs}
-        onClose={() => setPetWidgetOpen(false)}
+        onClose={closePetWidget}
         onReply={sendSteeringMessage}
       />
 
