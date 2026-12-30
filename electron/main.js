@@ -64,22 +64,20 @@ const { normalizeTelegramToken, verifyTelegramToken, setTelegramTransport, safeT
   : '../src/lib/agent/gateways/telegram-api.cjs');
 setTelegramTransport((url, options) => electronNet.fetch(url, options));
 const { createHostEnvironment } = require('./host-environment');
-const { SpeechDictation } = require('./speech-dictation');
+// Voice settings and local dictation are optional. A coding-only session
+// should not load platform audio backends or the transcription runtime.
+let bluetoothManager;
+function getBluetoothManager() {
+  return bluetoothManager ??= require('./bluetooth-audio').defaultManager;
+}
 const {
-  defaultManager: bluetoothManager,
-  listBluetoothDevices,
-  openBluetoothSettings,
-} = require('./bluetooth-audio');
-const { restartAudioService } = require('./audio-service');
-const { openMicrophoneSettings } = require('./audio-settings');
-const {
-  launchWindowsUpdateInstaller,
+  verifyPendingUpdate, launchWindowsUpdateInstaller,
   macBundleHasDeveloperSignature, prepareSignedMacUpdate,
   prepareUnsignedMacUpdate, launchUnsignedMacUpdate, discardMacBundleUpdate,
-  prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate,
+  prepareAppImageUpdate, launchAppImageUpdate, discardAppImageUpdate, markAppImageStarting,
   stopAppImageZygotesBeforeExit,
 } = require('./update-installers');
-const { readUpdateInstallAttempt, writeUpdateInstallAttempt } = require('./update-install-state');
+const { readUpdateInstallAttempt, writeUpdateInstallAttempt, describeIncompleteInstall } = require('./update-install-state');
 const { normalizeReleaseNotes } = require('./release-notes');
 const { attachMacTitlebarControls } = require('./macos-titlebar');
 const { createChatGptSubscription, createCodexBridgeEnvironment, disposeCodexBridgeEnvironment } = require('./chatgpt-subscription');
@@ -366,8 +364,14 @@ function queueRendererPreferencesUpdate(update) {
     await updateRendererPreferences(update);
     return true;
   };
-  rendererPreferencesWriteChain = rendererPreferencesWriteChain.then(write, write);
-  return rendererPreferencesWriteChain;
+  const pending = rendererPreferencesWriteChain.then(write, write);
+  rendererPreferencesWriteChain = pending;
+  // Propagate failure to the writer and any restart already waiting on it.
+  // A settled failure must not block every subsequent restart.
+  pending.catch(() => {
+    if (rendererPreferencesWriteChain === pending) rendererPreferencesWriteChain = Promise.resolve();
+  });
+  return pending;
 }
 Menu.setApplicationMenu(null);
 
@@ -568,6 +572,8 @@ ipcMain.handle('machines', (event, input) => {
 require('./workspace-panel').registerWorkspacePanel({ ipcMain, app, getWindow: getWorkspaceWindow });
 let petWindow;
 let petWindowReadyPromise = null;
+let petWindowOwner = null;
+let petWindowMode = null;
 let backgroundTray;
 let gatewayDaemon;
 let savedGatewaySettings = normalizeGatewayConfig(DEFAULT_GATEWAY_CONFIG);
@@ -595,6 +601,7 @@ let packagedServer = null;
 let packagedServerUrl = null;
 let packagedServerLaunchMode = null;
 let resolvedDevAppTarget = null;
+let packagedServerStartPromise = null;
 let packagedServerStopPromise = null;
 let isQuitting = false;
 let quitSaving = false;
@@ -605,6 +612,7 @@ let desktopUpdateCheckSilent = false;
 let desktopUpdateDownloadPromise = null;
 let desktopUpdateInstallPromise = null;
 let desktopUpdateInstallWatchdog = null;
+let desktopUpdatePendingAttempt = null;
 let desktopUpdateRecoveryPromise = null;
 let desktopUpdateRevision = 0;
 let desktopUpdateCheckTimer = null;
@@ -971,11 +979,10 @@ async function finishDesktopUpdateInstallAttempt() {
     );
     if (!succeeded && currentVersion !== attempt.fromVersion) return;
     const status = succeeded ? 'succeeded' : 'incomplete';
-    const completedAt = attempt.status === status && attempt.observedVersion === currentVersion && attempt.completedAt
-      ? attempt.completedAt
-      : new Date().toISOString();
+    const alreadyRecorded = attempt.status === status && attempt.observedVersion === currentVersion && attempt.completedAt;
+    const completedAt = alreadyRecorded || new Date().toISOString();
     const completed = { ...attempt, status, observedVersion: currentVersion, completedAt };
-    writeUpdateInstallAttempt(receiptPath, completed);
+    if (!alreadyRecorded) writeUpdateInstallAttempt(receiptPath, completed);
     if (!succeeded || attempt.status !== 'succeeded') {
       publishDesktopUpdateState({
         ...(!succeeded && attempt.status === 'pending' ? { openSettingsRequest: desktopUpdateRevision + 1 } : {}),
@@ -985,7 +992,7 @@ async function finishDesktopUpdateInstallAttempt() {
           completedAt,
           message: succeeded
             ? `Updated successfully. You are running EterX ${currentVersion}.`
-            : `The update to EterX ${attempt.targetVersion} did not finish. You are still running ${currentVersion}. Retry the update when ready.`,
+            : describeIncompleteInstall(attempt, currentVersion, path.join(app.getPath('userData'), 'update-install.log')),
         },
       });
       logToFile(`[update] Restart outcome: ${status}; requested ${attempt.targetVersion}, running ${currentVersion}.`);
@@ -1109,7 +1116,7 @@ function describeDesktopUpdateError(error, operation = 'Update') {
   if (/\b(?:429|503)\b|rate.?limit/i.test(detail)) return `${operation} is temporarily unavailable. The release host is busy; EterX will retry later.`;
   if (/ENOSPC|not enough space|disk.*full/i.test(`${code} ${detail}`)) return `${operation} failed: free some disk space and try again.`;
   if (/checksum|sha512|sha256|ERR_CHECKSUM_MISMATCH/i.test(`${code} ${detail}`)) return `${operation} failed: the downloaded package could not be verified. Retry the download.`;
-  if (/ERR_INTERNET_DISCONNECTED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|network|internet|timed? ?out/i.test(`${code} ${detail}`)) {
+  if (/ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|network|internet|timed? ?out/i.test(`${code} ${detail}`)) {
     return `${operation} failed: the release host could not be reached. Check the internet connection and try again.`;
   }
   if (/ERR_UPDATER_CHANNEL_FILE_NOT_FOUND|ERR_UPDATER_LATEST_VERSION_NOT_FOUND|\b404\b/i.test(`${code} ${detail}`)) {
@@ -1160,8 +1167,6 @@ function destroyDesktopWindowsForUpdate() {
   computerBar = null;
   try { computerUseOverlay?.dispose(); } catch { }
   computerUseOverlay = null;
-  try { desktopSpeechDictation.shutdown(); } catch { }
-  try { bluetoothManager.shutdown(); } catch { }
   if (backgroundTray && !backgroundTray.isDestroyed()) {
     try { backgroundTray.destroy(); } catch { }
   }
@@ -1174,6 +1179,9 @@ function destroyDesktopWindowsForUpdate() {
 }
 
 function quitForDesktopRestart(nativeQuit) {
+  // Once an external helper accepts the handoff, it owns the relaunch. Keep
+  // ordinary close/quit events from racing its final cleanup.
+  quitSaving = !nativeQuit;
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = setTimeout(() => {
     if (!nativeQuit) {
@@ -1184,12 +1192,21 @@ function quitForDesktopRestart(nativeQuit) {
       return;
     }
     void restoreDesktopRuntimeAfterInstallerFailure(new Error('EterX did not close in time. Close any pending dialogs and try again.'));
-  }, nativeQuit ? 45_000 : 5_000);
-  setImmediate(() => {
+  }, nativeQuit ? 45_000 : 8_000);
+  setImmediate(async () => {
     try {
+      if (nativeQuit) {
+        // Squirrel may still decline. Keep the window and its local feed
+        // available until before-quit-for-update confirms the handoff.
+        if (isQuitting) nativeQuit();
+        return;
+      }
       destroyDesktopWindowsForUpdate();
-      if (nativeQuit) nativeQuit();
-      else app.quit();
+      await Promise.race([stopDesktopServices(), delay(4_000)]);
+      await Promise.race([desktopLog.flush(), delay(500)]);
+      quitFinalized = true;
+      quitSaving = false;
+      app.quit();
     } catch (error) {
       if (nativeQuit) void restoreDesktopRuntimeAfterInstallerFailure(error);
       else app.exit(0);
@@ -1201,8 +1218,21 @@ function restoreDesktopRuntimeAfterInstallerFailure(error) {
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;
   if (desktopUpdateRecoveryPromise) return desktopUpdateRecoveryPromise;
-  const restartRuntime = isQuitting;
+  const restartRuntime = isQuitting && !packagedServer;
+  const attempt = desktopUpdatePendingAttempt;
+  desktopUpdatePendingAttempt = null;
   isQuitting = false;
+  quitSaving = false;
+  if (attempt) {
+    // A refused handoff never reached the installer. Do not report it as
+    // another failed restart or retain paths to discarded staging files.
+    try {
+      const receipt = desktopUpdateInstallStatePath();
+      if (readUpdateInstallAttempt(receipt)?.id === attempt.id) fs.rmSync(receipt, { force: true });
+    } catch (receiptError) {
+      logToFile(`[update] Could not clear the cancelled handoff: ${receiptError.message}`);
+    }
+  }
   if (restartRuntime && process.platform === 'darwin' && desktopAutoUpdater.nativeUpdater) {
     desktopAutoUpdater.squirrelDownloadedUpdate = false;
   }
@@ -1437,17 +1467,25 @@ function prepareDesktopClose(background = false, { requireSave = false } = {}) {
     } else {
       await restoreDesktopAdmission();
     }
-    return requestRendererDurableFlush(requireSave ? 60_000 : 8000, 1, {
+    const saved = await requestRendererDurableFlush(requireSave ? 60_000 : 8000, 1, {
       stoppedChatIds: stoppedChatIds ?? [], keepRunning: background,
     });
+    if (!saved || !requireSave) return saved;
+    // A settings window may still be committing a background preference even
+    // after the chat windows have confirmed their snapshots.
+    return Promise.race([
+      Promise.all([rendererPreferencesWriteChain, pendingBackgroundSave, secureRuntimeSettingsWrites, telegramBotMutation])
+        .then(([, backgroundSave]) => backgroundSave?.ok !== false, () => false),
+      delay(5_000).then(() => false),
+    ]);
   });
 }
 
 function notifyDesktopResume() {
-  if (isQuitting || desktopUpdateState.status === 'installing') return Promise.resolve();
+  if (isQuitting || desktopRestartPending || desktopUpdateState.status === 'installing') return Promise.resolve();
   startAutomaticDesktopUpdateChecks({ immediate: true });
   return runDesktopTransition('resume', async () => {
-    if (isQuitting || desktopUpdateState.status === 'installing') return;
+    if (isQuitting || desktopRestartPending || desktopUpdateState.status === 'installing') return;
     await restoreDesktopAdmission();
     if (!isQuitting && desktopUpdateState.status !== 'installing' && mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
       mainWindow.webContents.send('desktop-resume');
@@ -1618,7 +1656,7 @@ function publishMainWindowVisibility() {
 
 ipcMain.handle('desktop-window-visibility-get', (event) => {
   const target = BrowserWindow.fromWebContents(event.sender);
-  if (!target || (target !== mainWindow && !chatWindows.has(target)) || event.senderFrame !== event.sender.mainFrame) {
+  if (!target || (target !== mainWindow && target !== petWindow && !chatWindows.has(target)) || event.senderFrame !== event.sender.mainFrame) {
     throw new Error('Window visibility access denied');
   }
   return !target.isDestroyed() && target.isVisible() && !target.isMinimized();
@@ -1806,7 +1844,8 @@ function initializeDesktopUpdates() {
       lastCheckedAt: new Date().toISOString(),
     }));
     desktopAutoUpdater.on('download-progress', (progress) => {
-      if (desktopUpdateDownloadCancellation?.cancelled) return;
+      if (!desktopUpdateDownloadCancellation || desktopUpdateDownloadCancellation.cancelled ||
+          desktopUpdateState.status !== 'downloading') return;
       desktopUpdateDownloadActivityAt = Date.now();
       const rawPercent = Number(progress?.percent);
       const percent = Math.max(0, Math.min(100, Number.isFinite(rawPercent) ? rawPercent : 0));
@@ -1828,6 +1867,7 @@ function initializeDesktopUpdates() {
       });
     });
     desktopAutoUpdater.on('update-downloaded', (info) => {
+      if (!desktopUpdateDownloadPromise || desktopUpdateState.availableVersion !== info.version) return;
       clearDesktopUpdateDownloadWatchdog();
       publishDesktopUpdateState({
         status: 'ready',
@@ -1840,18 +1880,12 @@ function initializeDesktopUpdates() {
       });
       notifyDesktopUpdate(info.version, true);
     });
-    desktopAutoUpdater.on('update-cancelled', (info) => publishDesktopUpdateState({
-      status: 'available',
-      ...desktopUpdateInfoPatch(info),
-      percent: 0,
-      transferred: 0,
-      bytesPerSecond: 0,
-      downloadReady: false,
-      message: `Download cancelled. EterX ${info.version} is still available.`,
-    }));
     desktopAutoUpdater.on('error', (error) => {
-      if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise || (desktopUpdateInstallPromise && !isQuitting)) {
-        // The owning operation publishes one actionable error and arms retries.
+      const nativeHandoff = process.platform === 'darwin' && desktopUpdatePendingAttempt && !desktopUpdatePendingAttempt.macBundle;
+      if (desktopUpdateCheckPromise || desktopUpdateDownloadPromise || (desktopUpdateInstallPromise && !isQuitting) ||
+          (isQuitting && !nativeHandoff)) {
+        // The owning operation publishes errors. A late updater event cannot
+        // cancel shutdown after an external helper accepted the handoff.
         logToFile(`[update] ${error?.message || error}`);
         return;
       }
@@ -1885,9 +1919,8 @@ function initializeDesktopUpdates() {
     });
 
     desktopAutoUpdater.nativeUpdater?.on?.('before-quit-for-update', () => {
-      isQuitting = true;
+      if (!isQuitting || !desktopUpdatePendingAttempt || desktopUpdatePendingAttempt.macBundle) return;
       destroyDesktopWindowsForUpdate();
-      try { desktopAutoUpdater.closeServerIfExists?.(); } catch { }
     });
 
     publishDesktopUpdateState({
@@ -1937,12 +1970,14 @@ function getLinuxStorageBackend() {
   }
 }
 
-async function secureStorageAvailable() {
-  try {
-    return await safeStorage.isAsyncEncryptionAvailable();
-  } catch {
-    return false;
-  }
+let secureStorageProbe;
+function secureStorageAvailable() {
+  // Coalesce overlapping keychain requests. A later call still observes an
+  // unlock or backend change, including after sleep on Linux.
+  return secureStorageProbe ??= Promise.resolve()
+    .then(() => safeStorage.isAsyncEncryptionAvailable())
+    .catch(() => false)
+    .finally(() => { secureStorageProbe = undefined; });
 }
 
 function replaceFileWithRetrySync(temporary, target) {
@@ -3407,7 +3442,15 @@ function scheduleDesktopMaintenance() {
   timer.unref?.();
 }
 
-async function startPackagedServer() {
+function startPackagedServer() {
+  // Startup, navigation recovery and a settings restart can overlap before
+  // a child handle exists. They must share the same port and owned server.
+  return packagedServerStartPromise ??= launchPackagedServer().finally(() => {
+    packagedServerStartPromise = null;
+  });
+}
+
+async function launchPackagedServer() {
   if (!app.isPackaged || isQuitting) return null;
   if (packagedServerStopPromise) await packagedServerStopPromise;
   if (isQuitting) return null;
@@ -3415,12 +3458,15 @@ async function startPackagedServer() {
 
   const runtimeRoot = preparePackagedRuntime();
   const startPort = Number(process.env.ETERX_PORT || process.env.PORT || 3000);
-  const port = await findAvailablePort(Number.isInteger(startPort) && startPort > 0 ? startPort : 3000);
+  const [port, secureSettings, connectorSecret] = await Promise.all([
+    findAvailablePort(Number.isInteger(startPort) && startPort > 0 ? startPort : 3000),
+    readSecureRuntimeSettings(),
+    connectorStoreSecret(),
+  ]);
   if (isQuitting) return null;
   const persistentEnv = readEnvFile(path.join(getEterxDataRoot(), '.env.local'));
-  const secureSettings = await readSecureRuntimeSettings();
   const dataRoot = getEterxDataRoot();
-  const runtimeModules = getPackagedDependencyModuleRoot() || path.join(runtimeRoot, 'modules');
+  const runtimeModules = packagedDependencyModuleRoot || path.join(runtimeRoot, 'modules');
   const env = removeDesktopRuntimeSettingEnvironment({
     ...createHostEnvironment({ ...process.env, ...persistentEnv }),
     NODE_ENV: 'production',
@@ -3436,8 +3482,6 @@ async function startPackagedServer() {
     ETERX_DESKTOP_PARENT_PID: String(process.pid),
     NODE_PATH: runtimeModules,
   });
-  const connectorSecret = await connectorStoreSecret();
-  if (isQuitting) return null;
   if (desktopCompileCache) env.ETERX_DESKTOP_COMPILE_CACHE = path.join(desktopCompileCache, 'server');
   if (connectorSecret) env.ETERX_CONNECTOR_SECRET = connectorSecret;
   Object.assign(env, secureRuntimeSettingsEnvironment(secureSettings));
@@ -3575,6 +3619,9 @@ async function startPackagedServer() {
 
 function stopPackagedServer(timeoutMs = 5000) {
   if (packagedServerStopPromise) return packagedServerStopPromise;
+  if (packagedServerStartPromise && !packagedServer && !isQuitting) {
+    return packagedServerStartPromise.then(() => stopPackagedServer(timeoutMs), () => undefined);
+  }
   const server = packagedServer;
   if (!server) return Promise.resolve();
   const isChild = packagedServerLaunchMode === 'child';
@@ -3648,22 +3695,28 @@ function sendDesktopDictationEvent(target, payload) {
 }
 
 const speechModelSubscribers = new Set();
-const desktopSpeechDictation = new SpeechDictation({
-  app,
-  spawn,
-  fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
-  log: logToFile,
-  send: sendDesktopDictationEvent,
-  onModelState: state => {
-    for (const target of speechModelSubscribers) {
-      if (target.isDestroyed()) { speechModelSubscribers.delete(target); continue; }
-      // A settings window closing during a download must not interrupt it.
-      if (isTrustedRenderer(target)) {
-        try { target.send('speech-model-state', state); } catch {}
+let desktopSpeechDictation;
+function getSpeechDictation() {
+  if (desktopSpeechDictation) return desktopSpeechDictation;
+  const { SpeechDictation } = require('./speech-dictation');
+  desktopSpeechDictation = new SpeechDictation({
+    app,
+    spawn,
+    fork: (entry, args, options) => utilityProcess.fork(entry, args, options),
+    log: logToFile,
+    send: sendDesktopDictationEvent,
+    onModelState: state => {
+      for (const target of speechModelSubscribers) {
+        if (target.isDestroyed()) { speechModelSubscribers.delete(target); continue; }
+        // A settings window closing during a download must not interrupt it.
+        if (isTrustedRenderer(target)) {
+          try { target.send('speech-model-state', state); } catch {}
+        }
       }
-    }
-  },
-});
+    },
+  });
+  return desktopSpeechDictation;
+}
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -3718,11 +3771,17 @@ function requestTarget(target, timeoutMs = 5000) {
   });
 }
 
-function requestAsset(target, timeoutMs = 1500) {
+function requestAsset(target, timeoutMs = 1500, headersOnly = app.isPackaged) {
   return new Promise((resolve) => {
     const client = target.startsWith('https:') ? https : http;
-    const req = client.get(target, (res) => {
+    // The readiness probe runs in Node, outside Chromium's asset cache.
+    // Avoid downloading the packaged JS and CSS a second time before paint.
+    const req = client.request(target, { method: headersOnly ? 'HEAD' : 'GET' }, (res) => {
       res.resume();
+      if (headersOnly && (res.statusCode === 405 || res.statusCode === 501)) {
+        resolve(requestAsset(target, timeoutMs, false));
+        return;
+      }
       resolve(Boolean(res.statusCode && res.statusCode >= 200 && res.statusCode < 400));
     });
     req.setTimeout(timeoutMs, () => {
@@ -3730,6 +3789,7 @@ function requestAsset(target, timeoutMs = 1500) {
       resolve(false);
     });
     req.on('error', () => resolve(false));
+    req.end();
   });
 }
 
@@ -3754,6 +3814,7 @@ async function waitForHttpTarget(target, isCurrent = () => !isQuitting) {
     ? configuredTimeout
     : 120000;
   const start = Date.now();
+  let retryDelay = app.isPackaged ? 80 : 450;
 
   while (timeoutMs === 0 || Date.now() - start < timeoutMs) {
     if (!isCurrent()) return;
@@ -3761,7 +3822,8 @@ async function waitForHttpTarget(target, isCurrent = () => !isQuitting) {
     if (app.isPackaged && !packagedServer) {
       throw new Error('The bundled EterX runtime stopped before it became ready.');
     }
-    await delay(450);
+    await delay(retryDelay);
+    retryDelay = Math.min(450, retryDelay * 2);
   }
 
   throw new Error(`App did not become ready within ${Math.round(timeoutMs / 1000)}s`);
@@ -3855,6 +3917,7 @@ function sendPetStatus(status) {
     return fallback;
   };
   latestPetStatus = {
+    mode: petWindowMode,
     title: String(status?.title || 'EterX agent').slice(0, 160),
     text: String(status?.text ?? latestPetStatus?.text ?? '').slice(0, 500),
     isThinking: typeof status?.isThinking === 'boolean'
@@ -3911,22 +3974,30 @@ function resizePetWindow(options = {}) {
   });
 }
 
-async function openPetWindow(status) {
-  sendPetStatus(status);
+const petMode = status => typeof status?.liveState === 'string' ? 'live' : 'monitor';
 
+async function openPetWindow(owner, status) {
+  const mode = petMode(status);
   if (petWindow && !petWindow.isDestroyed()) {
+    // A second chat can use its inline controls without taking another
+    // window's microphone controls or its session status.
+    if (petWindowOwner !== owner || (petWindowMode === 'live' && mode !== 'live')) {
+      throw new Error('The desktop overlay is already in use.');
+    }
+    const existing = petWindow;
+    petWindowMode = mode;
+    sendPetStatus(status);
     if (petWindowReadyPromise) await petWindowReadyPromise;
-    if (!petWindow || petWindow.isDestroyed()) {
+    if (petWindow !== existing || existing.isDestroyed()) {
       throw new Error('Live overlay became unavailable while opening.');
     }
-    petWindow.showInactive();
-    petWindow.setAlwaysOnTop(true, 'screen-saver');
-    sendPetStatus(latestPetStatus);
+    if (!existing.isVisible()) existing.showInactive();
     return;
   }
 
-  const anchorBounds = mainWindow && !mainWindow.isDestroyed()
-    ? mainWindow.getBounds()
+  const host = BrowserWindow.fromWebContents(owner);
+  const anchorBounds = host && !host.isDestroyed()
+    ? host.getBounds()
     : screen.getPrimaryDisplay().workArea;
   const workArea = screen.getDisplayMatching(anchorBounds).workArea;
   const windowWidth = 176;
@@ -3967,6 +4038,26 @@ async function openPetWindow(status) {
     }
   });
 
+  const openingWindow = petWindow;
+  let overlayShown = false;
+  petWindowOwner = owner;
+  petWindowMode = mode;
+  latestPetStatus = null;
+  sendPetStatus(status);
+  const closeWithOwner = () => {
+    if (petWindow === openingWindow) closePetWindow();
+  };
+  owner.once('destroyed', closeWithOwner);
+  owner.once('render-process-gone', closeWithOwner);
+  owner.once('did-navigate', closeWithOwner);
+  openingWindow.webContents.once('render-process-gone', () => {
+    if (!openingWindow.isDestroyed()) openingWindow.destroy();
+  });
+  const publishVisibility = () => {
+    if (openingWindow.isDestroyed() || openingWindow.webContents.isDestroyed()) return;
+    openingWindow.webContents.send('desktop-window-visibility-changed', openingWindow.isVisible() && !openingWindow.isMinimized());
+  };
+  for (const name of ['show', 'hide', 'restore', 'minimize']) openingWindow.on(name, publishVisibility);
   petWindow.setAlwaysOnTop(true, 'screen-saver');
   petWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   petWindow.setBackgroundColor('#00000000');
@@ -3980,15 +4071,21 @@ async function openPetWindow(status) {
   }
   const computerTaskModule = require('./computer-task');
   computerTaskModule.registerProtectedWindow(petWindow);
-  petWindow.on('closed', () => {
-    computerTaskModule.unregisterProtectedWindow(petWindow);
+  openingWindow.on('closed', () => {
+    owner.removeListener('destroyed', closeWithOwner);
+    owner.removeListener('render-process-gone', closeWithOwner);
+    owner.removeListener('did-navigate', closeWithOwner);
+    computerTaskModule.unregisterProtectedWindow(openingWindow);
+    if (petWindow !== openingWindow) return;
     petWindow = null;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('pet-window-closed');
-    }
+    petWindowOwner = null;
+    petWindowMode = null;
+    latestPetStatus = null;
+    // A failed initial load already rejects the open request. Sending a
+    // close here would dismiss the in-page fallback at the same time.
+    if (overlayShown && !owner.isDestroyed()) owner.send('pet-window-closed');
   });
 
-  const openingWindow = petWindow;
   const readyPromise = openingWindow.loadURL(`${getAppTarget()}/live-overlay`);
   petWindowReadyPromise = readyPromise;
   try {
@@ -3998,6 +4095,7 @@ async function openPetWindow(status) {
     }
     sendPetStatus(latestPetStatus);
     openingWindow.showInactive();
+    overlayShown = true;
   } catch (error) {
     if (!openingWindow.isDestroyed()) openingWindow.destroy();
     if (petWindow === openingWindow) petWindow = null;
@@ -4008,11 +4106,13 @@ async function openPetWindow(status) {
 }
 
 function closePetWindow() {
-  if (petWindow && !petWindow.isDestroyed()) {
-    petWindow.close();
-  }
+  const closing = petWindow;
   petWindow = null;
   petWindowReadyPromise = null;
+  petWindowOwner = null;
+  petWindowMode = null;
+  latestPetStatus = null;
+  if (closing && !closing.isDestroyed()) closing.close();
 }
 
 async function bootApp(options = {}) {
@@ -4627,26 +4727,24 @@ ipcMain.handle('app-restart', async () => {
       return true;
     }
     const saved = await prepareDesktopClose(false, { requireSave: true });
-    if (isQuitting) return false;
-    if (!saved) {
-      void notifyDesktopResume();
-      return false;
-    }
+    if (isQuitting || !saved) return false;
     // A mounted AppImage executable disappears on exit. Reopen the
     // original launcher and bring explicit restarts to the foreground.
-    const args = process.argv.slice(1).filter(arg => arg !== '--background');
+    const args = process.argv.slice(1).filter(arg => arg !== '--background' && arg !== '--updated');
     const execPath = process.platform === 'linux' && process.env.APPIMAGE;
     app.relaunch(execPath ? { execPath, args } : { args });
     isQuitting = true;
-    await stopPackagedServer();
+    // Start shutdown now. stopDesktopServices joins this same operation
+    // alongside the other services under the restart deadline.
+    void stopPackagedServer(3500);
     quitForDesktopRestart();
     return true;
   } catch (error) {
     logToFile(`[shutdown] Could not restart EterX: ${error?.message || error}`);
-    if (!isQuitting) void notifyDesktopResume();
     return false;
   } finally {
     desktopRestartPending = false;
+    if (!isQuitting && !IS_DESKTOP_DEVELOPMENT) void notifyDesktopResume();
   }
 });
 
@@ -5119,18 +5217,27 @@ ipcMain.handle('desktop-update-install', async () => {
       });
       return desktopUpdateState;
     }
-    const downloadedPath = desktopAutoUpdater.downloadedUpdateHelper?.file || desktopAutoUpdater.installerPath;
-    if (!downloadedPath || !fs.existsSync(downloadedPath)) {
-      publishDesktopUpdateState({
-        status: 'error', downloadReady: false, percent: 0, transferred: 0, bytesPerSecond: 0,
-        message: 'The downloaded update is no longer on this device. Download it again to continue.',
-      });
-      return desktopUpdateState;
-    }
     publishDesktopUpdateState({
       status: 'installing',
       percent: 100,
       bytesPerSecond: 0,
+      message: 'Checking the downloaded update before restarting…',
+    });
+    let downloadedPath;
+    try {
+      downloadedPath = await verifyPendingUpdate(desktopAutoUpdater.downloadedUpdateHelper);
+    } catch (error) {
+      logToFile(`[update] Could not verify the pending package: ${error.message}`);
+      if (['EACCES', 'EPERM', 'EBUSY'].includes(error.code)) throw error;
+      await desktopAutoUpdater.downloadedUpdateHelper.clear();
+      publishDesktopUpdateState({
+        status: 'error', downloadReady: false, percent: 0, transferred: 0, bytesPerSecond: 0,
+        message: 'The downloaded package is missing or could not be verified. Download the update again.',
+      });
+      return desktopUpdateState;
+    }
+    if (isQuitting) return desktopUpdateState;
+    publishDesktopUpdateState({
       message: process.platform === 'darwin'
         ? 'Preparing the updated app for macOS. This can take a few minutes.'
         : process.platform === 'linux'
@@ -5143,7 +5250,7 @@ ipcMain.handle('desktop-update-install', async () => {
         await prepareSignedMacUpdate(desktopAutoUpdater);
       } else {
         try {
-          preparedMacBundle = await prepareUnsignedMacUpdate(downloadedPath, runningBundle);
+          preparedMacBundle = await prepareUnsignedMacUpdate(downloadedPath, runningBundle, targetVersion);
         } catch (error) {
           if (!['EACCES', 'EPERM', 'EROFS'].includes(error.code)) throw error;
           throw new Error('EterX cannot replace this application bundle. Move it to a writable Applications folder, reopen it, and retry the update.');
@@ -5176,7 +5283,7 @@ ipcMain.handle('desktop-update-install', async () => {
       void notifyDesktopResume();
       return desktopUpdateState;
     }
-    writeUpdateInstallAttempt(desktopUpdateInstallStatePath(), {
+    const attempt = {
       schemaVersion: 1,
       id: crypto.randomUUID(),
       status: 'pending',
@@ -5186,49 +5293,44 @@ ipcMain.handle('desktop-update-install', async () => {
       attemptedAt: new Date().toISOString(),
       appImage: preparedAppImage,
       macBundle: preparedMacBundle,
-    });
+    };
+    writeUpdateInstallAttempt(desktopUpdateInstallStatePath(), attempt);
+    desktopUpdatePendingAttempt = attempt;
     isQuitting = true;
+    quitSaving = true;
     publishDesktopUpdateState({
       status: 'installing',
       percent: 100,
       lastInstall: null,
       message: 'Your work is saved. EterX will close and reopen automatically after installation.',
     });
-    // Leave hardware and account services running until the helper accepts
-    // the handoff. The quit handlers release them before the process exits.
-    await Promise.allSettled([
-      stopPackagedServer(5000),
-      gatewayDaemon?.stop ? Promise.race([gatewayDaemon.stop(), delay(2500)]) : Promise.resolve(),
-    ]);
+    // External helpers wait for this process. Keep the server connected until
+    // they are ready so a failed launch can resume without reloading a chat.
     const installLog = path.join(app.getPath('userData'), 'update-install.log');
     if (preparedAppImage) {
       await launchAppImageUpdate(preparedAppImage, {
         appImagePath: process.env.APPIMAGE,
-        args: process.argv.slice(1).filter(arg => arg !== '--background'),
+        args: process.argv.slice(1).filter(arg => arg !== '--background' && arg !== '--updated'),
         installLog,
       });
       preparedAppImage = null;
-      quitForDesktopRestart();
-      return desktopUpdateState;
-    }
-    if (process.platform === 'win32') {
-      await launchWindowsUpdateInstaller(desktopAutoUpdater, { appPath: app.getPath('exe'), installLog });
-      quitForDesktopRestart();
-      return desktopUpdateState;
-    }
-    if (preparedMacBundle) {
+    } else if (process.platform === 'win32') {
+      await launchWindowsUpdateInstaller(desktopAutoUpdater, { appPath: app.getPath('exe'), installLog, attempt });
+    } else if (preparedMacBundle) {
       await launchUnsignedMacUpdate(preparedMacBundle, installLog);
       preparedMacBundle = null;
-      quitForDesktopRestart();
+    } else {
+      await Promise.allSettled([
+        stopPackagedServer(5000),
+        gatewayDaemon?.stop ? Promise.race([gatewayDaemon.stop(), delay(2500)]) : Promise.resolve(),
+      ]);
+      if (isQuitting) quitForDesktopRestart(() => desktopAutoUpdater.nativeUpdater.quitAndInstall());
       return desktopUpdateState;
     }
-
-    quitForDesktopRestart(() => {
-      try { desktopAutoUpdater.closeServerIfExists?.(); } catch { }
-      desktopAutoUpdater.nativeUpdater.quitAndInstall();
-    });
+    quitForDesktopRestart();
     return desktopUpdateState;
   }).catch(async error => {
+    if (isQuitting && !desktopUpdatePendingAttempt) return desktopUpdateState;
     await restoreDesktopRuntimeAfterInstallerFailure(error);
     return desktopUpdateState;
   }).finally(async () => {
@@ -5244,16 +5346,43 @@ ipcMain.handle('desktop-update-install', async () => {
   return desktopUpdateInstallPromise;
 });
 
-ipcMain.handle('pet-window-open', async (_event, status) => {
-  await openPetWindow(status);
+ipcMain.handle('pet-window-open', async (event, status) => {
+  const host = BrowserWindow.fromWebContents(event.sender);
+  if (!host || (host !== mainWindow && !chatWindows.has(host)) ||
+      event.senderFrame !== event.sender.mainFrame || !isTrustedRenderer(event.sender) || isQuitting) {
+    throw new Error('Cannot open the desktop overlay from this window.');
+  }
+  await openPetWindow(event.sender, status);
 });
 
-ipcMain.on('pet-window-status', (_event, status) => {
-  sendPetStatus(status);
+ipcMain.on('pet-window-status', (event, status) => {
+  if (event.sender === petWindowOwner && petWindowMode === petMode(status)) sendPetStatus(status);
 });
 
-ipcMain.on('pet-window-close', () => {
-  closePetWindow();
+ipcMain.on('pet-window-level', (event, state, level) => {
+  if (event.sender !== petWindowOwner || petWindowMode !== 'live' || !latestPetStatus ||
+      latestPetStatus.liveState !== state || (state !== 'listening' && state !== 'speaking') ||
+      !Number.isFinite(level) || !petWindow || petWindow.isDestroyed()) return;
+  // Keep the last value for a reloaded overlay without serializing the full
+  // status and all of its control fields on every audio sample.
+  const key = state === 'listening' ? 'micVolume' : 'modelVolume';
+  const normalized = Math.min(100, Math.max(0, level));
+  if (latestPetStatus[key] === normalized) return;
+  latestPetStatus[key] = normalized;
+  petWindow.webContents.send('pet-level', state, normalized);
+});
+
+ipcMain.on('pet-window-ready', event => {
+  // The page can finish loading before React subscribes to its first status.
+  if (petWindow && !petWindow.isDestroyed() && event.sender === petWindow.webContents && latestPetStatus) {
+    event.sender.send('pet-status', latestPetStatus);
+  }
+});
+
+ipcMain.on('pet-window-close', (event, mode) => {
+  if (mode && mode !== petWindowMode) return;
+  if (event.sender === petWindowOwner) closePetWindow();
+  else if (petWindow && !petWindow.isDestroyed() && event.sender === petWindow.webContents) petWindow.close();
 });
 
 ipcMain.on('pet-window-resize', (_event, options) => {
@@ -5292,9 +5421,10 @@ ipcMain.on('pet-window-ignore-mouse', (_event, ignore, options) => {
   }
 });
 
-ipcMain.on('pet-reply', (_event, message) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('pet-reply', String(message || ''));
+ipcMain.on('pet-reply', (event, message) => {
+  if (petWindow && !petWindow.isDestroyed() && event.sender === petWindow.webContents &&
+      petWindowOwner && !petWindowOwner.isDestroyed()) {
+    petWindowOwner.send('pet-reply', String(message || ''));
   }
 });
 
@@ -5305,13 +5435,13 @@ ipcMain.handle('speech-model-catalog', event => {
     speechModelSubscribers.add(event.sender);
     event.sender.once('destroyed', () => speechModelSubscribers.delete(event.sender));
   }
-  return desktopSpeechDictation.models.catalog();
+  return getSpeechDictation().models.catalog();
 });
 
 ipcMain.handle('speech-model-download', async (event, modelId) => {
   if (!isTrustedRenderer(event.sender)) return { success: false, error: 'Untrusted renderer origin.' };
   try {
-    await desktopSpeechDictation.models.ensure(modelId, { background: true });
+    await getSpeechDictation().models.ensure(modelId, { background: true });
     return { success: true };
   } catch (error) {
     return { success: false, error: String(error?.message || error) };
@@ -5320,10 +5450,10 @@ ipcMain.handle('speech-model-download', async (event, modelId) => {
 
 ipcMain.handle('speech-model-cancel', (event, modelId) => {
   if (!isTrustedRenderer(event.sender)) return { success: false, error: 'Untrusted renderer origin.' };
-  if (desktopSpeechDictation.pendingStart?.modelId === modelId) {
+  if (desktopSpeechDictation?.pendingStart?.modelId === modelId) {
     return { success: false, error: 'This model is preparing for dictation. Stop the microphone before cancelling.' };
   }
-  try { return { success: desktopSpeechDictation.models.cancel(modelId) }; }
+  try { return { success: desktopSpeechDictation?.models.cancel(modelId) ?? false }; }
   catch (error) { return { success: false, error: String(error?.message || error) }; }
 });
 
@@ -5350,11 +5480,13 @@ ipcMain.handle('speech-dictation-start', async (event, requestedLanguage, sessio
     };
   }
   try {
+    const dictation = getSpeechDictation();
     if (!speechOwners.has(event.sender)) {
       speechOwners.add(event.sender);
-      event.sender.once('destroyed', () => void desktopSpeechDictation.stop(event.sender, false, null, true));
+      const owner = event.sender;
+      owner.once('destroyed', () => void dictation.stop(owner, false, null, true));
     }
-    const result = await desktopSpeechDictation.start(event.sender, requestedLanguage, sessionId, modelId);
+    const result = await dictation.start(event.sender, requestedLanguage, sessionId, modelId);
     return { ...result, microphone };
   } catch (error) {
     logToFile(`[speech] ${String(error?.stack || error?.message || error)}`);
@@ -5364,17 +5496,17 @@ ipcMain.handle('speech-dictation-start', async (event, requestedLanguage, sessio
 
 ipcMain.handle('speech-dictation-stop', async (event, sessionId, discard) => {
   if (!isTrustedRenderer(event.sender)) return false;
-  return desktopSpeechDictation.stop(event.sender, true, sessionId, discard === true);
+  return desktopSpeechDictation?.stop(event.sender, true, sessionId, discard === true) ?? false;
 });
 
 ipcMain.on('speech-dictation-audio', (event, samples, sessionId, revision) => {
   if (!isTrustedRenderer(event.sender)) return;
-  desktopSpeechDictation.push(event.sender, samples, sessionId, revision);
+  desktopSpeechDictation?.push(event.sender, samples, sessionId, revision);
 });
 
 ipcMain.on('speech-dictation-reset', (event, sessionId, revision) => {
   if (!isTrustedRenderer(event.sender)) return;
-  desktopSpeechDictation.reset(event.sender, sessionId, revision);
+  desktopSpeechDictation?.reset(event.sender, sessionId, revision);
 });
 
 function isTrustedBluetoothEvent(event) {
@@ -5382,49 +5514,50 @@ function isTrustedBluetoothEvent(event) {
 }
 
 ipcMain.handle('voice-bluetooth-state', async event => {
-  if (!isTrustedBluetoothEvent(event)) return bluetoothManager.getSnapshot();
-  return bluetoothManager.refresh(false);
+  if (!isTrustedBluetoothEvent(event)) return getBluetoothManager().getSnapshot();
+  return getBluetoothManager().refresh(false);
 });
 
 ipcMain.handle('voice-bluetooth-subscribe', async event => {
-  if (!isTrustedBluetoothEvent(event)) return bluetoothManager.getSnapshot();
-  return bluetoothManager.subscribe(event.sender);
+  if (!isTrustedBluetoothEvent(event)) return getBluetoothManager().getSnapshot();
+  return getBluetoothManager().subscribe(event.sender);
 });
 
 ipcMain.handle('voice-bluetooth-unsubscribe', event => {
   if (!isTrustedBluetoothEvent(event)) return false;
-  return bluetoothManager.unsubscribe(event.sender);
+  return bluetoothManager?.unsubscribe(event.sender) ?? false;
 });
 
 ipcMain.handle('voice-bluetooth-power', async (event, enabled) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  return bluetoothManager.setPower(enabled === true);
+  return getBluetoothManager().setPower(enabled === true);
 });
 
 ipcMain.handle('voice-bluetooth-scan-start', async event => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  return bluetoothManager.startScan();
+  return getBluetoothManager().startScan();
 });
 
 ipcMain.handle('voice-bluetooth-scan-stop', async event => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  return bluetoothManager.stopScan();
+  return getBluetoothManager().stopScan();
 });
 
 ipcMain.handle('voice-bluetooth-pair', async (event, id) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  return bluetoothManager.pair(id);
+  return getBluetoothManager().pair(id);
 });
 
 ipcMain.handle('voice-bluetooth-pairing-respond', async (event, payload) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  return bluetoothManager.respondPairing(payload);
+  return getBluetoothManager().respondPairing(payload);
 });
 
 ipcMain.handle('voice-bluetooth-devices', async (event, scan) => {
   if (!isTrustedBluetoothEvent(event)) return { devices: [] };
   try {
-    return { devices: await listBluetoothDevices(scan === true) };
+    const snapshot = await getBluetoothManager().refresh(scan === true);
+    return { devices: snapshot.devices };
   } catch {
     return { devices: [], error: 'Bluetooth devices could not be listed.' };
   }
@@ -5432,30 +5565,30 @@ ipcMain.handle('voice-bluetooth-devices', async (event, scan) => {
 
 ipcMain.handle('voice-bluetooth-connect', async (event, id) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  try { return await bluetoothManager.connect(id); }
+  try { return await getBluetoothManager().connect(id); }
   catch { return { ok: false, error: 'Could not connect the device.' }; }
 });
 
 ipcMain.handle('voice-bluetooth-disconnect', async (event, id) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  try { return await bluetoothManager.disconnect(id); }
+  try { return await getBluetoothManager().disconnect(id); }
   catch { return { ok: false, error: 'Could not disconnect the device.' }; }
 });
 
 ipcMain.handle('voice-bluetooth-unpair', async (event, id) => {
   if (!isTrustedBluetoothEvent(event)) return { ok: false };
-  try { return await bluetoothManager.unpair(id); }
+  try { return await getBluetoothManager().unpair(id); }
   catch { return { ok: false, error: 'Could not remove the device.' }; }
 });
 
 ipcMain.handle('voice-audio-service-restart', async event => {
   if (!isTrustedBluetoothEvent(event)) return false;
-  return restartAudioService({ app });
+  return require('./audio-service').restartAudioService({ app });
 });
 
 ipcMain.handle('voice-bluetooth-settings', async event => {
   if (!isTrustedBluetoothEvent(event)) return false;
-  try { return await openBluetoothSettings(shell); }
+  try { return await require('./bluetooth-common').openBluetoothSettings(shell); }
   catch { return false; }
 });
 
@@ -5570,41 +5703,14 @@ ipcMain.handle('live-media-permissions', async (event) => {
 
 ipcMain.handle('microphone-settings-open', async (event, panel) => {
   if (!isTrustedRenderer(event.sender) || !isTrustedAppUrl(event.senderFrame?.url)) return false;
-  try { return await openMicrophoneSettings(shell, panel); }
+  try { return await require('./audio-settings').openMicrophoneSettings(shell, panel); }
   catch { return false; }
 });
 
-app.on('ready', async () => {
-  if (!hasSingleInstanceLock) return;
-  if (process.platform === 'darwin' && app.isPackaged) {
-    try { launchInBackground ||= app.getLoginItemSettings().wasOpenedAtLogin === true; } catch { }
-  }
-
-  const { session } = require('electron');
-  configureApplicationMenu();
-
-  await migrateLegacyUserData();
-  if (isQuitting) return;
-  if (app.isPackaged) {
-    try {
-      const dataRoot = getEterxDataRoot();
-      const hasProfile = [
-        dataRoot, path.join(LEGACY_USER_DATA_PATH, 'data'),
-        path.join(ACTIVE_USER_DATA_PATH, 'runtime'), path.join(LEGACY_USER_DATA_PATH, 'source'),
-      ].some(location => fs.existsSync(location));
-      let previousVersion;
-      try {
-        const attempt = readUpdateInstallAttempt(desktopUpdateInstallStatePath());
-        if (attempt?.targetVersion === app.getVersion() && attempt.installLocation === desktopUpdateInstallLocation()) {
-          previousVersion = attempt.fromVersion;
-        }
-      } catch { /* Some manual updates have no native installer receipt. */ }
-      rememberDesktopProfile(dataRoot, app.getVersion(), hasProfile, previousVersion);
-    } catch { /* Local release tracking must not delay startup. */ }
-  }
-
+async function startDesktopSubscription() {
   try {
     codexBridgeEnvironment = app.isPackaged ? await createCodexBridgeEnvironment() : devCodexBridgeEnvironment;
+    if (isQuitting) return;
     chatGptSubscription = createChatGptSubscription({
       machineRequest: machines.agentRequest,
       canRefreshCatalog: canRefreshModelCatalogs,
@@ -5638,7 +5744,9 @@ app.on('ready', async () => {
   } catch {
     logToFile('[subscription] Could not start the local ChatGPT connection.');
   }
+}
 
+async function startDesktopComputerControls() {
   const computerTaskModule = require('./computer-task');
   computerBar = require('./computer-bar').createComputerBar({
     getAppTarget,
@@ -5663,9 +5771,52 @@ app.on('ready', async () => {
       onRestack: () => computerBar?.raiseIfVisible?.(),
       onAgentActivity: activity => computerBar?.setAgentActivity(activity),
     });
+    if (isQuitting) computerUseOverlay?.dispose();
   } catch (error) {
     logToFile(`[computer-use] Desktop overlay could not start: ${error.message || error}`);
   }
+}
+
+app.on('ready', async () => {
+  if (!hasSingleInstanceLock) return;
+  if (process.platform === 'darwin' && app.isPackaged) {
+    try { launchInBackground ||= app.getLoginItemSettings().wasOpenedAtLogin === true; } catch { }
+  }
+
+  const { session } = require('electron');
+  configureApplicationMenu();
+
+  await migrateLegacyUserData();
+  if (isQuitting) return;
+  if (app.isPackaged) {
+    try {
+      const dataRoot = getEterxDataRoot();
+      const hasProfile = [
+        dataRoot, path.join(LEGACY_USER_DATA_PATH, 'data'),
+        path.join(ACTIVE_USER_DATA_PATH, 'runtime'), path.join(LEGACY_USER_DATA_PATH, 'source'),
+      ].some(location => fs.existsSync(location));
+      let previousVersion;
+      try {
+        const attempt = readUpdateInstallAttempt(desktopUpdateInstallStatePath());
+        if (attempt?.targetVersion === app.getVersion() && attempt.installLocation === desktopUpdateInstallLocation()) {
+          previousVersion = attempt.fromVersion;
+          if (process.platform === 'linux' && attempt.status === 'pending' && attempt.appImage?.targetPath === attempt.installLocation) {
+            await markAppImageStarting(attempt.appImage);
+          }
+        }
+      } catch { /* Some manual updates have no native installer receipt. */ }
+      rememberDesktopProfile(dataRoot, app.getVersion(), hasProfile, previousVersion);
+    } catch { /* Local release tracking must not delay startup. */ }
+  }
+
+  // The bridge and control endpoint must exist before the runtime can
+  // accept work. Neither depends on the other's startup or gateway settings.
+  const [gatewaySettings] = await Promise.all([
+    readGatewaySettings(),
+    startDesktopSubscription(),
+    startDesktopComputerControls(),
+  ]);
+  if (isQuitting) return;
 
   try {
     await startPackagedServer();
@@ -5683,7 +5834,6 @@ app.on('ready', async () => {
 
   // Connector discovery must not block the first native paint. The daemon
   // still starts immediately and remains independent of the renderer.
-  const gatewaySettings = await readGatewaySettings();
   if (isQuitting) return;
   const gatewayInitialization = initializeGatewayDaemon(gatewaySettings).catch((error) => {
     console.error('[EterX] Could not initialize gateway daemon:', error);
@@ -5731,8 +5881,8 @@ function stopDesktopServices() {
     () => machines.close(),
     () => computerBar?.dispose(),
     () => computerUseOverlay?.dispose(),
-    () => desktopSpeechDictation.shutdown(),
-    () => bluetoothManager.shutdown(),
+    () => desktopSpeechDictation?.shutdown(),
+    () => bluetoothManager?.shutdown(),
     () => gatewayDaemon?.stop(),
     () => stopPackagedServer(3500),
     () => chatGptSubscription?.stop(),
@@ -5778,7 +5928,7 @@ async function finishDesktopQuit() {
 }
 
 app.on('before-quit', (event) => {
-  if (quitSaving) {
+  if (quitSaving || (desktopRestartPending && isQuitting)) {
     event.preventDefault();
     return;
   }
@@ -5801,6 +5951,7 @@ app.on('before-quit', (event) => {
 
 app.on('will-quit', () => {
   if (app.isPackaged) void disposeCodexBridgeEnvironment(codexBridgeEnvironment);
+  try { desktopAutoUpdater?.closeServerIfExists?.(); } catch { }
   if (desktopUpdateInstallWatchdog) clearTimeout(desktopUpdateInstallWatchdog);
   desktopUpdateInstallWatchdog = null;
 });

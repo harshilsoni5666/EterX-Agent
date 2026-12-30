@@ -282,7 +282,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   } : {}),
   openPetWindow: (status) => ipcRenderer.invoke('pet-window-open', status),
   updatePetWindow: (status) => ipcRenderer.send('pet-window-status', status),
-  closePetWindow: () => ipcRenderer.send('pet-window-close'),
+  updatePetLevel: (state, level) => ipcRenderer.send('pet-window-level', state, level),
+  closePetWindow: (mode) => ipcRenderer.send('pet-window-close', mode),
   resizePetWindow: (options) => ipcRenderer.send('pet-window-resize', options),
   movePetWindow: (pos) => ipcRenderer.send('pet-window-move', pos),
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.send('pet-window-ignore-mouse', ignore, options),
@@ -295,7 +296,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onPetStatus: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('pet-status', listener);
+    ipcRenderer.send('pet-window-ready');
     return () => ipcRenderer.removeListener('pet-status', listener);
+  },
+  onPetLevel: (callback) => {
+    const listener = (_event, state, level) => callback(state, level);
+    ipcRenderer.on('pet-level', listener);
+    return () => ipcRenderer.removeListener('pet-level', listener);
   },
   onPetWindowClosed: (callback) => {
     const listener = () => callback();

@@ -8,14 +8,19 @@ const {
   openBluetoothSettings,
   platformLabel,
 } = require('./bluetooth-common');
-const { WindowsBluetoothBackend } = require('./bluetooth-windows');
-const { MacBluetoothBackend } = require('./bluetooth-macos');
-const { LinuxBluetoothBackend } = require('./bluetooth-linux');
-
 function createPlatformBackend(platform = process.platform) {
-  if (platform === 'win32') return new WindowsBluetoothBackend();
-  if (platform === 'darwin') return new MacBluetoothBackend();
-  if (platform === 'linux') return new LinuxBluetoothBackend();
+  if (platform === 'win32') {
+    const { WindowsBluetoothBackend } = require('./bluetooth-windows');
+    return new WindowsBluetoothBackend();
+  }
+  if (platform === 'darwin') {
+    const { MacBluetoothBackend } = require('./bluetooth-macos');
+    return new MacBluetoothBackend();
+  }
+  if (platform === 'linux') {
+    const { LinuxBluetoothBackend } = require('./bluetooth-linux');
+    return new LinuxBluetoothBackend();
+  }
   return null;
 }
 
