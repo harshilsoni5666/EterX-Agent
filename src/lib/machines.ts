@@ -201,14 +201,20 @@ export function useMachines() {
   return useSyncExternalStore(subscribe, () => state, () => empty);
 }
 
-// Cross-component opener so Work Panel and chat feed chips open the active MachinePicker modal directly.
+// Cross-component opener so Work Panel and chat feed chips open one active MachineDialogHost.
 const openListeners = new Set<(view: MachineDialogRequest) => void>();
 export function openMachineDialog(view: MachineDialogRequest) {
-  openListeners.forEach(listener => listener(view));
+  const target = openListeners.values().next().value;
+  target?.(view);
 }
 export function subscribeMachineDialog(listener: (view: MachineDialogRequest) => void) {
   openListeners.add(listener);
   return () => { openListeners.delete(listener); };
+}
+
+export async function setMachinePinned(id: string, pinned: boolean) {
+  await machineCommand('pin', { id, pinned });
+  await refreshMachines();
 }
 
 export function sortMachines(machines: Machine[]) {

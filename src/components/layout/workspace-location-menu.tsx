@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, Check, GitFork, Info, LaptopMinimal, Loader2, Terminal, Clock3 } from 'lucide-react';
 import type { ManagedWorkspace, RunLocation, WorkspaceAction } from '../../lib/managed-workspaces';
 
@@ -10,11 +10,17 @@ const options = [
   { id: 'sandbox' as const, label: 'Scratch workspace', icon: Terminal },
 ];
 
-export function WorkspaceLocationMenu({ location, workspace, retentionDays, busy, error, locked, choose, update }: {
+export function WorkspaceLocationMenu({ location, workspace, retentionDays, busy, error, locked, choose, update, heading = 'Start in', onDetailsChange }: {
   location: RunLocation; workspace: ManagedWorkspace | null; retentionDays: number; busy: boolean; error: string; locked: boolean;
   choose: (location: RunLocation) => Promise<boolean>; update: (change: WorkspaceAction) => Promise<boolean>;
+  heading?: string;
+  onDetailsChange?: (open: boolean) => void;
 }) {
   const [details, setDetails] = useState<RunLocation | null>(null);
+  useEffect(() => {
+    onDetailsChange?.(details !== null);
+  }, [details, onDetailsChange]);
+  useEffect(() => () => { onDetailsChange?.(false); }, [onDetailsChange]);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [renameDraft, setRenameDraft] = useState<{ id: string; branch: string; value: string } | null>(null);
   const renameInputId = useId();
@@ -108,7 +114,7 @@ export function WorkspaceLocationMenu({ location, workspace, retentionDays, busy
       </div>}
       {details === 'sandbox' && <p className="eterx-workspace-footnote">Change the default in Settings → General → Scratch workspace retention. Changes apply to new workspaces.</p>}
     </section> : <>
-      <div className="eterx-status-menu-label">Start in</div>
+      <div className="eterx-status-menu-label">{heading}</div>
       {options.map(option => {
         const currentWorktree = option.id === 'worktree' && workspace?.kind === 'worktree';
         const label = currentWorktree ? workspace.branch || 'Current worktree' : option.label;

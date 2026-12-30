@@ -86,7 +86,8 @@ import { isAppVisible, subscribeVisibleInterval } from '../../lib/app-visibility
 import { reportTelemetryInteraction } from '../../lib/telemetry/interaction-client';
 import { useManagedWorkspace } from '../../lib/use-managed-workspace';
 import { WorkspaceLocationMenu } from './workspace-location-menu';
-import { MachineChatStrip, MachinePicker } from './machine-picker';
+import { MachineChatStrip, MachineDialogHost, RunOnMenuSection } from './machine-picker';
+import { isMachineTaskLive, openMachineDialog, useMachines } from '../../lib/machines';
 import { ProjectFolderPicker, projectFolderName, useProjectFolderBrowse } from './project-folder-picker';
 import { GitBranchControl } from './git-branch-control';
 import { CancelChatInstructionsMenu, ChatInstructionPicker } from './chat-instructions';
@@ -1310,7 +1311,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
     dispatch();
   }, [isAgentBuilder, managedWorkspace.busy, managedWorkspace.choose, prepareManagedWorkspace, runLocation]);
   const startLiveWithWorkspace = useCallback(() => withPreparedWorkspace(onLiveStart), [onLiveStart, withPreparedWorkspace]);
-  const runLocationLabel = runLocation === 'worktree' ? 'Worktree' : runLocation === 'sandbox' ? 'Scratch workspace' : 'Work locally';
+  const [runDetailsOpen, setRunDetailsOpen] = useState(false);
+  const { desktop: machinesDesktop, localName: localMachineName, tasks: machineTasks } = useMachines();
+  const machineLiveTasks = useMemo(() => machineTasks.filter(isMachineTaskLive), [machineTasks]);
+  const machineWaitingCount = useMemo(() => machineLiveTasks.filter(item => item.needsInput).length, [machineLiveTasks]);
+  const machineTaskBadge = machineWaitingCount || machineLiveTasks.length;
+  const runLocationLabel = runLocation === 'worktree' ? 'Worktree' : runLocation === 'sandbox' ? 'Scratch workspace'
+    : machinesDesktop ? (localMachineName || 'This machine') : 'Work locally';
+  useEffect(() => {
+    if (openStatusMenu !== 'run') setRunDetailsOpen(false);
+  }, [openStatusMenu]);
   useEffect(() => {
     if (managedWorkspace.error) setOpenStatusMenu('run');
   }, [managedWorkspace.error]);
@@ -2474,13 +2484,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   // New chats can already have a reserved/persisted ID while still showing
   // the centered empty composer. Anchor direction follows layout, not ID.
   const isNewChatHome = isEmptyHome;
+  const readComposerDraft = useCallback(() => latestInputValueRef.current, []);
+  const insertMachineResult = useCallback((text: string) => {
+    replaceComposerDraft([latestInputValueRef.current.trimEnd(), text].filter(Boolean).join('\n\n'));
+  }, [replaceComposerDraft]);
   const showWorkspaceRail = !isAgentBuilder && (isNewChatHome || runLocation !== 'local' || openStatusMenu === 'project');
-  const machinePicker = workspaceVisible && showAgentSelector && !isLiveActive && onOpenSettingsTab && (
-    <MachinePicker key={projectPickerOwner} parent={activeChatId || ''} compact={!showWorkspaceRail}
-      readDraft={() => latestInputValueRef.current}
-      onInsert={text => replaceComposerDraft([latestInputValueRef.current.trimEnd(), text].filter(Boolean).join('\n\n'))}
-      onManage={() => onOpenSettingsTab('machines')} />
-  );
   const resolvedComposerPlaceholder = dictation.phase === 'listening' ? 'Listening…'
     : finishingDictation ? 'Transcribing…'
       : composerPlaceholder || (isLiveActive ? "Type..." : isThinking ? "Send a message while EterX works" : planModeActive && !chatMode ? "What would you like to plan?" : isNewChatHome ? "What should EterX work on?" : "Message EterX");
@@ -4191,7 +4199,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                   <PremiumPlus className="eterx-composer-control-icon w-[17px] h-[17px]" strokeWidth={1.8} />
                 </button>
               </Tooltip>
-              {!showWorkspaceRail && machinePicker}
               <div className="relative eterx-pin-control hidden">
                 <Tooltip text="Pin folder or files" side="top" disabled={showPinMenu}>
                   <button
@@ -4678,7 +4685,6 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             aria-label="Workspace status"
           >
             <div className="eterx-new-chat-status-scroll" aria-hidden={false}>
-              {machinePicker}
               <div className="eterx-new-chat-status-anchor">
                 <button
                   type="button"
@@ -4723,6 +4729,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                     <Terminal className="eterx-new-chat-status-icon" strokeWidth={1.9} />
                   )}
                   <span>{managedWorkspace.busy ? 'Preparing workspace…' : runLocationLabel}</span>
+                  {machinesDesktop && machineTaskBadge > 0 && (
+                    <b className="eterx-run-rail-badge" data-waiting={machineWaitingCount > 0}>{machineTaskBadge}</b>
+                  )}
                   <ChevronDown className="eterx-new-chat-status-chevron" strokeWidth={2.1} />
                 </button>
                 <AnimatePresence>{openStatusMenu === 'run' && (
@@ -4731,13 +4740,35 @@ export const ChatInput: React.FC<ChatInputProps> = ({
                       className="eterx-composer-popout eterx-status-popout eterx-status-popout-run eterx-frosted-overlay"
                       preferredSide={isNewChatHome ? 'bottom' : 'top'}
                       role="dialog"
-                      aria-label="Run location menu"
+                      aria-label="Run on and workspace menu"
                       onClick={(event) => event.stopPropagation()}
                     >
                       <div data-menu-scroll-region className="overflow-y-auto overscroll-contain eterx-composer-scroll-fade">
+                        {!runDetailsOpen && machinesDesktop && onOpenSettingsTab && (
+                          <>
+                            <RunOnMenuSection
+                              onSelectLocal={() => setOpenStatusMenu(null)}
+                              onSelectMachine={id => {
+                                setOpenStatusMenu(null);
+                                openMachineDialog({ page: 'new', id, initial: readComposerDraft() });
+                              }}
+                              onOpenHistory={() => {
+                                setOpenStatusMenu(null);
+                                openMachineDialog({ page: 'history' });
+                              }}
+                              onManage={() => {
+                                setOpenStatusMenu(null);
+                                onOpenSettingsTab('machines');
+                              }}
+                            />
+                            <div className="eterx-run-menu-separator" role="separator" />
+                          </>
+                        )}
                         <WorkspaceLocationMenu location={runLocation} workspace={managedWorkspace.workspace}
                           retentionDays={managedWorkspace.retentionDays} busy={managedWorkspace.busy} error={managedWorkspace.error}
-                          locked={executionContextLocked || isThinking} choose={managedWorkspace.choose} update={managedWorkspace.update} />
+                          locked={executionContextLocked || isThinking} choose={managedWorkspace.choose} update={managedWorkspace.update}
+                          heading={machinesDesktop && onOpenSettingsTab ? 'Workspace' : 'Start in'}
+                          onDetailsChange={setRunDetailsOpen} />
                       </div>
                     </AdaptiveMenu>
                 )}</AnimatePresence>
@@ -4768,6 +4799,13 @@ export const ChatInput: React.FC<ChatInputProps> = ({
         )}
       </div>
 
+      {workspaceVisible && onOpenSettingsTab && (
+        <MachineDialogHost
+          parent={activeChatId || ''}
+          readDraft={readComposerDraft}
+          onInsert={insertMachineResult}
+        />
+      )}
       {workspaceVisible && <AttachmentTextPreviewHost composerRef={composerDockRef} />}
       {workspaceVisible && <AttachmentDocumentPreviewHost composerRef={composerDockRef} />}
       {/* Lightbox Preview Modal */}

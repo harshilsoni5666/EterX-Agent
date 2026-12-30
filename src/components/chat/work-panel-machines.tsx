@@ -3,14 +3,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import {
-  Check, ChevronDown, CircleAlert, LaptopMinimal, Loader2, Monitor, Plus, RefreshCw,
-  Settings2, ShieldCheck, Square,
+  Check, ChevronDown, CircleAlert, LaptopMinimal, ListChecks, Loader2, Monitor, Plus, RefreshCw,
+  Settings2, ShieldCheck, Square, Star,
 } from 'lucide-react';
 import { subscribeVisibleInterval, useAppVisibility } from '../../lib/app-visibility';
 import {
-  formatElapsedCompact, formatMachineBytes, isMachineTaskLive, machineCommand, openMachineDialog,
-  routeKindLabel, sortMachines, taskStatus, useMachines, type HostResources, type MachineTask,
+  checkMachines, formatElapsedCompact, formatMachineBytes, isMachineTaskLive, machineCommand,
+  openMachineDialog, routeKindLabel, setMachinePinned, sortMachines, taskStatus, useMachines,
+  type HostResources, type MachineTask,
 } from '../../lib/machines';
+import { isPinnedMachineBoundary, machineRouteMeta } from '../layout/machine-picker';
 import { ActivityDisclosure } from './activity-disclosure';
 import ui from '../layout/machines.module.css';
 
@@ -32,59 +34,87 @@ function formatExactBytes(bytes: number) {
 
 /**
  * Matches T3 Code's top-of-panel machine row (`BranchToolbar panelSection="machine"`,
- * e.g. `[LaptopIcon] zbook`). Shows the current machine and lets users jump straight
- * into running on a paired remote machine or opening Settings -> Machines.
+ * e.g. `[LaptopIcon] zbook`). Shows the current machine and opens a full-width switcher
+ * to run on a paired remote machine, pin favorites, inspect tasks, or open Settings -> Machines.
  */
 export function WorkPanelMachineRow({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const { desktop, localName, machines, tasks } = useMachines();
+  const [open, setOpen] = useState(false);
   const ordered = useMemo(() => sortMachines(machines), [machines]);
   const liveCount = useMemo(() => tasks.filter(isMachineTaskLive).length, [tasks]);
   const waitingCount = useMemo(() => tasks.filter(task => isMachineTaskLive(task) && task.needsInput).length, [tasks]);
 
   if (!desktop) return null;
   const label = localName || 'This machine';
+  const taskBadge = waitingCount || liveCount;
+
   return <div className={ui.wpMachineRowWrap}>
-    <Dropdown.Root modal={false}>
+    <Dropdown.Root modal={false} open={open} onOpenChange={next => {
+      setOpen(next);
+      if (next && machines.length) checkMachines(machines);
+    }}>
       <Dropdown.Trigger asChild>
         <button type="button" className="eterx-work-panel-row"
+          aria-label={`Run on ${label}`}
           title={`${label}${ordered.length ? ` · ${ordered.length} paired machine${ordered.length > 1 ? 's' : ''}` : ''}`}>
-          <LaptopMinimal size={15} aria-hidden="true" />
+          <LaptopMinimal size={16} aria-hidden="true" />
           <span className="eterx-work-panel-label" data-work-panel-fade="">{label}</span>
           {waitingCount > 0
             ? <span className="eterx-work-panel-failed">{waitingCount} input</span>
             : liveCount > 0 && <span className="eterx-work-panel-status">{liveCount} running</span>}
-          {ordered.length > 0 && <ChevronDown size={13} aria-hidden="true" />}
+          <ChevronDown size={14} data-open={open} aria-hidden="true" />
         </button>
       </Dropdown.Trigger>
       <Dropdown.Portal>
-        <Dropdown.Content className={ui.menu} side="bottom" align="start" sideOffset={4} collisionPadding={10}>
-          <Dropdown.Label>Machine</Dropdown.Label>
+        <Dropdown.Content className={`${ui.menu} ${ui.wpMenu}`} side="bottom" align="start" sideOffset={4} collisionPadding={10}>
+          <Dropdown.Label>Run on</Dropdown.Label>
           <Dropdown.Item>
-            <LaptopMinimal size={15} />
+            <LaptopMinimal size={15} aria-hidden="true" />
             <span className={ui.grow}>{label}</span>
-            <Check size={14} />
+            <Check size={14} strokeWidth={2.05} aria-hidden="true" />
           </Dropdown.Item>
           {ordered.length > 0 && <>
             <Dropdown.Separator />
-            {ordered.map(machine => {
-              const info = machine.status === 'online'
-                ? `${routeKindLabel(machine.activeRouteKind)}${machine.latencyMs !== undefined ? ` · ${machine.latencyMs}ms` : ''}`
-                : machine.status === 'revoked' ? 'Revoked' : machine.status === 'offline' ? 'Offline' : 'Idle';
-              return <Dropdown.Item key={machine.id} onSelect={() => openMachineDialog({ page: 'new', id: machine.id })}>
-                <Monitor size={15} />
-                <span className={ui.grow}>{machine.name}</span>
-                {machine.dpop && <ShieldCheck size={12} color="#29b67f" />}
-                <span className={ui.pill} data-status={machine.status}>{info}</span>
-              </Dropdown.Item>;
-            })}
+            {ordered.map((machine, index) => (
+              <div key={machine.id}>
+                {isPinnedMachineBoundary(ordered, index) && <Dropdown.Separator />}
+                <Dropdown.Item className={ui.wpMenuRow}
+                  onSelect={() => openMachineDialog({ page: 'new', id: machine.id })}>
+                  <span className={ui.wpDot} data-status={machine.status} aria-hidden="true" />
+                  <span className={ui.grow} title={machine.name}>{machine.name}</span>
+                  {machine.dpop && <ShieldCheck size={12} className={ui.wpShield} aria-hidden="true" />}
+                  <span className={ui.railMeta} data-status={machine.status}>{machineRouteMeta(machine)}</span>
+                  <button type="button" className={ui.pinToggle} data-pinned={Boolean(machine.pinned)}
+                    aria-label={machine.pinned ? `Unpin ${machine.name}` : `Pin ${machine.name}`}
+                    title={machine.pinned ? 'Unpin machine' : 'Pin machine'}
+                    onPointerDown={event => { event.stopPropagation(); event.preventDefault(); }}
+                    onClick={event => {
+                      event.stopPropagation();
+                      event.preventDefault();
+                      void setMachinePinned(machine.id, !machine.pinned).catch(() => {});
+                    }}>
+                    <Star size={12} fill={machine.pinned ? 'currentColor' : 'none'} aria-hidden="true" />
+                  </button>
+                </Dropdown.Item>
+              </div>
+            ))}
           </>}
-          {onOpenSettings && <>
-            <Dropdown.Separator />
+          {(tasks.length > 0 || onOpenSettings) && <Dropdown.Separator />}
+          {tasks.length > 0 && (
+            <Dropdown.Item onSelect={() => openMachineDialog({ page: 'history' })}>
+              <ListChecks size={15} aria-hidden="true" />
+              <span className={ui.grow}>Machine tasks</span>
+              {taskBadge > 0
+                ? <b className={ui.badge} data-waiting={waitingCount > 0}>{taskBadge}</b>
+                : <small>{tasks.length}</small>}
+            </Dropdown.Item>
+          )}
+          {onOpenSettings && (
             <Dropdown.Item onSelect={onOpenSettings}>
-              {ordered.length ? <Settings2 size={15} /> : <Plus size={15} />}
+              {ordered.length ? <Settings2 size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
               <span>{ordered.length ? 'Manage machines' : 'Add machine'}</span>
             </Dropdown.Item>
-          </>}
+          )}
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>

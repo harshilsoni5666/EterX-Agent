@@ -95,6 +95,80 @@
 
 /* Work Panel integration (T3 Code ThreadDetailsMachineLoad parity) */
 .wpMachineRowWrap { padding: 1px 0 2px; }
+.wpMenu {
+  min-width: var(--radix-dropdown-menu-trigger-width);
+  width: max(var(--radix-dropdown-menu-trigger-width), 260px);
+  max-width: min(340px, calc(100vw - 24px));
+  border-radius: 12px;
+  padding: 5px;
+  font-size: 12.5px;
+}
+.wpMenu [role='menuitem'] {
+  min-height: 32px;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+}
+.wpMenu > div:first-child {
+  padding: 4px 9px 3px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.wpMenuRow { padding-right: 5px !important; }
+.wpMenuRow:hover .pinToggle,
+.wpMenuRow:focus-within .pinToggle,
+.wpMenuRow[data-highlighted] .pinToggle { opacity: 0.72; }
+
+/* Unified new-chat Run on menu section (matching T3 Code RunContextSelector) */
+.railSection { display: flex; flex-direction: column; gap: 1px; }
+.railSubSep { height: 1px; margin: 4px 8px; background: var(--composer-menu-line, rgb(255 255 255 / 10%)); }
+.railRow {
+  display: flex;
+  align-items: center;
+  border-radius: 10px;
+  min-height: 34px;
+  padding-right: 2px;
+  color: var(--composer-menu-ink);
+  transition: background-color 120ms ease;
+}
+.railRow:is(:hover, :focus-within, [data-selected="true"]) { background: var(--composer-menu-active); }
+.railRowMain {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  text-align: left;
+  border-radius: 10px;
+}
+.railRowMain > svg { flex: none; opacity: 0.85; }
+.railRowLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.4; }
+.railMeta {
+  flex: none;
+  font-size: 11px;
+  color: var(--composer-menu-muted, var(--muted, var(--settings-muted)));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.railMeta[data-status='offline'] { color: #d49642; }
+.railMeta[data-status='revoked'] { color: #e36e5d; }
+.pinToggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--composer-menu-muted, var(--muted, var(--settings-muted)));
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+.railRow:hover .pinToggle,
+.railRow:focus-within .pinToggle { opacity: 0.65; }
+.pinToggle[data-pinned='true'] { opacity: 1 !important; color: #e5b34c; }
+.pinToggle:hover, .pinToggle:focus-visible { opacity: 1 !important; background: color-mix(in srgb, currentColor 14%, transparent); }
 .wpLoad {
   display: grid;
   grid-template-columns: auto minmax(28px, 1fr) auto;

@@ -38,7 +38,29 @@
 }
 
 :root .eterx-composer-shell .eterx-status-popout-run {
-  width: 284px !important;
+  width: 304px !important;
+}
+
+.eterx-run-menu-separator {
+  height: 1px;
+  margin: 6px 8px 4px;
+  background: var(--composer-menu-line);
+}
+.eterx-run-rail-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #406fce;
+  color: #fff !important;
+  font-size: 10px;
+  font-weight: 560;
+  line-height: 1;
+}
+.eterx-run-rail-badge[data-waiting='true'] {
+  background: #c67620;
 }
 
 .eterx-workspace-location-menu { color: var(--composer-menu-ink); }

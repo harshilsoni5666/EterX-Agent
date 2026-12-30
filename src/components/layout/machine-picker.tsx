@@ -12,22 +12,33 @@ import {
 import { AskUserPrompt } from '../chat/ask-user-prompt';
 import {
   checkMachines, formatElapsedCompact, isMachineTaskLive, machineCommand, machineError,
-  machineStatus, openMachineDialog, refreshMachines, routeKindLabel, sortMachines,
+  machineStatus, openMachineDialog, refreshMachines, routeKindLabel, setMachinePinned, sortMachines,
   subscribeMachineDialog, taskStatus, useMachines,
   type HostResources, type Machine, type MachineCatalog, type MachineDetail,
   type MachineDialogRequest, type MachineFolders, type MachineTask,
 } from '../../lib/machines';
 import ui from './machines.module.css';
 
-type Props = {
+type DialogHostProps = {
   parent: string;
-  compact: boolean;
   readDraft: () => string;
   onInsert: (text: string) => void;
-  onManage: () => void;
 };
 type View = { page: 'new'; id: string; initial: string } | { page: 'task'; id: string } | { page: 'history' };
 type HistoryFilter = 'all' | 'active' | 'input' | 'chat';
+
+export function isPinnedMachineBoundary(machines: readonly Machine[], index: number) {
+  return index > 0 && Boolean(machines[index - 1]?.pinned) && !machines[index]?.pinned;
+}
+
+export function machineRouteMeta(machine: Machine) {
+  if (machine.status === 'online') {
+    return `${routeKindLabel(machine.activeRouteKind)}${machine.latencyMs !== undefined ? ` · ${machine.latencyMs}ms` : ''}`;
+  }
+  if (machine.status === 'revoked') return 'Revoked';
+  if (machine.status === 'offline') return 'Offline';
+  return 'Idle';
+}
 
 function TaskIcon({ task }: { task: MachineTask }) {
   if (task.needsInput || task.status === 'failed') return <CircleAlert size={15} className={ui.warning} />;
@@ -366,15 +377,95 @@ export function MachineChatStrip({ parent }: { parent: string }) {
   </div>;
 }
 
-// Matches T3's composer host selector. The local composer always stays local.
-// A remote selection opens its own model, folder, input and thread together.
-export function MachinePicker({ parent, compact, readDraft, onInsert, onManage }: Props) {
+/**
+ * Embedded "Run on" section used inside the new chat status rail's unified Run on + Workspace menu.
+ * Mirrors T3 Code's RunContextSelector: local machine checked, paired hosts with pin/status/latency,
+ * recent task history access, and Manage/Add machine.
+ */
+export function RunOnMenuSection({
+  onSelectLocal,
+  onSelectMachine,
+  onOpenHistory,
+  onManage,
+}: {
+  onSelectLocal: () => void;
+  onSelectMachine: (machineId: string) => void;
+  onOpenHistory: () => void;
+  onManage: () => void;
+}) {
+  const { desktop, localName, machines, tasks } = useMachines();
+  const orderedMachines = useMemo(() => sortMachines(machines), [machines]);
+  const running = useMemo(() => tasks.filter(isMachineTaskLive), [tasks]);
+  const waiting = useMemo(() => running.filter(item => item.needsInput).length, [running]);
+
+  useEffect(() => {
+    if (desktop && machines.length) checkMachines(machines);
+  }, [desktop, machines]);
+
+  if (!desktop) return null;
+  const hostLabel = localName || 'This machine';
+  const taskBadge = waiting || running.length;
+
+  return <div className={ui.railSection} role="group" aria-label="Run on">
+    <div className="eterx-status-menu-label">Run on</div>
+    <div className={ui.railRow} data-selected="true">
+      <button type="button" className={ui.railRowMain} onClick={onSelectLocal}>
+        <LaptopMinimal size={14} aria-hidden="true" />
+        <span className={ui.railRowLabel} title={hostLabel}>{hostLabel}</span>
+        <Check size={14} strokeWidth={2.05} aria-hidden="true" />
+      </button>
+    </div>
+    {orderedMachines.map((item, index) => (
+      <div key={item.id}>
+        {isPinnedMachineBoundary(orderedMachines, index) && <div className={ui.railSubSep} />}
+        <div className={ui.railRow}>
+          <button type="button" className={ui.railRowMain} onClick={() => onSelectMachine(item.id)}>
+            <span className={ui.wpDot} data-status={item.status} aria-hidden="true" />
+            <span className={ui.railRowLabel} title={item.name}>{item.name}</span>
+            {item.dpop && <ShieldCheck size={12} className={ui.wpShield} aria-hidden="true" />}
+            <span className={ui.railMeta} data-status={item.status}>{machineRouteMeta(item)}</span>
+          </button>
+          <button type="button" className={ui.pinToggle} data-pinned={Boolean(item.pinned)}
+            aria-label={item.pinned ? `Unpin ${item.name}` : `Pin ${item.name}`}
+            title={item.pinned ? 'Unpin machine' : 'Pin machine'}
+            onClick={event => {
+              event.stopPropagation();
+              void setMachinePinned(item.id, !item.pinned).catch(() => {});
+            }}>
+            <Star size={12} fill={item.pinned ? 'currentColor' : 'none'} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    ))}
+    {tasks.length > 0 && (
+      <div className={ui.railRow}>
+        <button type="button" className={ui.railRowMain} onClick={onOpenHistory}>
+          <ListChecks size={14} aria-hidden="true" />
+          <span className={ui.railRowLabel}>Machine tasks</span>
+          {taskBadge > 0
+            ? <b className={ui.badge} data-waiting={waiting > 0}>{taskBadge}</b>
+            : <span className={ui.railMeta}>{tasks.length}</span>}
+        </button>
+      </div>
+    )}
+    <div className={ui.railRow}>
+      <button type="button" className={ui.railRowMain} onClick={onManage}>
+        {machines.length ? <Settings2 size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
+        <span className={ui.railRowLabel}>{machines.length ? 'Manage machines' : 'Add machine'}</span>
+      </button>
+    </div>
+  </div>;
+}
+
+/**
+ * Headless dialog host for starting/viewing remote machine tasks triggered from the
+ * Work Panel, the new chat Run on menu, or the active-task chat strip.
+ */
+export function MachineDialogHost({ parent, readDraft, onInsert }: DialogHostProps) {
   const { desktop, machines, tasks, error } = useMachines();
   const [view, setView] = useState<View>();
-  const [menu, setMenu] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<HistoryFilter>('all');
-  const trigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => subscribeMachineDialog((req: MachineDialogRequest) => {
     if (req.page === 'new') setView({ page: 'new', id: req.id, initial: req.initial ?? readDraft() });
@@ -382,7 +473,6 @@ export function MachinePicker({ parent, compact, readDraft, onInsert, onManage }
     else setView({ page: 'history' });
   }), [readDraft]);
 
-  const orderedMachines = useMemo(() => sortMachines(machines), [machines]);
   const recent = useMemo(() => [...tasks].sort((a, b) =>
     Number(!!b.needsInput) - Number(!!a.needsInput)
     || Number(b.parent === parent) - Number(a.parent === parent)
@@ -403,10 +493,6 @@ export function MachinePicker({ parent, compact, readDraft, onInsert, onManage }
 
   const task = view?.page === 'task' ? tasks.find(item => item.id === view.id) : undefined;
   const machine = machines.find(item => item.id === (view?.page === 'new' ? view.id : task?.machineId));
-  const running = tasks.filter(isMachineTaskLive);
-  const waiting = running.filter(item => item.needsInput).length;
-  const count = waiting || running.length;
-
   const onSent = (sent: MachineTask) => {
     void refreshMachines();
     setView({ page: 'task', id: sent.id });
@@ -415,97 +501,54 @@ export function MachinePicker({ parent, compact, readDraft, onInsert, onManage }
   const newTask = (id: string, initial = '') => setView({ page: 'new', id, initial });
   const title = view?.page === 'new' && machine ? 'Run on another machine' : task && machine ? 'Machine task' : 'Machine tasks';
 
-  return <>
-    <Dropdown.Root modal={false} open={menu} onOpenChange={open => {
-      setMenu(open);
-      if (open) checkMachines(machines);
-    }}>
-      <Dropdown.Trigger asChild>
-        <button type="button" ref={trigger} title="Run on another machine or view delegated tasks" aria-label="Run on a machine"
-          className={compact ? ui.compact : 'eterx-new-chat-status-item'}>
-          <Monitor size={16} />
-          {!compact && <span>Run on</span>}
-          {!!count && <b className={ui.badge} data-waiting={!!waiting}>{count}</b>}
-          {!compact && <ChevronDown className="eterx-new-chat-status-chevron" />}
-        </button>
-      </Dropdown.Trigger>
-      <Dropdown.Portal>
-        <Dropdown.Content className={ui.menu} side={compact ? 'top' : 'bottom'} align="start" collisionPadding={12}
-          sideOffset={6} onCloseAutoFocus={event => { if (view) event.preventDefault(); }}>
-          <Dropdown.Label>Run on</Dropdown.Label>
-          <Dropdown.Item><LaptopMinimal size={15} /><span className={ui.grow}>This machine</span><Check size={14} /></Dropdown.Item>
-          {orderedMachines.map(item => {
-            const label = item.status === 'online'
-              ? `${routeKindLabel(item.activeRouteKind)}${item.latencyMs !== undefined ? ` · ${item.latencyMs}ms` : ''}`
-              : machineStatus[item.status];
-            return <Dropdown.Item key={item.id} textValue={item.name} onSelect={() => newTask(item.id, readDraft())}>
-              <Monitor size={15} />
-              <span className={ui.grow}>{item.name}</span>
-              {item.pinned && <Star size={11} fill="#e5b34c" color="#e5b34c" />}
-              {item.dpop && <ShieldCheck size={12} color="#29b67f" />}
-              <span className={ui.pill} data-status={item.status}>{label}</span>
-            </Dropdown.Item>;
-          })}
-          <Dropdown.Separator />
-          {!!tasks.length && <Dropdown.Item onSelect={history}><ListChecks size={16} /><span className={ui.grow}>Machine tasks</span><small>{tasks.length}</small></Dropdown.Item>}
-          {recent.slice(0, 3).map(item => <Dropdown.Item key={item.id} onSelect={() => setView({ page: 'task', id: item.id })}>
-            <TaskIcon task={item} /><span className={ui.grow}>{item.title}</span>
-          </Dropdown.Item>)}
-          <Dropdown.Item onSelect={onManage}>{machines.length ? <Settings2 size={16} /> : <Plus size={16} />}
-            {machines.length ? 'Manage machines' : 'Add machine'}</Dropdown.Item>
-        </Dropdown.Content>
-      </Dropdown.Portal>
-    </Dropdown.Root>
-
-    <Dialog.Root open={!!view} onOpenChange={open => { if (!open) setView(undefined); }}>
-      <Dialog.Portal>
-        <Dialog.Overlay className={ui.overlay} />
-        <Dialog.Content className={ui.panel} aria-describedby={undefined}
-          onCloseAutoFocus={e => { e.preventDefault(); trigger.current?.focus(); }} onKeyDown={event => event.stopPropagation()}>
-          <div className={ui.heading}>
-            <Dialog.Title>{title}</Dialog.Title>
-            {view?.page !== 'history' && !!tasks.length && <button type="button" onClick={history}><Clock3 size={14} />History</button>}
-            {view?.page !== 'new' && machine && <button type="button" onClick={() => newTask(machine.id)}><Plus size={14} />New</button>}
-            <Dialog.Close aria-label="Close machine tasks"><X size={17} /></Dialog.Close>
-          </div>
-          <div className={ui.body}>
-            {error && <p role="alert" className={ui.error}>{error}</p>}
-            {view?.page === 'new' && machine ? <NewTask key={machine.id} machine={machine} initial={view.initial} parent={parent} onSent={onSent} />
-              : task && machine ? <RemoteTask key={task.id} task={task} machine={machine}
-                latest={tasks.find(item => item.threadId === task.threadId)?.id === task.id}
-                onInsert={text => { onInsert(text); setView(undefined); }} onSent={onSent} onForget={history} />
-              : <div className={ui.stack}>
-                {tasks.length > 0 && <>
-                  <div className={ui.row}>
-                    <Search size={14} />
-                    <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Filter by task or machine…" aria-label="Filter machine tasks" />
-                  </div>
-                  <div className={ui.filterBar} role="tablist" aria-label="Filter tasks">
-                    {([['all', 'All'], ['active', 'Active'], ['input', 'Needs input'], ['chat', 'This chat']] as const).map(([key, label]) => (
-                      <button key={key} type="button" role="tab" aria-selected={filter === key}
-                        className={ui.filterChip} data-active={filter === key} onClick={() => setFilter(key)}>
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </>}
-                <div className={ui.history}>
-                  {filteredHistory.map(item => <button key={item.id} type="button" onClick={() => setView({ page: 'task', id: item.id })}>
-                    <TaskIcon task={item} />
-                    <span className={ui.grow}>{item.title}<small>
-                      {machines.find(host => host.id === item.machineId)?.name}
-                      {item.routeKind ? ` · ${routeKindLabel(item.routeKind)}` : ''}
-                      {' · '}{taskStatus(item)} · {new Date(item.createdAt).toLocaleString()}
-                      {item.parent && item.parent === parent ? ' · This chat' : ''}
-                    </small></span>
-                    <ChevronRight size={14} />
-                  </button>)}
-                  {!filteredHistory.length && <small>{tasks.length ? 'No matching tasks.' : 'No saved machine tasks.'}</small>}
+  return <Dialog.Root open={!!view} onOpenChange={open => { if (!open) setView(undefined); }}>
+    <Dialog.Portal>
+      <Dialog.Overlay className={ui.overlay} />
+      <Dialog.Content className={ui.panel} aria-describedby={undefined}
+        onKeyDown={event => event.stopPropagation()}>
+        <div className={ui.heading}>
+          <Dialog.Title>{title}</Dialog.Title>
+          {view?.page !== 'history' && !!tasks.length && <button type="button" onClick={history}><Clock3 size={14} />History</button>}
+          {view?.page !== 'new' && machine && <button type="button" onClick={() => newTask(machine.id)}><Plus size={14} />New</button>}
+          <Dialog.Close aria-label="Close machine tasks"><X size={17} /></Dialog.Close>
+        </div>
+        <div className={ui.body}>
+          {error && <p role="alert" className={ui.error}>{error}</p>}
+          {view?.page === 'new' && machine ? <NewTask key={machine.id} machine={machine} initial={view.initial} parent={parent} onSent={onSent} />
+            : task && machine ? <RemoteTask key={task.id} task={task} machine={machine}
+              latest={tasks.find(item => item.threadId === task.threadId)?.id === task.id}
+              onInsert={text => { onInsert(text); setView(undefined); }} onSent={onSent} onForget={history} />
+            : <div className={ui.stack}>
+              {tasks.length > 0 && <>
+                <div className={ui.row}>
+                  <Search size={14} />
+                  <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Filter by task or machine…" aria-label="Filter machine tasks" />
                 </div>
-              </div>}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
-  </>;
+                <div className={ui.filterBar} role="tablist" aria-label="Filter tasks">
+                  {([['all', 'All'], ['active', 'Active'], ['input', 'Needs input'], ['chat', 'This chat']] as const).map(([key, label]) => (
+                    <button key={key} type="button" role="tab" aria-selected={filter === key}
+                      className={ui.filterChip} data-active={filter === key} onClick={() => setFilter(key)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>}
+              <div className={ui.history}>
+                {filteredHistory.map(item => <button key={item.id} type="button" onClick={() => setView({ page: 'task', id: item.id })}>
+                  <TaskIcon task={item} />
+                  <span className={ui.grow}>{item.title}<small>
+                    {machines.find(host => host.id === item.machineId)?.name}
+                    {item.routeKind ? ` · ${routeKindLabel(item.routeKind)}` : ''}
+                    {' · '}{taskStatus(item)} · {new Date(item.createdAt).toLocaleString()}
+                    {item.parent && item.parent === parent ? ' · This chat' : ''}
+                  </small></span>
+                  <ChevronRight size={14} />
+                </button>)}
+                {!filteredHistory.length && <small>{tasks.length ? 'No matching tasks.' : 'No saved machine tasks.'}</small>}
+              </div>
+            </div>}
+        </div>
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>;
 }
