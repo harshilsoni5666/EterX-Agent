@@ -4,6 +4,7 @@ import { requestJson } from '../request-json';
 import { captureMicrophone } from '../microphone';
 import { createPlaybackContext, routeAudioElement } from '../audio-output';
 import { base64ToBytes, bytesToBase64, changedVolumeBands, copyPcm16 } from './stream-bytes';
+import { PlaybackMeter } from './playback-meter';
 import {
   AgentLiveSession,
   type LiveAgentActivity,
@@ -173,7 +174,7 @@ export class ProviderLiveSession implements LiveSession {
   private remotePlaybackSink: GainNode | null = null;
   private nextPlayTime = 0;
   private activeSources: AudioBufferSourceNode[] = [];
-  private modelVolumeLoopId = 0;
+  private readonly playbackMeter = new PlaybackMeter();
   private audioElement: HTMLAudioElement | null = null;
   private state: LiveSessionState = 'idle';
   private micMuted = false;
@@ -2014,21 +2015,19 @@ export class ProviderLiveSession implements LiveSession {
   }
 
   private stopModelVolumeLoop(): void {
-    if (!this.modelVolumeLoopId) return;
-    cancelAnimationFrame(this.modelVolumeLoopId);
-    this.modelVolumeLoopId = 0;
+    if (!this.playbackMeter.running) return;
+    this.playbackMeter.stop();
     this.callbacks.onModelVolume?.(0);
   }
 
   private startModelVolumeLoop(): void {
-    if (this.modelVolumeLoopId || !this.playbackAnalyser || this.state !== 'speaking' ||
+    if (this.playbackMeter.running || !this.playbackAnalyser || this.state !== 'speaking' ||
       this.speakerMuted || !this.callbacks.onModelVolume) return;
     let values = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
     let previousBuckets: number[] | null = null;
-    const tick = () => {
+    this.playbackMeter.start(() => {
       if (!this.playbackAnalyser || this.manualDisconnect || this.state !== 'speaking' || this.speakerMuted) {
-        this.modelVolumeLoopId = 0;
-        this.callbacks.onModelVolume?.(0);
+        this.stopModelVolumeLoop();
         return;
       }
       if (values.length !== this.playbackAnalyser.frequencyBinCount) {
@@ -2040,9 +2039,7 @@ export class ProviderLiveSession implements LiveSession {
         this.callbacks.onModelVolume?.(buckets);
         previousBuckets = buckets;
       }
-      this.modelVolumeLoopId = requestAnimationFrame(tick);
-    };
-    tick();
+    });
   }
 
   private flushPlayback(): void {
@@ -2258,8 +2255,7 @@ export class ProviderLiveSession implements LiveSession {
       this.connectionWaiter = null;
       waiter.reject(new Error(`${this.provider.label} Live connection ended before becoming ready.`));
     }
-    cancelAnimationFrame(this.modelVolumeLoopId);
-    this.modelVolumeLoopId = 0;
+    this.playbackMeter.stop();
     this.audioReady = false;
     this.captureReady = false;
     this.internalTextTurn = false;

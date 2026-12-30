@@ -1,5 +1,6 @@
 import { LIVE_PREVIEW_TOOLS, PREVIEW_GUIDANCE, isPreviewTool } from '../preview/tool-names';
 import { base64ToBytes, bytesToBase64, changedVolumeBands, copyPcm16 } from './stream-bytes';
+import { PlaybackMeter } from './playback-meter';
 /**
  * Agent Live — Gemini native real-time WebSocket adapter
  * 
@@ -275,7 +276,7 @@ export class AgentLiveSession implements LiveSession {
   private activeSources: AudioBufferSourceNode[] = [];
   private playbackAnalyser: AnalyserNode | null = null;
   private playbackGain: GainNode | null = null;
-  private modelVolumeLoopId: number = 0;
+  private readonly playbackMeter = new PlaybackMeter();
   private turnInputTranscript = '';
   private internalTextTurn = false;
   private micMuted = false;
@@ -3224,30 +3225,31 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
    * Monitor AI speech volume for perfect UI frequency syncing.
    */
   private stopModelVolumeLoop(): void {
-    if (!this.modelVolumeLoopId) return;
-    cancelAnimationFrame(this.modelVolumeLoopId);
-    this.modelVolumeLoopId = 0;
+    if (!this.playbackMeter.running) return;
+    this.playbackMeter.stop();
     this.callbacks.onModelVolume?.(0);
   }
 
   private startModelVolumeLoop(): void {
-    if (this.modelVolumeLoopId || !this.playbackAnalyser || this.state !== 'speaking' || this.speakerMuted ||
+    if (this.playbackMeter.running || !this.playbackAnalyser || this.state !== 'speaking' || this.speakerMuted ||
       (!this.callbacks.onModelVolume && !this.callbacks.onOutputPlaybackProgress)) return;
-    let lastUpdateMs = 0;
+    // Only word highlighting needs display frames. The existing analyser
+    // samples once per 60 ms, including on high refresh rate monitors.
+    const syncWords = Boolean(this.callbacks.onOutputPlaybackProgress);
+    let lastUpdateMs = -Infinity;
     let frequencyData = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
     const multipliers = [1.5, 1.3, 1.8, 2.5];
     let lastBuckets: number[] | null = null;
     let lastProgressSource = '';
     let lastProgressChars = -1;
     let lastProgressText: string | null = null;
-    const checkVolume = () => {
+    this.playbackMeter.start(() => {
       if (!this.playbackAnalyser || this.manualDisconnect || this.state !== 'speaking' || this.speakerMuted) {
-        this.modelVolumeLoopId = 0;
-        this.callbacks.onModelVolume?.(0);
+        this.stopModelVolumeLoop();
         return;
       }
-      const now = Date.now();
-      if (this.callbacks.onModelVolume && now - lastUpdateMs > 60) {
+      const now = performance.now();
+      if (this.callbacks.onModelVolume && (!syncWords || now - lastUpdateMs >= 60)) {
         if (frequencyData.length !== this.playbackAnalyser.frequencyBinCount) {
           frequencyData = new Uint8Array(this.playbackAnalyser.frequencyBinCount);
         }
@@ -3279,9 +3281,7 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
           }
         }
       }
-      this.modelVolumeLoopId = requestAnimationFrame(checkVolume);
-    };
-    checkVolume();
+    }, syncWords ? undefined : 60);
   }
 
   /**
@@ -3482,8 +3482,7 @@ Current Day: ${new Date().toLocaleDateString('en-US', { weekday: 'long' })}${wor
       clearTimeout(this.systemEventDrainTimer);
       this.systemEventDrainTimer = null;
     }
-    cancelAnimationFrame(this.modelVolumeLoopId);
-    this.modelVolumeLoopId = 0;
+    this.playbackMeter.stop();
     this.callbacks.onMicVolume?.(0);
     this.callbacks.onModelVolume?.(0);
     // Stop audio capture

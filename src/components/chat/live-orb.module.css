@@ -1,0 +1,77 @@
+.surface {
+  position: relative;
+  flex-shrink: 0;
+  width: 132px;
+  height: 132px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: transparent;
+  overflow: hidden;
+  clip-path: circle(50% at 50% 50%);
+  pointer-events: auto;
+  cursor: grab;
+  backface-visibility: hidden;
+}
+
+.surface:active, .handle:active {
+  cursor: grabbing;
+}
+
+.handle {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  cursor: grab;
+  border-radius: 50%;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+
+.label {
+  max-width: 104px;
+  overflow-wrap: break-word;
+  background-size: 200% 100%;
+  background-clip: text;
+  color: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  line-height: 1.18;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .label {
+    animation: shimmer 3.5s linear infinite;
+  }
+
+  .monitor {
+    animation-iteration-count: 2;
+  }
+}
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+.controls {
+  position: absolute;
+  top: 107px;
+  left: 50%;
+  z-index: 50;
+  display: flex;
+  gap: 1px;
+  align-items: center;
+  padding: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.985);
+  white-space: nowrap;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.inPage {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(24px) saturate(1.8);
+}

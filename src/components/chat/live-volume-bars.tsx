@@ -2,7 +2,7 @@
 
 import { memo } from 'react';
 import { useAppVisibility } from '../../lib/app-visibility';
-import { type LiveVolumeStore, useLiveVolumes } from '../../lib/live/volume-store';
+import { type LiveVolumeStore, useLiveVolume } from '../../lib/live/volume-store';
 import { useWorkspacePaneVisible } from '../ui/workspace-pane-visibility';
 
 const bars = [0, 1, 2, 3];
@@ -17,9 +17,10 @@ export const LiveVolumeBars = memo(function LiveVolumeBars({
   const speaking = state === 'speaking';
   const listening = state === 'listening';
   const connecting = state === 'connecting';
-  const levels = useLiveVolumes(visible && paneVisible && (compact || speaking || listening) ? store : undefined);
-  const input = store ? levels.liveMicVolume : mic;
-  const output = store ? levels.liveModelVolume : model;
+  const channel = compact || listening ? 'mic' : speaking ? 'model' : null;
+  const level = useLiveVolume(visible && paneVisible ? store : undefined, channel);
+  const input = store && typeof level === 'number' ? level : mic;
+  const output = store ? level : model;
 
   if (compact) {
     const height = Math.max(8, Math.min(18, 8 + input / 100 * 10));

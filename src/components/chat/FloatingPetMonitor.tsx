@@ -2,16 +2,24 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X } from 'lucide-react';
 import { Shimmer } from '../ui/shimmer';
 
-const getPetLogText = (log: any) => {
-  const raw = log?.text || log?.command || log?.summary || log?.message || '';
-  return String(raw).replace(/\s+/g, ' ').trim();
+const getPetLogText = (log: any, limit: number) => {
+  const raw = String(log?.text || log?.command || log?.summary || log?.message || '');
+  if (raw.length <= limit) return raw.replace(/\s+/g, ' ').trim();
+  // Collapse whitespace before truncating, even across chunk boundaries.
+  let preview = '';
+  for (let offset = 0; offset < raw.length && preview.length <= limit; offset += 512) {
+    preview = (preview + raw.slice(offset, offset + 512)).replace(/\s+/g, ' ').trimStart();
+  }
+  return preview.trimEnd().slice(0, limit);
 };
 
-export const getLatestPetMonitorText = (logs: any[], isThinking: boolean) => {
+export const getLatestPetMonitorText = (
+  logs: any[], isThinking: boolean, limit = Infinity, include?: (log: any) => boolean,
+) => {
   for (let i = logs.length - 1; i >= 0; i--) {
     const log = logs[i];
-    if (!log || log.type === 'user_action' || log.type === 'task_plan') continue;
-    const text = getPetLogText(log);
+    if (!log || log.type === 'user_action' || log.type === 'task_plan' || (include && !include(log))) continue;
+    const text = getPetLogText(log, limit);
     if (text) return text;
   }
   return isThinking ? 'Thinking' : '';
@@ -38,14 +46,13 @@ export const FloatingPetMonitor = React.memo(({
   open: boolean;
   isThinking: boolean;
   title: string;
-  logs: any[];
   onClose: () => void;
   onReply: (message: string) => void;
 }) => {
   const [position, setPosition] = useState({ x: 28, y: 82 });
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
-  const dragFrameRef = useRef<number | null>(null);
+  const cancelDrag = useRef<(() => void) | null>(null);
 
   const displayTitle = title?.trim() || 'EterX agent';
   const startDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -54,43 +61,50 @@ export const FloatingPetMonitor = React.memo(({
     if (target?.closest('button,input,textarea')) return;
 
     event.preventDefault();
+    cancelDrag.current?.();
+    const pointer = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
     const origin = position;
+    let next = origin;
+    let frame: number | null = null;
 
     const handleMove = (moveEvent: PointerEvent) => {
-      const next = {
+      if (moveEvent.pointerId !== pointer) return;
+      next = {
         x: Math.max(8, Math.min(window.innerWidth - 96, origin.x + moveEvent.clientX - startX)),
         y: Math.max(8, Math.min(window.innerHeight - 64, origin.y + moveEvent.clientY - startY)),
       };
 
-      if (dragFrameRef.current !== null) window.cancelAnimationFrame(dragFrameRef.current);
-      dragFrameRef.current = window.requestAnimationFrame(() => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
         setPosition(next);
-        dragFrameRef.current = null;
+        frame = null;
       });
     };
 
-    const stopDrag = () => {
-      if (dragFrameRef.current !== null) {
-        window.cancelAnimationFrame(dragFrameRef.current);
-        dragFrameRef.current = null;
-      }
+    const release = () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      cancelDrag.current = null;
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', stopDrag);
       window.removeEventListener('pointercancel', stopDrag);
+      window.removeEventListener('blur', release);
+    };
+    const stopDrag = (end: PointerEvent) => {
+      if (end.pointerId !== pointer) return;
+      if (frame !== null && end.type === 'pointerup') setPosition(next);
+      release();
     };
 
+    cancelDrag.current = release;
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', stopDrag);
     window.addEventListener('pointercancel', stopDrag);
+    window.addEventListener('blur', release);
   }, [position]);
 
-  useEffect(() => {
-    return () => {
-      if (dragFrameRef.current !== null) window.cancelAnimationFrame(dragFrameRef.current);
-    };
-  }, []);
+  useEffect(() => () => { cancelDrag.current?.(); }, [open, isThinking]);
 
   const submitReply = useCallback(() => {
     const message = replyText.trim();

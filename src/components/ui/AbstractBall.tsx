@@ -277,7 +277,12 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
 
   const mountRef = useRef<HTMLDivElement>(null);
   const propsRef = useRef(props);
+  const invalidate = useRef<(() => void) | null>(null);
   propsRef.current = props;
+
+  useEffect(() => {
+    invalidate.current?.();
+  }, [liveState, orbTheme.id, cameraZoom]);
 
   useEffect(() => {
     if (!mountRef.current) return;
@@ -288,6 +293,7 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(20, width / height, 1, 1000);
     camera.position.set(0, 5, cameraZoom);
+    camera.lookAt(scene.position);
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -353,6 +359,7 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
     scene.add(mesh);
 
     let animationFrameId: number | null = null;
+    let revealFrame: number | null = null;
     let fallbackClearTimer: number | null = null;
     let clock = 0;
     let disposed = false;
@@ -361,7 +368,7 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
     let surfaceVisible = typeof IntersectionObserver === 'undefined';
     let contextAvailable = true;
     let lastFrameTime: number | null = null;
-    let lastRenderedAt = 0;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let appliedThemeId = orbTheme.id;
     let renderedWidth = width;
     let renderedHeight = height;
@@ -371,6 +378,7 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
       if (disposed || !pageVisible || !surfaceVisible || !contextAvailable || animationFrameId !== null) return;
       animationFrameId = requestAnimationFrame(animate);
     };
+    invalidate.current = requestNextFrame;
 
     function animate(timestamp: number) {
       animationFrameId = null;
@@ -383,19 +391,13 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
       const curPerlinTime = p.perlinTime ?? 25.0;
       const curPerlinMorph = p.perlinMorph ?? 25.0;
       const state = p.liveState || 'idle';
-      // Idle animation remains fluid at 30 fps; voice and reasoning states
-      // immediately return to display-rate rendering. This removes half the
-      // idle shader work without reducing application or agent polling speed.
-      const minimumFrameInterval = state === 'idle' ? 1000 / 30 : 0;
-      if (minimumFrameInterval > 0 && timestamp - lastRenderedAt < minimumFrameInterval) {
-        requestNextFrame();
-        return;
-      }
-      lastRenderedAt = timestamp;
+      // The inactive pose is a single draw. Active voice still renders at
+      // display rate, including on high-refresh displays.
+      const continuous = state !== 'idle' && !reducedMotion.matches;
       const deltaSeconds = lastFrameTime === null
         ? 1 / 60
         : Math.min(0.05, Math.max(0, (timestamp - lastFrameTime) / 1000));
-      lastFrameTime = timestamp;
+      lastFrameTime = continuous ? timestamp : null;
       // Live transports report volume on a 0-100 scale. Shader multipliers are
       // designed for a normalized signal; feeding 60 directly made the orb run
       // nearly a hundred times faster during ordinary speech.
@@ -433,21 +435,24 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
       uniforms.time.value = clock;
       uniforms.morph.value = Math.min(10.0, curPerlinMorph * 0.12 * morphBoost);
 
-      mesh.rotation.set(0, 0, 0);
-
-      camera.lookAt(scene.position);
+      const zoom = p.cameraZoom ?? 70;
+      if (camera.position.z !== zoom) {
+        camera.position.z = zoom;
+        camera.lookAt(scene.position);
+      }
       renderer.render(scene, camera);
       if (!firstFramePresented) {
         firstFramePresented = true;
-        requestAnimationFrame(() => {
-          if (disposed) return;
+        revealFrame = requestAnimationFrame(() => {
+          revealFrame = null;
+          if (disposed || !contextAvailable) return;
           renderer.domElement.style.opacity = '1';
           fallbackClearTimer = window.setTimeout(() => {
             if (!disposed) container.style.background = 'transparent';
           }, 190);
         });
       }
-      requestNextFrame();
+      if (continuous) requestNextFrame();
     }
 
     requestNextFrame();
@@ -461,14 +466,16 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
       renderedWidth = w;
       renderedHeight = h;
       renderedPixelRatio = pixelRatio;
-      renderer.setPixelRatio(pixelRatio);
-      renderer.setSize(w, h, false);
+      renderer.setDrawingBufferSize(w, h, pixelRatio);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      requestNextFrame();
     };
     const handleContextLost = (event: Event) => {
       event.preventDefault();
       contextAvailable = false;
+      if (revealFrame !== null) cancelAnimationFrame(revealFrame);
+      revealFrame = null;
       if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
       animationFrameId = null;
       lastFrameTime = null;
@@ -497,18 +504,22 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
     resizeObserver?.observe(container);
     const intersectionObserver = typeof IntersectionObserver !== 'undefined'
       ? new IntersectionObserver(entries => {
-          surfaceVisible = entries[0]?.isIntersecting ?? false;
+          surfaceVisible = entries.at(-1)?.isIntersecting ?? false;
           handleVisibilityChange();
         })
       : null;
     intersectionObserver?.observe(container);
     window.addEventListener('resize', handleResize);
+    reducedMotion.addEventListener('change', requestNextFrame);
     const unsubscribeVisibility = subscribeAppVisibility(handleVisibilityChange);
     renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
     return () => {
       disposed = true;
+      invalidate.current = null;
+      if (revealFrame !== null) cancelAnimationFrame(revealFrame);
+      reducedMotion.removeEventListener('change', requestNextFrame);
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       window.removeEventListener('resize', handleResize);
@@ -520,9 +531,10 @@ const AbstractBall: React.FC<AbstractBallProps> = (props) => {
       if (container && renderer.domElement && container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
-      renderer.dispose();
       geometry.dispose();
       material.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
     };
   }, []);
 
