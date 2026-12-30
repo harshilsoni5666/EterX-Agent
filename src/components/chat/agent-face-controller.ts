@@ -79,11 +79,15 @@ const initialSnapshot: AgentFaceSnapshot = {
 
 let snapshot = initialSnapshot;
 let installed = false;
-let latestInputValue = '';
+let trackingActivity = false;
+let hasPendingInput = false;
 let lastInputAt = Date.now();
 let flashTimer: TimerId | null = null;
 let speakTimer: TimerId | null = null;
+let finishSpeech: (() => void) | null = null;
 let winkTimer: TimerId | null = null;
+let finishWink: (() => void) | null = null;
+let burstTimer: TimerId | null = null;
 let attentionTimer: TimerId | null = null;
 let pauseThinkingTimer: TimerId | null = null;
 let pauseDeepThinkingTimer: TimerId | null = null;
@@ -96,6 +100,9 @@ let lastActivityScheduleAt = Date.now();
 
 const subscribers = new Set<() => void>();
 const eventSubscribers = new Map<AgentFaceEventName, Set<AgentFaceEventHandler>>();
+
+/** A transcript often has no welcome face. Public API listeners still count. */
+export const hasAgentFaceAudience = () => subscribers.size > 0 || eventSubscribers.size > 0;
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
@@ -134,7 +141,7 @@ const setAttentionInternal = (
   target: AgentFaceAttention = 'center',
   intensity = 0.6,
   ms?: number,
-  point: { x?: number; y?: number } = {},
+  point: { x?: number; y?: number; automatic?: boolean } = {},
 ) => {
   clearTimer(attentionTimer);
   commit({
@@ -143,7 +150,7 @@ const setAttentionInternal = (
     attentionX: clamp(point.x ?? 0, -1, 1),
     attentionY: clamp(point.y ?? 0, -1, 1),
     attentionToken: snapshot.attentionToken + 1,
-    lastInteractionAt: Date.now(),
+    lastInteractionAt: point.automatic ? snapshot.lastInteractionAt : Date.now(),
   });
 
   if (ms && target !== 'center') {
@@ -174,15 +181,20 @@ const setStateInternal = (name: AgentFaceState | string, options?: { auto?: bool
   emitEvent('statechange', oldState, nextState);
 };
 
-const scheduleIdle = () => {
-  if (typeof window === 'undefined') return;
+const clearIdle = () => {
   clearTimer(idleWaitingTimer);
   clearTimer(idleSleepyTimer);
   clearTimer(idleSleepingTimer);
+  idleWaitingTimer = idleSleepyTimer = idleSleepingTimer = null;
+};
+
+const scheduleIdle = () => {
+  if (!trackingActivity) return;
+  clearIdle();
 
   idleWaitingTimer = setTimeout(() => {
     if (snapshot.state === 'idle' || snapshot.state === 'calm') {
-      setAttentionInternal('scan', 0.34);
+      setAttentionInternal('scan', 0.34, undefined, { automatic: true });
       setStateInternal('waiting', { auto: true, status: 'Ready when you are' });
       emitEvent('idle', 'waiting');
     }
@@ -190,7 +202,7 @@ const scheduleIdle = () => {
 
   idleSleepyTimer = setTimeout(() => {
     if (snapshot.state === 'waiting' || snapshot.state === 'idle' || snapshot.state === 'calm') {
-      setAttentionInternal('scan', 0.46);
+      setAttentionInternal('scan', 0.46, undefined, { automatic: true });
       setStateInternal('waiting', { auto: true, status: 'Still here' });
       commit({ reaction: 'settling' });
     }
@@ -209,14 +221,40 @@ const userActivity = () => {
   const now = Date.now();
   if (!dormant && now - lastActivityScheduleAt < 2500) return;
   lastActivityScheduleAt = now;
-  commit({ lastInteractionAt: Date.now() });
   scheduleIdle();
   if (!dormant) return;
+  setAttentionInternal('center');
   setStateInternal('curious', { status: snapshot.status || 'I am here' });
   window.setTimeout(() => {
     if (snapshot.state === 'curious') setStateInternal('idle', { auto: true, status: '' });
   }, 900);
 };
+
+function cancelInputReactions() {
+  clearTimer(inputReactionTimer);
+  clearTimer(pauseThinkingTimer);
+  clearTimer(pauseDeepThinkingTimer);
+  inputReactionTimer = pauseThinkingTimer = pauseDeepThinkingTimer = null;
+  pendingInputReaction = null;
+  hasPendingInput = false;
+}
+
+function syncActivityTracking() {
+  if (typeof window === 'undefined' || trackingActivity === hasAgentFaceAudience()) return;
+  trackingActivity = hasAgentFaceAudience();
+  if (trackingActivity) {
+    window.addEventListener('keydown', userActivity, { passive: true });
+    window.addEventListener('pointermove', userActivity, { passive: true });
+    window.addEventListener('focus', userActivity);
+    scheduleIdle();
+  } else {
+    window.removeEventListener('keydown', userActivity);
+    window.removeEventListener('pointermove', userActivity);
+    window.removeEventListener('focus', userActivity);
+    clearIdle();
+    cancelInputReactions();
+  }
+}
 
 const api: AgentFacePublicApi = {
   setState(name) {
@@ -242,14 +280,20 @@ const api: AgentFacePublicApi = {
 
   speak(text = '', wpm = 160) {
     clearTimer(speakTimer);
+    // A replacement cancels the old animation, but its caller can still be
+    // awaiting completion. Only the current animation may restore the pose.
+    finishSpeech?.();
     const baseState = snapshot.state === 'speaking' ? snapshot.previousState : snapshot.state;
     const words = Math.max(1, text.trim().split(/\s+/).filter(Boolean).length);
     const duration = clamp((words / Math.max(80, wpm)) * 60_000, 900, 12_000);
     setStateInternal('speaking', { status: text ? 'Responding' : snapshot.status });
-    return new Promise(resolve => {
+    return new Promise<void>(resolve => {
+      finishSpeech = resolve;
       speakTimer = setTimeout(() => {
-        emitEvent('speechend');
+        speakTimer = null;
+        finishSpeech = null;
         setStateInternal(baseState === 'speaking' ? 'calm' : baseState, { auto: true });
+        emitEvent('speechend');
         resolve();
       }, duration);
     });
@@ -267,11 +311,18 @@ const api: AgentFacePublicApi = {
   },
 
   burst(type = 'stars') {
+    clearTimer(burstTimer);
     commit({
       burst: type,
       burstToken: snapshot.burstToken + 1,
       lastInteractionAt: Date.now(),
     });
+    // Let the last staggered particle finish, then remove the particle tree.
+    // Restoring a hidden window must not replay an old celebration.
+    burstTimer = type === 'none' ? null : setTimeout(() => {
+      burstTimer = null;
+      commit({ burst: 'none' });
+    }, 1300);
     emitEvent('burst', type);
     scheduleIdle();
   },
@@ -294,15 +345,20 @@ const api: AgentFacePublicApi = {
   wink(side = 'random') {
     const resolvedSide = side === 'random' ? (snapshot.winkToken % 2 === 0 ? 'left' : 'right') : side;
     clearTimer(winkTimer);
+    finishWink?.();
     commit({
       winkSide: resolvedSide,
       winkToken: snapshot.winkToken + 1,
       reaction: resolvedSide === 'left' ? 'wink-left' : 'wink-right',
       lastInteractionAt: Date.now(),
     });
-    return new Promise(resolve => {
+    return new Promise<void>(resolve => {
+      finishWink = resolve;
       winkTimer = setTimeout(() => {
-        commit({ winkSide: null, reaction: 'none' });
+        winkTimer = null;
+        finishWink = null;
+        const stillWinking = snapshot.reaction === 'wink-left' || snapshot.reaction === 'wink-right';
+        commit({ winkSide: null, ...(stillWinking ? { reaction: 'none' as const } : {}) });
         resolve();
       }, 360);
     });
@@ -312,10 +368,14 @@ const api: AgentFacePublicApi = {
     const handlers = eventSubscribers.get(event) ?? new Set<AgentFaceEventHandler>();
     handlers.add(handler);
     eventSubscribers.set(event, handlers);
+    syncActivityTracking();
   },
 
   off(event, handler) {
-    eventSubscribers.get(event)?.delete(handler);
+    const handlers = eventSubscribers.get(event);
+    handlers?.delete(handler);
+    if (!handlers?.size) eventSubscribers.delete(event);
+    syncActivityTracking();
   },
 };
 
@@ -324,7 +384,11 @@ export const agentFaceController = {
   getSnapshot: () => snapshot,
   subscribe(listener: () => void) {
     subscribers.add(listener);
-    return () => subscribers.delete(listener);
+    syncActivityTracking();
+    return () => {
+      subscribers.delete(listener);
+      syncActivityTracking();
+    };
   },
 };
 
@@ -343,10 +407,7 @@ export function ensureAgentFaceController() {
   if (typeof window === 'undefined' || installed) return;
   installed = true;
   window.AgentFace = api;
-  window.addEventListener('keydown', userActivity, { passive: true });
-  window.addEventListener('pointermove', userActivity, { passive: true });
-  window.addEventListener('focus', userActivity);
-  scheduleIdle();
+  syncActivityTracking();
 }
 
 function applyAgentFaceInputChange(previousValue: string, nextValue: string) {
@@ -355,29 +416,33 @@ function applyAgentFaceInputChange(previousValue: string, nextValue: string) {
   const elapsedSeconds = Math.max(0.08, (now - lastInputAt) / 1000);
   const speed = Math.abs(delta) / elapsedSeconds;
 
-  latestInputValue = nextValue;
   lastInputAt = now;
   clearTimer(pauseThinkingTimer);
   clearTimer(pauseDeepThinkingTimer);
 
-  if (!nextValue.trim()) {
+  if (!hasPendingInput) {
     setAttentionInternal('center');
     agentFaceController.setStatus('');
     agentFaceController.flash('calm', 520);
     return;
   }
 
-  const lines = nextValue.split(/\r?\n/);
-  const latestLine = lines[lines.length - 1] || '';
-  const latestColumn = latestLine.length % 44;
+  // Gaze saturates at five newlines. A large paste doesn't need a line array.
+  const lastBreak = nextValue.lastIndexOf('\n');
+  let breaks = 0;
+  for (let pos = lastBreak; pos >= 0 && breaks < 5; pos = nextValue.lastIndexOf('\n', pos - 1)) {
+    breaks++;
+    if (!pos) break;
+  }
+  const latestColumn = (nextValue.length - lastBreak - 1) % 44;
   const latestX = clamp((latestColumn - 22) / 22, -0.9, 0.9);
-  const latestY = clamp(-0.12 + Math.min(lines.length - 1, 5) * 0.18, -0.12, 0.78);
+  const latestY = clamp(-0.12 + breaks * 0.18, -0.12, 0.78);
   setAttentionInternal('input', clamp(0.56 + speed / 18, 0.56, 0.9), 2600, {
     x: latestX,
     y: latestY,
   });
 
-  if (!previousValue.trim() && nextValue.trim()) {
+  if (!previousValue.trim()) {
     agentFaceController.flash('curious', 620);
     agentFaceController.setStatus('Listening to your prompt');
   }
@@ -407,14 +472,14 @@ function applyAgentFaceInputChange(previousValue: string, nextValue: string) {
   }
 
   pauseThinkingTimer = setTimeout(() => {
-    if (latestInputValue.trim()) {
+    if (hasPendingInput) {
       agentFaceController.setState('thinking');
       agentFaceController.setStatus('Thinking with you');
     }
   }, 3_000);
 
   pauseDeepThinkingTimer = setTimeout(() => {
-    if (latestInputValue.trim()) {
+    if (hasPendingInput) {
       agentFaceController.setState('thinking');
       agentFaceController.pulse('rgba(109,211,255,0.28)', 1);
       agentFaceController.setStatus('Holding the thread');
@@ -423,7 +488,8 @@ function applyAgentFaceInputChange(previousValue: string, nextValue: string) {
 }
 
 export function notifyAgentFaceInputChange(previousValue: string, nextValue: string) {
-  latestInputValue = nextValue;
+  if (!hasAgentFaceAudience()) return;
+  hasPendingInput = /\S/.test(nextValue);
   if (pendingInputReaction) {
     pendingInputReaction.nextValue = nextValue;
   } else {
@@ -443,14 +509,15 @@ export function notifyAgentFaceInputChange(previousValue: string, nextValue: str
 }
 
 export function notifyAgentFaceSend() {
-  clearTimer(inputReactionTimer);
-  inputReactionTimer = null;
-  pendingInputReaction = null;
-  clearTimer(pauseThinkingTimer);
-  clearTimer(pauseDeepThinkingTimer);
+  cancelInputReactions();
+  if (!hasAgentFaceAudience()) return;
   setAttentionInternal('work', 0.82, 2400);
   agentFaceController.flash('curious', 260);
   window.setTimeout(() => {
+    if (!hasAgentFaceAudience()) {
+      agentFaceController.setState('idle');
+      return;
+    }
     agentFaceController.setState('working');
     agentFaceController.setStatus('Processing your message');
     agentFaceController.pulse('rgba(255,255,255,0.24)', 1);
@@ -461,12 +528,13 @@ const codeExtensions = new Set(['js', 'jsx', 'ts', 'tsx', 'py', 'go', 'rs', 'jav
 const documentExtensions = new Set(['pdf', 'doc', 'docx', 'txt', 'rtf', 'ppt', 'pptx', 'xls', 'xlsx', 'csv']);
 
 export function notifyAgentFaceFiles(files: Array<File | { name: string; type?: string }>) {
-  if (!files.length) return;
+  if (!files.length || !hasAgentFaceAudience()) return;
   setAttentionInternal('scan', 0.78, 2400);
 
   if (files.length >= 3) {
     agentFaceController.flash('surprised', 300);
     window.setTimeout(() => {
+      if (!hasAgentFaceAudience()) return;
       agentFaceController.setState('working');
       agentFaceController.setStatus(`Received ${files.length} files`);
       agentFaceController.burst('dots');
@@ -481,6 +549,7 @@ export function notifyAgentFaceFiles(files: Array<File | { name: string; type?: 
   if (mime.startsWith('image/')) {
     agentFaceController.flash('surprised', 260);
     window.setTimeout(() => {
+      if (!hasAgentFaceAudience()) return;
       agentFaceController.setState('curious');
       agentFaceController.setStatus('Examining image');
       agentFaceController.pulse('rgba(141,214,255,0.38)', 1);
@@ -510,6 +579,7 @@ export function notifyAgentFaceFiles(files: Array<File | { name: string; type?: 
 
   agentFaceController.flash('curious', 560);
   window.setTimeout(() => {
+    if (!hasAgentFaceAudience()) return;
     agentFaceController.setState('curious');
     agentFaceController.setStatus('Checking attachment');
   }, 460);
@@ -517,14 +587,14 @@ export function notifyAgentFaceFiles(files: Array<File | { name: string; type?: 
 
 export function notifyAgentFaceTraceLog(log: any, isThinking: boolean) {
   if (!log) return;
-  const raw = `${log.type || ''} ${log.text || ''} ${log.secondary || ''} ${log.filename || ''}`.toLowerCase();
-
   if (log.type === 'user_action') {
     agentFaceController.pulse('rgba(255,255,255,0.22)', 1);
     return;
   }
 
-  if (log.type === 'tool_error' || /error|failed|denied|blocked|exception|invalid/.test(raw)) {
+  const matches = (pattern: RegExp) => pattern.test(log.type || '') || pattern.test(log.text || '')
+    || pattern.test(log.secondary || '') || pattern.test(log.filename || '');
+  if (log.type === 'tool_error' || matches(/error|failed|denied|blocked|exception|invalid/i)) {
     setAttentionInternal('alert', 0.78, 2600);
     agentFaceController.setState('error');
     agentFaceController.setStatus('Something needs attention');
@@ -555,7 +625,7 @@ export function notifyAgentFaceTraceLog(log: any, isThinking: boolean) {
     return;
   }
 
-  if (log.type === 'thought_stream' || log.type === 'work_note' || /search|scan|research|read|inspect|analyz/.test(raw)) {
+  if (log.type === 'thought_stream' || log.type === 'work_note' || matches(/search|scan|research|read|inspect|analyz/i)) {
     setAttentionInternal('scan', 0.66, 2400);
     agentFaceController.setState('thinking');
     agentFaceController.setStatus('Structuring next move');

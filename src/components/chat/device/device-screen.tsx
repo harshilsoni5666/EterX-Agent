@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import type { DeviceCommand } from '../../../lib/devices/commands';
 import { subscribeVisibleInterval, useAppVisibility } from '../../../lib/app-visibility';
+import { useWorkspacePaneVisible } from '../../ui/workspace-pane-visibility';
 import { deviceRequest, type ScreenCommand } from '../../../lib/devices/client';
 import type { DeviceElement, DeviceSession } from '../../../lib/devices/contracts';
 import { playDevice, type FeedState } from '../../../lib/devices/player';
@@ -99,7 +100,8 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
   const [powerConfirm, setPowerConfirm] = useState(false);
   const [recording, setRecording] = useState(false);
   const [floatingActive, setFloatingActive] = useState(false);
-  const visible = useAppVisibility();
+  const paneVisible = useWorkspacePaneVisible();
+  const visible = useAppVisibility() && paneVisible;
   const [suspended, setSuspended] = useState(false);
   const streamNeeded = visible || recording || floatingActive || !suspended;
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -118,9 +120,14 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
     return () => {
       current.abort();
       if (recorder.current?.state === 'recording') recorder.current.stop();
-      floating.current?.pause();
-      (floating.current?.srcObject as MediaStream | undefined)?.getTracks().forEach(track => track.stop());
-      if (floating.current && document.pictureInPictureElement === floating.current) void document.exitPictureInPicture().catch(() => {});
+      const player = floating.current;
+      floating.current = null;
+      if (player) {
+        if (document.pictureInPictureElement === player) void document.exitPictureInPicture().catch(() => {});
+        player.pause();
+        (player.srcObject as MediaStream | null)?.getTracks().forEach(track => track.stop());
+        player.srcObject = null;
+      }
     };
   }, []);
 
@@ -250,7 +257,10 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
   };
 
   const record = () => {
-    if (recorder.current?.state === 'recording') return recorder.current.stop();
+    if (recorder.current) {
+      if (recorder.current.state === 'recording') recorder.current.stop();
+      return;
+    }
     let media: MediaStream | undefined;
     try {
       media = canvas.current!.captureStream(30);
@@ -259,9 +269,20 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
       driver.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
       driver.onstop = () => {
         media?.getTracks().forEach(track => track.stop());
-        setRecording(false);
-        setRecordSeconds(0);
-        if (chunks.length) save(new Blob(chunks, { type: driver.mimeType }), driver.mimeType.includes('mp4') ? 'mp4' : 'webm');
+        // Let the download own the completed video. A retained recorder
+        // must not pin every chunk until the next recording or panel close.
+        driver.ondataavailable = driver.onerror = driver.onstop = null;
+        if (recorder.current === driver) {
+          recorder.current = null;
+          if (!controller.current?.signal.aborted) {
+            setRecording(false);
+            setRecordSeconds(0);
+          }
+        }
+        if (!chunks.length) return;
+        const video = new Blob(chunks, { type: driver.mimeType });
+        chunks.length = 0;
+        save(video, driver.mimeType.includes('mp4') ? 'mp4' : 'webm');
       };
       driver.onerror = () => onError('Recording stopped unexpectedly.');
       driver.start(1000);
@@ -277,8 +298,10 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
   const float = async () => {
     setMoreOpen(false);
     if (document.pictureInPictureElement === floating.current && floating.current) return document.exitPictureInPicture();
+    if (floating.current) return; // A play or PiP request is still pending.
     const player = document.createElement('video');
     const release = () => {
+      player.removeEventListener('leavepictureinpicture', release);
       player.pause();
       (player.srcObject as MediaStream | null)?.getTracks().forEach(track => track.stop());
       player.srcObject = null;
@@ -294,10 +317,14 @@ export default function DeviceScreen({ chat, session, run, busy, error, onError 
       floating.current = player;
       setFloatingActive(true);
       await player.play();
+      if (floating.current !== player) return release();
       await player.requestPictureInPicture();
+      if (floating.current !== player && document.pictureInPictureElement === player) {
+        await document.exitPictureInPicture().catch(() => {});
+      }
     } catch (cause) {
       release();
-      onError(errorMessage(cause));
+      if (!controller.current?.signal.aborted) onError(errorMessage(cause));
     }
   };
 

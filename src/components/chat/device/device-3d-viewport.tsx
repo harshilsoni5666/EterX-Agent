@@ -2,6 +2,7 @@
 
 import { useEffect, useImperativeHandle, useRef, type PointerEvent, type Ref, type WheelEvent } from 'react';
 import { createPhoneViewer, type PhoneViewerHandle } from './phone-viewer';
+import { useWorkspacePaneVisible } from '../../ui/workspace-pane-visibility';
 import styles from './device.module.css';
 
 export type Device3DHandle = {
@@ -27,6 +28,7 @@ export default function Device3DViewport({
   viewerRef: Ref<Device3DHandle>;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const paneVisible = useWorkspacePaneVisible();
   const handleRef = useRef<PhoneViewerHandle | null>(null);
   const touchCbRef = useRef(onTouch);
   const unavailableCbRef = useRef(onUnavailable);
@@ -93,12 +95,17 @@ export default function Device3DViewport({
 
     return () => {
       if (wheelTimerRef.current) clearTimeout(wheelTimerRef.current);
+      activeRef.current = null;
       observer.disconnect();
       handleRef.current = null;
       viewer?.dispose();
       canvas.remove();
     };
   }, [source, platform, deviceName]);
+
+  useEffect(() => {
+    handleRef.current?.setPaneVisible(paneVisible);
+  }, [paneVisible, source, platform, deviceName]);
 
   const normalized = (event: PointerEvent<HTMLDivElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -113,7 +120,9 @@ export default function Device3DViewport({
     if (!current || current.id !== event.pointerId) return;
     activeRef.current = null;
     const viewer = handleRef.current;
-    if (current.mode === 'touch' && current.startScreen) {
+    // Cancellation and lost capture release the pose only. Neither event
+    // represents a deliberate tap or swipe on the connected device.
+    if (event.type === 'pointerup' && current.mode === 'touch' && current.startScreen) {
       const pt = normalized(event);
       const end = viewer?.screenPoint(pt.x, pt.y, true) ?? current.lastScreen ?? current.startScreen;
       const duration = Math.round(event.timeStamp - current.startTime);
@@ -122,10 +131,8 @@ export default function Device3DViewport({
       } else {
         touchCbRef.current('swipe', current.startScreen, end, Math.max(55, Math.min(3000, duration)));
       }
-      viewer?.setInteractionActive(false, 'touch');
-    } else {
-      viewer?.setInteractionActive(false, 'orbit');
     }
+    viewer?.setInteractionActive(false, current.mode);
   };
 
   const onWheel = (event: WheelEvent<HTMLDivElement>) => {

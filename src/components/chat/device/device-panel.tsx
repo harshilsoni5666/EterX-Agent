@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { subscribeVisibleInterval } from '../../../lib/app-visibility';
+import { useWorkspacePaneVisible } from '../../ui/workspace-pane-visibility';
 import {
   AlertCircle, ArrowLeft, ArrowUpRight, Cable, Check, CheckCircle2, ChevronDown,
   CircleDashed, Download, Eye, EyeOff, Loader2, Play, RefreshCw, Search, ShieldCheck,
@@ -294,6 +295,7 @@ function DeviceRow({
 }
 
 export default function DevicePanel({ chat, notice }: { chat: string; notice?: DeviceNotice }) {
+  const paneVisible = useWorkspacePaneVisible();
   const [status, setStatus] = useState<DeviceStatus>();
   const [session, setSession] = useState<DeviceSession>();
   const [pairing, setPairing] = useState(notice?.view === 'wireless');
@@ -345,7 +347,7 @@ export default function DevicePanel({ chat, notice }: { chat: string; notice?: D
   }, [notice, refresh, run]);
 
   useEffect(() => {
-    if (!session || busy) return;
+    if (!paneVisible || !session || busy) return;
     const controller = new AbortController();
     let reading = false;
     const stopPolling = subscribeVisibleInterval(async () => {
@@ -362,7 +364,7 @@ export default function DevicePanel({ chat, notice }: { chat: string; notice?: D
       stopPolling();
       controller.abort();
     };
-  }, [busy, chat, refresh, session]);
+  }, [busy, chat, refresh, session, paneVisible]);
 
   const allDevices = useMemo(() => status?.devices ?? [], [status?.devices]);
   const showFilters = allDevices.length >= 3;

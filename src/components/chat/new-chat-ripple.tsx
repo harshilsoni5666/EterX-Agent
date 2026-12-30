@@ -113,24 +113,25 @@ export const NewChatRipple = memo(function NewChatRipple({
       && !forcedColors.matches
       && isAppVisible();
 
-    // Clear the actual bitmap, not a rounded CSS-sized rectangle. At fractional
-    // Windows scaling the latter can leave a stale right/bottom pixel strip.
-    const clearPixels = () => {
-      context.setTransform(1, 0, 0, 1, 0, 0);
-      context.clearRect(0, 0, canvas.width, canvas.height);
-    };
-
-    const clear = () => {
+    // An empty full-window canvas can still retain several high-DPI buffers
+    // and a masked compositing layer. Keep the CSS box for hit coordinates.
+    const releaseSurface = () => {
       cancelAnimationFrame(frame);
       frame = 0;
       ripples = [];
-      clearPixels();
+      canvas.style.visibility = 'hidden';
+      if (canvas.width) canvas.width = 0;
+      if (canvas.height) canvas.height = 0;
+      width = height = 0;
     };
 
     // Rasterize the eight glyph/color combinations once per pixel density.
     // Animation then only composites sprites, without laying out text each frame.
-    const resize = () => {
-      const bounds = canvas.getBoundingClientRect();
+    const prepareSurface = (bounds: DOMRect) => {
+      if (!bounds.width || !bounds.height) {
+        releaseSurface();
+        return false;
+      }
       // Keep large/high-DPI windows from allocating an unbounded decorative bitmap.
       const nextRatio = Math.min(window.devicePixelRatio || 1, 2,
         Math.sqrt(MAX_CANVAS_PIXELS / Math.max(bounds.width * bounds.height, 1)));
@@ -147,7 +148,7 @@ export const NewChatRipple = memo(function NewChatRipple({
       // through texture interpolation at 125% / 150% display scale.
       const nextTileWidth = Math.ceil(TILE_WIDTH * pixelRatio);
       const nextTileHeight = Math.ceil(TILE_HEIGHT * pixelRatio);
-      if (atlasTileWidth === nextTileWidth && atlasTileHeight === nextTileHeight && atlasPalette === nextPalette) return;
+      if (atlasTileWidth === nextTileWidth && atlasTileHeight === nextTileHeight && atlasPalette === nextPalette) return true;
       atlasTileWidth = nextTileWidth;
       atlasTileHeight = nextTileHeight;
       palette = nextPalette;
@@ -164,30 +165,34 @@ export const NewChatRipple = memo(function NewChatRipple({
           atlasContext.fillText(String(digit), (index * 2 + digit + 0.5) * TILE_WIDTH, TILE_HEIGHT / 2);
         }
       });
+      return true;
     };
 
     const draw = (now: number) => {
       frame = 0;
-      clearPixels();
-      if (!canAnimate() || !width || !height) {
-        ripples = [];
-        return;
-      }
       ripples = ripples.filter(ripple => now - ripple.startedAt < ripple.duration
         && (ripple.releasedAt === undefined || now - ripple.releasedAt < RELEASE_DURATION));
+      if (!ripples.length || !canAnimate() || !width || !height) {
+        releaseSurface();
+        return;
+      }
+      // Clear in physical pixels, including the fractional-DPI edge.
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
 
       for (const ripple of ripples) {
         // Adapt the wave's position to resizing while keeping the glyphs at
         // their native aspect ratio and size.
         const scaleX = width / ripple.width;
         const scaleY = height / ripple.height;
-        context.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-        const age = now - ripple.startedAt;
+        const age = Math.max(0, now - ripple.startedAt);
         const progress = age / ripple.duration;
         const radius = 6 + ripple.radius * (1 - Math.pow(1 - progress, 1.7));
         const release = ripple.releasedAt === undefined ? 1 : 1 - smoothstep((now - ripple.releasedAt) / RELEASE_DURATION);
         const envelope = smoothstep(age / 240) * (1 - smoothstep((progress - 0.12) / 0.88))
           * ripple.intensity * palette.intensity * release;
+        if (envelope <= 0) continue;
 
         // A barely visible pool of light ties the type to the ambient home glow.
         const hazeX = ripple.x * scaleX;
@@ -201,8 +206,15 @@ export const NewChatRipple = memo(function NewChatRipple({
         context.fillStyle = haze;
         context.fillRect(hazeX - hazeRadius, hazeY - hazeRadius, hazeRadius * 2, hazeRadius * 2);
 
+        // Only the narrow annulus near the front can contribute glyphs.
+        // The largest per-cell band is 36 + 6 + 5 before expansion.
+        const expansion = progress * 26;
+        const maxBand = 47 + expansion;
+        const near = radius - 6 * maxBand;
+        const far = radius + 2.8 * maxBand;
         for (const cell of ripple.cells) {
-          const band = cell.band + progress * 26;
+          if (cell.distance < near || cell.distance > far) continue;
+          const band = cell.band + expansion;
           const front = (cell.distance - radius) / band;
           if (front > 2.8 || front < -6) continue;
           const crest = Math.exp(-front * front);
@@ -235,10 +247,9 @@ export const NewChatRipple = memo(function NewChatRipple({
       if (ripples.length) frame = requestAnimationFrame(draw);
     };
 
-    const emitRipple = (x: number, y: number, isEntry = false) => {
+    const emitRipple = (bounds: DOMRect, x: number, y: number, isEntry = false) => {
       if (!canAnimate() || !width || !height) return;
       const now = performance.now();
-      const bounds = canvas.getBoundingClientRect();
       const radius = isEntry
         ? Math.hypot(Math.max(x, width - x), Math.max(y, height - y)) * 1.05
         : Math.min(760, Math.max(300, Math.min(width, height) * 0.74));
@@ -316,22 +327,26 @@ export const NewChatRipple = memo(function NewChatRipple({
           : CLICK_DURATION + Math.max(0, radius - 560) * 0.5,
         intensity: isEntry ? 0.76 : 1,
       });
-      if (!frame) frame = requestAnimationFrame(draw);
+      if (!frame) {
+        canvas.style.visibility = 'visible';
+        frame = requestAnimationFrame(draw);
+      }
     };
 
     const queueEntry = () => {
       window.clearTimeout(entryTimer);
-      if (entryPlayed || !canAnimate() || !width || !height) return;
+      if (entryPlayed || !canAnimate()) return;
       // Resizes postpone this once-only entrance until the home layout settles.
       entryTimer = window.setTimeout(() => {
         entryTimer = 0;
-        if (!canAnimate() || !width || !height) return;
+        if (!canAnimate()) return;
         const bounds = canvas.getBoundingClientRect();
+        if (!prepareSurface(bounds)) return;
         const composer = container.querySelector('.eterx-new-chat-composer-surface')?.getBoundingClientRect();
         const x = composer?.width ? (composer.left + composer.width / 2 - bounds.left) * width / bounds.width : width / 2;
         const y = composer?.height ? (composer.top + composer.height / 2 - bounds.top) * height / bounds.height : height * 0.45;
         entryPlayed = true;
-        emitRipple(x, y, true);
+        emitRipple(bounds, x, y, true);
       }, ENTRY_DELAY);
     };
 
@@ -343,29 +358,26 @@ export const NewChatRipple = memo(function NewChatRipple({
       const now = performance.now();
       if (now - lastClick < 100) return;
       lastClick = now;
-      resize();
       const bounds = canvas.getBoundingClientRect();
-      if (!bounds.width || !bounds.height) return;
-      emitRipple((event.clientX - bounds.left) * width / bounds.width, (event.clientY - bounds.top) * height / bounds.height);
+      if (!prepareSurface(bounds)) return;
+      emitRipple(bounds, (event.clientX - bounds.left) * width / bounds.width, (event.clientY - bounds.top) * height / bounds.height);
     };
 
     const onPreferenceChange = () => {
       if (!canAnimate()) {
         window.clearTimeout(entryTimer);
-        clear();
+        releaseSurface();
       } else {
-        // Rebuild the glyph palette on a theme change without replaying the
-        // entrance. The bitmap may also have been hidden by accessibility settings.
-        resize();
+        // The next click reads the current palette and pixel ratio on demand.
+        if (ripples.length) prepareSurface(canvas.getBoundingClientRect());
         if (!entryPlayed) queueEntry();
       }
     };
     const themeObserver = new MutationObserver(onPreferenceChange);
     const resizeObserver = new ResizeObserver(() => {
-      resize();
+      if (ripples.length) prepareSurface(canvas.getBoundingClientRect());
       if (!entryPlayed) queueEntry();
     });
-    resize();
     resizeObserver.observe(container);
     themeObserver.observe(root, { attributes: true, attributeFilter: ['data-theme', 'class'] });
     reducedMotion.addEventListener('change', onPreferenceChange);
@@ -376,7 +388,7 @@ export const NewChatRipple = memo(function NewChatRipple({
 
     return () => {
       window.clearTimeout(entryTimer);
-      clear();
+      releaseSurface();
       resizeObserver.disconnect();
       themeObserver.disconnect();
       reducedMotion.removeEventListener('change', onPreferenceChange);
@@ -386,5 +398,5 @@ export const NewChatRipple = memo(function NewChatRipple({
     };
   }, [containerRef]);
 
-  return <canvas ref={canvasRef} className={styles.field} aria-hidden="true" />;
+  return <canvas ref={canvasRef} width={0} height={0} className={styles.field} aria-hidden="true" />;
 });

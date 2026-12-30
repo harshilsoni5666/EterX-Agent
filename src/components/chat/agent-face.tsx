@@ -16,6 +16,11 @@ import {
 
 type AgentFaceSize = 'inline' | 'medium' | 'work' | 'welcome';
 
+// Long enough for the welcome wave and an entire natural blink. Subsequent
+// expressions can change at rest without keeping a compositor clock running.
+const WELCOME_MOTION_MS = 7_500;
+const REACTION_MOTION_MS = 3_200;
+
 type AgentFaceProps = {
   mode?: LiveIndicatorMode;
   seed?: number;
@@ -44,9 +49,13 @@ export const AgentFace = React.memo(({
   className = '',
   ariaLabel = 'EterX agent identity',
 }: AgentFaceProps) => {
-  const { ref: visibilityRef, visible: pageVisible } = useAnimationVisibility<HTMLButtonElement>();
+  const { ref: visibilityRef, visible: pageVisible, motionAllowed } = useAnimationVisibility<HTMLButtonElement>();
   const controllerSnapshot = useAgentFaceSnapshot(syncWithController && pageVisible);
-  const [wiggleToken, setWiggleToken] = useState(0);
+  const [inMotion, setInMotion] = useState(false);
+  const welcomed = useRef(false);
+  const animateFace = pageVisible && motionAllowed && inMotion;
+  const [wiggling, setWiggling] = useState(false);
+  const wiggleFrame = useRef<number | null>(null);
   const [reaction, setReaction] = useState<AgentFaceReaction>('none');
   const clickCountRef = useRef(0);
   const lastClickAtRef = useRef(0);
@@ -94,11 +103,29 @@ export const AgentFace = React.memo(({
     ensureAgentFaceController();
     return () => {
       if (reactionTimerRef.current) clearTimeout(reactionTimerRef.current);
+      if (wiggleFrame.current !== null) window.cancelAnimationFrame(wiggleFrame.current);
     };
   }, []);
 
   useEffect(() => {
-    if (size === 'inline' || !pageVisible) return;
+    if (!pageVisible || !motionAllowed) {
+      setInMotion(false);
+      if (wiggleFrame.current !== null) window.cancelAnimationFrame(wiggleFrame.current);
+      wiggleFrame.current = null;
+      setWiggling(false);
+      return;
+    }
+    setInMotion(true);
+    const duration = welcomed.current ? REACTION_MOTION_MS : WELCOME_MOTION_MS;
+    const settle = window.setTimeout(() => {
+      welcomed.current = true;
+      setInMotion(false);
+    }, duration);
+    return () => window.clearTimeout(settle);
+  }, [pageVisible, motionAllowed, mode, actionKey, reaction, controllerSnapshot.lastInteractionAt, controllerSnapshot.progress]);
+
+  useEffect(() => {
+    if (size === 'inline' || !animateFace) return;
 
     const scheduleAmbientFocus = () => {
       ambientTimerRef.current = setTimeout(() => {
@@ -115,7 +142,7 @@ export const AgentFace = React.memo(({
     return () => {
       if (ambientTimerRef.current) clearTimeout(ambientTimerRef.current);
     };
-  }, [size, pageVisible]);
+  }, [size, animateFace]);
 
   // Chromium background throttling stays disabled so scheduled tasks can be
   // admitted on time. Replace the face with an equal-size inert placeholder
@@ -141,10 +168,13 @@ export const AgentFace = React.memo(({
   };
 
   const pulse = () => {
-    if (typeof window === 'undefined') return;
-    const now = Date.now();
-    setWiggleToken(0);
-    window.requestAnimationFrame(() => setWiggleToken(now));
+    if (!motionAllowed) return;
+    setWiggling(false);
+    if (wiggleFrame.current !== null) window.cancelAnimationFrame(wiggleFrame.current);
+    wiggleFrame.current = window.requestAnimationFrame(() => {
+      wiggleFrame.current = null;
+      setWiggling(true);
+    });
   };
 
   const handleClick = (event: React.MouseEvent) => {
@@ -160,6 +190,7 @@ export const AgentFace = React.memo(({
       setReaction('curious');
       agentFaceController.flash('curious', 900);
       agentFaceController.setAttention('scan', 0.55, 1400);
+      resetReaction(900);
       return;
     }
 
@@ -328,7 +359,7 @@ export const AgentFace = React.memo(({
         };
     }
   })();
-  const outerMotion = size === 'inline'
+  const outerMotion: Record<string, number | number[]> = size === 'inline'
     ? { y: active ? [0, -0.25, 0] : 0, rotate: 0 }
     : { y: motionProfile.outerY, rotate: motionProfile.outerRotate, scale: motionProfile.outerScale };
 
@@ -341,25 +372,27 @@ export const AgentFace = React.memo(({
       onClick={handleClick}
       onHoverStart={handleHoverStart}
       onHoverEnd={handleHoverEnd}
-      whileHover={interactive && size !== 'inline' ? { y: -1, scale: 1.02 } : undefined}
-      whileTap={interactive ? { scale: 0.94 } : undefined}
-      animate={outerMotion}
-      transition={{ duration: size === 'inline' ? pace : motionProfile.duration, repeat: Infinity, ease: 'easeInOut' }}
+      whileHover={motionAllowed && interactive && size !== 'inline' ? { y: -1, scale: 1.02 } : undefined}
+      whileTap={motionAllowed && interactive ? { scale: 0.94 } : undefined}
+      transition={{ duration: 0.18, ease: 'easeOut' }}
       className={`relative z-20 shrink-0 overflow-visible rounded-full outline-hidden focus-visible:ring-2 focus-visible:ring-white/30 ${ interactive ? 'cursor-pointer' : 'pointer-events-none' } ${ sizeProfile.outer } ${ className }`}
     >
       <style>{`
         @keyframes eterx-agent-face-click {
-          0%, 100% { transform: translateX(0); }
-          18% { transform: translateX(-3px); }
-          38% { transform: translateX(3px); }
-          58% { transform: translateX(-1.8px); }
-          76% { transform: translateX(1.2px); }
+          0%, 100% { translate: 0; }
+          18% { translate: -3px; }
+          38% { translate: 3px; }
+          58% { translate: -1.8px; }
+          76% { translate: 1.2px; }
         }
         .eterx-agent-face-click { animation: eterx-agent-face-click 520ms cubic-bezier(0.2, 0.8, 0.2, 1); }
       `}</style>
-      <div
-        className={`absolute inset-0 ${ wiggleToken ? 'eterx-agent-face-click' : '' }`}
-        onAnimationEnd={() => setWiggleToken(0)}
+      <FaceMotion.surface
+        enabled={animateFace}
+        className={`absolute inset-0 ${ wiggling && motionAllowed ? 'eterx-agent-face-click' : '' }`}
+        onAnimationEnd={() => setWiggling(false)}
+        animate={outerMotion}
+        transition={{ duration: size === 'inline' ? pace : motionProfile.duration, repeat: Infinity, ease: 'easeInOut' }}
       >
         <FaceMotion.div
           animate={{
@@ -512,7 +545,7 @@ export const AgentFace = React.memo(({
               style={{ left: `${ 8 + spark * 7 }px`, top: `${ 7 + (spark % 2) * 3 }px` }}
             />
           ))}
-          {controllerSnapshot.burstToken > 0 && sizeProfile.sparkScale > 0 && (
+          {motionAllowed && controllerSnapshot.burst !== 'none' && sizeProfile.sparkScale > 0 && (
             <span key={controllerSnapshot.burstToken} className="pointer-events-none absolute inset-0">
               {Array.from({ length: controllerSnapshot.burst === 'confetti' ? 12 : 8 }).map((_, particle) => {
                 const angle = (Math.PI * 2 * particle) / (controllerSnapshot.burst === 'confetti' ? 12 : 8);
@@ -547,12 +580,12 @@ export const AgentFace = React.memo(({
               strokeWidth="1.4"
               strokeLinecap="round"
               strokeDasharray={125.66}
-              animate={{ strokeDashoffset: 125.66 - (125.66 * Math.min(controllerSnapshot.progress, 100)) / 100, opacity: [0.42, 0.82, 0.5] }}
-              transition={{ strokeDashoffset: { duration: 0.35, ease: 'easeOut' }, opacity: { duration: 1.4, repeat: Infinity, ease: 'easeInOut' } }}
+              animate={{ strokeDashoffset: 125.66 - (125.66 * Math.min(controllerSnapshot.progress, 100)) / 100, opacity: animateFace ? [0.42, 0.82, 0.5] : 0.64 }}
+              transition={{ strokeDashoffset: { duration: motionAllowed ? 0.35 : 0, ease: 'easeOut' }, opacity: { duration: animateFace ? 1.4 : 0, repeat: animateFace ? Infinity : 0, ease: 'easeInOut' } }}
             />
           </svg>
         )}
-      </div>
+      </FaceMotion.surface>
     </motion.button>
   );
 });

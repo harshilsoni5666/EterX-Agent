@@ -628,6 +628,7 @@ function buildPhoneScene(texture: Texture, rawAspect: number, profile: DeviceSha
 
 export interface PhoneViewerHandle {
   frameUpdated(): void;
+  setPaneVisible(visible: boolean): void;
   resize(width: number, height: number, pixelRatio: number): void;
   screenPoint(x: number, y: number, captured?: boolean): { x: number; y: number } | null;
   orbit(deltaX: number, deltaY: number): void;
@@ -692,47 +693,59 @@ export function createPhoneViewer(options: {
   motion.reset(rest, performance.now());
 
   const framing = createFraming();
-  const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  if (reducedMotion()) motion.setPose(rest, performance.now(), true);
+  const motionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+  if (motionPreference?.matches) motion.setPose(rest, performance.now(), true);
 
   let viewport = { width: 0, height: 0, pixelRatio: 1 };
   let buffer = { width: 0, height: 0, pixelRatio: 0 };
   let rafId: number | null = null;
+  let paneVisible = true;
+  let pendingTexture = false;
+  const phoneBounds = new Box3();
+  const positionCamera = () => {
+    camera.position.set(framing.center.x, framing.center.y, framing.distance());
+    camera.lookAt(framing.center.x, framing.center.y, 0);
+  };
 
   const fit = (immediate = false) => {
     if (!viewport.width || !viewport.height) return;
-    camera.aspect = viewport.width / viewport.height;
+    const nextAspect = viewport.width / viewport.height;
+    if (camera.aspect !== nextAspect) {
+      camera.aspect = nextAspect;
+      camera.updateProjectionMatrix();
+    }
     phone.root.updateMatrixWorld(true);
     framing.setBounds(
-      new Box3().setFromObject(phone.root),
+      phoneBounds.setFromObject(phone.root),
       (camera.fov * Math.PI) / 360,
       camera.aspect,
       performance.now(),
       immediate,
     );
-    camera.position.set(framing.center.x, framing.center.y, framing.distance());
-    camera.lookAt(framing.center.x, framing.center.y, 0);
-    camera.updateProjectionMatrix();
+    positionCamera();
   };
 
   const render = () => {
     rafId = null;
-    if (disposed || !isAppVisible() || !viewport.width || !viewport.height) return;
+    if (disposed || !paneVisible || !isAppVisible() || !viewport.width || !viewport.height) return;
     try {
+      if (pendingTexture) {
+        pendingTexture = false;
+        syncDimensions();
+        texture.needsUpdate = true;
+      }
       if (buffer.width !== viewport.width || buffer.height !== viewport.height || buffer.pixelRatio !== viewport.pixelRatio) {
         renderer.setDrawingBufferSize(viewport.width, viewport.height, viewport.pixelRatio);
         buffer = viewport;
       }
       const now = performance.now();
-      const reduce = reducedMotion();
+      const reduce = motionPreference?.matches ?? false;
       if (motion.advance(now, reduce)) {
         phone.root.quaternion.copy(motion.rotation);
         fit(reduce);
       }
-      framing.advance(now, reduce);
-      camera.position.set(framing.center.x, framing.center.y, framing.distance());
-      camera.lookAt(framing.center.x, framing.center.y, 0);
-      camera.updateProjectionMatrix();
+      // A video frame alone changes neither the camera nor the projection.
+      if (framing.advance(now, reduce)) positionCamera();
       renderer.render(scene, camera);
       if (motion.needsFrame() || framing.needsFrame()) invalidate();
     } catch {
@@ -741,7 +754,7 @@ export function createPhoneViewer(options: {
   };
 
   const invalidate = () => {
-    if (disposed || rafId !== null || !isAppVisible()) return;
+    if (disposed || !paneVisible || rafId !== null || !isAppVisible()) return;
     rafId = requestAnimationFrame(render);
   };
 
@@ -776,21 +789,28 @@ export function createPhoneViewer(options: {
   phone.root.quaternion.copy(motion.rotation);
 
   const updateFrame = () => {
-    if (disposed || !isAppVisible()) return;
-    syncDimensions();
-    texture.needsUpdate = true;
+    if (disposed || !paneVisible || !isAppVisible()) return;
+    // The source canvas also feeds PiP and recording. Coalesce only the
+    // secondary WebGL upload when several decoded frames arrive together.
+    pendingTexture = true;
     invalidate();
   };
-  const stopVisibility = subscribeAppVisibility(() => {
-    if (isAppVisible()) updateFrame();
+  const syncVisibility = () => {
+    if (paneVisible && isAppVisible()) updateFrame();
     else if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-  });
+  };
+  const stopVisibility = subscribeAppVisibility(syncVisibility);
 
   return {
     frameUpdated: updateFrame,
+    setPaneVisible(visible) {
+      if (disposed || paneVisible === visible) return;
+      paneVisible = visible;
+      syncVisibility();
+    },
     resize(width, height, pixelRatio) {
       if (disposed || width <= 0 || height <= 0 || !Number.isFinite(width + height + pixelRatio)) return;
       const ratio = Math.min(2, Math.max(1, pixelRatio));

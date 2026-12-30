@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { createContext, useContext, useLayoutEffect, useRef } from 'react';
 
 type FaceValue = number | string;
 type FaceTarget = Record<string, FaceValue | FaceValue[]>;
@@ -13,6 +13,8 @@ type FaceTiming = {
 };
 type FaceTransition = FaceTiming & { [property: string]: unknown };
 type FaceAnimationProps = { animate: FaceTarget; transition?: FaceTransition };
+
+export const FaceMotionEnabled = createContext(true);
 
 // Keep the face's independent keyframe tracks on the browser animation
 // timeline. In particular, blinking must retain its own offsets and duration
@@ -41,28 +43,59 @@ const cssEasing = (ease: FaceTiming['ease']): string => {
 
 type Track = { animation: Animation; signature: string };
 
+// Static values belong in the underlying style. An additive animation with
+// zero duration and fill:both still participates in the effect stack.
+function facePose(animate: FaceTarget, transition: FaceTransition, enabled: boolean) {
+  const style: Record<string, string | number> = {};
+  const targets: FaceTarget = {};
+  const transforms = transformProperties.filter(key => key in animate);
+  const moving = (value: FaceValue | FaceValue[]) => enabled && Array.isArray(value) && value.length > 1;
+  const transformAt = (index: number) => transforms.map(key => {
+    const value = animate[key];
+    return cssValue(key, Array.isArray(value) ? value[index] ?? value[0] : value);
+  }).join(' ');
+  if (transforms.length) {
+    const animated = transforms.filter(key => moving(animate[key]));
+    const count = animated.length ? (animate[animated[0]] as FaceValue[]).length : 0;
+    if (!count) {
+      style.transform = transformAt(0);
+    } else if (animated.every(key => !transition[key] && (animate[key] as FaceValue[]).length === count)) {
+      // A single replacement track can be composited directly. Only group
+      // transforms with identical easing, duration and keyframe offsets.
+      targets.transform = Array.from({ length: count }, (_, index) => transformAt(index));
+    } else {
+      // Blink, scale and rotation can have independent clocks.
+      style.transform = 'none';
+      for (const key of transforms) targets[key] = animate[key];
+    }
+  }
+  for (const key of Object.keys(animate)) {
+    if (isTransform(key)) continue;
+    const value = animate[key];
+    if (moving(value)) targets[key] = value;
+    else style[key] = cssValue(key, Array.isArray(value) ? value[0] : value);
+  }
+  return { style, targets };
+}
+
 function useFaceAnimation(animate: FaceTarget, transition: FaceTransition = {}) {
   const ref = useRef<HTMLElement | SVGSVGElement | null>(null);
   const tracks = useRef(new Map<string, Track>());
+  const enabled = useContext(FaceMotionEnabled);
+  const { style, targets } = facePose(animate, transition, enabled);
 
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const current = tracks.current;
-    // Additive transform effects compose in creation order, matching the
-    // original translate -> scale -> rotate transform order.
-    const properties = [
-      ...transformProperties.filter(property => property in animate),
-      ...Object.keys(animate).filter(property => !isTransform(property)),
-    ];
     for (const [property, track] of current) {
-      if (!(property in animate)) {
+      if (!(property in targets)) {
         track.animation.cancel();
         current.delete(property);
       }
     }
-    for (const property of properties) {
-      const value = animate[property];
+    for (const property of Object.keys(targets)) {
+      const value = targets[property];
       const override = transition[property];
       const timing: FaceTiming = typeof override === 'object' && override !== null
         ? { ...transition, ...override }
@@ -110,22 +143,30 @@ function useFaceAnimation(animate: FaceTarget, transition: FaceTransition = {}) 
     };
   }, []);
 
-  return ref;
+  return { ref, pose: style };
 }
 
 function FaceDiv({ animate, transition, style, ...props }: React.HTMLAttributes<HTMLDivElement> & FaceAnimationProps) {
-  const ref = useFaceAnimation(animate, transition);
-  return <div {...props} ref={ref as React.Ref<HTMLDivElement>} style={{ ...style, ...(Object.keys(animate).some(isTransform) ? { transform: 'none' } : {}) }} />;
+  const { ref, pose } = useFaceAnimation(animate, transition);
+  return <div {...props} ref={ref as React.Ref<HTMLDivElement>} style={{ ...style, ...pose }} />;
+}
+
+function FaceSurface({ enabled, ...props }: React.ComponentProps<typeof FaceDiv> & { enabled: boolean }) {
+  return (
+    <FaceMotionEnabled.Provider value={enabled}>
+      <FaceDiv {...props} />
+    </FaceMotionEnabled.Provider>
+  );
 }
 
 function FaceSpan({ animate, transition, style, ...props }: React.HTMLAttributes<HTMLSpanElement> & FaceAnimationProps) {
-  const ref = useFaceAnimation(animate, transition);
-  return <span {...props} ref={ref as React.Ref<HTMLSpanElement>} style={{ ...style, ...(Object.keys(animate).some(isTransform) ? { transform: 'none' } : {}) }} />;
+  const { ref, pose } = useFaceAnimation(animate, transition);
+  return <span {...props} ref={ref as React.Ref<HTMLSpanElement>} style={{ ...style, ...pose }} />;
 }
 
 function FaceSvg({ animate, transition, style, ...props }: React.SVGProps<SVGSVGElement> & FaceAnimationProps) {
-  const ref = useFaceAnimation(animate, transition);
-  return <svg {...props} ref={ref as React.Ref<SVGSVGElement>} style={{ ...style, transformBox: 'fill-box', transformOrigin: '50% 50%', ...(Object.keys(animate).some(isTransform) ? { transform: 'none' } : {}) }} />;
+  const { ref, pose } = useFaceAnimation(animate, transition);
+  return <svg {...props} ref={ref as React.Ref<SVGSVGElement>} style={{ ...style, transformBox: 'fill-box', transformOrigin: '50% 50%', ...pose }} />;
 }
 
-export const FaceMotion = { div: FaceDiv, span: FaceSpan, svg: FaceSvg };
+export const FaceMotion = { surface: FaceSurface, div: FaceDiv, span: FaceSpan, svg: FaceSvg };

@@ -50,7 +50,10 @@ export function AdaptiveMenu({
     let frame = 0;
     let anchorFrame = 0;
     let lastAnchorRect: DOMRect | null = null;
-    let lastAnchorVisibility = '';
+    let positionObserver: IntersectionObserver | undefined;
+    const moved = (rect: DOMRectReadOnly) => !lastAnchorRect ||
+      rect.left !== lastAnchorRect.left || rect.top !== lastAnchorRect.top ||
+      rect.width !== lastAnchorRect.width || rect.height !== lastAnchorRect.height;
     const set = (property: string, value: string) => {
       if (menu.style.getPropertyValue(property) !== value || menu.style.getPropertyPriority(property) !== 'important') {
         menu.style.setProperty(property, value, 'important');
@@ -74,6 +77,9 @@ export function AdaptiveMenu({
         bottomEdge = Math.min(bottomEdge, bounds.bottom - 8);
       }
       const trigger = anchor.getBoundingClientRect();
+      if (portalAnchorRef && moved(trigger) && !anchorFrame) {
+        anchorFrame = requestAnimationFrame(followAnchor);
+      }
       lastAnchorRect = trigger;
 
       let scaleX: number;
@@ -82,8 +88,7 @@ export function AdaptiveMenu({
       if (portalAnchorRef) {
         const anchorStyle = window.getComputedStyle(anchor);
         anchorDirection = anchorStyle.direction;
-        lastAnchorVisibility = anchorStyle.visibility;
-        set('visibility', !anchor.isConnected || !trigger.width || !trigger.height ? 'hidden' : lastAnchorVisibility);
+        set('visibility', !anchor.isConnected || !trigger.width || !trigger.height ? 'hidden' : anchorStyle.visibility);
         set('font-family', anchorStyle.fontFamily);
         set('font-size', anchorStyle.fontSize);
         set('line-height', anchorStyle.lineHeight);
@@ -144,7 +149,7 @@ export function AdaptiveMenu({
       } else {
         set('translate', `${(left - rect.left) / scaleX}px ${(top - rect.top) / scaleY}px`);
       }
-      menu.dataset.side = side;
+      if (menu.dataset.side !== side) menu.dataset.side = side;
       menu.querySelectorAll<HTMLElement>(MENU_SCROLL_REGION).forEach(updateVerticalScrollFades);
     };
     const schedule = () => {
@@ -159,40 +164,64 @@ export function AdaptiveMenu({
       }
       schedule();
     };
-    update();
-    // Sidebar animations can move the trigger without resizing it or firing
-    // a scroll event. Only remeasure the menu when its anchor actually moves.
+    // A portal can move with a sibling or a transformed ancestor without
+    // resizing. Follow actual movement frame by frame, then let the browser
+    // watch a tight rectangle around the resting trigger. A menu left open
+    // should not read layout and computed styles at display refresh rate.
     const followAnchor = () => {
+      anchorFrame = 0;
       const rect = anchor.getBoundingClientRect();
-      if (!lastAnchorRect || rect.left !== lastAnchorRect.left || rect.top !== lastAnchorRect.top
-        || rect.width !== lastAnchorRect.width || rect.height !== lastAnchorRect.height
-        || window.getComputedStyle(anchor).visibility !== lastAnchorVisibility) {
+      if (moved(rect)) {
         if (frame) cancelAnimationFrame(frame);
         update();
+        return;
       }
-      anchorFrame = requestAnimationFrame(followAnchor);
+      positionObserver?.disconnect();
+      if (!rect.width || !rect.height || typeof IntersectionObserver === 'undefined') return;
+      const { clientWidth, clientHeight } = document.documentElement;
+      const edges = [rect.top, clientWidth - rect.right, clientHeight - rect.bottom, rect.left];
+      const observer = new IntersectionObserver(() => {
+        if (positionObserver === observer && moved(anchor.getBoundingClientRect())) schedule();
+      }, { rootMargin: edges.map(edge => `${-Math.floor(edge)}px`).join(' '), threshold: [0, 1] });
+      positionObserver = observer;
+      observer.observe(anchor);
     };
-    if (portalAnchorRef) anchorFrame = requestAnimationFrame(followAnchor);
+    const onMotion = (event: Event) => {
+      if (event.target instanceof Element && event.target.contains(anchor)) schedule();
+    };
+    const motionEvents = ['transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationend', 'animationcancel'];
+    const onViewportResize = () => {
+      if (portalAnchorRef && !anchorFrame) anchorFrame = requestAnimationFrame(followAnchor);
+      schedule();
+    };
+    update();
     const resize = new ResizeObserver(schedule);
     resize.observe(menu);
+    const mutations = new MutationObserver(schedule);
+    mutations.observe(menu, { childList: true, subtree: true, characterData: true });
     // Watch layout changes such as composer growth, sidebar resizing, and panels.
     for (let element: HTMLElement | null = anchor; element; element = element.parentElement) {
       resize.observe(element);
+      if (portalAnchorRef) mutations.observe(element, {
+        attributes: true, attributeFilter: ['class', 'style', 'hidden', 'dir'], childList: true,
+      });
     }
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(menu, { childList: true, subtree: true, characterData: true });
-    window.addEventListener('resize', schedule);
+    if (portalAnchorRef) for (const type of motionEvents) document.addEventListener(type, onMotion, true);
+    window.addEventListener('resize', onViewportResize);
     window.addEventListener('scroll', handleScroll, true);
-    window.visualViewport?.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
     window.visualViewport?.addEventListener('scroll', schedule);
     return () => {
       cancelAnimationFrame(frame);
       cancelAnimationFrame(anchorFrame);
+      positionObserver?.disconnect();
+      positionObserver = undefined;
       resize.disconnect();
       mutations.disconnect();
-      window.removeEventListener('resize', schedule);
+      if (portalAnchorRef) for (const type of motionEvents) document.removeEventListener(type, onMotion, true);
+      window.removeEventListener('resize', onViewportResize);
       window.removeEventListener('scroll', handleScroll, true);
-      window.visualViewport?.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
       window.visualViewport?.removeEventListener('scroll', schedule);
     };
   }, [allowFlip, anchoredMotion, appVisible, heightLimit, matchAnchorWidth, minPreferredSpace, portalAlign, portalAnchorRef, preferredSide, trackAnchor, workspaceVisible]);

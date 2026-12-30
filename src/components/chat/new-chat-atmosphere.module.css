@@ -29,29 +29,35 @@
   position: absolute;
   inset: -12% -16% -42%;
   transform-origin: 50% 100%;
-  will-change: transform, opacity;
 }
 
-/* Softness is in the gradients themselves, without large blurred rectangles. */
+/* Drift into the resting composition once. Using the underlying values as
+   the end frames lets Chromium retire the large masked animation layers. */
 .firstWave {
   background:
     radial-gradient(ellipse 44% 72% at 31% 86%, rgb(var(--teal) / var(--wash-alpha)) 0%, rgb(var(--teal) / var(--body-alpha)) 36%, rgb(var(--teal) / 0) 76%),
     radial-gradient(ellipse 48% 78% at 69% 80%, rgb(var(--blue) / var(--wash-alpha)) 0%, rgb(var(--blue) / var(--body-alpha)) 34%, rgb(var(--blue) / 0) 76%);
-  animation: first-drift 29s ease-in-out -7s infinite;
+  transform: translate(2%, -1.4%) rotate(0.36deg) scale(1.032, 1.028);
+  opacity: 0.952;
+  animation: first-drift 5.4s ease-out;
 }
 
 .secondWave {
   background:
     radial-gradient(ellipse 38% 68% at 24% 86%, rgb(var(--violet) / var(--accent-alpha)) 0%, rgb(var(--violet) / 0) 75%),
     radial-gradient(ellipse 37% 62% at 77% 94%, rgb(var(--warm) / var(--accent-alpha)) 0%, rgb(var(--warm) / 0) 76%);
-  animation: second-drift 37s ease-in-out -19s infinite;
+  transform: translate(-2.6%, 1.4%) rotate(-0.52deg) scale(1.052, 1.04);
+  opacity: 0.848;
+  animation: second-drift 6.2s ease-in-out;
 }
 
 .thirdWave {
   background:
     radial-gradient(ellipse 55% 44% at 46% 96%, rgb(var(--teal) / var(--body-alpha)) 0%, rgb(var(--teal) / 0) 80%),
     radial-gradient(ellipse 44% 53% at 60% 90%, rgb(var(--blue) / var(--accent-alpha)) 0%, rgb(var(--blue) / 0) 78%);
-  animation: third-drift 31s ease-in-out -11s infinite;
+  transform: translate(2%, -2%) scale(1.06, 1.04);
+  opacity: 0.91;
+  animation: third-drift 4.5s ease-out;
 }
 
 :global(:root[data-theme='light']) .field {
@@ -65,18 +71,15 @@
 }
 
 @keyframes first-drift {
-  0%, 100% { transform: translate3d(-2%, 1%, 0) rotate(-0.6deg) scale(1, 0.98); opacity: 0.84; }
-  50% { transform: translate3d(3%, -2%, 0) rotate(0.6deg) scale(1.04, 1.04); opacity: 0.98; }
+  from { transform: translate(0.35%, -0.41%) rotate(-0.036deg) scale(1.019, 1.008); opacity: 0.906; }
 }
 
 @keyframes second-drift {
-  0%, 100% { transform: translate3d(3%, -1%, 0) rotate(0.6deg) scale(1.02, 1); opacity: 0.72; }
-  50% { transform: translate3d(-4%, 2%, 0) rotate(-0.8deg) scale(1.06, 1.05); opacity: 0.88; }
+  from { transform: translate(-4%, 2%) rotate(-0.8deg) scale(1.06, 1.05); opacity: 0.88; }
 }
 
 @keyframes third-drift {
-  0%, 100% { transform: translate3d(-1%, 2%, 0) scale(1.02, 0.97); opacity: 0.74; }
-  50% { transform: translate3d(2%, -2%, 0) scale(1.06, 1.04); opacity: 0.91; }
+  from { transform: translate(1.46%, -1.28%) scale(1.053, 1.027); opacity: 0.88; }
 }
 
 :global(.eterx-app-shell[data-document-visible='false']) .color {
@@ -86,7 +89,8 @@
 @media (prefers-reduced-motion: reduce) {
   .color {
     animation: none;
-    will-change: auto;
+    transform: none;
+    opacity: 1;
   }
 }
 
