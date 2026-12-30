@@ -1,7 +1,28 @@
 const fs = require('fs');
+const { createHash } = require('crypto');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
+
+// The user can leave a verified download in the shared updater cache for
+// days. electron-updater only checks existence for a same-session retry.
+async function verifyPendingUpdate(helper) {
+  const file = helper?.file;
+  const artifact = helper?.versionInfo?.files?.[0];
+  const expected = artifact?.sha512 || artifact?.sha2;
+  if (!file || !expected) throw new Error('The update package or its checksum is missing.');
+  const stat = await fs.promises.lstat(file);
+  if (!stat.isFile() || !stat.size || (artifact.size > 0 && stat.size !== Number(artifact.size))) {
+    throw new Error('The downloaded update package is incomplete.');
+  }
+  const hash = createHash(artifact.sha512 ? 'sha512' : 'sha256');
+  const input = fs.createReadStream(file, { highWaterMark: 1024 * 1024 });
+  for await (const chunk of input) hash.update(chunk);
+  if (hash.digest(artifact.sha512 ? 'base64' : 'hex') !== expected) {
+    throw new Error('The downloaded update checksum has changed.');
+  }
+  return file;
+}
 
 function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
@@ -17,30 +38,50 @@ function run(command, args, options = {}) {
   });
 }
 
-async function spawnInstaller(executable, args, { cwd, env, installLog }) {
+async function spawnInstaller(command, args, { cwd, env, installLog }) {
   const log = await fs.promises.open(installLog, 'a', 0o600);
   try {
     await new Promise((resolve, reject) => {
-      const child = spawn(executable, args, {
+      // A successful spawn only proves that /bin/sh opened. Parse the entire
+      // helper and acknowledge on a private descriptor before closing EterX.
+      const script = `{\nprintf 'ready' >&3 || exit 1\nexec 3>&-\n${command}\n}`;
+      const child = spawn('/bin/sh', ['-c', script, ...args], {
         cwd,
         env,
         detached: true,
-        stdio: ['ignore', log.fd, log.fd],
-        windowsHide: true,
+        stdio: ['ignore', log.fd, log.fd, 'pipe'],
       });
-      child.once('error', reject);
-      child.once('spawn', () => {
+      const ready = child.stdio[3];
+      let settled = false;
+      const failed = () => finish(new Error('The update helper could not start. Retry the update.'));
+      const timer = setTimeout(failed, 5_000);
+      function finish(error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.removeListener('exit', failed);
+        ready?.destroy();
+        if (error) {
+          try { child.kill(); } catch { }
+          reject(error);
+          return;
+        }
         child.unref();
         resolve();
-      });
+      }
+      child.once('error', finish);
+      child.once('exit', failed);
+      ready?.once('error', finish);
+      ready?.once('data', () => finish());
     });
   } finally {
-    await log.close();
+    // Once accepted, the helper owns staging even if log cleanup fails.
+    await log.close().catch(() => { });
   }
 }
 
 function windowsUpdateLockPath(appPath, installLog) {
-  const key = require('crypto').createHash('sha256').update(path.resolve(appPath).toLowerCase()).digest('hex');
+  const key = createHash('sha256').update(path.resolve(appPath).toLowerCase()).digest('hex');
   return path.join(path.dirname(installLog), `update-${key}.lock`);
 }
 
@@ -141,9 +182,12 @@ $lock = $null
 $window = $null
 $reopen = $false
 $installed = $false
+$result = 'launch-failed'
 try {
   $lock = [IO.FileStream]::new($config.lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
   $appProcess = Get-Process -Id $appPid
+  # Open the handle before signalling ready. EterX may exit immediately.
+  $null = $appProcess.Handle
   if (-not (Test-Path -LiteralPath $installerPath -PathType Leaf)) { throw 'Missing downloaded installer.' }
   Write-UpdateLog "Windows updater started for pid $appPid installing $installerPath into $appDir"
   $readyPath = Join-Path $PSScriptRoot 'ready'
@@ -153,10 +197,9 @@ try {
     if ([DateTime]::UtcNow -ge $deadline) { throw 'The application cancelled the handoff.' }
     Start-Sleep -Milliseconds 50
   }
-  if (-not $appProcess.WaitForExit(30000)) {
-    throw 'EterX did not exit within 30 seconds. The installation was left untouched.'
-  }
+  if (-not $appProcess.WaitForExit(30000)) { throw 'EterX did not exit. The installation was left untouched.' }
   $reopen = $true
+  $appProcess.Dispose()
   if ($config.showProgress) {
     try { Show-UpdateProgress } catch { Write-UpdateLog "Could not show update progress: $($_.Exception.Message)" }
   }
@@ -168,13 +211,42 @@ try {
     $_.Id -ne $PID -and $_.Path -and $_.Path.StartsWith($normalizedAppDir, [StringComparison]::OrdinalIgnoreCase)
   })
   $grace = [Diagnostics.Stopwatch]::StartNew()
-  foreach ($helper in $helpers) {
-    try {
-      while (-not $helper.WaitForExit(100)) {
+  if ($helpers.Count) { Write-UpdateLog "Waiting for application helpers: $($helpers.ProcessName -join ', ')." }
+  while ($helpers.Count) {
+    $helpers = @($helpers | Where-Object { try { -not $_.HasExited } catch { $false } })
+    if (-not $helpers.Count) { break }
+    if ($grace.ElapsedMilliseconds -ge 8000) {
+      $result = 'busy'
+      throw "Application helpers are still running: $($helpers.ProcessName -join ', ')."
+    }
+    if ($window) { [Windows.Forms.Application]::DoEvents() }
+    Start-Sleep -Milliseconds 100
+  }
+
+  # A scanner may briefly hold a package file even after the last process
+  # exits. Only wait when a file is actually busy. NSIS handles elevation.
+  foreach ($name in 'EterX.exe', 'Uninstall EterX.exe', 'resources\app.asar', 'resources\runtime\dependencies.asar') {
+    $file = Join-Path $appDir $name
+    if (-not [IO.File]::Exists($file)) { continue }
+    $waiting = $false
+    while ($true) {
+      try {
+        [IO.File]::Open($file, 'Open', 'Read', 'None').Dispose()
+        break
+      } catch {
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -notin 32, 33) { break }
+        if (-not $waiting) {
+          Write-UpdateLog "Waiting for Windows to release $name."
+          $waiting = $true
+        }
+        if ($grace.ElapsedMilliseconds -ge 8000) {
+          Write-UpdateLog "$name is still shared. Letting the native installer attempt replacement."
+          break
+        }
         if ($window) { [Windows.Forms.Application]::DoEvents() }
-        if ($grace.ElapsedMilliseconds -ge 2000) { break }
+        Start-Sleep -Milliseconds 150
       }
-    } catch { }
+    }
   }
 
   # NSIS reads the final /D= argument as a raw path including spaces, unquoted.
@@ -217,11 +289,26 @@ try {
     if ($window) { [Windows.Forms.Application]::DoEvents() }
   }
   $exitCode = $installer.ExitCode
-  $installed = $exitCode -eq 0
   Write-UpdateLog "Windows update installer exited with code $exitCode."
+  $result = if ($exitCode -eq 2) { 'replace-failed' } elseif ($exitCode -eq 1) { 'cancelled' } else { 'incomplete' }
+  if ($config.targetVersion -and [IO.File]::Exists($appPath)) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($appPath)
+    $observed = '{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
+    Write-UpdateLog "Expected EterX $($config.targetVersion), found $observed."
+    $installed = $observed -eq $config.targetVersion -and [IO.File]::Exists((Join-Path $appDir 'resources\app.asar'))
+  } else {
+    $installed = $exitCode -eq 0 -and [IO.File]::Exists($appPath)
+  }
 } catch {
+  if (($_.Exception.GetBaseException().NativeErrorCode) -eq 1223) { $result = 'cancelled' }
   Write-UpdateLog "Windows update installer failed: $($_.Exception.Message)"
 } finally {
+  if ($reopen -and -not $installed -and $config.attemptId) {
+    try {
+      $report = @{ id = $config.attemptId; result = $result } | ConvertTo-Json -Compress
+      [IO.File]::WriteAllText($logPath + '.result', $report)
+    } catch { Write-UpdateLog "Could not save the installer outcome: $($_.Exception.Message)" }
+  }
   if ($lock) { $lock.Dispose() }
   try {
     if ($reopen -and (Test-Path -LiteralPath $appPath)) {
@@ -230,7 +317,15 @@ try {
         $window.Refresh()
       }
       Write-UpdateLog "Relaunching EterX from $appPath"
-      Start-Process -FilePath $appPath -WorkingDirectory $appDir | Out-Null
+      for ($retry = 0; ; $retry++) {
+        try {
+          Start-Process -FilePath $appPath -WorkingDirectory $appDir -ErrorAction Stop | Out-Null
+          break
+        } catch {
+          if ($retry -ge 3 -or $_.Exception.GetBaseException().NativeErrorCode -notin 5, 32, 33) { throw }
+          Start-Sleep -Milliseconds (250 * ($retry + 1))
+        }
+      }
     } elseif ($reopen) {
       throw "Updated executable not found at $appPath."
     }
@@ -259,7 +354,7 @@ cmd = """" & WScript.Arguments(0) & """ -NoLogo -NoProfile -NonInteractive -STA 
 WScript.Quit shell.Run(cmd, 0, False)
 `;
 
-async function launchWindowsUpdateInstaller(updater, { appPath, installLog, showProgress = true } = {}) {
+async function launchWindowsUpdateInstaller(updater, { appPath, installLog, attempt, showProgress = true } = {}) {
   const installerPath = updater.downloadedUpdateHelper?.file || updater.installerPath;
   if (!installerPath) throw new Error('The downloaded Windows installer is no longer available.');
 
@@ -285,6 +380,8 @@ async function launchWindowsUpdateInstaller(updater, { appPath, installLog, show
       fs.promises.writeFile(scriptPath, WINDOWS_UPDATE_SCRIPT, { encoding: 'utf8', mode: 0o600 }),
       fs.promises.writeFile(configPath, JSON.stringify({
         appPid: process.pid,
+        attemptId: attempt?.id,
+        targetVersion: attempt?.targetVersion,
         appPath,
         appDir,
         installerPath,
@@ -402,7 +499,7 @@ async function applyMacAdhocSignatureWithEntitlements(bundlePath, runImpl = run)
   }
 }
 
-async function prepareUnsignedMacUpdate(archivePath, bundlePath) {
+async function prepareUnsignedMacUpdate(archivePath, bundlePath, targetVersion) {
   const targetPath = await fs.promises.realpath(bundlePath);
   const parent = path.dirname(targetPath);
   const transactionRoot = await fs.promises.mkdtemp(path.join(parent, '.eterx-update-'));
@@ -419,6 +516,12 @@ async function prepareUnsignedMacUpdate(archivePath, bundlePath) {
     const bundles = stdout.split('\0').filter(Boolean);
     if (bundles.length !== 1) throw new Error('The verified update archive must contain one EterX.app bundle.');
     await fs.promises.rename(bundles[0], prepared.stagingPath);
+    const plist = path.join(prepared.stagingPath, 'Contents', 'Info.plist');
+    const readField = async key => (await run('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, plist], { timeout: 10_000 })).stdout.trim();
+    const [appId, version] = await Promise.all([readField('CFBundleIdentifier'), readField('CFBundleShortVersionString')]);
+    if (appId !== 'com.eterx.agent' || version !== targetVersion) {
+      throw new Error('The downloaded macOS application does not match this EterX release.');
+    }
     const executable = path.join(prepared.stagingPath, 'Contents', 'MacOS', 'EterX');
     const executableStat = await fs.promises.lstat(executable);
     if (!executableStat.isFile()) throw new Error('The verified macOS update is missing the EterX executable.');
@@ -504,11 +607,13 @@ if ! /usr/bin/open -n "$target"; then
   exit 1
 fi
 
-# Verify startup asynchronously without blocking on -W for the entire app lifetime.
+# EterX retires "previous" after the server and first window have loaded.
+# A cold launch can take far longer than the launch services call.
 started=0
 checks=0
 while [ "$checks" -lt 48 ]; do
-  if /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
+  if [ ! -d "$previous" ]; then exit 0; fi
+  if child_pid=$(/usr/bin/pgrep -of "$executable_pattern" 2>/dev/null); then
     started=1
     break
   fi
@@ -519,11 +624,16 @@ if [ "$started" -ne 1 ]; then
   printf '%s\n' 'Updated EterX bundle did not stay open during startup. Restoring previous version.'
   exit 1
 fi
-sleep 1
-if ! /usr/bin/pgrep -f "$executable_pattern" >/dev/null 2>&1; then
-  printf '%s\n' 'Updated EterX bundle closed right after startup. Restoring previous version.'
-  exit 1
-fi
+checks=0
+while [ -n "$child_pid" ] && [ -d "$previous" ] && [ "$checks" -lt 90 ]; do
+  if ! kill -0 "$child_pid" 2>/dev/null; then
+    printf '%s\n' 'Updated EterX bundle closed during startup. Restoring previous version.'
+    exit 1
+  fi
+  sleep 0.5
+  checks=$((checks + 1))
+done
+# Leave a slow, still-running app and its rollback copy intact.
 replacement_confirmed=1
 exit 0
 `;
@@ -531,8 +641,8 @@ exit 0
 async function launchUnsignedMacUpdate(prepared, installLog) {
   const executable = path.join(prepared.targetPath, 'Contents', 'MacOS', 'EterX');
   const escapedExecutable = executable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  await spawnInstaller('/bin/sh', [
-    '-c', MACOS_UPDATE_COMMAND, 'eterx-macos-update',
+  await spawnInstaller(MACOS_UPDATE_COMMAND, [
+    'eterx-macos-update',
     String(process.pid), prepared.targetPath, prepared.stagingPath, prepared.previousPath,
     prepared.transactionRoot, `^${escapedExecutable}([[:space:]]|$)`,
   ], { cwd: path.dirname(prepared.targetPath), installLog });
@@ -567,11 +677,13 @@ async function prepareAppImageUpdate(archivePath, appImagePath) {
     const copyFlags = fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE;
     await fs.promises.copyFile(archivePath, prepared.stagingPath, copyFlags);
     await fs.promises.chmod(prepared.stagingPath, (targetStat.mode & 0o777) | 0o700);
+    await fs.promises.access(prepared.stagingPath, fs.constants.X_OK);
     try {
       await fs.promises.link(targetPath, prepared.previousPath);
     } catch {
       // Removable filesystems may not support hard links.
       await fs.promises.copyFile(targetPath, prepared.previousPath, copyFlags);
+      await fs.promises.chmod(prepared.previousPath, targetStat.mode & 0o777);
     }
     return prepared;
   } catch (error) {
@@ -625,16 +737,30 @@ child_pid=$!
 
 alive=1
 checks=0
-while [ "$checks" -lt 10 ]; do
+while [ -f "$previous" ] && [ "$checks" -lt 90 ]; do
   if ! kill -0 "$child_pid" 2>/dev/null; then
     wait "$child_pid" 2>/dev/null
     child_rc=$?
-    if [ "$child_rc" -ne 0 ]; then
+    # Some AppImage launchers fork Electron and exit. Watch the real process
+    # once it identifies itself, so we never roll back a live replacement.
+    if [ -s "$transaction/starting" ]; then
+      main_pid=$(cat "$transaction/starting" 2>/dev/null)
+      case "$main_pid" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$main_pid" != "$child_pid" ] && kill -0 "$main_pid" 2>/dev/null; then
+            child_pid=$main_pid
+            continue
+          fi
+          ;;
+      esac
+    fi
+    if [ "$child_rc" -ne 0 ] || [ -f "$transaction/starting" ]; then
       alive=0
     fi
     break
   fi
-  sleep 0.25
+  sleep 0.5
   checks=$((checks + 1))
 done
 
@@ -646,6 +772,7 @@ fi
 if [ -f "$previous" ]; then
   printf '%s\n' 'The updated AppImage could not open. Restoring the previous version.'
   mv -fT -- "$previous" "$target" || exit 1
+  rm -f -- "$transaction/starting"
   rmdir -- "$transaction" 2>/dev/null || true
   spawn_detached_appimage "$launcher" "$@"
 fi
@@ -667,8 +794,8 @@ async function launchAppImageUpdate(prepared, { appImagePath, args, installLog }
   for (const key of ['APPIMAGE', 'APPDIR', 'ARGV0', 'OWD', 'APPIMAGE_EXIT_AFTER_INSTALL', 'ELECTRON_RUN_AS_NODE']) {
     delete env[key];
   }
-  await spawnInstaller('/bin/sh', [
-    '-c', APPIMAGE_UPDATE_COMMAND, 'eterx-appimage-update',
+  await spawnInstaller(APPIMAGE_UPDATE_COMMAND, [
+    'eterx-appimage-update',
     String(process.pid), prepared.targetPath, prepared.stagingPath,
     prepared.previousPath, appImagePath, prepared.transactionRoot, ...args,
   ], { cwd: path.dirname(prepared.targetPath), env, installLog });
@@ -678,15 +805,14 @@ function discardAppImageUpdate(prepared) {
   return discardUpdateStaging(prepared, 'next.AppImage', 'previous.AppImage');
 }
 
-async function discardUpdateStaging(prepared, stagingName, previousName) {
-  if (!prepared) return;
+async function validateUpdateStaging(prepared, stagingName, previousName) {
   // This can also be called from a receipt read after restarting. Only remove
   // our own transaction directory beside this exact AppImage, never a launcher
   // directory or an arbitrary path from a damaged receipt.
   const { targetPath, transactionRoot, stagingPath, previousPath } = prepared;
   if (![targetPath, transactionRoot, stagingPath, previousPath].every(value => typeof value === 'string' && path.isAbsolute(value)) ||
     path.dirname(transactionRoot) !== path.dirname(targetPath) ||
-    !path.basename(transactionRoot).startsWith('.eterx-update-') ||
+    !/^\.eterx-update-[a-zA-Z0-9]{6}$/.test(path.basename(transactionRoot)) ||
     stagingPath !== path.join(transactionRoot, stagingName) ||
     previousPath !== path.join(transactionRoot, previousName)) {
     throw new Error('The update recovery paths are invalid.');
@@ -697,9 +823,24 @@ async function discardUpdateStaging(prepared, stagingName, previousName) {
       throw new Error('The update recovery directory is invalid.');
     }
   } catch (error) {
-    if (error.code === 'ENOENT') return;
+    if (error.code === 'ENOENT') return false;
     throw error;
   }
+  return true;
+}
+
+async function markAppImageStarting(prepared) {
+  // An AppImage wrapper can return success without starting Electron.
+  // Once Electron has actually started, even a clean exit before the window
+  // loads (for example a failed bundled server) needs rollback.
+  if (await validateUpdateStaging(prepared, 'next.AppImage', 'previous.AppImage')) {
+    await fs.promises.writeFile(path.join(prepared.transactionRoot, 'starting'), String(process.pid), { flag: 'wx', mode: 0o600 });
+  }
+}
+
+async function discardUpdateStaging(prepared, stagingName, previousName) {
+  if (!prepared || !await validateUpdateStaging(prepared, stagingName, previousName)) return;
+  const { previousPath, transactionRoot } = prepared;
   // Retire the rollback path atomically before deleting files in the backup.
   try {
     await fs.promises.rename(previousPath, path.join(transactionRoot, 'retired'));
@@ -766,6 +907,7 @@ function stopAppImageZygotesBeforeExit(pid, {
 }
 
 module.exports = {
+  verifyPendingUpdate,
   MACOS_UPDATE_COMMAND,
   APPIMAGE_UPDATE_COMMAND,
   WINDOWS_UPDATE_SCRIPT,
@@ -778,6 +920,7 @@ module.exports = {
   launchUnsignedMacUpdate,
   discardMacBundleUpdate,
   prepareAppImageUpdate,
+  markAppImageStarting,
   launchAppImageUpdate,
   discardAppImageUpdate,
   stopAppImageZygotesBeforeExit,

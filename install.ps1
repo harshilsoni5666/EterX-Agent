@@ -212,20 +212,35 @@ function Confirm-Checksum([string]$ArtifactPath, [string]$ChecksumsPath) {
   Write-Log "Verified SHA-256 $actual for $artifactName"
 }
 
-function Find-InstalledEterxExecutable {
-  $uninstallRoots = @(
-    'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
-    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
-  )
-  foreach ($root in $uninstallRoots) {
-    if (-not (Test-Path -LiteralPath $root)) { continue }
-    foreach ($entry in Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue) {
-      $metadata = Get-ItemProperty -LiteralPath $entry.PSPath -ErrorAction SilentlyContinue
-      if (-not $metadata -or [string]$metadata.DisplayName -notlike 'EterX*') { continue }
-      $location = [string]$metadata.InstallLocation
+function Find-InstalledEterxExecutable([string]$Version) {
+  # electron-builder stores the location and display version in separate keys.
+  # Always read the native view, even when launched from 32-bit PowerShell.
+  # electron-builder derives this GUID from com.eterx.agent.
+  $appId = '0721a1cc-3e1f-5ddb-ba02-e5963a45e89e'
+  foreach ($hive in 'CurrentUser', 'LocalMachine') {
+    $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, 'Registry64')
+    $product = $null
+    $uninstall = $null
+    try {
+      $product = $root.OpenSubKey("Software\$appId")
+      $uninstall = $root.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall\$appId")
+      if (-not $uninstall -or $uninstall.GetValue('DisplayVersion') -ne $Version) { continue }
+      $location = $uninstall.GetValue('InstallLocation')
+      if (-not $location -and $product) { $location = $product.GetValue('InstallLocation') }
       if (-not $location) { continue }
       $candidate = Join-Path $location 'EterX.exe'
-      if (Test-Path -LiteralPath $candidate) { return $candidate }
+      if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+      # Windows may append a fourth component for a CI build number.
+      $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($candidate)
+      $installedVersion = '{0}.{1}.{2}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
+      if ($installedVersion -eq $Version -and
+          (Test-Path -LiteralPath (Join-Path $location 'resources\app.asar') -PathType Leaf)) {
+        return $candidate
+      }
+    } finally {
+      if ($product) { $product.Dispose() }
+      if ($uninstall) { $uninstall.Dispose() }
+      $root.Dispose()
     }
   }
   return $null
@@ -275,8 +290,9 @@ try {
   if ($process.ExitCode -ne 0) {
     throw "The native installer exited with code $($process.ExitCode). An existing installation does not confirm this update succeeded."
   }
-  if (-not (Find-InstalledEterxExecutable)) {
-    throw 'The installer closed, but no registered EterX executable was found. Installation may have been cancelled.'
+  $version = $release.tag_name -replace '^v', ''
+  if (-not (Find-InstalledEterxExecutable $version)) {
+    throw "The installer closed without confirming EterX $version. Installation may have been cancelled."
   }
 
   Show-Stage 100 'EterX is installed' 'Future updates are downloaded safely inside the app'

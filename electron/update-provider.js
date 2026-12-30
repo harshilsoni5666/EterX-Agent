@@ -74,20 +74,32 @@ function createDesktopUpdateProvider(updaterEntry) {
             finish(undefined);
           });
           const sendHead = (targetUrl, redirectsLeft) => {
-            if (cancellation.cancelled) return finish(undefined);
+            if (settled || cancellation.cancelled) return finish(undefined);
             const requestOptions = this.createRequestOptions(targetUrl, { Accept: '*/*' });
             requestOptions.method = 'HEAD';
             requestOptions.redirect = 'manual';
             requestOptions.timeout = 3_000;
             let request;
+            const failed = () => {
+              if (currentRequest === request) finish(undefined);
+            };
+            const follow = location => {
+              if (currentRequest !== request || settled) return;
+              if (redirectsLeft <= 0) return finish(undefined);
+              currentRequest = null;
+              try { request.abort?.(); } catch { }
+              try { sendHead(new URL(location, targetUrl), redirectsLeft - 1); }
+              catch { finish(undefined); }
+            };
             try {
               request = this.executor.createRequest(requestOptions, (response) => {
+                response?.on?.('error', failed);
+                if (currentRequest !== request || settled) return response?.resume?.();
                 const code = Number(response?.statusCode || 0);
                 const location = response?.headers?.location;
-                if (code >= 300 && code < 400 && location && redirectsLeft > 0) {
+                if (code >= 300 && code < 400 && location) {
                   response.resume?.();
-                  try { request.abort?.(); } catch { }
-                  sendHead(new URL(Array.isArray(location) ? location[0] : location, targetUrl), redirectsLeft - 1);
+                  follow(Array.isArray(location) ? location[0] : location);
                   return;
                 }
                 response?.resume?.();
@@ -104,16 +116,9 @@ function createDesktopUpdateProvider(updaterEntry) {
             if (!request) return finish(undefined);
             currentRequest = request;
             if (typeof request.on === 'function') {
-              request.on('redirect', (_code, _method, redirectUrl) => {
-                try { request.abort?.(); } catch { }
-                if (redirectsLeft <= 0) {
-                  finish(undefined);
-                  return;
-                }
-                sendHead(new URL(redirectUrl, targetUrl), redirectsLeft - 1);
-              });
-              request.on('error', () => finish(undefined));
-              request.on('abort', () => finish(undefined));
+              request.on('redirect', (_code, _method, redirectUrl) => follow(redirectUrl));
+              request.on('error', failed);
+              request.on('abort', failed);
             }
             request.end?.();
           };
@@ -189,10 +194,10 @@ function createDesktopUpdateProvider(updaterEntry) {
             : undefined;
           if (!sha512 && !sha2) throw pending();
           const parsedSize = Number(file.size);
-          const size = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : undefined;
+          const size = Number.isSafeInteger(parsedSize) && parsedSize > 0 ? parsedSize : undefined;
           // electron-updater prefers SHA-512 when present; never pass an invalid
           // value that would mask a valid SHA-256 checksum and break downloads.
-          return { ...file, url, sha512, sha2, ...(size ? { size } : {}) };
+          return { ...file, url, sha512, sha2, size };
         };
         const pending = () => Object.assign(
           new Error(`EterX ${version} is published, but its verified ${os} ${architecture} update package is not ready yet. EterX will try again automatically.`),

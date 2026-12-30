@@ -37,10 +37,10 @@ function isRetryableDownloadError(error) {
   const message = String(error.message || '');
   if (code === 'ERR_INCOMPLETE_DOWNLOAD' || code === 'ETIMEDOUT' ||
       code === 'ECONNRESET' || code === 'ECONNABORTED' || code === 'EPIPE' ||
-      code === 'EAI_AGAIN' || code === 'ENETRESET') {
+      code === 'EAI_AGAIN' || code === 'ENETRESET' || code === 'ERR_STREAM_PREMATURE_CLOSE') {
     return true;
   }
-  if (/Request timed out|net::ERR_(?:TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_ABORTED|NETWORK_CHANGED|INTERNET_DISCONNECTED|INCOMPLETE_CHUNKED_ENCODING|HTTP2_PROTOCOL_ERROR)|aborted by the server/i.test(message)) {
+  if (/Request timed out|net::ERR_(?:TIMED_OUT|CONNECTION_TIMED_OUT|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_ABORTED|NETWORK_CHANGED|NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|CONTENT_LENGTH_MISMATCH|INCOMPLETE_CHUNKED_ENCODING|HTTP2_PROTOCOL_ERROR)|aborted by the server/i.test(message)) {
     return true;
   }
   return /,\s*status (?:408|429|500|502|503|504)(?::|\b)/.test(message);
@@ -172,7 +172,6 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
     configureRequestUrl,
     configureRequestOptions,
     safeGetHeader,
-    createHttpError,
   } = runtime;
 
   const originalAddTimeoutHandler = typeof httpExecutor.addTimeOutHandler === 'function'
@@ -199,8 +198,8 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
         if (finished) return;
         finished = true;
         timer = null;
-        try { request.abort?.(); } catch { }
         callback(Object.assign(new Error('Request timed out'), { code: 'ETIMEDOUT' }));
+        try { request.abort?.(); } catch { }
       }, effectiveTimeout);
       timer.unref?.();
     };
@@ -212,7 +211,11 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
       arm();
       response?.on?.('data', arm);
       response?.once?.('end', stop);
-      response?.once?.('aborted', stop);
+      response?.once?.('aborted', () => {
+        if (finished) return;
+        stop();
+        callback(Object.assign(new Error('The update connection closed early.'), { code: 'ECONNRESET' }));
+      });
       response?.once?.('error', stop);
     });
     request.once?.('abort', stop);
@@ -221,38 +224,51 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
   };
 
   function runDownloadRequest(requestOptions, downloadParams, redirectCount = 0) {
+    // A redirect retires the old request. Its abort, timeout or error must
+    // never finish the new request or close the file it is writing.
+    const current = () => downloadParams.isActive(request);
+    const fail = error => { if (current()) downloadParams.callback(error); };
+    const follow = location => {
+      if (!current()) return;
+      if (redirectCount >= httpExecutor.maxRedirects) return fail(httpExecutor.createMaxRedirectError());
+      try {
+        const next = HttpExecutor.prepareRedirectUrlOptions(location, requestOptions);
+        downloadParams.track(null);
+        try { request.abort?.(); } catch { }
+        runDownloadRequest(next, downloadParams, redirectCount + 1);
+      } catch (error) {
+        downloadParams.callback(error);
+      }
+    };
     const request = httpExecutor.createRequest(requestOptions, (response) => {
+      response.on('error', fail);
+      if (!current()) return response.resume?.();
+      let ended = false;
+      response.once('end', () => { ended = true; });
+      response.once('close', () => {
+        if (!ended) fail(Object.assign(new Error('The update response ended early.'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }));
+      });
       const statusCode = Number(response.statusCode || 0);
-      if (statusCode >= 400) {
+      const location = safeGetHeader(response, 'location');
+      if (statusCode >= 300 && statusCode < 400 && location) {
+        follow(location);
+        return;
+      }
+      if (statusCode !== 200 && statusCode !== 206) {
         const host = requestOptions.hostname || '';
-        const reqPath = requestOptions.path || '';
+        const reqPath = (requestOptions.path || '').split('?')[0];
         const err = new Error(`Cannot download "${requestOptions.protocol || 'https:'}//${host}${reqPath}", status ${statusCode}: ${response.statusMessage || ''}`);
         err.statusCode = statusCode;
         response.resume?.();
         downloadParams.callback(err);
         return;
       }
-      response.on('error', downloadParams.callback);
-      const redirectUrl = safeGetHeader(response, 'location');
-      if (redirectUrl != null) {
-        response.resume?.();
-        if (redirectCount < httpExecutor.maxRedirects) {
-          runDownloadRequest(
-            HttpExecutor.prepareRedirectUrlOptions(redirectUrl, requestOptions),
-            downloadParams,
-            redirectCount + 1,
-          );
-        } else {
-          downloadParams.callback(httpExecutor.createMaxRedirectError());
-        }
-        return;
-      }
       downloadParams.responseHandler(response);
     });
-    httpExecutor.addErrorAndTimeoutHandlers(request, downloadParams.callback, requestOptions.timeout || downloadIdleTimeoutMs);
-    httpExecutor.addRedirectHandlers(request, requestOptions, downloadParams.callback, redirectCount, (nextOptions) => {
-      runDownloadRequest(nextOptions, downloadParams, redirectCount + 1);
-    });
+    downloadParams.track(request);
+    httpExecutor.addErrorAndTimeoutHandlers(request, fail, requestOptions.timeout || downloadIdleTimeoutMs);
+    request.once('abort', () => fail(Object.assign(new Error('The update request was interrupted.'), { code: 'ECONNRESET' })));
+    request.on('redirect', (_status, _method, location) => follow(location));
     request.end();
   }
 
@@ -272,6 +288,7 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
       configureRequestOptions(requestOptions);
 
       let fileOut = null;
+      let activeRequest = null;
       let upstream = null;
       let settled = false;
 
@@ -279,6 +296,9 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
         if (settled) return;
         settled = true;
         cancellationToken.removeListener('cancel', onCancel);
+        if (error) {
+          try { activeRequest?.abort?.(); } catch { }
+        }
         const settle = () => (error == null ? resolve(result) : reject(error));
         if (fileOut == null || fileOut.closed) {
           settle();
@@ -301,12 +321,12 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
 
       try {
         runDownloadRequest(requestOptions, {
-          destination,
-          options,
+          track: request => { activeRequest = request; },
+          isActive: request => !settled && activeRequest === request,
           callback,
           responseHandler: (response) => {
             if (settled) return;
-            const resumed = response.statusCode === 206;
+            const resumed = Number(response.statusCode) === 206;
             const contentRange = safeGetHeader(response, 'content-range');
             const range = resumed && /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(contentRange || '');
             if (resumed && (!range || Number(range[1]) !== offset ||
@@ -321,7 +341,7 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
               ));
               return;
             }
-            const sha2Header = safeGetHeader(response, 'X-Checksum-Sha2');
+            const sha2Header = safeGetHeader(response, 'x-checksum-sha2');
             if (sha2Header != null && options.sha2 != null && sha2Header !== options.sha2) {
               response.resume?.();
               callback(new Error(`checksum mismatch: expected ${options.sha2} but got ${sha2Header} (X-Checksum-Sha2 header)`));
@@ -350,7 +370,9 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
 
             const streams = [];
             if (options.onProgress != null) {
-              streams.push(new FastProgressTransform(expectedTotal, cancellationToken, options.onProgress, {
+              streams.push(new FastProgressTransform(expectedTotal, cancellationToken, progress => {
+                if (!settled) options.onProgress(progress);
+              }, {
                 intervalMs: progressIntervalMs,
                 initialTransferred: start,
               }));
@@ -453,6 +475,7 @@ function enhanceUpdateHttpExecutor(httpExecutor, {
               if (!resetFrom416 && attempt < maxRetries) {
                 resetFrom416 = true;
                 held.bytes = 0;
+                held.total = 0;
                 try { await fsImpl.promises.rm(destination, { force: true }); } catch { }
                 continue;
               }

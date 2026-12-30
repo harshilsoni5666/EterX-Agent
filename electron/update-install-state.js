@@ -38,4 +38,25 @@ function writeUpdateInstallAttempt(filePath, attempt) {
   }
 }
 
-module.exports = { readUpdateInstallAttempt, writeUpdateInstallAttempt };
+function describeIncompleteInstall(attempt, currentVersion, installLog) {
+  const prefix = `The update to EterX ${attempt.targetVersion} did not finish. You are still running ${currentVersion}.`;
+  if (process.platform === 'win32') {
+    try {
+      const report = JSON.parse(fs.readFileSync(`${installLog}.result`, 'utf8'));
+      if (report.id === attempt.id) {
+        switch (report.result) {
+          case 'busy':
+          case 'replace-failed':
+            return `${prefix} Windows could not replace the old application files. Close other EterX windows and retry. If this continues, restart Windows before updating.`;
+          case 'cancelled':
+            return `${prefix} Windows setup was cancelled. Retry when you are ready to approve installation.`;
+          case 'launch-failed':
+            return `${prefix} Windows could not start the installer. Check your installation permissions and retry.`;
+        }
+      }
+    } catch { /* Older helpers and interrupted installations have no report. */ }
+  }
+  return `${prefix} Retry the update when ready.`;
+}
+
+module.exports = { readUpdateInstallAttempt, writeUpdateInstallAttempt, describeIncompleteInstall };
