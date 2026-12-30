@@ -23,6 +23,8 @@ import { SUB_AGENT_MODEL_SELECTION_GUIDANCE } from '../sub-agent-model-guidance'
 import { PREFERRED_SUB_AGENT_NAME_LENGTH, SUB_AGENT_SPAWN_GUIDANCE } from '../sub-agent-spawn-guidance';
 import { publicTelemetryModel, recordTelemetry, updateTelemetryTurn, withTelemetryScope } from '../../telemetry/runtime';
 import { formatSubAgentLiveAction } from '../../sub-agent-live-action';
+import { retainedSlice } from '../trace-payload';
+import { replaceJsonSnapshot } from '../atomic-json';
 
 type SubAgentRuntimeState = {
   cancelFlags: Map<string, boolean>;
@@ -239,14 +241,6 @@ function resolveUnder(parent: string, ...segments: string[]): string {
   return resolved;
 }
 
-async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.ensureDir(dir);
-  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
-  await fs.writeJson(tmpPath, data, { spaces: 2 });
-  await fs.move(tmpPath, filePath, { overwrite: true });
-}
-
 function safeAgentSegment(value: string, fallback: string): string {
   return stableScopeSegment(String(value || fallback), 80);
 }
@@ -299,18 +293,9 @@ const controlAgentNames = sharedRuntime.controlNames;
 
 function resolveProjectId(projectId: string): string {
   const registry = (globalThis as any).__eterxAgentRegistry;
-  if (registry?.executions) {
-    const exec = registry.executions.get(projectId);
-    if (exec?.orchestratorProjectId) {
-      return exec.orchestratorProjectId;
-    }
-    for (const e of registry.executions.values()) {
-      if (e.chatId === projectId) {
-        return e.orchestratorProjectId || projectId;
-      }
-    }
-  }
-  return projectId;
+  // The registry is keyed by chat ID. A project ID is already resolved
+  // when there is no corresponding chat entry.
+  return registry?.executions?.get(projectId)?.orchestratorProjectId || projectId;
 }
 
 function isSameProjectScope(leftProjectId: string, rightProjectId: string): boolean {
@@ -673,27 +658,64 @@ export function isCancelled(chatId?: string, agentName?: string, agentId?: strin
   return false;
 }
 
-/**
- * Agent-to-Agent Message Bus
- */
+interface RecoveryRoster {
+  byName: Map<string, any>;
+  expiresAt: number;
+  reading?: Promise<Map<string, any>>;
+}
+
+const RECOVERY_ROSTER_TTL_MS = 15_000;
+const MAX_RECOVERY_ROSTERS = 24;
+
+/** Agent-to-agent message bus. */
 class AgentMessageBus {
   private statusWriteChains = new Map<string, Promise<void>>();
+  private recoveryRosters = new Map<string, RecoveryRoster>();
+  private rosterCleanup?: ReturnType<typeof setTimeout>;
+
+  private scheduleRosterCleanup() {
+    if (this.rosterCleanup || !this.recoveryRosters.size) return;
+    // Release the last inactive project's reports even when no other
+    // request ever comes in. Keep a grace period for transient read errors.
+    this.rosterCleanup = setTimeout(() => {
+      this.rosterCleanup = undefined;
+      const cutoff = Date.now() - RECOVERY_ROSTER_TTL_MS;
+      for (const [id, entry] of this.recoveryRosters) {
+        if (!entry.reading && entry.expiresAt <= cutoff) this.recoveryRosters.delete(id);
+      }
+      this.scheduleRosterCleanup();
+    }, RECOVERY_ROSTER_TTL_MS * 2);
+    this.rosterCleanup.unref?.();
+  }
 
   async ensureDir() {
-    await fs.ensureDir(AGENTS_DIR);
     if (!sharedRuntime.legacyCleanup) {
       sharedRuntime.legacyCleanup = (async () => {
+        await fs.ensureDir(AGENTS_DIR);
+        const legacyEndings = Array.from(LEGACY_PRE_TASK_AGENT_NAMES, name =>
+          `${safeAgentSegment(name, 'agent')}.json`);
         const files = await fs.readdir(AGENTS_DIR);
-        await Promise.all(files.filter(file => file.endsWith('.json')).map(async file => {
-          const filePath = resolveUnder(AGENTS_DIR, file);
-          try {
-            const status = await fs.readJson(filePath);
-            if (LEGACY_PRE_TASK_AGENT_NAMES.has(String(status?.agentName || '').toLowerCase())) {
-              await fs.remove(filePath);
-            }
-          } catch { }
-        }));
-      })();
+        // Modern filenames encode the worker name. Only legacy candidates
+        // and older unversioned files need a JSON read during initial setup.
+        const candidates = files.filter(file => file.endsWith('.json') &&
+          (!/-[a-f0-9]{16}\.json$/i.test(file) || legacyEndings.some(suffix => file.endsWith(suffix))));
+        let cursor = 0;
+        const clean = async () => {
+          while (cursor < candidates.length) {
+            const filePath = resolveUnder(AGENTS_DIR, candidates[cursor++]);
+            try {
+              const status = await fs.readJson(filePath);
+              if (LEGACY_PRE_TASK_AGENT_NAMES.has(String(status?.agentName || '').toLowerCase())) {
+                await fs.remove(filePath);
+              }
+            } catch { }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, clean));
+      })().catch(error => {
+        sharedRuntime.legacyCleanup = undefined;
+        throw error;
+      });
     }
     await sharedRuntime.legacyCleanup;
   }
@@ -722,12 +744,20 @@ class AgentMessageBus {
     parentAgentName?: string;
     depth?: number;
   }, projectId?: string) {
-    await this.ensureDir();
     const filePath = this.statusFilePath(agentName, projectId);
     const previousWrite = this.statusWriteChains.get(filePath) || Promise.resolve();
-    const nextWrite = previousWrite.catch(() => {}).then(() =>
-      writeJsonAtomic(filePath, { ...data, projectId, agentName, updatedAt: Date.now() })
-    );
+    // Join the queue synchronously so slow directory setup cannot reorder
+    // running and terminal updates for the same worker.
+    const nextWrite = previousWrite.catch(() => {}).then(async () => {
+      await this.ensureDir();
+      const payload = { ...data, projectId, agentName, updatedAt: Date.now() };
+      await replaceJsonSnapshot(filePath, JSON.stringify(payload));
+      const roster = projectId && this.recoveryRosters.get(projectId);
+      if (roster) {
+        const { traceLog: _log, ...status } = payload;
+        roster.byName.set(agentName.toLowerCase(), status);
+      }
+    });
     this.statusWriteChains.set(filePath, nextWrite);
     try {
       await nextWrite;
@@ -741,7 +771,7 @@ class AgentMessageBus {
   }
 
   async writeRetainedResult(result: PendingSubAgentResult): Promise<void> {
-    await writeJsonAtomic(this.resultFilePath(result.projectId, result.agentId), result);
+    await replaceJsonSnapshot(this.resultFilePath(result.projectId, result.agentId), JSON.stringify(result));
   }
 
   async readRetainedResult(projectId: string, agentId: string): Promise<PendingSubAgentResult | null> {
@@ -753,15 +783,20 @@ class AgentMessageBus {
 
   async readAgentStatus(agentName: string, projectId?: string): Promise<any | null> {
     const filePath = this.statusFilePath(agentName, projectId);
-    if (await fs.pathExists(filePath)) {
+    try {
       return await fs.readJson(filePath);
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
     }
-    return null;
   }
 
-  async readAllStatuses(projectId?: string): Promise<Record<string, any>> {
+  async readAllStatuses(projectId?: string, traceTail?: number): Promise<Record<string, any>> {
     await this.ensureDir();
-    const files = await fs.readdir(AGENTS_DIR);
+    const files = await fs.readdir(AGENTS_DIR).catch((error: any) => {
+      if (error?.code === 'ENOENT') return [] as string[];
+      throw error;
+    });
     const statuses: Record<string, any> = {};
     const safeProjectPrefix = projectId ? `${safeAgentSegment(projectId, 'project')}_` : '';
     for (const file of files) {
@@ -769,6 +804,10 @@ class AgentMessageBus {
         if (projectId && !file.startsWith(safeProjectPrefix)) continue;
         try {
           const data = await fs.readJson(resolveUnder(AGENTS_DIR, file));
+          if (traceTail === 0) delete data.traceLog;
+          else if (traceTail !== undefined && traceTail > 0 && Array.isArray(data.traceLog)) {
+            data.traceLog = data.traceLog.slice(-traceTail);
+          }
           statuses[file.replace('.json', '')] = data;
         } catch { }
       }
@@ -776,7 +815,49 @@ class AgentMessageBus {
     return statuses;
   }
 
+  // The roster response never consumes debug logs. Share one lightweight
+  // projection across local and remote readers, including concurrent opens.
+  async readRecoveryRoster(projectId: string): Promise<ReadonlyMap<string, any>> {
+    const now = Date.now();
+    const prior = this.recoveryRosters.get(projectId);
+    if (prior?.reading) return prior.reading;
+    if (prior && prior.expiresAt > now) return prior.byName;
+    for (const [id, entry] of this.recoveryRosters) {
+      if (!entry.reading && entry.expiresAt <= now) this.recoveryRosters.delete(id);
+    }
+    while (this.recoveryRosters.size >= MAX_RECOVERY_ROSTERS) {
+      const oldest = this.recoveryRosters.keys().next().value;
+      if (oldest === undefined) break;
+      this.recoveryRosters.delete(oldest);
+    }
+
+    const entry: RecoveryRoster = { byName: new Map(), expiresAt: 0 };
+    this.recoveryRosters.set(projectId, entry);
+    entry.reading = this.readAllStatuses(projectId, 0).then(statuses => {
+      const byName = new Map<string, any>();
+      for (const [name, status] of Object.entries(statuses)) {
+        byName.set(String(status?.agentName || name).toLowerCase(), status);
+      }
+      return byName;
+    }).catch(() => new Map(prior?.byName)).then(byName => {
+      // A worker may have completed while the directory was being read.
+      for (const [name, status] of entry.byName) byName.set(name, status);
+      entry.byName = byName;
+      entry.expiresAt = Date.now() + RECOVERY_ROSTER_TTL_MS;
+      entry.reading = undefined;
+      this.scheduleRosterCleanup();
+      return byName;
+    });
+    return entry.reading;
+  }
+
   async clearAll(projectId?: string) {
+    if (projectId) this.recoveryRosters.delete(projectId);
+    else this.recoveryRosters.clear();
+    if (!this.recoveryRosters.size && this.rosterCleanup) {
+      clearTimeout(this.rosterCleanup);
+      this.rosterCleanup = undefined;
+    }
     if (await fs.pathExists(AGENTS_DIR)) {
       if (!projectId) {
         await fs.emptyDir(AGENTS_DIR);
@@ -814,6 +895,7 @@ interface SubAgentInstance {
   originContext: ProjectContext;
   parentContext?: string;
   onTrace?: (trace: any) => void;
+  upstreamTrace?: (trace: any) => void;
   setLeasedKey?: (apiKey: string) => void;
   reservation?: SubAgentSlotReservation;
   /** Direct user message IDs remain idempotent after the live queue drains. */
@@ -830,6 +912,42 @@ interface SubAgentInstance {
     requestedMode?: MainAgentMode;
     requestedThinkingLevel?: MainAgentThinkingLevel;
   }>;
+}
+
+// A direct follow-up starts a fresh execution. The completed conversation
+// needs neither the provider client nor the previous execution's debug log.
+type SubAgentConversation = Pick<SubAgentInstance,
+  'id' | 'projectId' | 'name' | 'status' | 'parentAgentId' | 'originContext' |
+  'parentContext' | 'onTrace' | 'upstreamTrace' | 'directUserMessageIds' | 'directUserMessages'>;
+
+function retainConversation(instance: SubAgentInstance): SubAgentConversation {
+  return {
+    id: instance.id,
+    projectId: instance.projectId,
+    name: instance.name,
+    status: instance.status,
+    parentAgentId: instance.parentAgentId,
+    originContext: { ...instance.originContext, abortSignal: undefined } as ProjectContext,
+    parentContext: instance.parentContext,
+    onTrace: instance.onTrace,
+    upstreamTrace: instance.upstreamTrace,
+    directUserMessageIds: instance.directUserMessageIds,
+    directUserMessages: instance.directUserMessages,
+  };
+}
+
+// Keep this closure outside spawnAgent so a retained conversation holds
+// only the trace callback and ownership metadata for its last turn.
+function bindWorkerTrace(
+  emit: SubAgentInstance['onTrace'],
+  ownership: FeedOwnership,
+  lineage: Pick<SubAgentInstance, 'parentAgentId' | 'parentAgentName' | 'depth'>,
+): SubAgentInstance['onTrace'] {
+  if (!emit) return undefined;
+  return event => {
+    try { emit({ ...ownership, ...lineage, ...event }); }
+    catch (error) { console.warn('[SubAgent] Trace delivery failed:', formatUnknownError(error)); }
+  };
 }
 
 // === RESULT QUEUE: Sub-agent results are silently queued here ===
@@ -880,11 +998,19 @@ async function queuePendingResult(result: PendingSubAgentResult): Promise<void> 
     if (pendingResults.get(runKey) === result) durableResultKeys.add(runKey);
   }
   catch (error) { result.retentionError = formatUnknownError(error); }
+  // Most completions fit without any eviction. Don't copy and sort all
+  // retained results for every member of a parallel run.
+  if (pendingResults.size <= MAX_PENDING_RESULTS_PER_PROJECT) return;
+  let projectCount = 0;
+  for (const value of pendingResults.values()) {
+    if (value.projectId === result.projectId) projectCount++;
+  }
+  if (projectCount <= MAX_PENDING_RESULTS_PER_PROJECT && pendingResults.size <= MAX_PENDING_RESULTS_TOTAL) return;
   const evictable = [...pendingResults.entries()]
     .filter(([key, value]) => value !== result && durableResultKeys.has(key))
     .sort((a, b) => Number(Boolean(b[1].collectedAt)) - Number(Boolean(a[1].collectedAt)) || a[1].completedAt - b[1].completedAt);
-  let projectCount = [...pendingResults.values()].filter(value => value.projectId === result.projectId).length;
   for (const [key, value] of evictable) {
+    if (projectCount <= MAX_PENDING_RESULTS_PER_PROJECT && pendingResults.size <= MAX_PENDING_RESULTS_TOTAL) break;
     const projectOverflow = value.projectId === result.projectId && projectCount > MAX_PENDING_RESULTS_PER_PROJECT;
     if (!projectOverflow && pendingResults.size <= MAX_PENDING_RESULTS_TOTAL) continue;
     pendingResults.delete(key);
@@ -919,16 +1045,21 @@ export async function getRetainedResult(projectId: string, agentId: string, mark
 }
 
 export function hasPendingResults(projectId?: string): boolean {
-  if (!projectId) return Array.from(pendingResults.values()).some(value => !value.collectedAt);
-  return Array.from(pendingResults.values()).some((value) => value.projectId === projectId && !value.collectedAt);
+  for (const value of pendingResults.values()) {
+    if (!value.collectedAt && (!projectId || value.projectId === projectId)) return true;
+  }
+  return false;
 }
 
 export function clearPendingResults(projectId?: string): number {
-  const keys = Array.from(pendingResults.entries())
-    .filter(([, value]) => !projectId || value.projectId === projectId)
-    .map(([key]) => key);
-  keys.forEach(key => { pendingResults.delete(key); durableResultKeys.delete(key); });
-  return keys.length;
+  let removed = 0;
+  for (const [key, value] of pendingResults) {
+    if (projectId && value.projectId !== projectId) continue;
+    pendingResults.delete(key);
+    durableResultKeys.delete(key);
+    removed++;
+  }
+  return removed;
 }
 
 
@@ -936,7 +1067,7 @@ export class SubAgentSpawner {
   private activeAgents: Map<string, SubAgentInstance> = new Map();
   // Recently completed workers remain addressable by their immutable tab ID
   // so a user can continue the conversation after the first answer settles.
-  private completedAgents: Map<string, SubAgentInstance> = new Map();
+  private completedAgents: Map<string, SubAgentConversation> = new Map();
   private backgroundPromises: Map<string, BackgroundSubAgentRun> = new Map();
   // Direct worker conversations outlive an individual provider execution.
   // Keeping the queue and accepted IDs outside SubAgentInstance prevents a
@@ -1164,6 +1295,13 @@ export class SubAgentSpawner {
     return true;
   }
 
+  private findConversation(projectId: string, agentName: string, agentId: string): SubAgentConversation | undefined {
+    const instance = this.activeAgents.get(agentId) ?? this.completedAgents.get(agentId);
+    if (!instance || instance.name.toLowerCase() !== agentName.toLowerCase() ||
+      !isSameProjectScope(instance.projectId, resolveProjectId(projectId))) return undefined;
+    return instance;
+  }
+
   /** Remove only direct messages that belonged to a worker before Stop. */
   public clearDirectUserMessages(
     projectId: string,
@@ -1171,13 +1309,7 @@ export class SubAgentSpawner {
     agentId: string,
     admittedAtOrBefore = Number.POSITIVE_INFINITY,
   ): number {
-    const resolvedProjectId = resolveProjectId(projectId);
-    const matchesConversation = (agent: SubAgentInstance) =>
-      agent.id === agentId &&
-      isSameProjectScope(agent.projectId, resolvedProjectId) &&
-      agent.name.toLowerCase() === agentName.toLowerCase();
-    const instance = Array.from(this.activeAgents.values()).find(matchesConversation)
-      || Array.from(this.completedAgents.values()).find(matchesConversation);
+    const instance = this.findConversation(projectId, agentName, agentId);
     if (!instance) return 0;
     const state = this.directConversationStates.get(agentId);
     const queue = state?.queue || instance.directUserMessages;
@@ -1304,10 +1436,7 @@ export class SubAgentSpawner {
     });
     const rootOnTrace = (context as any)._rootOnTrace || onTrace;
     const emitTrace = onTrace;
-    onTrace = emitTrace ? (event) => {
-      try { emitTrace({ ...feedOwnership, ...lineage, ...event }); }
-      catch (error) { console.warn('[SubAgent] Trace delivery failed:', formatUnknownError(error)); }
-    } : undefined;
+    onTrace = bindWorkerTrace(emitTrace, feedOwnership, lineage);
     this.executionOwners ||= new Set();
     if (this.executionOwners.has(agentId)) throw new Error('This worker already owns an execution. Wait for it to settle before continuing.');
     this.executionOwners.add(agentId);
@@ -1469,7 +1598,7 @@ export class SubAgentSpawner {
           selectedThinkingLevel: subAgentContext.selectedThinkingLevel,
           modelThinkingCapability: subAgentContext.modelThinkingCapability,
           modelWireCapabilities: subAgentContext.modelWireCapabilities,
-        } as ProjectContext, parentContext, onTrace,
+        } as ProjectContext, parentContext, onTrace, upstreamTrace: emitTrace,
       };
       this.activeAgents.set(agentId, instance);
       updateTelemetryTurn({}, { nativeChildTurns: 1 });
@@ -1556,7 +1685,12 @@ export class SubAgentSpawner {
             // A trace must not mark a worker running while it waits for capacity.
             const executionStatus = instance.status === 'spawning' ? 'running' : instance.status;
 
-            const traceSummary = `${ trace.text || '' }${ trace.secondary ? ' | ' + trace.secondary : '' }`.slice(0, 4000);
+            const text = String(trace.text || '');
+            let traceSummary = retainedSlice(text, 0, 4000);
+            if (trace.secondary && text.length < 4000) {
+              const secondary = retainedSlice(String(trace.secondary), 0, 4000 - text.length);
+              traceSummary += (' | ' + secondary).slice(0, 4000 - text.length);
+            }
             const logEntry = `[${ new Date().toISOString() }] ${ trace.type }: ${ traceSummary }`;
             traceEventCount++;
             traceLog.push(logEntry);
@@ -1895,9 +2029,10 @@ export class SubAgentSpawner {
         agentPauseStates.delete(completedControlKey);
         agentCloseFlags.delete(completedControlKey);
         controlAgentNames.delete(completedControlKey);
+        instance.setLeasedKey = undefined;
         if (['completed', 'failed', 'cancelled', 'closed'].includes(instance.status)) {
           this.completedAgents.delete(agentId);
-          this.completedAgents.set(agentId, instance);
+          this.completedAgents.set(agentId, retainConversation(instance));
           while (this.completedAgents.size > 200) {
             const oldestId = this.completedAgents.keys().next().value as string | undefined;
             if (!oldestId) break;
@@ -1918,7 +2053,8 @@ export class SubAgentSpawner {
           // A message may arrive during the provider's final response, after the
           // last safe drain. Resume it only after the old answer and lifecycle
           // have settled so it receives a fresh immutable turn.
-          queueMicrotask(() => void this.startNextDirectContinuation(instance));
+          const conversation = this.completedAgents.get(agentId);
+          if (conversation) queueMicrotask(() => void this.startNextDirectContinuation(conversation));
         }
       }
     } finally {
@@ -2244,8 +2380,13 @@ export class SubAgentSpawner {
    */
   public getBackgroundCount(projectId?: string): number {
     if (!projectId) return this.backgroundPromises.size;
-    return Array.from(this.backgroundPromises.values())
-      .filter(run => isSameProjectScope(run.projectId, projectId)).length;
+    if (!this.backgroundPromises.size) return 0;
+    const resolved = resolveProjectId(projectId);
+    let count = 0;
+    for (const run of this.backgroundPromises.values()) {
+      if (run.projectId === projectId || resolveProjectId(run.projectId) === resolved) count++;
+    }
+    return count;
   }
 
   public getOccupiedSlotCount(projectId?: string): number {
@@ -2260,10 +2401,9 @@ export class SubAgentSpawner {
   }
 
   public matchesActiveAgent(projectId: string, agentName: string, agentId: string): boolean {
-    const resolvedProjectId = resolveProjectId(projectId);
-    return Array.from(this.activeAgents.values()).some(agent =>
-      agent.id === agentId &&
-      isSameProjectScope(agent.projectId, resolvedProjectId) &&
+    const agent = this.activeAgents.get(agentId);
+    return Boolean(agent &&
+      isSameProjectScope(agent.projectId, resolveProjectId(projectId)) &&
       agent.name.toLowerCase() === agentName.toLowerCase() &&
       agent.status !== 'completed' &&
       agent.status !== 'failed' &&
@@ -2295,7 +2435,7 @@ export class SubAgentSpawner {
   }
 
   /** Start exactly one retained direct message after its predecessor settles. */
-  private startNextDirectContinuation(previous: SubAgentInstance): void {
+  private startNextDirectContinuation(previous: SubAgentConversation): void {
     const runKey = `${ previous.projectId }:${ previous.id }:direct`;
     if (this.directContinuationPromises.has(runKey)) return;
     // Terminal status can be published before report persistence and cleanup
@@ -2387,7 +2527,9 @@ export class SubAgentSpawner {
         continuationContext,
         0,
         previous.parentContext,
-        previous.onTrace,
+        // Rebind turn ownership exactly once. Passing the decorated callback
+        // here stacked another wrapper on every direct follow-up.
+        previous.upstreamTrace ?? previous.onTrace,
         previous.name,
         modelOverride,
         previous.id,
@@ -2424,13 +2566,7 @@ export class SubAgentSpawner {
     agentId: string,
     message: Omit<SubAgentInstance['directUserMessages'][number], 'timestamp'> & { timestamp?: number },
   ): { success: boolean; messageId?: string; error?: string } {
-    const resolvedProjectId = resolveProjectId(projectId);
-    const matchesConversation = (agent: SubAgentInstance) =>
-      agent.id === agentId &&
-      isSameProjectScope(agent.projectId, resolvedProjectId) &&
-      agent.name.toLowerCase() === agentName.toLowerCase();
-    const matchingInstance = Array.from(this.activeAgents.values()).find(matchesConversation)
-      || Array.from(this.completedAgents.values()).find(matchesConversation);
+    const matchingInstance = this.findConversation(projectId, agentName, agentId);
     if (!matchingInstance) {
       return { success: false, error: 'This subagent conversation is no longer available.' };
     }

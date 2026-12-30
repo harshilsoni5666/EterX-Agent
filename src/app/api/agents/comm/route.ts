@@ -36,48 +36,6 @@ const MESSAGE_TYPES: readonly MessageType[] = [
 const MESSAGE_PRIORITIES: readonly MessagePriority[] = ['low', 'normal', 'high', 'critical'];
 const DELIVERY_MODES: readonly DeliveryMode[] = ['interrupt', 'defer', 'silent'];
 
-// Team presence and mailbox summaries are in-memory and update on every live
-// event. Disk status is only a restart/recovery source; rereading every worker
-// file on each 2s roster request scales poorly when many chats are active.
-const STATUS_RECOVERY_CACHE_MS = 15_000;
-const statusRecoveryCache = new Map<string, {
-  value: Record<string, any>;
-  expiresAt: number;
-  inFlight?: Promise<Record<string, any>>;
-}>();
-
-async function readCachedRecoveryStatuses(projectId: string): Promise<Record<string, any>> {
-  const now = Date.now();
-  const cached = statusRecoveryCache.get(projectId);
-  if (cached?.inFlight) return cached.inFlight;
-  if (cached && cached.expiresAt > now) return cached.value;
-
-  const inFlight = agentMessageBus.readAllStatuses(projectId)
-    .then(value => {
-      statusRecoveryCache.set(projectId, {
-        value,
-        expiresAt: Date.now() + STATUS_RECOVERY_CACHE_MS,
-      });
-      return value;
-    })
-    .catch(() => cached?.value || {})
-    .finally(() => {
-      const current = statusRecoveryCache.get(projectId);
-      if (current?.inFlight === inFlight) {
-        statusRecoveryCache.set(projectId, {
-          value: current.value || cached?.value || {},
-          expiresAt: Date.now() + STATUS_RECOVERY_CACHE_MS,
-        });
-      }
-    });
-  statusRecoveryCache.set(projectId, {
-    value: cached?.value || {},
-    expiresAt: cached?.expiresAt || 0,
-    inFlight,
-  });
-  return inFlight;
-}
-
 function normalizeMessageType(value: string, fallback: MessageType): MessageType {
   return MESSAGE_TYPES.includes(value as MessageType) ? value as MessageType : fallback;
 }
@@ -231,13 +189,11 @@ export async function GET(request: NextRequest) {
       if (afterRevision >= 0 && waitMs > 0) {
         await interAgentMailbox.waitForProjectRevision(projectId, afterRevision, waitMs, request.signal);
       }
+      // Finish disk recovery before capturing live state and its revision.
+      // Otherwise a change during I/O could be acknowledged but never sent.
+      const diskStatusByName = await agentMessageBus.readRecoveryRoster(projectId);
       const summaries = interAgentMailbox.getMailboxSummaries(projectId);
       const team = interAgentMailbox.getTeamSnapshot(projectId);
-      const diskStatuses = await readCachedRecoveryStatuses(projectId);
-      const diskStatusByName = new Map<string, any>();
-      for (const [name, status] of Object.entries(diskStatuses) as Array<[string, any]>) {
-        diskStatusByName.set(String(status?.agentName || name).toLowerCase(), status);
-      }
       const mailboxByName = new Map(summaries.map(summary => [summary.agentName.toLowerCase(), summary]));
       const rosterNames = new Set<string>([
         ...team.map(agent => agent.agentName),

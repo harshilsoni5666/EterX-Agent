@@ -13,6 +13,7 @@ import { randomUUID } from 'crypto';
 import { AgentOrchestrator } from './orchestrator';
 import { apiKeyPool, type KeyLease } from './api-key-pool';
 import { taskStore } from './task-store';
+import { compactTraceEvent, retainedSlice } from './trace-payload';
 import { taskPlanTraceIdentity } from '../task-plan-trace';
 import { getAskUserStatus, isPendingAskUser } from '../ask-user';
 import { writeRuntimeTrace } from './runtime-trace';
@@ -29,7 +30,7 @@ import { normalizeAttachmentMime } from './attachment-pipeline';
 import { normalizeStreamTimestamp } from '../streaming-lifecycle';
 import { getEterxWorkspaceDir } from './storage-paths';
 import { delegationTelemetryFromTrace } from './delegation-evidence';
-import { filterLiveUserVisibleTraces, isLiveUserVisibleTrace } from './trace-visibility';
+import { isLiveUserVisibleTrace } from './trace-visibility';
 import { registerSnoozableThreadRun, waitForThreadResume } from './thread-snooze';
 import { notifyDesktopWork } from './desktop-runtime-events';
 import { areLikelySameFeedActionLifecycle, createStoppedRunTrace, getFeedActionSingletonIdentity, getFeedTraceWorkerScope, haveConflictingFeedActionInvocations, isFeedTraceExplicitlySettled, isFeedTraceOpen, isFeedTurnBoundary } from '../chat-feed-lifecycle';
@@ -532,11 +533,87 @@ class AgentRegistry {
     return followUpQueueStore.flushPending();
   }
 
-  private removeTraceEntry(buffer: TraceEvent[], target: TraceEvent | undefined): boolean {
+  private indexTrace(execution: AgentExecution, entry: TraceEvent, add: boolean): void {
+    const bufferedTrace = entry.data;
+    // Several keys can name one action or preview. An older row leaving
+    // the buffer must never erase a key already claimed by its successor.
+    const update = (index: Map<string, TraceEvent>, key: string) => {
+      if (add) index.set(key, entry);
+      else if (index.get(key) === entry) index.delete(key);
+    };
+    if (bufferedTrace && typeof bufferedTrace === 'object') {
+      const bufferedType = String(bufferedTrace.type || '');
+      if (bufferedType === 'answer' || bufferedType === 'work_note' || bufferedType === 'thought_stream') {
+        const sid = String(
+          (bufferedType === 'answer' ? bufferedTrace.answerId : bufferedType === 'work_note' ? bufferedTrace.noteId : bufferedTrace.thoughtId) || '',
+        ).trim();
+        if (sid) {
+          const owner = String(bufferedTrace.subAgentChatId || bufferedTrace.subAgentId || bufferedTrace.subAgent || 'main').trim();
+          execution.traceStreamIndex ??= new Map();
+          update(execution.traceStreamIndex, `${owner}:${bufferedType}:${sid}`);
+        }
+      } else if (bufferedType === 'error' && String(bufferedTrace.id || '').trim()) {
+        execution.traceErrorIndex ??= new Map();
+        update(execution.traceErrorIndex, String(bufferedTrace.id).trim());
+      } else if (bufferedType === 'context_compaction' && String(bufferedTrace.compactionId || '').trim()) {
+        execution.traceCompactionIndex ??= new Map();
+        update(execution.traceCompactionIndex, String(bufferedTrace.compactionId).trim());
+      } else if (bufferedType === 'context_usage') {
+        const uKey = contextUsageScopeKey(bufferedTrace);
+        if (uKey) {
+          execution.traceUsageIndex ??= new Map();
+          update(execution.traceUsageIndex, uKey);
+        }
+      } else if (bufferedType === 'progress' && String(bufferedTrace.id || '').trim()) {
+        execution.traceProgressIndex ??= new Map();
+        update(execution.traceProgressIndex, String(bufferedTrace.id).trim());
+      } else if (bufferedType === 'task_plan') {
+        const pScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        const pId = taskPlanTraceIdentity(bufferedTrace);
+        const wScope = getFeedTraceWorkerScope(bufferedTrace);
+        execution.tracePlanIndex ??= new Map();
+        update(execution.tracePlanIndex, `${wScope}:${pId || pScope || 'default'}`);
+      } else if (bufferedType === 'file_preview') {
+        const fpId = String(bufferedTrace.id || bufferedTrace.traceId || '').trim();
+        const fpOwner = String(bufferedTrace.ownerTraceId || '').trim();
+        const fpPath = String(bufferedTrace.filepath || bufferedTrace.filename || '').replace(/\\/g, '/').toLowerCase();
+        const fpScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        execution.traceFilePreviewIndex ??= new Map();
+        if (fpId) update(execution.traceFilePreviewIndex, `id:${fpId}`);
+        if (fpOwner) update(execution.traceFilePreviewIndex, `owner:${fpOwner}:${fpPath}`);
+        else if (fpPath && bufferedTrace.dedupe !== false) update(execution.traceFilePreviewIndex, `path:${fpScope}:${fpPath}`);
+      }
+      if (QUERY_OWNED_ACTION_TYPES.has(bufferedType)) {
+        const normalizedActionType = bufferedType.toLowerCase() === 'tool_call' ? 'command' : bufferedType.toLowerCase();
+        const actionScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
+        execution.traceActionIndex ??= new Map();
+        for (const strongKey of actionStrongOwnerKeys(bufferedTrace, actionScope)) {
+          update(execution.traceActionIndex, `${normalizedActionType}:${strongKey}`);
+        }
+      }
+    }
+  }
+
+  private removeTraceEntry(execution: AgentExecution, target: TraceEvent | undefined, position?: number): boolean {
     if (!target) return false;
-    const idx = buffer.lastIndexOf(target);
-    if (idx < 0) return false;
-    buffer.splice(idx, 1);
+    const buffer = execution.traceBuffer;
+    let idx = position ?? buffer.length - 1;
+    // The normal streaming update replaces the tail. Concurrent workers
+    // can interleave rows, which are still ordered by delivery cursor.
+    if (position === undefined && buffer[idx] !== target) {
+      let low = 0;
+      let high = buffer.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (buffer[middle].index < target.index) low = middle + 1;
+        else high = middle;
+      }
+      idx = low;
+    }
+    if (buffer[idx] !== target) return false;
+    if (idx === buffer.length - 1) buffer.pop();
+    else buffer.splice(idx, 1);
+    this.indexTrace(execution, target, false);
     return true;
   }
 
@@ -671,76 +748,22 @@ class AgentRegistry {
     }
   }
 
-  private compactTracePayload(data: any): any {
-    if (!data || typeof data !== 'object') return data;
-
-    if (data.type === 'file_preview') {
-      const { content, diffLines, ...rest } = data;
-      const compact: any = { ...rest };
-      if (typeof content === 'string') {
-        compact.contentPreview = content.substring(0, 2000);
-        compact._contentStripped = content.length > compact.contentPreview.length;
-      }
-      if (Array.isArray(diffLines)) {
-        compact.diffLines = diffLines.slice(-80);
-        compact._diffLinesStripped = Boolean(data._diffLinesStripped || diffLines.length > compact.diffLines.length);
-      }
-      return compact;
-    }
-
-    if (data.type === 'console_output') {
-      const { output, content, outputPreview, ...rest } = data;
-      const outputText = String(output ?? content ?? outputPreview ?? '');
-      const maxChars = 6_000;
-      const isDelta = data.isDelta === true;
-      const compactOutput = outputText.length <= maxChars
-        ? outputText
-        : isDelta
-          ? outputText.slice(-maxChars)
-          : `${ outputText.slice(0, 1_500) }\n...[terminal output compacted]...\n${ outputText.slice(-(maxChars - 1_500)) }`;
-      const outputEnd = Number(data.outputEnd);
-      return {
-        ...rest,
-        output: compactOutput,
-        ...(isDelta && outputText.length > maxChars && Number.isFinite(outputEnd)
-          ? { outputStart: Math.max(0, outputEnd - compactOutput.length) }
-          : {}),
-        _contentStripped: data._contentStripped === true || outputText.length > compactOutput.length,
-      };
-    }
-
-    // Thought streams are cumulative snapshots. Truncating one snapshot makes
-    // the next merge treat the compacted marker as real model output and can
-    // permanently lose the remainder of the reasoning in the UI. Keep the
-    // complete thought stream; work notes remain bounded because they are
-    // user-facing summaries rather than the model's full stream.
-    if (data.type === 'work_note' && typeof data.text === 'string' && data.text.length > 12000) {
-      return {
-        ...data,
-        text: `${ data.text.substring(0, 12000) }\n...[trace compacted]`,
-        _contentStripped: true,
-      };
-    }
-
-    return data;
-  }
-
   private compactExecutionForRetention(execution: AgentExecution): void {
     if (execution.status === 'running') return;
     if (execution.retentionCompacted) return;
     if (execution.completedAt && Date.now() - execution.completedAt < TRACE_COMPACTION_GRACE_MS) return;
 
-    execution.prompt = execution.prompt.substring(0, 2000);
+    execution.prompt = retainedSlice(execution.prompt, 0, 2000);
     execution.steeringQueue = [];
     execution.traceBuffer = trimTraceRowsWithBoundary(
       execution.traceBuffer,
       MAX_COMPLETED_TRACE_BUFFER,
       entry => entry.data,
-    )
-      .map(entry => ({
-        ...entry,
-        data: this.compactTracePayload(entry.data),
-      }));
+      entry => this.indexTrace(execution, entry, false),
+    );
+    // The indexes point to the same entries. Compacting in place releases
+    // the original payload everywhere, including keys held for late updates.
+    for (const entry of execution.traceBuffer) entry.data = compactTraceEvent(entry.data);
     execution.retentionCompacted = true;
   }
 
@@ -1062,7 +1085,7 @@ class AgentRegistry {
         if (indexedError && existing && existing.type === 'error' && String(existing.id || '').trim() === incomingId) {
           const existingScope = String(existing.turnId || existing.runId || '').trim();
           if (!errorScope || !existingScope || errorScope === existingScope) {
-            this.removeTraceEntry(execution.traceBuffer, indexedError);
+            this.removeTraceEntry(execution, indexedError);
             traceEvent = {
               ...existing,
               ...traceEvent,
@@ -1104,7 +1127,7 @@ class AgentRegistry {
             && contextMeasurementTime(traceEvent) < contextMeasurementTime(existing)) return existingEntry;
           if (phaseRank(existing.phase) === 2 && phaseRank(traceEvent.phase) === 2
             && existing.phase !== traceEvent.phase) return existingEntry;
-          this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          this.removeTraceEntry(execution, existingEntry);
           traceEvent = {
             ...existing,
             ...traceEvent,
@@ -1133,7 +1156,7 @@ class AgentRegistry {
       const existing = existingEntry?.data;
       if (existingEntry && existing?.type === 'context_usage' && usageKey && contextUsageScopeKey(existing) === usageKey) {
         if (contextPayloadSuperseded(existing, traceEvent) || contextMeasurementTime(traceEvent) < contextMeasurementTime(existing)) return existingEntry;
-        this.removeTraceEntry(execution.traceBuffer, existingEntry);
+        this.removeTraceEntry(execution, existingEntry);
         traceEvent = {
           ...traceEvent,
           id: existing.id || traceEvent.id || `context-usage:${usageKey}`,
@@ -1172,6 +1195,7 @@ class AgentRegistry {
             replacementText: String(existing.text),
             replacementStartTime: existing.startTime || existing.timestamp,
           };
+          this.indexTrace(execution, existingEntry, false);
           existingEntry.data = {
             ...existing,
             type: 'work_note',
@@ -1187,12 +1211,9 @@ class AgentRegistry {
             _cancelTraceIdx: execution.traceCounter,
             _cancelledAt: traceEvent.timestamp || traceEvent.endTime || Date.now(),
           };
-          execution.traceStreamIndex?.delete(`${cancellingWorker}:answer:${answerId}`);
-          execution.traceStreamIndex?.set(`${cancellingWorker}:work_note:${replacementNoteId}`, existingEntry);
+          this.indexTrace(execution, existingEntry, true);
         } else {
-          if (explicitIndex !== undefined) execution.traceBuffer.splice(explicitIndex, 1);
-          else this.removeTraceEntry(execution.traceBuffer, existingEntry);
-          if (answerId) execution.traceStreamIndex?.delete(`${cancellingWorker}:answer:${answerId}`);
+          this.removeTraceEntry(execution, existingEntry, explicitIndex);
         }
         return true;
       };
@@ -1250,7 +1271,7 @@ class AgentRegistry {
               id: existing?.id || traceEvent.id,
               startTime: existing?.startTime || existing?.timestamp || traceEvent.startTime || traceEvent.timestamp,
             };
-            this.removeTraceEntry(execution.traceBuffer, existingEntry);
+            this.removeTraceEntry(execution, existingEntry);
           }
         }
       }
@@ -1283,7 +1304,7 @@ class AgentRegistry {
         const existingAt = Number(existing.endTime || existing.timestamp || existing.startTime || 0);
         if (existingAt > 0 && incomingAt > 0 && Math.abs(incomingAt - existingAt) > 10_000) break;
         const preserveSettled = isFeedTraceExplicitlySettled(existing) && isFeedTraceOpen(traceEvent);
-        execution.traceBuffer.splice(index, 1);
+        this.removeTraceEntry(execution, existingEntry, index);
         traceEvent = {
           ...existing,
           ...traceEvent,
@@ -1355,8 +1376,7 @@ class AgentRegistry {
       }
       if (matchedEntry) {
         const existing = matchedEntry.data;
-        if (matchedIndex !== undefined) execution.traceBuffer.splice(matchedIndex, 1);
-        else this.removeTraceEntry(execution.traceBuffer, matchedEntry);
+        this.removeTraceEntry(execution, matchedEntry, matchedIndex);
         traceEvent = {
           ...existing,
           ...traceEvent,
@@ -1379,7 +1399,7 @@ class AgentRegistry {
       if (existingEntry && existing?.type === 'progress' && String(existing.id || '').trim() === incomingId) {
         const existingScope = String(existing.turnId || existing.runId || '').trim();
         if (!incomingScope || !existingScope || incomingScope === existingScope) {
-          this.removeTraceEntry(execution.traceBuffer, existingEntry);
+          this.removeTraceEntry(execution, existingEntry);
           traceEvent = {
             ...existing,
             ...traceEvent,
@@ -1404,7 +1424,7 @@ class AgentRegistry {
         const existingPlanId = taskPlanTraceIdentity(existing);
         if ((!incomingScope || !existingScope || incomingScope === existingScope) &&
             (!incomingPlanId || !existingPlanId || existingPlanId === incomingPlanId)) {
-          this.removeTraceEntry(execution.traceBuffer, indexedPlan);
+          this.removeTraceEntry(execution, indexedPlan);
           traceEvent = {
             ...existing,
             ...traceEvent,
@@ -1441,7 +1461,7 @@ class AgentRegistry {
       }
       if (matchedPreview) {
         const existing = matchedPreview.data;
-        this.removeTraceEntry(execution.traceBuffer, matchedPreview);
+        this.removeTraceEntry(execution, matchedPreview);
         traceEvent = {
           ...traceEvent,
           _originTraceIdx: Number.isFinite(Number(existing?._originTraceIdx))
@@ -1473,7 +1493,7 @@ class AgentRegistry {
       }
       : traceEvent;
     const bufferedTrace = normalizedTrace?.type === 'console_output'
-      ? this.compactTracePayload(normalizedTrace)
+      ? compactTraceEvent(normalizedTrace)
       : normalizedTrace;
     const entry: TraceEvent = {
       index: execution.traceCounter++,
@@ -1482,58 +1502,7 @@ class AgentRegistry {
     };
 
     execution.traceBuffer.push(entry);
-    // Keep O(1) lookup indices in sync (lazy init handles hot-reloaded instances).
-    if (bufferedTrace && typeof bufferedTrace === 'object') {
-      const bufferedType = String(bufferedTrace.type || '');
-      if (bufferedType === 'answer' || bufferedType === 'work_note' || bufferedType === 'thought_stream') {
-        const sid = String(
-          (bufferedType === 'answer' ? bufferedTrace.answerId : bufferedType === 'work_note' ? bufferedTrace.noteId : bufferedTrace.thoughtId) || '',
-        ).trim();
-        if (sid) {
-          const owner = String(bufferedTrace.subAgentChatId || bufferedTrace.subAgentId || bufferedTrace.subAgent || 'main').trim();
-          execution.traceStreamIndex ??= new Map();
-          execution.traceStreamIndex.set(`${owner}:${bufferedType}:${sid}`, entry);
-        }
-      } else if (bufferedType === 'error' && String(bufferedTrace.id || '').trim()) {
-        execution.traceErrorIndex ??= new Map();
-        execution.traceErrorIndex.set(String(bufferedTrace.id).trim(), entry);
-      } else if (bufferedType === 'context_compaction' && String(bufferedTrace.compactionId || '').trim()) {
-        execution.traceCompactionIndex ??= new Map();
-        execution.traceCompactionIndex.set(String(bufferedTrace.compactionId).trim(), entry);
-      } else if (bufferedType === 'context_usage') {
-        const uKey = contextUsageScopeKey(bufferedTrace);
-        if (uKey) {
-          execution.traceUsageIndex ??= new Map();
-          execution.traceUsageIndex.set(uKey, entry);
-        }
-      } else if (bufferedType === 'progress' && String(bufferedTrace.id || '').trim()) {
-        execution.traceProgressIndex ??= new Map();
-        execution.traceProgressIndex.set(String(bufferedTrace.id).trim(), entry);
-      } else if (bufferedType === 'task_plan') {
-        const pScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
-        const pId = taskPlanTraceIdentity(bufferedTrace);
-        const wScope = getFeedTraceWorkerScope(bufferedTrace);
-        execution.tracePlanIndex ??= new Map();
-        execution.tracePlanIndex.set(`${wScope}:${pId || pScope || 'default'}`, entry);
-      } else if (bufferedType === 'file_preview') {
-        const fpId = String(bufferedTrace.id || bufferedTrace.traceId || '').trim();
-        const fpOwner = String(bufferedTrace.ownerTraceId || '').trim();
-        const fpPath = String(bufferedTrace.filepath || bufferedTrace.filename || '').replace(/\\/g, '/').toLowerCase();
-        const fpScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
-        execution.traceFilePreviewIndex ??= new Map();
-        if (fpId) execution.traceFilePreviewIndex.set(`id:${fpId}`, entry);
-        if (fpOwner) execution.traceFilePreviewIndex.set(`owner:${fpOwner}:${fpPath}`, entry);
-        else if (fpPath && bufferedTrace.dedupe !== false) execution.traceFilePreviewIndex.set(`path:${fpScope}:${fpPath}`, entry);
-      }
-      if (QUERY_OWNED_ACTION_TYPES.has(bufferedType)) {
-        const normalizedActionType = bufferedType.toLowerCase() === 'tool_call' ? 'command' : bufferedType.toLowerCase();
-        const actionScope = String(bufferedTrace.turnId || bufferedTrace.runId || '').trim();
-        execution.traceActionIndex ??= new Map();
-        for (const strongKey of actionStrongOwnerKeys(bufferedTrace, actionScope)) {
-          execution.traceActionIndex.set(`${normalizedActionType}:${strongKey}`, entry);
-        }
-      }
-    }
+    this.indexTrace(execution, entry, true);
     // Mutable stream snapshots are visible live, including real provider
     // thought text. Coalesce only their wake signal into one render frame per
     // chat; the buffer still keeps the newest cumulative snapshot immediately.
@@ -1566,7 +1535,10 @@ class AgentRegistry {
     }
 
     if (execution.traceBuffer.length > MAX_TRACE_BUFFER) {
-      execution.traceBuffer = trimTraceRowsWithBoundary(execution.traceBuffer, MAX_TRACE_BUFFER, entry => entry.data);
+      execution.traceBuffer = trimTraceRowsWithBoundary(
+        execution.traceBuffer, MAX_TRACE_BUFFER, row => row.data,
+        row => this.indexTrace(execution, row, false),
+      );
     }
 
     if (persistToTaskStore) {
@@ -2793,11 +2765,16 @@ class AgentRegistry {
       }
       start = low;
     }
-    const newTraces = filterLiveUserVisibleTraces(execution.traceBuffer.slice(start).map(trace => ({
-      ...trace.data,
-      timestamp: normalizeStreamTimestamp(trace.data?.timestamp, trace.timestamp),
-      _traceIdx: trace.index,
-    })));
+    const newTraces: any[] = [];
+    for (let i = start; i < execution.traceBuffer.length; i++) {
+      const trace = execution.traceBuffer[i];
+      if (!isLiveUserVisibleTrace(trace.data)) continue;
+      newTraces.push({
+        ...trace.data,
+        timestamp: normalizeStreamTimestamp(trace.data.timestamp, trace.timestamp),
+        _traceIdx: trace.index,
+      });
+    }
     if (afterIndex < 0 && !execution.traceBuffer.some(entry => entry?.data?.type === 'user_action')) {
       const pinned = execution.launchSpec.pinnedContext;
       const proxyRecovery = pinned?.autonomy?.origin === 'proxy_manager';

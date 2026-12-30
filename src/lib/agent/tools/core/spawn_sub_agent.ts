@@ -507,7 +507,7 @@ WHEN TO USE SPECIALIST: focused security, performance, architecture, QA, or rese
         const queuedCount = hasPendingResults(context?.projectId) ? 'Uncollected reports are available; read their result usability before synthesis.' : '';
         
         const projectId = context?.projectId || '';
-        const allStatuses = await agentMessageBus.readAllStatuses(projectId);
+        const allStatuses = await agentMessageBus.readAllStatuses(projectId, 3);
         const teamSnapshot = interAgentMailbox.getTeamSnapshot(projectId);
         const mailboxSummaries = interAgentMailbox.getMailboxSummaries(projectId);
         const mailboxByName = new Map(mailboxSummaries.map(summary => [summary.agentName.toLowerCase(), summary]));

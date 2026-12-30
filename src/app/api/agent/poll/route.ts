@@ -21,6 +21,10 @@ import {
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
+// Each cold read can materialize a full transcript. Limit outstanding
+// snapshots per response, including time spent waiting for network space.
+const MAX_SNAPSHOT_READS = 8;
+
 type PollState = ReturnType<typeof agentRegistry.getTraces>;
 const { machinePollFrame } = require('../../../../../electron/machine-poll') as {
   machinePollFrame: (state: PollState, after: number, approvals: ReturnType<typeof listPendingToolApprovals>) => unknown;
@@ -150,6 +154,12 @@ export async function POST(req: NextRequest) {
     req.signal.addEventListener('abort', abort, { once: true });
     if (req.signal.aborted) abort();
     const writers = new Set<() => void>();
+    const resumeNextWriter = () => {
+      const next = writers.values().next().value;
+      if (!next) return;
+      writers.delete(next);
+      next();
+    };
     const resumeWriters = () => {
       for (const resume of writers) resume();
       writers.clear();
@@ -173,6 +183,9 @@ export async function POST(req: NextRequest) {
           }
           if (closed || lifetime.signal.aborted) return;
           controller.enqueue(encoder.encode(`${JSON.stringify({ index, result })}\n`));
+          // One available chunk should not wake every pending chat on a
+          // slow connection. Pass remaining capacity to the next waiter.
+          if ((controller.desiredSize ?? 0) > 0) resumeNextWriter();
         };
         lifetime.signal.addEventListener('abort', finish, { once: true });
         // Each subscription owns its cursor and waits independently. Disk
@@ -222,12 +235,32 @@ export async function POST(req: NextRequest) {
             );
           }
         };
-        void Promise.allSettled(requests.map((item, index) => new Promise<void>(resolve => setImmediate(resolve))
-          .then(() => watch(item, index)).catch(async error => {
-          if (!lifetime.signal.aborted) await send(index, { _pollError: formatUnknownError(error, 'Live updates interrupted') });
-        }))).finally(finish);
+        const run = async (index: number) => {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          if (lifetime.signal.aborted) return;
+          try {
+            await watch(requests[index], index);
+          } catch (error) {
+            if (!lifetime.signal.aborted) await send(index, { _pollError: formatUnknownError(error, 'Live updates interrupted') });
+          }
+        };
+        const work: Promise<void>[] = [];
+        const snapshots: number[] = [];
+        requests.forEach((item, index) => {
+          // A long-lived subscription must never consume a recovery slot.
+          if (item.snapshotOnly) snapshots.push(index);
+          else work.push(run(index));
+        });
+        let cursor = 0;
+        const recover = async () => {
+          while (!lifetime.signal.aborted && cursor < snapshots.length) {
+            await run(snapshots[cursor++]);
+          }
+        };
+        for (let i = 0; i < Math.min(MAX_SNAPSHOT_READS, snapshots.length); i++) work.push(recover());
+        void Promise.allSettled(work).finally(finish);
       },
-      pull() { resumeWriters(); },
+      pull() { resumeNextWriter(); },
       cancel() {
         lifetime.abort();
         resumeWriters();
@@ -305,8 +338,23 @@ export async function GET(req: NextRequest) {
       return attachAgentApiSessionCookie(ownerError, session);
     }
 
-    const afterIndex = Math.max(-1, parseInteger(afterStr, -1));
+    // Scheduled-run reconciliation needs only the outcome. Reuse the
+    // exact-run and rewind rules without projecting any conversation rows.
+    const statusOnly = searchParams.get('view') === 'status';
+    const afterIndex = statusOnly ? Number.MAX_SAFE_INTEGER : Math.max(-1, parseInteger(afterStr, -1));
     let result = await readPollState(chatId, afterIndex, requestedRunId || undefined, req.signal);
+    if (statusOnly) {
+      const failed = result.status === 'failed' || result.status === 'stopped';
+      return attachAgentApiSessionCookie(NextResponse.json({
+        status: result.status,
+        runId: result.runId,
+        startedAt: result.startedAt,
+        completedAt: result.completedAt,
+        settling: result.settling,
+        ...(failed ? { error: result.error ?? result.finalAnswer } : {}),
+        traces: [],
+      }, { headers: { 'Cache-Control': 'no-store' } }), session);
+    }
 
     // Hold an otherwise empty running response briefly. This is real-time
     // long polling: traces return as soon as they exist, but an idle agent no

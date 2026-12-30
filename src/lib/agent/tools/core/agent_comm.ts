@@ -352,7 +352,7 @@ WHEN TO USE:
             summaries.map((summary: any) => [String(summary.agentName).toLowerCase(), summary])
           );
           const teamSnapshot = interAgentMailbox.getTeamSnapshot(projectId);
-          const diskStatuses = await agentMessageBus.readAllStatuses(projectId);
+          const diskStatuses = await agentMessageBus.readAllStatuses(projectId, 3);
           const diskStatusByName = new Map<string, any>();
           for (const [name, status] of Object.entries(diskStatuses) as Array<[string, any]>) {
             diskStatusByName.set(String(status.agentName || name).toLowerCase(), status);

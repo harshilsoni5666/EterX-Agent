@@ -1,4 +1,5 @@
 import fs from 'fs-extra';
+import { constants as fsConstants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'path';
 import { getEterxWorkspaceDir } from './storage-paths';
@@ -12,6 +13,8 @@ import {
   normalizeStreamTimestamp,
 } from '../streaming-lifecycle';
 import { isUserVisibleTrace } from './trace-visibility';
+import { compactTraceEvent, retainedSlice } from './trace-payload';
+import { replaceJsonSnapshot } from './atomic-json';
 import {
   areLikelySameFeedActionLifecycle,
   getFeedActionLifecycleCandidateKeys,
@@ -59,7 +62,6 @@ const MAX_TASK_CACHE_ENTRIES = 80;
 const MAX_RUNNING_TRACE_LOGS = 2000;
 const MAX_COMPLETED_TRACE_LOGS = MAX_RUNNING_TRACE_LOGS;
 const MAX_PERSISTED_CONSOLE_CHARS = 120_000;
-const MAX_PERSISTED_CONSOLE_CHUNK_CHARS = 6_000;
 const MAX_FINAL_ANSWER_CHARS = 100000;
 const WORK_NOTE_PHASE_BOUNDARY_TYPES = new Set([
   'command', 'tool_call', 'exploration', 'file_edit', 'browser',
@@ -151,6 +153,32 @@ export interface PersistedTask {
 }
 
 const DEBOUNCE_MS = 500;
+const MAX_PARALLEL_TASK_WRITES = 4;
+
+interface PollHeader {
+  terminalTurnId: string;
+  recoveredBoundary: boolean;
+  maxIndex: number;
+}
+
+// Take a slot before allocating JSON. While another chat has the disk,
+// keep just the pending task reference so newer updates can coalesce.
+function createTaskWriter() {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async (write: () => Promise<void>): Promise<void> => {
+    if (active < MAX_PARALLEL_TASK_WRITES) active++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      await write();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
+
 // The registry and the stop, handoff and poll routes may load different
 // bundles. They must all drain the same writers and see the same active run.
 function createStoreState() {
@@ -158,10 +186,14 @@ function createStoreState() {
     writeTimers: new Map<string, NodeJS.Timeout>(),
     writeChains: new Map<string, Promise<void>>(),
     pendingWriteTasks: new Map<string, PersistedTask>(),
+    withWriteSlot: createTaskWriter(),
     taskCache: new Map<string, PersistedTask>(),
     taskReads: new Map<string, Promise<PersistedTask | null>>(),
     dirty: new WeakMap<PersistedTask, number>(),
     normalized: new WeakSet<PersistedTask>(),
+    canonicalThoughts: new WeakSet<any[]>(),
+    openThoughts: new WeakMap<any[], Set<number>>(),
+    pollHeaders: new WeakMap<any[], PollHeader>(),
     failures: new WeakMap<PersistedTask, number>(),
     damaged: new Set<string>(),
     recovery: null as Promise<void> | null,
@@ -170,6 +202,10 @@ function createStoreState() {
 }
 const storeGlobal = globalThis as typeof globalThis & { __eterxTaskStore?: ReturnType<typeof createStoreState> };
 const store = storeGlobal.__eterxTaskStore ??= createStoreState();
+const withWriteSlot = store.withWriteSlot ??= createTaskWriter();
+const canonicalThoughts = store.canonicalThoughts ??= new WeakSet<any[]>();
+const openThoughts = store.openThoughts ??= new WeakMap<any[], Set<number>>();
+const pollHeaders = store.pollHeaders ??= new WeakMap<any[], PollHeader>();
 const { writeTimers, writeChains, pendingWriteTasks, taskCache, taskReads, dirty, normalized } = store;
 
 async function ensureDir() {
@@ -207,29 +243,13 @@ function serializeTask(task: PersistedTask): string {
 }
 
 async function writeSerializedJsonAtomic(filePath: string, serialized: string): Promise<void> {
-  const dir = path.dirname(filePath);
-  await fs.ensureDir(dir);
-  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`);
-  try {
-    await fs.writeFile(tmpPath, serialized, 'utf8');
+  await replaceJsonSnapshot(filePath, serialized, async () => {
     const backup = store.damaged.has(filePath) ? `${filePath}.corrupt-${Date.now()}` : `${filePath}.backup`;
-    await fs.copyFile(filePath, backup).catch(() => {});
-    // Same-directory rename replaces the primary without a delete window.
-    // Windows indexers can briefly hold a sharing lock on the destination.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await fs.rename(tmpPath, filePath);
-        store.damaged.delete(filePath);
-        return;
-      } catch (error: any) {
-        if (attempt >= 3 || !['EBUSY', 'EPERM', 'EACCES'].includes(error?.code)) throw error;
-        await new Promise(resolve => setTimeout(resolve, 20 * 2 ** attempt));
-      }
-    }
-  } catch (error) {
-    await fs.unlink(tmpPath).catch(() => {});
-    throw error;
-  }
+    // Node falls back to an independent ordinary copy on filesystems
+    // without copy-on-write support.
+    await fs.copyFile(filePath, backup, fsConstants.COPYFILE_FICLONE).catch(() => {});
+  });
+  store.damaged.delete(filePath);
 }
 
 async function readTaskWithBackup(filePath: string): Promise<PersistedTask> {
@@ -273,57 +293,6 @@ async function readForMaintenance(filePath: string, cutoff?: number): Promise<Pe
   // Older records have no fixed prefix. Expired and interrupted records also
   // need a complete read before any recovery or removal.
   return readTaskWithBackup(filePath);
-}
-
-function compactTraceEvent(traceEvent: any): any {
-  if (!traceEvent || typeof traceEvent !== 'object') return traceEvent;
-
-  if (traceEvent.type === 'file_preview') {
-    const { content, diffLines, ...rest } = traceEvent;
-    const compact: any = { ...rest };
-    if (typeof content === 'string') {
-      compact.contentPreview = content.substring(0, 2000);
-      compact._contentStripped = content.length > compact.contentPreview.length;
-    }
-    if (Array.isArray(diffLines)) {
-      compact.diffLines = diffLines.slice(-80);
-      compact._diffLinesStripped = Boolean(traceEvent._diffLinesStripped || diffLines.length > compact.diffLines.length);
-    }
-    return compact;
-  }
-
-  if (traceEvent.type === 'console_output') {
-    const { output, content, outputPreview, ...rest } = traceEvent;
-    const outputText = String(output ?? content ?? outputPreview ?? '');
-    const isDelta = traceEvent.isDelta === true;
-    const compactOutput = outputText.length <= MAX_PERSISTED_CONSOLE_CHUNK_CHARS
-      ? outputText
-      : isDelta
-        ? outputText.slice(-MAX_PERSISTED_CONSOLE_CHUNK_CHARS)
-        : `${outputText.slice(0, 1_500)}\n...[terminal output compacted]...\n${outputText.slice(-(MAX_PERSISTED_CONSOLE_CHUNK_CHARS - 1_500))}`;
-    const outputEnd = Number(traceEvent.outputEnd);
-    return {
-      ...rest,
-      output: compactOutput,
-      ...(isDelta && outputText.length > MAX_PERSISTED_CONSOLE_CHUNK_CHARS && Number.isFinite(outputEnd)
-        ? { outputStart: Math.max(0, outputEnd - compactOutput.length) }
-        : {}),
-      _contentStripped: traceEvent._contentStripped === true || outputText.length > compactOutput.length,
-    };
-  }
-
-  // Keep cumulative thought snapshots intact. Compacting a thought update
-  // inserts non-model text into the stream and causes later updates to lose
-  // everything after the compaction boundary.
-  if (traceEvent.type === 'work_note' && typeof traceEvent.text === 'string' && traceEvent.text.length > 12000) {
-    return {
-      ...traceEvent,
-      text: `${traceEvent.text.substring(0, 12000)}\n...[trace compacted]`,
-      _contentStripped: true,
-    };
-  }
-
-  return traceEvent;
 }
 
 function getConsoleTraceOutput(trace: any): string {
@@ -593,15 +562,17 @@ function canonicalizePersistedActionLogs(traceLogs: any[]): any[] {
 function trimTask(task: PersistedTask, compactAll = false, reconcileActions = true): void {
   if (reconcileActions || compactAll) {
     task.prompt = String(task.prompt || '').replace(/\u0000/g, '');
-    task.finalAnswer = String(task.finalAnswer || '').substring(0, MAX_FINAL_ANSWER_CHARS);
+    task.finalAnswer = retainedSlice(String(task.finalAnswer || ''), 0, MAX_FINAL_ANSWER_CHARS);
   }
   const limit = task.status === 'running' ? MAX_RUNNING_TRACE_LOGS : MAX_COMPLETED_TRACE_LOGS;
   if (!Array.isArray(task.traceLogs)) task.traceLogs = [];
   if (reconcileActions || compactAll) task.traceLogs = canonicalizePersistedActionLogs(task.traceLogs);
-  if (task.traceLogs.length > limit) task.traceLogs = trimTraceRowsWithBoundary(task.traceLogs, limit);
+  if (task.traceLogs.length > limit) {
+    task.traceLogs = trimTraceRowsWithBoundary(task.traceLogs, limit);
+    normalized.delete(task);
+  }
   if (compactAll) task.traceLogs = task.traceLogs.map(compactTraceEvent);
   if (compactAll || reconcileActions) normalized.add(task);
-  else normalized.delete(task);
 }
 
 function settleOrphanedLiveTraces(traceLogs: any[], completedAt: number, interrupted = true): any[] {
@@ -677,14 +648,16 @@ function canExpire(chatId: string, task: PersistedTask) {
 function rememberTask(chatId: string, task: PersistedTask): void {
   taskCache.delete(chatId);
   taskCache.set(chatId, task);
+  pruneTaskCache(chatId);
+}
 
+function pruneTaskCache(protectedChatId?: string): void {
   while (taskCache.size > MAX_TASK_CACHE_ENTRIES) {
     let oldestChatId: string | null = null;
     let oldestUpdatedAt = Number.POSITIVE_INFINITY;
 
     for (const [id, cached] of taskCache.entries()) {
-      if (id === chatId) continue;
-      if (cached.status === 'running') continue;
+      if (id === protectedChatId || cached.status === 'running' || dirty.has(cached)) continue;
       // A busy workspace can exceed the cache target with live chats alone.
       // Never evict a just-finished transcript before its scheduled write has
       // taken a snapshot, or completion/steering rows can disappear on reload.
@@ -716,16 +689,21 @@ async function flushToDisk(chatId: string, throwOnError = false, changed = true)
   let nextWrite = writeChains.get(chatId);
   if (!nextWrite) {
     nextWrite = (async () => {
-      let latest: PersistedTask | undefined;
-      while ((latest = pendingWriteTasks.get(chatId))) {
-        pendingWriteTasks.delete(chatId);
-        const revision = dirty.get(latest);
-        if (!revision) continue;
-        if (!normalized.has(latest)) trimTask(latest);
-        const snapshot = serializeTask(latest);
-        await writeSerializedJsonAtomic(getTaskPath(chatId), snapshot);
-        store.failures.delete(latest);
-        if (dirty.get(latest) === revision) dirty.delete(latest);
+      while (pendingWriteTasks.has(chatId)) {
+        // Rejoin at the end of the queue between revisions. A noisy chat
+        // cannot monopolize a writer while another waits for its first save.
+        await withWriteSlot(async () => {
+          const latest = pendingWriteTasks.get(chatId);
+          if (!latest) return;
+          pendingWriteTasks.delete(chatId);
+          const revision = dirty.get(latest);
+          if (!revision) return;
+          if (!normalized.has(latest)) trimTask(latest);
+          const snapshot = serializeTask(latest);
+          await writeSerializedJsonAtomic(getTaskPath(chatId), snapshot);
+          store.failures.delete(latest);
+          if (dirty.get(latest) === revision) dirty.delete(latest);
+        });
       }
     })();
     writeChains.set(chatId, nextWrite);
@@ -745,7 +723,10 @@ async function flushToDisk(chatId: string, throwOnError = false, changed = true)
     }
     if (throwOnError) throw err;
   } finally {
-    if (writeChains.get(chatId) === nextWrite) writeChains.delete(chatId);
+    if (writeChains.get(chatId) === nextWrite) {
+      writeChains.delete(chatId);
+      pruneTaskCache();
+    }
     if (pendingWriteTasks.has(chatId) && taskCache.has(chatId)) void flushToDisk(chatId, false, false);
   }
 }
@@ -811,7 +792,7 @@ export const taskStore = {
     // not prevent the remaining chats from getting their final write.
     let cursor = 0;
     let failure: unknown;
-    await Promise.all(Array.from({ length: Math.min(ids.length, 4) }, async () => {
+    await Promise.all(Array.from({ length: Math.min(ids.length, MAX_PARALLEL_TASK_WRITES) }, async () => {
       while (cursor < ids.length) {
         const chatId = ids[cursor++];
         clearTimeout(writeTimers.get(chatId));
@@ -959,8 +940,28 @@ export const taskStore = {
     // make a landed row disappear between provider chunks.
     if (!isUserVisibleTrace(timedEvent)) return;
 
-    if (timedEvent?.type !== 'thought_stream') {
-      closeThoughtStreamsForBoundary(task.traceLogs, timedEvent);
+    const logs = task.traceLogs;
+    // Incremental delivery cursors can advance on an in-place replacement
+    // without changing the array length or the original row's _traceIdx.
+    pollHeaders.delete(logs);
+    if (timedEvent?.type === 'thought_stream') {
+      // A merge may also canonicalize or remove earlier snapshots.
+      openThoughts.delete(logs);
+    } else {
+      canonicalThoughts.delete(logs);
+      let indexes = openThoughts.get(logs);
+      if (!indexes) {
+        indexes = new Set<number>();
+        for (let i = logs.length - 1; i >= 0; i--) {
+          const row = logs[i];
+          if (row?.type === 'user_action' || row?.type === 'steering_received') break;
+          if (row?.type === 'thought_stream' && row.isStreaming !== false && row.streamState !== 'closed') {
+            indexes.add(i);
+          }
+        }
+        openThoughts.set(logs, indexes);
+      }
+      closeThoughtStreamsForBoundary(logs, timedEvent, indexes);
     }
 
     if (timedEvent?.type === 'user_action') {
@@ -1111,7 +1112,7 @@ export const taskStore = {
         });
       }
     } else if (timedEvent?.type === 'thought_stream') {
-      mergeThoughtStreamTrace(task.traceLogs, timedEvent);
+      mergeThoughtStreamTrace(task.traceLogs, timedEvent, canonicalThoughts);
     } else if (timedEvent?.type === 'progress' && String(timedEvent.id || '').trim()) {
       const incomingId = String(timedEvent.id).trim();
       const incomingScope = String(timedEvent.turnId || timedEvent.runId || '').trim();
@@ -1333,6 +1334,7 @@ export const taskStore = {
           )
         ) {
           if (replacementExists) {
+            openThoughts.delete(task.traceLogs);
             task.traceLogs.splice(i, 1);
             continue;
           }
@@ -1357,6 +1359,7 @@ export const taskStore = {
               _pollIdx: timedEvent._traceIdx ?? log._pollIdx ?? log._traceIdx,
             };
           } else {
+            openThoughts.delete(task.traceLogs);
             task.traceLogs.splice(i, 1);
           }
           break;
@@ -1703,9 +1706,8 @@ export const taskStore = {
     
     // Text/console chunks already update their own lifecycle row above. They
     // cannot introduce an action, plan, or usage duplicate, so do not rebuild
-    // every historical action index for each provider token. Reconcile on
-    // relevant events and before every durable snapshot; retention still runs
-    // on every append and the existing persistence cadence stays unchanged.
+    // every historical action index on the next save. Reconcile when the
+    // relevant rows change. Retention still runs on every append.
     const eventType = String(timedEvent?.type || '');
     trimTask(task, false, PERSISTED_ACTION_TRACE_TYPES.has(eventType) ||
       eventType === 'task_plan' || eventType === 'context_usage' || eventType === 'model_usage');
@@ -1815,62 +1817,65 @@ export const taskStore = {
     }
 
     const persistedTraces = task.traceLogs || [];
-    const terminalTurnId = String(
+    const header = pollHeaders.get(persistedTraces);
+    const terminalTurnId = header?.terminalTurnId ?? String(
       persistedTraces.findLast(trace =>
         trace?.mainTurnTerminal === true && String(trace?.turnId || '').trim()
       )?.turnId || '',
     ).trim();
-    const hasUserBoundary = persistedTraces.some(trace => trace?.type === 'user_action');
-    const recoveredPrompt = String(task.prompt || '').trim();
-    // `task.prompt` is always the run's opening request. A compacted ledger
-    // may begin with a later steering turn, which must not become the owner of
-    // this recovered query or the UI will duplicate the first prompt there.
-    const recoveredTurnId = String(
-      task.runId || persistedTraces.find(trace => String(trace?.turnId || '').trim())?.turnId || '',
-    ).trim();
-    const sourceTraces = !hasUserBoundary && recoveredPrompt
-      ? [
-        {
-          id: `user-turn-${ task.runId || task.taskId }`,
-          type: 'user_action',
-          text: recoveredPrompt,
-          source: 'human',
-          ownerChatId: chatId,
-          ...(task.runId ? { runId: task.runId } : {}),
-          ...(recoveredTurnId ? { turnId: recoveredTurnId } : {}),
-          timestamp: task.startedAt,
-          startTime: task.startedAt,
-          endTime: task.startedAt,
-          _traceIdx: -1,
-          _recoveredExactText: true,
-        },
-        ...persistedTraces,
-      ]
-      : persistedTraces;
+    const recoveredBoundary = header?.recoveredBoundary ?? (
+      !persistedTraces.some(trace => trace?.type === 'user_action') && Boolean(String(task.prompt || '').trim())
+    );
+    const offset = recoveredBoundary ? 1 : 0;
     const traces: any[] = [];
-    let maxIndex = -1;
+    let maxIndex = header?.maxIndex ?? -1;
 
-    for (let index = 0; index < sourceTraces.length; index++) {
-      const trace = sourceTraces[index];
-      const traceObj = trace && typeof trace === 'object' ? trace : { value: trace };
-      const traceIndex = Number.isFinite(traceObj._pollIdx)
-        ? traceObj._pollIdx
-        : Number.isFinite(traceObj._traceIdx) ? traceObj._traceIdx : index;
-      if (traceIndex > maxIndex) maxIndex = traceIndex;
-      if (!isUserVisibleTrace(traceObj)) continue;
-      if (afterIndex < 0 || traceIndex > afterIndex) {
-        const fallbackTimestamp = task.completedAt || task.lastUpdatedAt || task.startedAt;
+    if (recoveredBoundary && afterIndex < 0) {
+      // The opening request belongs to the original run even if the oldest
+      // retained event is from a later steering turn.
+      const recoveredTurnId = String(
+        task.runId || persistedTraces.find(trace => String(trace?.turnId || '').trim())?.turnId || '',
+      ).trim();
+      traces.push({
+        id: `user-turn-${ task.runId || task.taskId }`,
+        type: 'user_action',
+        text: String(task.prompt || '').trim(),
+        source: 'human',
+        ownerChatId: chatId,
+        ...(task.runId ? { runId: task.runId } : {}),
+        ...(recoveredTurnId ? { turnId: recoveredTurnId } : {}),
+        timestamp: task.startedAt || task.completedAt || task.lastUpdatedAt,
+        startTime: task.startedAt,
+        endTime: task.startedAt,
+        _traceIdx: -1,
+        _recoveredExactText: true,
+      });
+    }
+    // Persisted rows retain their original positions when updated. Only a
+    // known maximum cursor can skip the scan, not the last row's cursor.
+    if (!header || afterIndex < 0 || afterIndex < maxIndex) {
+      const fallbackTimestamp = task.completedAt || task.lastUpdatedAt || task.startedAt;
+      for (let index = 0; index < persistedTraces.length; index++) {
+        const trace = persistedTraces[index];
+        const traceObj = trace && typeof trace === 'object' ? trace : { value: trace };
+        const traceIndex = Number.isFinite(traceObj._pollIdx)
+          ? traceObj._pollIdx
+          : Number.isFinite(traceObj._traceIdx) ? traceObj._traceIdx : index + offset;
+        if (traceIndex > maxIndex) maxIndex = traceIndex;
+        if (afterIndex >= 0 && traceIndex <= afterIndex) continue;
+        if (!isUserVisibleTrace(traceObj)) continue;
         const indexedTrace = traceObj._traceIdx !== undefined && traceObj._traceIdx !== null
           ? traceObj
           : { ...traceObj, _traceIdx: traceIndex };
         traces.push(indexedTrace.timestamp ? indexedTrace : { ...indexedTrace, timestamp: fallbackTimestamp });
       }
+      if (!header) pollHeaders.set(persistedTraces, { terminalTurnId, recoveredBoundary, maxIndex });
     }
 
     return {
       status: task.status,
       traces,
-      totalTraces: sourceTraces.length,
+      totalTraces: persistedTraces.length + offset,
       maxIndex,
       finalAnswer: task.finalAnswer,
       runId: task.runId,
